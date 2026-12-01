@@ -12,7 +12,13 @@ from app.domain.errors import InvalidListing
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
 from app.domain.urls import validate_public_url
-from app.parsers.base import JsonLdParser, extract_vehicle_facts, mask_contacts, walk_json_objects
+from app.parsers.base import (
+    JsonLdParser,
+    extract_seller_equipment,
+    extract_vehicle_facts,
+    mask_contacts,
+    walk_json_objects,
+)
 from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
 
@@ -295,23 +301,7 @@ def _seller_equipment(soup: Any) -> list[str]:
     description = soup.select_one('[class*="CardDescriptionHTML-"]')
     if not description:
         return []
-    lines = [" ".join(line.split()) for line in description.get_text("\n", strip=True).splitlines()]
-    in_equipment = False
-    result = []
-    for line in lines:
-        if not in_equipment:
-            if re.fullmatch(r"(?:в\s+)?комплектаци[ия]\s*:?", line, re.IGNORECASE):
-                in_equipment = True
-            continue
-        if not line:
-            continue
-        match = re.match(r"^[◽◻▪▫●•✓✔\-–—]+[\ufe0f\s]*(.+)$", line)
-        if not match:
-            break
-        item = mask_contacts(match[1].strip().rstrip(";.").strip())
-        if item and len(item) <= 200 and "скрыт]" not in item:
-            result.append(item)
-    return list(dict.fromkeys(result))[:60]
+    return extract_seller_equipment(description.get_text("\n", strip=True).splitlines())
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:

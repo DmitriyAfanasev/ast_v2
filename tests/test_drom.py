@@ -355,5 +355,20 @@ async def test_drom_security_challenge_stops_publication_reads():
     assert len(detail_calls) <= 2
 
 
+def test_description_equipment_is_extracted_without_advertising_or_contacts():
+    details = """<div data-ftid="bulletin-description"><span data-ftid="value">
+    Акция!<br/>• Скидка 10%<br/>Комплектация «Актив»:<br/>
+    • Камера заднего вида<br/>• Климат-контроль 2-зонный<br/>
+    • Телефон +7 (999) 123-45-67<br/>Контакты дилера:<br/>• Реклама
+    </span></div>"""
+    (car,) = parse_drom_html(ld(vehicle()) + details, page_url=URL)
+    assert car.equipment == ["Камера заднего вида", "Климат-контроль 2-зонный"]
+    assert "999" not in car.description_original
 
 
+def test_new_car_condition_is_preserved_from_listing():
+    details = """<table data-ftid="bulletin-specifications"><tr>
+    <th data-ftid="property">Пробег</th><td data-ftid="value">новый автомобиль</td>
+    </tr></table>"""
+    (car,) = parse_drom_html(ld(vehicle()) + details, page_url=URL)
+    assert car.extra["vehicle_condition"] == "new"

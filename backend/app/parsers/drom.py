@@ -12,6 +12,7 @@ from app.domain.schemas import CarListing
 from app.domain.urls import validate_public_url
 from app.parsers.base import (
     JsonLdParser,
+    extract_seller_equipment,
     extract_vehicle_facts,
     mask_contacts,
     walk_json_objects,
@@ -161,14 +162,17 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
             break
     attributes = _specifications(soup)
     _add_visible_facts(record, " ".join(f"{k} {v}" for k, v in attributes.items()))
+    if attributes.get("Пробег", "").strip().casefold() == "новый автомобиль":
+        record["extra"]["vehicle_condition"] = "new"
     if attributes.get("Цвет"):
         record["color"] = attributes["Цвет"]
     if attributes.get("Комплектация"):
         record["extra"]["equipment_display"] = attributes["Комплектация"]
     record["extra"]["attributes"] = attributes
-    record["description_original"] = mask_contacts(
-        _text(soup.select_one('[data-ftid="bulletin-description"] [data-ftid="value"]'))
-    )
+    description = soup.select_one('[data-ftid="bulletin-description"] [data-ftid="value"]')
+    text = description.get_text("\n", strip=True) if description else ""
+    record["description_original"] = mask_contacts(text)
+    record["equipment"] = extract_seller_equipment(text.splitlines())
     gallery = _photos(
         [
             a.get("href")

@@ -80,3 +80,28 @@ def extract_vehicle_facts(text: str) -> dict[str, int | str]:
         if token in text.casefold():
             facts["transmission"] = canonical
     return facts
+
+
+def extract_seller_equipment(lines: list[str]) -> list[str]:
+    """Извлекает только маркированный список после явного заголовка комплектации."""
+    result: list[str] = []
+    in_equipment = False
+    for raw in lines:
+        line = " ".join(raw.split())
+        if not in_equipment:
+            if re.fullmatch(
+                r"(?:в\s+)?комплектаци[ия](?:\s+[«\"“][^»\"”]{1,80}[»\"”])?\s*:?",
+                line,
+                re.IGNORECASE,
+            ):
+                in_equipment = True
+            continue
+        if not line:
+            continue
+        match = re.match(r"^[◽◻▪▫●•✓✔\-–—]+[\ufe0f\s]*(.+)$", line)
+        if not match:
+            break
+        item = mask_contacts(match[1].strip().rstrip(";.").strip())
+        if item and len(item) <= 200 and "скрыт]" not in item:
+            result.append(item)
+    return list(dict.fromkeys(result))[:60]

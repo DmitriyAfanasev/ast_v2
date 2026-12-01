@@ -1,4 +1,4 @@
-"""Прямое получение объявления: только разрешённые сайты, без редиректов и браузера."""
+"""Получение объявления с проверкой адреса площадки."""
 
 import asyncio
 import ipaddress
@@ -21,6 +21,7 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.drom import DromProvider
+from app.providers.playwright_pages import VisibleAutoRuLoader
 from app.quotes.models import QuoteError
 from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.leasing_workflow import render_offer
@@ -67,13 +68,25 @@ class DirectListingProcessor:
         actual_platform, canonical = resolve_link(url)
         if actual_platform != platform:
             raise QuoteError("Площадка ссылки не совпадает с заявкой")
-        provider = (
-            AutoRuProvider(transport=PinnedTransport())
-            if platform == "auto_ru"
-            else DromProvider(transport=PinnedTransport())
-        )
         try:
-            listing = await provider.get_listing_by_url(canonical)
+            if platform == "auto_ru":
+                records = await asyncio.get_running_loop().getaddrinfo(
+                    "auto.ru", 443, type=socket.SOCK_STREAM
+                )
+                ips = [ipaddress.ip_address(record[4][0]) for record in records]
+                if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+                    raise ProviderUnavailable("Auto.ru: недопустимый IP-адрес")
+                provider = AutoRuProvider()
+                html = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
+                listings = provider._parse_listings(html, page_url=canonical)
+                listing = next((item for item in listings if item.source_url == canonical), None)
+                if listing is None:
+                    raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
+            else:
+                provider = DromProvider(transport=PinnedTransport())
+                listing = await provider.get_listing_by_url(canonical)
+        except OSError as exc:
+            raise QuoteError("Не удалось определить адрес площадки", temporary=True) from exc
         except ProviderAccessRestricted as exc:
             raise QuoteError("Площадка ограничила доступ или запросила CAPTCHA") from exc
         except ProviderRequestRejected as exc:
@@ -99,3 +112,4 @@ class DirectListingProcessor:
         )
         photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
         return await asyncio.to_thread(render_offer, candidate, price, photos)
+

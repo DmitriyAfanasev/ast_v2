@@ -7,7 +7,7 @@ import ssl
 from dataclasses import dataclass, field
 from email import policy
 from email.message import EmailMessage
-from email.parser import BytesParser
+from email.parser import BytesHeaderParser, BytesParser
 from email.utils import getaddresses, make_msgid
 
 from bs4 import BeautifulSoup
@@ -197,6 +197,47 @@ class Mailbox:
             client.send_message(message)
         return message
 
+    @staticmethod
+    def _find_sent_by_headers(client: imaplib.IMAP4_SSL, message_id: str) -> bool:
+        """Проверяет все UID, если сервер не поддерживает поиск по заголовку.
+
+        Неполный ответ не считается отсутствием копии: после него нельзя безопасно
+        повторять APPEND, поскольку предыдущая попытка могла уже завершиться успешно.
+        """
+        status, result = client.uid("search", None, "ALL")
+        if status != "OK" or not result or result[0] is None:
+            raise RuntimeError("Unable to enumerate Sent folder for reply")
+        try:
+            uids = (result[0] or b"").split()
+            if any(not uid.isdigit() or int(uid) < 1 for uid in uids):
+                raise ValueError
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise RuntimeError("Invalid UID list in Sent folder") from exc
+        for offset in range(0, len(uids), 100):
+            batch = uids[offset:offset + 100]
+            sequence = b",".join(batch).decode("ascii")
+            status, parts = client.uid("fetch", sequence, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            if status != "OK" or parts is None:
+                raise RuntimeError("Unable to read Sent message headers")
+            seen = set()
+            found = False
+            for part in parts:
+                if not isinstance(part, tuple):
+                    continue
+                if len(part) != 2 or not isinstance(part[0], bytes) or not isinstance(part[1], bytes):
+                    raise RuntimeError("Invalid Sent message header response")
+                match = re.search(rb"\bUID\s+(\d+)\b", part[0], re.IGNORECASE)
+                if not match or match[1] not in batch or match[1] in seen:
+                    raise RuntimeError("Invalid Sent message UID response")
+                seen.add(match[1])
+                header = BytesHeaderParser(policy=policy.default).parsebytes(part[1])
+                found |= str(header.get("Message-ID", "")) == message_id
+            if seen != set(batch):
+                raise RuntimeError("Incomplete Sent message header response")
+            if found:
+                return True
+        return False
+
     def archive_sent(self, message: EmailMessage) -> None:
         """Store the already-sent message in the server's Sent folder once."""
         s = self.settings
@@ -227,9 +268,10 @@ class Mailbox:
                 raise RuntimeError("Unable to select Sent folder")
             message_id = str(message["Message-ID"])
             status, matches = client.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')
-            if status != "OK":
-                raise RuntimeError("Unable to check Sent folder for reply")
-            if matches and matches[0]:
+            if status == "OK":
+                if matches and matches[0]:
+                    return
+            elif self._find_sent_by_headers(client, message_id):
                 return
             status, _ = client.append(folder, r"(\Seen)", None, message.as_bytes(policy=policy.SMTP))
             if status != "OK":

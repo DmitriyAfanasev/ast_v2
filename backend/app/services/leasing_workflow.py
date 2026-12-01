@@ -35,12 +35,10 @@ PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 
 
 def proposal_photos(urls: list[str]) -> list[bytes | None]:
-    """Keep the source's first photo as hero and fill the five gallery slots in order."""
-    if not urls:
-        return []
-    images: list[bytes | None] = [proposal_photo([urls[0]])]
-    for url in urls[1:16]:
-        if (image := proposal_photo([url])) is not None:
+    """Fill photo slots with distinct available images from the listing."""
+    images: list[bytes | None] = []
+    for url in urls[:16]:
+        if (image := proposal_photo([url])) is not None and image not in images:
             images.append(image)
         if len(images) == 6:
             break
@@ -56,7 +54,8 @@ def proposal_features(listing: CarListing) -> list[str]:
     preferences = (
         r"панорам", r"камер[аы].*(?:360|кругов)", r"адаптивн.*круиз",
         r"аудиосистем|harman", r"адаптивн.*фар", r"проекцион.*дисплей",
-        r"подогрев.*сиден", r"климат", r"парков", r"carplay",
+        r"подогрев.*сиден", r"климат", r"камер[аы].*задн", r"парков", r"круиз",
+        r"курсовой устойчивости", r"светодиодн.*фар", r"carplay",
     )
     for pattern in preferences:
         for item in items:
@@ -80,13 +79,12 @@ def render_offer(
     """Render a preliminary A4 PDF, using only packaged local resources."""
     listing = candidate.listing
     if images is None:
-        # Without an image review there is no verified cover angle.
         raw = proposal_photos(listing.photos)
-        images = [None, *[photo for photo in raw if photo is not None][:5]]
+        images = [photo for photo in raw if photo is not None][:6]
     raw_attributes = listing.extra.get("attributes")
     attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
     drive = attributes.get("Привод")
-    is_new_without_mileage = listing.mileage_km is None and listing.extra.get("vehicle_condition") == "new"
+    is_new_without_mileage = listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
     fuel = {
         "petrol": "Бензин", "diesel": "Дизель", "hybrid": "Гибрид", "electric": "Электро",
     }.get(listing.fuel_type or "", listing.fuel_type or "Не указано")
@@ -103,10 +101,10 @@ def render_offer(
             "MODEL_MAIN": listing.model,
             "MODEL_SUFFIX": "",
             "YEAR": str(listing.year or "—"),
-            "MILEAGE": (f"{listing.mileage_km:,}".replace(",", " ")
-                        if listing.mileage_km is not None else
-                        "Новый" if is_new_without_mileage else "—"),
-            "MILEAGE_UNIT": "км" if listing.mileage_km is not None else "",
+            "MILEAGE": ("Новый" if is_new_without_mileage else
+                        f"{listing.mileage_km:,}".replace(",", " ")
+                        if listing.mileage_km is not None else "—"),
+            "MILEAGE_UNIT": "км" if listing.mileage_km is not None and not is_new_without_mileage else "",
             "MILEAGE_STYLE": "mileage-new" if is_new_without_mileage else "",
             "DELIVERY_SHORT": "РФ" if listing.city else "—",
             "DELIVERY_UNIT": listing.city or "",
@@ -127,14 +125,16 @@ def render_offer(
             "ENGINE_TYPE": "л",
             "POWER": str(listing.power_hp or "—"),
             "POWER_UNIT": "л.с.",
-            "TRANSMISSION": {"automatic": "Автомат", "manual": "Механика"}.get(
+            "TRANSMISSION": {"automatic": "Автомат", "manual": "Механика",
+                             "robot": "Роботизированная", "cvt": "Вариатор"}.get(
                 listing.transmission or "", listing.transmission or "Не указана"
             ),
-            "ENGINE_DESCRIPTION": (
-                f"{listing.engine_volume_cm3 / 1000:g} л"
-                if listing.engine_volume_cm3
-                else listing.extra.get("engine_volume_display", "Не указан")
-            ),
+            "ENGINE_DESCRIPTION": " · ".join(str(value) for value in (
+                (f"{listing.engine_volume_cm3 / 1000:g} л" if listing.engine_volume_cm3
+                 else listing.extra.get("engine_volume_display")),
+                fuel if listing.fuel_type else None,
+                f"{listing.power_hp} л.с." if listing.power_hp else None,
+            ) if value) or "Не указан",
             "BRAND_SUBTITLE": ("Авто с НДС" if candidate.vat != VatStatus.UNKNOWN
                                else "НДС требует подтверждения"),
             "QUOTE_ID": "Предварительное",
@@ -151,6 +151,19 @@ def render_offer(
             "DELIVERY_DETAILS": "По согласованию",
             "PAYMENT_TERMS": "По согласованию",
             "DOCUMENTS": "По согласованию",
+            "COMPANY_DETAILS": "",
+            "CONTACT_LINE": "",
+            "WHY_1_TITLE": "Наличие",
+            "WHY_1_TEXT": listing.city or "Не подтверждено",
+            "WHY_2_TITLE": "НДС",
+            "WHY_2_TEXT": ("Включён в цену" if candidate.vat == VatStatus.INCLUDED
+                           else "Требует подтверждения" if candidate.vat == VatStatus.UNKNOWN
+                           else "Без НДС в объявлении"),
+            "WHY_3_TITLE": "Состояние",
+            "WHY_3_TEXT": ("Новый" if listing.extra.get("vehicle_condition") == "new"
+                           else str(attributes.get("Состояние") or "Не указано")),
+            "WHY_4_TITLE": "Условия",
+            "WHY_4_TEXT": "По согласованию",
         }
     )
     for index, key in enumerate(
@@ -161,23 +174,37 @@ def render_offer(
             if index < len(images) and images[index] is not None
             else "../assets/photo-placeholder.svg"
         )
+    for index in range(1, 7):
+        data[f"FEATURE_{index}"] = ""
     for index, feature in enumerate(proposal_features(listing), 1):
         data[f"FEATURE_{index}"] = feature
     template = Environment(autoescape=select_autoescape(default=True), undefined=StrictUndefined)
     source = (STANDARD / "templates" / "a4.html").read_text()
+    source = source.replace(" · {{COMPANY_DETAILS}}", "{% if COMPANY_DETAILS %} · {{COMPANY_DETAILS}}{% endif %}")
+    for index in range(1, 7):
+        key = f"FEATURE_{index}"
+        source = source.replace("<li>{{" + key + "}}</li>",
+                                "{% if " + key + " %}<li>{{" + key + "}}</li>{% endif %}")
     source = source.replace('{{MILEAGE}}<small>км</small>',
                             '{{MILEAGE}}<small>{{MILEAGE_UNIT}}</small>')
     source = source.replace('<div class="k">{{MILEAGE}}',
                             '<div class="k {{MILEAGE_STYLE}}">{{MILEAGE}}')
     source = source.replace('<div class="t">Срок поставки</div>', '<div class="t">Город</div>')
+    source = source.replace(
+        '<div class="st"><div class="k">{{DELIVERY_SHORT}}',
+        '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}',
+    )
     html = template.from_string(source).render(**data)
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
     html = html.replace(
         "</style>",
         ".hx{width:48mm}.tag{max-width:46mm}.chips{display:block}"
+        f".hx .model{{font-size:{45 if len(listing.model) <= 4 else 30 if len(listing.model) <= 9 else 23}pt}}"
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
-        ".st .k.mileage-new{font-size:13pt}</style>",
+        ".st .k.mileage-new{font-size:13pt}"
+        ".city-stat .k small{display:block;margin:1mm 0 0;line-height:1.15;"
+        "overflow-wrap:anywhere}</style>",
         1,
     )
     root = STANDARD.resolve()
@@ -196,6 +223,14 @@ def render_offer(
         path = Path(unquote(parsed.path)).resolve()
         if parsed.scheme != "file" or not path.is_relative_to(root):
             raise ValueError("Only packaged standard assets are permitted")
+        if path == root / "assets" / "photo-placeholder.svg":
+            placeholder = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400">'
+                '<rect width="600" height="400" fill="#d5d9df"/>'
+                '<text x="300" y="205" text-anchor="middle" fill="#596273" '
+                'font-family="sans-serif" font-size="25">Фото недоступно</text></svg>'
+            ).encode("utf-8")
+            return {"file_obj": io.BytesIO(placeholder), "mime_type": "image/svg+xml"}
         return default_url_fetcher(url, **kwargs)
 
     document = HTML(

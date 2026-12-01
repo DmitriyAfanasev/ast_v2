@@ -2,31 +2,64 @@
 
 import logging
 import re
+from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from app.core.config import get_settings
-from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected, ProviderUnavailable
+from app.providers.base import (
+    ProviderAccessRestricted,
+    ProviderRequestRejected,
+    ProviderUnavailable,
+)
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
 
 
 class VisibleAutoRuLoader:
+    def __init__(self, *, pinned_ip: str | None = None) -> None:
+        self.pinned_ip = pinned_ip
+
     async def load(self, url: str) -> str:
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
         settings = get_settings()
         try:
             async with async_playwright() as playwright:
+                args = ["--no-sandbox", "--disable-dev-shm-usage"]
+                if self.pinned_ip:
+                    address = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
+                    args += [
+                        f"--host-resolver-rules=MAP auto.ru {address}, MAP * ~NOTFOUND",
+                        "--no-proxy-server",
+                        "--disable-quic",
+                        "--disable-webrtc",
+                    ]
                 browser = await playwright.chromium.launch(
                     executable_path=settings.avito_browser_executable_path or "/usr/bin/chromium",
                     headless=False,
-                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                    args=args,
                 )
                 try:
-                    page = await browser.new_page(locale="ru-RU")
+                    page = await browser.new_page(locale="ru-RU", service_workers="block")
+                    if self.pinned_ip:
+                        async def restrict_request(route):
+                            parts = urlsplit(route.request.url)
+                            try:
+                                allowed = (parts.scheme == "https" and parts.hostname == "auto.ru"
+                                           and parts.port in (None, 443)
+                                           and not parts.username and not parts.password)
+                            except ValueError:
+                                allowed = False
+                            if allowed:
+                                await route.continue_()
+                            else:
+                                await route.abort()
+
+                        await page.route("**/*", restrict_request)
+                        await page.route_web_socket("**/*", lambda ws: ws.close())
                     response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     guard._check_url(page.url)
                     status = response.status if response else None

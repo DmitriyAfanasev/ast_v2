@@ -3,6 +3,7 @@ services:
   leasing:
     build: .
     init: true
+    command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.leasing_worker"]
     env_file: .env
     environment:
       PYTHONPATH: /app/backend
@@ -62,7 +63,7 @@ services:
       QUOTE_QUEUE_REDIS_URL: redis://redis:6379/0
       QUOTE_FILES_PATH: /data/quotes
       CODEX_HOME: /home/ast/.codex
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
+    command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
     volumes:
       - quote_pdf_data:/data/quotes
       - codex_auth:/home/ast/.codex

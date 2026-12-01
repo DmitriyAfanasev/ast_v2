@@ -67,7 +67,7 @@ def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(PdfReader(BytesIO(pdf)).pages[0].images) >= 2
 
 
-def test_photo_order_uses_first_as_hero_and_fills_failed_gallery_slots(
+def test_photo_order_fills_failed_slots_with_available_photos(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -75,7 +75,7 @@ def test_photo_order_uses_first_as_hero_and_fills_failed_gallery_slots(
         lambda urls: None if urls[0] in {"0", "2"} else urls[0].encode(),
     )
     assert proposal_photos([str(i) for i in range(8)]) == [
-        None, b"1", b"3", b"4", b"5", b"6",
+        b"1", b"3", b"4", b"5", b"6", b"7",
     ]
 
 

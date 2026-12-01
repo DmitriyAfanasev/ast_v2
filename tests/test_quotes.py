@@ -170,3 +170,47 @@ async def test_pinned_transport_rejects_private_dns(monkeypatch):
             await transport.handle_async_request(httpx.Request("GET", "https://auto.ru/cars/"))
     finally:
         await transport.aclose()
+
+
+@pytest.mark.asyncio
+async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
+    import asyncio
+    import socket
+
+    from app.infra.listings import DirectListingProcessor
+
+    async def lookup(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    with pytest.raises(QuoteError, match="Не удалось получить объявление"):
+        await DirectListingProcessor().prepare(
+            "https://auto.ru/cars/used/sale/bmw/x5/123456789-abcdef/", "auto_ru"
+        )
+
+
+@pytest.mark.asyncio
+async def test_auto_ru_browser_reports_captcha(monkeypatch):
+    import asyncio
+    import socket
+
+    from app.infra.listings import DirectListingProcessor
+    from app.providers.base import ProviderAccessRestricted
+
+    async def lookup(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+
+    class Browser:
+        def __init__(self, *, pinned_ip):
+            assert pinned_ip == "8.8.8.8"
+
+        async def load(self, url):
+            raise ProviderAccessRestricted("CAPTCHA")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader", Browser)
+    with pytest.raises(QuoteError, match="CAPTCHA") as error:
+        await DirectListingProcessor().prepare(
+            "https://auto.ru/cars/used/sale/bmw/x5/123456789-abcdef/", "auto_ru"
+        )
+    assert not error.value.temporary

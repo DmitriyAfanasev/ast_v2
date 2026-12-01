@@ -184,3 +184,59 @@ def test_archive_sent_discovers_folder_and_does_not_duplicate(
     if operations:
         assert operations[0][:3] == ("Sent", r"(\Seen)", None)
         assert b"Message-ID: <outgoing@example.test>" in operations[0][3]
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_sent_header_search_failure_scans_headers_without_duplicate(monkeypatch, found):
+    appended = []
+
+    class FakeIMAP:
+        def __init__(self, *args, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def login(self, *args): pass
+        def select(self, *args, **kwargs): return "OK", []
+        def uid(self, command, *args):
+            if command == "search" and args[-1] != "ALL":
+                return "NO", [b"[UNAVAILABLE] Backend error"]
+            if command == "search":
+                return "OK", [b"10 11"]
+            assert command == "fetch"
+            second = b"<outgoing@example.test>" if found else b"<other@example.test>"
+            return "OK", [(b'1 (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}', b'Message-ID: <first@example.test>\r\n\r\n'),
+                          (b'2 (UID 11 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}', b'Message-ID: ' + second + b'\r\n\r\n'), b')']
+        def append(self, *args):
+            appended.append(args)
+            return "OK", []
+
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", FakeIMAP)
+    message = EmailMessage()
+    message["Message-ID"] = "<outgoing@example.test>"
+    message.set_content("Ответ")
+    Mailbox(MailSettings("ast@example.test", "secret", sent_folder="Sent")).archive_sent(message)
+    assert len(appended) == (0 if found else 1)
+
+
+def test_sent_header_scan_incomplete_never_appends(monkeypatch):
+    appended = []
+
+    class FakeIMAP:
+        def __init__(self, *args, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def login(self, *args): pass
+        def select(self, *args, **kwargs): return "OK", []
+        def uid(self, command, *args):
+            if command == "search" and args[-1] != "ALL": return "NO", [b"unavailable"]
+            if command == "search": return "OK", [b"10 11"]
+            return "OK", [(b'1 (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {0}', b'\r\n'), b')']
+        def append(self, *args):
+            appended.append(args)
+            return "OK", []
+
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", FakeIMAP)
+    message = EmailMessage()
+    message["Message-ID"] = "<outgoing@example.test>"
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        Mailbox(MailSettings("ast@example.test", "secret", sent_folder="Sent")).archive_sent(message)
+    assert not appended

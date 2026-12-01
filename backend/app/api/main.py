@@ -1,5 +1,6 @@
 """HTTP-доставка для фоновых заявок; операции с сайтами выполняет воркер."""
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -14,6 +15,19 @@ from app.infra.listings import resolve_link
 from app.infra.postgres import PostgresQuotes
 from app.infra.runtime import pool
 from app.quotes.models import Status
+
+
+class HealthAccessFilter(logging.Filter):
+    """Исключает проверки готовности из access-лога Uvicorn, сохраняя остальные записи."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            return args[2].partition("?")[0] != "/health"
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(HealthAccessFilter())
 
 
 @asynccontextmanager

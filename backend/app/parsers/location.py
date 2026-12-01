@@ -1,0 +1,20 @@
+"""Read an explicitly displayed locality without geocoding or guessing URL slugs."""
+
+import re
+
+
+def parse_city(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    for part in value.split(","):
+        city = " ".join(part.split())
+        city = re.sub(r"^(?:г\.?\s+|город\s+)", "", city, flags=re.I)
+        if not city or len(city) > 200 or city.casefold() == "показать карту":
+            continue
+        if re.search(r"\b(?:обл(?:асть)?|край|республика|респ|район|р-н|округ)\b", city, re.I):
+            continue
+        if re.match(r"^(?:ул\.?|улица|проспект|пр-кт|переулок|пер\.?|шоссе|наб\.?)\b", city, re.I):
+            continue
+        if city[0].isalpha() and all(c.isalpha() or c in " .'-" for c in city):
+            return city
+    return None

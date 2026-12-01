@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+artifacts/
+.agents/
+.aws/
+.codex/
+.playwright-mcp/
+
+frontend/node_modules/
+frontend/dist/

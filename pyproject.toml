@@ -1,0 +1,31 @@
+[project]
+name = "ast-leasing"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-settings>=2.7,<3",
+    "httpx>=0.28,<1",
+    "beautifulsoup4>=4.12,<5",
+    "jinja2>=3.1,<4",
+    "weasyprint>=63,<69",
+    "pillow>=11,<14",
+    "selenium>=4.26,<5",
+    "playwright>=1.49,<2",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.34,<1",
+    "faststream[redis]>=0.5,<0.7",
+    "redis>=5,<7",
+    "asyncpg>=0.30,<1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "pypdf>=5,<7", "ruff>=0.9,<1"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,186 @@
+from email.message import EmailMessage
+
+import pytest
+from app.services.mailbox import Mailbox, MailSettings, parse_message
+
+
+def test_parse_message_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    incoming = EmailMessage()
+    incoming["From"] = "Manager <manager@example.test>"
+    incoming["Subject"] = "Audi"
+    incoming["Message-ID"] = "<original@example.test>"
+    incoming["References"] = "<previous@example.test>"
+    incoming.set_content("Нужна Audi A8")
+    parsed = parse_message(5, incoming.as_bytes())
+    assert parsed.sender == "manager@example.test"
+    assert "Audi A8" in parsed.text
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeSMTP":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def login(self, address: str, password: str) -> None:
+            assert (address, password) == ("ast@example.test", "secret")
+
+        def send_message(self, message: EmailMessage) -> None:
+            sent.append(message)
+
+    monkeypatch.setattr("app.services.mailbox.smtplib.SMTP_SSL", FakeSMTP)
+    result = Mailbox(MailSettings("ast@example.test", "secret")).send_reply(parsed, "КП", b"pdf")
+    assert result is sent[0]
+    assert sent[0]["To"] == "manager@example.test"
+    assert sent[0]["In-Reply-To"] == "<original@example.test>"
+    assert sent[0]["References"] == "<previous@example.test> <original@example.test>"
+    assert "> Нужна Audi A8" in sent[0].get_body().get_content()
+    assert list(sent[0].iter_attachments())[0].get_content_type() == "application/pdf"
+
+
+def test_reject_missing_sender_and_message_id() -> None:
+    with pytest.raises(ValueError):
+        parse_message(1, b"Subject: test\n\nbody")
+
+
+def test_automatic_reply_is_marked() -> None:
+    message = EmailMessage()
+    message["From"] = "manager@example.test"
+    message["Message-ID"] = "<automatic@example.test>"
+    message["Auto-Submitted"] = "auto-replied"
+    message.set_content("Нет на рабочем месте")
+    assert parse_message(1, message.as_bytes()).automated
+
+
+def test_html_message_text_is_extracted() -> None:
+    message = EmailMessage()
+    message["From"] = "manager@example.test"
+    message["Message-ID"] = "<html@example.test>"
+    message.set_content(
+        "<html><style>hidden</style><body><p>Найдите Audi A8</p></body></html>", subtype="html"
+    )
+    parsed = parse_message(1, message.as_bytes())
+    assert "Найдите Audi A8" in parsed.text
+    assert "hidden" not in parsed.text
+
+
+def test_bad_mail_does_not_block_following_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    message = EmailMessage()
+    message["From"] = "manager@example.test"
+    message["Message-ID"] = "<valid@example.test>"
+    message.set_content("Найдите Audi A8")
+
+    class FakeIMAP:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeIMAP":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def login(self, *args: object) -> None:
+            pass
+
+        def select(self, *args: object, **kwargs: object) -> tuple:
+            return "OK", []
+
+        def response(self, *args: object) -> tuple:
+            return "UIDVALIDITY", [b"123"]
+
+        def uid(self, command: str, *args: object) -> tuple:
+            if command == "search":
+                return "OK", [b"10 11"]
+            data = b"Subject: broken\n\nbody" if args[0] == "10" else message.as_bytes()
+            return "OK", [(b"metadata", data)]
+
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", FakeIMAP)
+    validity, messages = Mailbox(MailSettings("ast@example.test", "secret")).read_after(0)
+    assert validity == 123
+    assert messages[0].parse_error
+    assert messages[1].text.strip() == "Найдите Audi A8"
+
+
+def test_mark_read_checks_uidvalidity_before_storing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    class FakeIMAP:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeIMAP":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def login(self, *args: object) -> None:
+            pass
+
+        def select(self, *args: object, **kwargs: object) -> tuple:
+            assert kwargs["readonly"] is False
+            return "OK", []
+
+        def response(self, *args: object) -> tuple:
+            return "UIDVALIDITY", [b"123"]
+
+        def uid(self, *args: object) -> tuple:
+            calls.append(args)
+            return "OK", []
+
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", FakeIMAP)
+    mailbox = Mailbox(MailSettings("ast@example.test", "secret"))
+    with pytest.raises(RuntimeError, match="UIDVALIDITY changed"):
+        mailbox.mark_read(10, 124)
+    assert calls == []
+    mailbox.mark_read(10, 123)
+    assert calls == [("store", "10", "+FLAGS.SILENT", r"(\Seen)")]
+
+
+@pytest.mark.parametrize("already_saved", [False, True])
+def test_archive_sent_discovers_folder_and_does_not_duplicate(
+    monkeypatch: pytest.MonkeyPatch, already_saved: bool,
+) -> None:
+    operations = []
+
+    class FakeIMAP:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeIMAP":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def login(self, *args: object) -> None:
+            pass
+
+        def list(self) -> tuple:
+            return "OK", [b'(\\HasNoChildren \\Sent) "|" Sent']
+
+        def select(self, folder: str, readonly: bool) -> tuple:
+            assert folder == "Sent" and readonly
+            return "OK", []
+
+        def uid(self, *args: object) -> tuple:
+            return "OK", [b"123" if already_saved else b""]
+
+        def append(self, *args: object) -> tuple:
+            operations.append(args)
+            return "OK", []
+
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", FakeIMAP)
+    message = EmailMessage()
+    message["Message-ID"] = "<outgoing@example.test>"
+    message.set_content("Ответ")
+    Mailbox(MailSettings("ast@example.test", "secret")).archive_sent(message)
+    assert len(operations) == (0 if already_saved else 1)
+    if operations:
+        assert operations[0][:3] == ("Sent", r"(\Seen)", None)
+        assert b"Message-ID: <outgoing@example.test>" in operations[0][3]

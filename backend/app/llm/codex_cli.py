@@ -1,0 +1,70 @@
+"""Bounded, non-interactive Codex CLI adapter for untrusted request data."""
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+from typing import Protocol
+
+
+class CompletionClient(Protocol):
+    async def complete(self, messages: list[dict[str, str]]) -> str: ...
+
+
+class CodexClient:
+    def __init__(self, executable: str = "codex", timeout: int = 180) -> None:
+        self.executable = executable
+        self.timeout = timeout
+
+    async def complete(self, messages: list[dict[str, str]]) -> str:
+        return await self.run(messages, [])
+
+    async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
+        if len(images) > 16 or any(len(image) > 6_000_000 for image in images):
+            raise ValueError("Invalid image input")
+        with tempfile.TemporaryDirectory(prefix="ast-codex-") as directory:
+            root = Path(directory)
+            output = root / "result.txt"
+            args = [
+                self.executable,
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--sandbox",
+                "read-only",
+                "--cd",
+                directory,
+                "--output-last-message",
+                str(output),
+            ]
+            for index, content in enumerate(images):
+                path = root / f"photo-{index}.jpg"
+                path.write_bytes(content)
+                args.extend(["--image", str(path)])
+            args.append("-")
+            env = {
+                key: os.environ[key]
+                for key in ("PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR")
+                if key in os.environ
+            }
+            prompt = "\n\n".join(f"{m['role'].upper()}:\n{m['content']}" for m in messages)
+            process = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                env=env,
+            )
+            try:
+                await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
+            except (TimeoutError, asyncio.CancelledError):
+                process.kill()
+                await process.wait()
+                raise
+            if process.returncode != 0 or not output.is_file() or output.stat().st_size > 100_000:
+                raise RuntimeError("Codex CLI failed or returned no result")
+            result = output.read_text(encoding="utf-8").strip()
+            if not result:
+                raise ValueError("Codex CLI returned an empty response")
+            return result

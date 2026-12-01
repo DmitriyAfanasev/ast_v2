@@ -1,0 +1,67 @@
+import json
+
+import pytest
+from app.llm.leasing import MailKind, classify_mail, extract_request
+
+
+class Client:
+    def __init__(self, value: dict) -> None:
+        self.value = value
+
+    async def complete(self, messages: list[dict[str, str]]) -> str:
+        return json.dumps(self.value)
+
+
+@pytest.mark.asyncio
+async def test_extract_does_not_invent_mileage_limit() -> None:
+    result = await extract_request("Нужна Audi A8", Client({"brand": "Audi", "model": "A8"}))
+    assert result.max_mileage_km is None
+
+
+@pytest.mark.asyncio
+async def test_extract_preserves_mileage() -> None:
+    result = await extract_request(
+        "Audi A8 до 15 тыс.", Client({"brand": "Audi", "model": "A8", "max_mileage_km": 15000})
+    )
+    assert result.max_mileage_km == 15_000
+
+
+@pytest.mark.asyncio
+async def test_extract_separates_bmw_model_and_modification() -> None:
+    result = await extract_request(
+        "BMW X6 40d", Client({"brand": "BMW", "model": "X6 40d", "power_hp": 352})
+    )
+    assert (result.model, result.modification, result.power_hp) == ("X6", "40d", 352)
+
+
+@pytest.mark.asyncio
+async def test_extract_accepts_list_of_preferences() -> None:
+    result = await extract_request(
+        "Audi A8, предпочтительно чёрный цвет",
+        Client({"brand": "Audi", "model": "A8", "preferences": ["чёрный цвет", "кожа"]}),
+    )
+    assert result.preferences == "чёрный цвет; кожа"
+
+
+@pytest.mark.asyncio
+async def test_extract_rejects_invalid_preferences_list() -> None:
+    with pytest.raises(ValueError):
+        await extract_request(
+            "Audi A8", Client({"brand": "Audi", "model": "A8", "preferences": ["кожа", 1]})
+        )
+
+
+@pytest.mark.asyncio
+async def test_reject_missing_model() -> None:
+    with pytest.raises(ValueError):
+        await extract_request("Audi", Client({"brand": "Audi"}))
+
+
+@pytest.mark.asyncio
+async def test_classification_rejects_invalid_values() -> None:
+    assert (
+        await classify_mail("Заявка", "Найдите Audi A8", Client({"kind": "request"}))
+        == MailKind.REQUEST
+    )
+    with pytest.raises(ValueError):
+        await classify_mail("Тема", "Текст", Client({"kind": "maybe"}))

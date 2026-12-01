@@ -1,0 +1,236 @@
+"""IMAP and SMTP transport for leasing requests, independent of job processing."""
+
+import imaplib
+import re
+import smtplib
+import ssl
+from dataclasses import dataclass, field
+from email import policy
+from email.message import EmailMessage
+from email.parser import BytesParser
+from email.utils import getaddresses, make_msgid
+
+from bs4 import BeautifulSoup
+
+from app.core.config import Settings
+
+
+@dataclass(frozen=True)
+class MailSettings:
+    address: str
+    password: str = field(repr=False)
+    imap_host: str = "imap.yandex.ru"
+    imap_port: int = 993
+    smtp_host: str = "smtp.yandex.ru"
+    smtp_port: int = 465
+    folder: str = "INBOX"
+    sent_folder: str = ""
+    timeout: int = 30
+
+
+@dataclass(frozen=True)
+class IncomingMail:
+    uid: int
+    sender: str
+    subject: str
+    message_id: str
+    text: str
+    automated: bool = False
+    parse_error: bool = False
+    references: str = ""
+
+
+def parse_message(uid: int, data: bytes) -> IncomingMail:
+    message = BytesParser(policy=policy.default).parsebytes(data)
+    addresses = getaddresses(message.get_all("From", []))
+    if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
+        raise ValueError("Message must have one sender and a Message-ID")
+    body = message.get_body(preferencelist=("plain", "html"))
+    if body is None:
+        raise ValueError("Message has no text or HTML body")
+    content = body.get_content()
+    if not isinstance(content, str):
+        raise ValueError("Message body is not text")
+    if body.get_content_type() == "text/html":
+        soup = BeautifulSoup(content, "html.parser")
+        for element in soup(["script", "style", "head"]):
+            element.decompose()
+        content = soup.get_text("\n", strip=True)
+    return IncomingMail(
+        uid,
+        addresses[0][1],
+        str(message.get("Subject", "")),
+        str(message["Message-ID"]),
+        content,
+        (
+            str(message.get("Auto-Submitted", "no")).strip().lower() != "no"
+            or str(message.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
+        ),
+        references=" ".join(str(header) for header in message.get_all("References", []))[:4000],
+    )
+
+
+class Mailbox:
+    def __init__(self, settings: MailSettings) -> None:
+        if not settings.address or not settings.password:
+            raise ValueError("Mail address and application password are required")
+        self.settings = settings
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "Mailbox":
+        return cls(
+            MailSettings(
+                address=settings.mail_address,
+                password=settings.mail_app_password,
+                imap_host=settings.mail_imap_host,
+                imap_port=settings.mail_imap_port,
+                smtp_host=settings.mail_smtp_host,
+                smtp_port=settings.mail_smtp_port,
+                sent_folder=settings.mail_sent_folder,
+            )
+        )
+
+    def read_after(self, last_uid: int, *, limit: int = 50) -> tuple[int, list[IncomingMail]]:
+        """Read without modifying mailbox; caller must persist UIDVALIDITY and progress."""
+        if last_uid < 0 or not 1 <= limit <= 500:
+            raise ValueError("Invalid cursor or limit")
+        s = self.settings
+        with imaplib.IMAP4_SSL(
+            s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
+        ) as client:
+            client.login(s.address, s.password)
+            status, _ = client.select(s.folder, readonly=True)
+            if status != "OK":
+                raise RuntimeError("Unable to select mail folder")
+            status, validity = client.response("UIDVALIDITY")
+            if status != "UIDVALIDITY" or not validity or not validity[0]:
+                raise RuntimeError("Missing IMAP UIDVALIDITY")
+            status, result = client.uid("search", None, f"UID {last_uid + 1}:*")  # type: ignore[arg-type]
+            if status != "OK":
+                raise RuntimeError("IMAP search failed")
+            uids = sorted(int(uid) for uid in (result[0] or b"").split() if int(uid) > last_uid)
+            messages = []
+            for uid in uids[:limit]:
+                status, parts = client.uid("fetch", str(uid), "(BODY.PEEK[])")
+                if status != "OK":
+                    raise RuntimeError("IMAP fetch failed")
+                raw = next((part[1] for part in parts if isinstance(part, tuple)), None)
+                if raw is None:
+                    raise RuntimeError("IMAP message missing")
+                try:
+                    messages.append(parse_message(uid, raw))
+                except (ValueError, LookupError, TypeError, UnicodeError):
+                    messages.append(
+                        IncomingMail(
+                            uid,
+                            "",
+                            "",
+                            f"<invalid-{int(validity[0])}-{uid}@ast.invalid>",
+                            "",
+                            parse_error=True,
+                        )
+                    )
+            return int(validity[0]), messages
+
+    def latest_uid(self) -> tuple[int, int]:
+        """Snapshot the mailbox for a first run that ignores existing messages."""
+        s = self.settings
+        with imaplib.IMAP4_SSL(
+            s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
+        ) as client:
+            client.login(s.address, s.password)
+            status, _ = client.select(s.folder, readonly=True)
+            if status != "OK":
+                raise RuntimeError("Unable to select mail folder")
+            _, validity = client.response("UIDVALIDITY")
+            status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]
+            if status != "OK" or not validity or not validity[0]:
+                raise RuntimeError("IMAP snapshot failed")
+            return int(validity[0]), max(
+                (int(uid) for uid in (result[0] or b"").split()), default=0
+            )
+
+    def mark_read(self, uid: int, expected_validity: int) -> None:
+        """Mark one processed message as read, guarding against UID reuse."""
+        if uid < 1:
+            raise ValueError("Invalid UID")
+        s = self.settings
+        with imaplib.IMAP4_SSL(
+            s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
+        ) as client:
+            client.login(s.address, s.password)
+            status, _ = client.select(s.folder, readonly=False)
+            if status != "OK":
+                raise RuntimeError("Unable to select mail folder for writing")
+            status, validity = client.response("UIDVALIDITY")
+            if status != "UIDVALIDITY" or not validity or not validity[0]:
+                raise RuntimeError("Missing IMAP UIDVALIDITY")
+            if int(validity[0]) != expected_validity:
+                raise RuntimeError("IMAP UIDVALIDITY changed; cannot mark message as read")
+            status, _ = client.uid("store", str(uid), "+FLAGS.SILENT", r"(\Seen)")
+            if status != "OK":
+                raise RuntimeError("Unable to mark mail as read")
+
+    def send_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
+        s = self.settings
+        message = EmailMessage()
+        message["From"] = s.address
+        message["To"] = original.sender
+        message["Subject"] = (
+            original.subject
+            if original.subject.lower().startswith("re:")
+            else f"Re: {original.subject}"
+        )
+        message["In-Reply-To"] = original.message_id
+        message["References"] = " ".join(
+            value for value in (original.references, original.message_id) if value
+        )
+        message["Message-ID"] = make_msgid()
+        quoted = "\n".join("> " + line for line in original.text.strip()[:3000].splitlines())
+        message.set_content(f"{text}\n\nИсходная заявка:\n{quoted}")
+        if pdf is not None:
+            message.add_attachment(pdf, maintype="application", subtype="pdf", filename="offer.pdf")
+        with smtplib.SMTP_SSL(
+            s.smtp_host, s.smtp_port, timeout=s.timeout, context=ssl.create_default_context()
+        ) as client:
+            client.login(s.address, s.password)
+            client.send_message(message)
+        return message
+
+    def archive_sent(self, message: EmailMessage) -> None:
+        """Store the already-sent message in the server's Sent folder once."""
+        s = self.settings
+        with imaplib.IMAP4_SSL(
+            s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
+        ) as client:
+            client.login(s.address, s.password)
+            folder = s.sent_folder
+            if folder:
+                if not folder.isascii() or any(char in folder for char in "\r\n\x00"):
+                    raise ValueError("MAIL_SENT_FOLDER must use an ASCII IMAP mailbox name")
+                folder = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            if not folder:
+                status, folders = client.list()
+                if status != "OK":
+                    raise RuntimeError("Unable to list IMAP folders")
+                for entry in folders or []:
+                    if not isinstance(entry, bytes):
+                        continue
+                    match = re.fullmatch(rb'\(([^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(.+)', entry)
+                    if match and b"\\sent" in match[1].lower().split():
+                        folder = match[2].decode("ascii")
+                        break
+                if not folder:
+                    raise RuntimeError("Sent folder not found; configure MAIL_SENT_FOLDER")
+            status, _ = client.select(folder, readonly=True)
+            if status != "OK":
+                raise RuntimeError("Unable to select Sent folder")
+            message_id = str(message["Message-ID"])
+            status, matches = client.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')
+            if status != "OK":
+                raise RuntimeError("Unable to check Sent folder for reply")
+            if matches and matches[0]:
+                return
+            status, _ = client.append(folder, r"(\Seen)", None, message.as_bytes(policy=policy.SMTP))
+            if status != "OK":
+                raise RuntimeError("Unable to append reply to Sent folder")

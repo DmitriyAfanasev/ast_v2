@@ -1,0 +1,82 @@
+"""Shared helpers for public vehicle listing markup."""
+
+import json
+import re
+from collections.abc import Iterator
+from html.parser import HTMLParser
+from typing import Any
+
+from pydantic import JsonValue
+
+
+class JsonLdParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = False
+        self.parts: list[str] = []
+        self.documents: list[JsonValue] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script":
+            self.active = (dict(attrs).get("type") or "").lower() == "application/ld+json"
+            self.parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self.active:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self.active:
+            self.active = False
+            try:
+                self.documents.append(json.loads("".join(self.parts)))
+            except ValueError:
+                pass
+
+
+def walk_json_objects(value: JsonValue) -> Iterator[dict[str, Any]]:
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from walk_json_objects(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from walk_json_objects(child)
+
+
+def mask_contacts(text: str) -> str:
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email скрыт]", text)
+    return re.sub(r"(?<!\w)(?:\+?\d[\s().-]*){10,15}(?!\w)", "[телефон скрыт]", text)
+
+
+def extract_vehicle_facts(text: str) -> dict[str, int | str]:
+    facts: dict[str, int | str] = {}
+    year = re.search(r",\s*((?:19|20)\d{2}),", text) or re.search(
+        r"Год выпуска\s+((?:19|20)\d{2})", text
+    )
+    mileage = re.search(r"(\d[\d ]*)\s*км\b", text)
+    power = re.search(r"(\d+(?:[.,]\d+)?)\s*л\.с\.", text)
+    if year:
+        facts["year"] = int(year[1])
+    if mileage:
+        facts["mileage_km"] = int(mileage[1].replace(" ", ""))
+    if power:
+        facts["power_hp"] = power[1].replace(",", ".")
+    # Rounded displayed liters cannot prove exact engine displacement in cm3.
+    for token, canonical in {
+        "дизель": "diesel",
+        "бензин": "petrol",
+        "гибрид": "hybrid",
+        "электро": "electric",
+    }.items():
+        if re.search(r"(?<![а-я])" + token + r"(?![а-я])", text.casefold()):
+            facts["fuel_type"] = canonical
+    for token, canonical in {
+        "автомат": "automatic",
+        "механик": "manual",
+        "вариатор": "cvt",
+        "робот": "robot",
+    }.items():
+        if token in text.casefold():
+            facts["transmission"] = canonical
+    return facts

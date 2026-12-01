@@ -1,0 +1,207 @@
+"""Serializable application contracts. Monetary values use Decimal, never floats."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, Literal, Self
+
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from app.domain.enums import CalculationMode
+from app.domain.errors import InvalidInput
+from app.domain.taxonomy import (
+    normalize_brand,
+    normalize_model,
+    normalize_taxonomy,
+    split_brand_model,
+)
+from app.domain.urls import validate_public_url
+
+
+class Schema(BaseModel):
+    @field_validator("brand", "model", "fuel_type", "transmission", "color", check_fields=False)
+    @classmethod
+    def normalize_taxonomy_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
+
+        if info.field_name == "brand":
+            return normalize_brand(value)
+        if info.field_name == "model":
+            return normalize_model(value)
+        return normalize_taxonomy(info.field_name or "", value)
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, validate_assignment=True)
+
+
+class CarSearchFilters(Schema):
+    @model_validator(mode="before")
+    @classmethod
+    def split_combined_identity(cls, values: Any) -> Any:
+        if not isinstance(values, dict):
+            return values
+        key = "brand" if "brand" in values else "make"
+        if not isinstance(values.get(key), str):
+            return values
+        brand, embedded_model = split_brand_model(values[key])
+        if embedded_model is None:
+            return values
+        explicit_model = values.get("model")
+        if isinstance(explicit_model, str):
+            explicit_model = explicit_model.strip() or None
+        if (
+            isinstance(explicit_model, str)
+            and explicit_model.strip()
+            and (
+                (normalize_model(explicit_model) or "").casefold()
+                != (normalize_model(embedded_model) or "").casefold()
+            )
+        ):
+            raise InvalidInput("Укажите марку и модель отдельно: в полях указаны разные модели")
+        return {**values, key: brand, "model": explicit_model or embedded_model}
+
+    brand: str | None = Field(default=None, validation_alias=AliasChoices("brand", "make"))
+    make = property(lambda self: self.brand)
+    model: str | None = None
+    city: str | None = Field(default=None, max_length=200)
+    modification: str | None = Field(default=None, max_length=100)
+    countries: list[str] = Field(default_factory=list)
+    year_from: int | None = Field(
+        default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_from", "year_min")
+    )
+    year_min = property(lambda self: self.year_from)
+    year_to: int | None = Field(
+        default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_to", "year_max")
+    )
+    year_max = property(lambda self: self.year_to)
+    price_min: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    price_max: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    max_mileage_km: int | None = Field(
+        default=None, ge=0, validation_alias=AliasChoices("max_mileage_km", "mileage_max")
+    )
+    mileage_max = property(lambda self: self.max_mileage_km)
+    budget_rub: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    engine_volume_cm3: int | None = Field(default=None, gt=0)
+    power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    color: str | None = None
+    preferences: str = Field(
+        default="", validation_alias=AliasChoices("preferences", "additional_wishes")
+    )
+    fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
+    fuel = property(lambda self: self.fuel_type)
+    transmission: str | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("countries")
+    @classmethod
+    def validate_country_codes(cls, values: list[str]) -> list[str]:
+        values = [v.upper() for v in values]
+        if any(len(v) != 2 or not v.isascii() or not v.isalpha() for v in values):
+            raise InvalidInput("countries must contain two-letter country codes")
+        return list(dict.fromkeys(values))
+
+    @model_validator(mode="after")
+    def validate_ordered_ranges(self) -> Self:
+        for name in ("year", "price"):
+            lo, hi = getattr(self, name + "_min"), getattr(self, name + "_max")
+            if lo is not None and hi is not None and lo > hi:
+                raise InvalidInput(f"{name}_min must not exceed {name}_max")
+        return self
+
+
+class CarListing(Schema):
+    source: str = Field(min_length=1, max_length=50)
+    external_id: str = Field(min_length=1, max_length=200)
+    source_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_url", "url", "original_url")
+    )
+    url = property(lambda self: self.source_url)
+    title: str = Field(default="", max_length=1000)
+    brand: str = Field(min_length=1, max_length=100, validation_alias=AliasChoices("brand", "make"))
+    make = property(lambda self: self.brand)
+    model: str = Field(min_length=1, max_length=100)
+    year: int | None = Field(default=None, ge=1886, le=2100)
+    mileage_km: int | None = Field(default=None, ge=0)
+    price: Decimal = Field(ge=0, allow_inf_nan=False)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    city: str | None = Field(default=None, max_length=200)
+    fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
+    fuel = property(lambda self: self.fuel_type)
+    transmission: str | None = None
+    engine_volume_cm3: int | None = Field(
+        default=None, gt=0, validation_alias=AliasChoices("engine_volume_cm3", "engine_cc")
+    )
+    engine_cc = property(lambda self: self.engine_volume_cm3)
+    power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    color: str | None = None
+    vin: str | None = Field(default=None, max_length=32)
+    power_kw: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    description_original: str = Field(
+        default="", validation_alias=AliasChoices("description_original", "description")
+    )
+    description = property(lambda self: self.description_original)
+    description_ru: str | None = None
+    photos: list[str] = Field(default_factory=list)
+    equipment: list[str] = Field(default_factory=list)
+    demonstration: bool = False
+    fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    published_at: datetime | None = None
+    source_updated_at: datetime | None = None
+    freshness: Literal["unknown", "fresh", "stale", "demonstration"] = "unknown"
+    provenance: dict[str, JsonValue] = Field(default_factory=dict)
+    originals: dict[str, JsonValue] = Field(default_factory=dict)
+    extra: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("fetched_at", "published_at", "source_updated_at")
+    @classmethod
+    def validate_aware_time(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise InvalidInput("timestamps must include a timezone")
+        return value
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            return validate_public_url(value)
+        return value
+
+    @field_validator("photos")
+    @classmethod
+    def validate_photo_urls(cls, values: list[str]) -> list[str]:
+
+        return [validate_public_url(v) for v in values]
+
+    @property
+    def is_demo(self) -> bool:
+        return self.demonstration
+
+
+class PriceLine(Schema):
+    code: str
+    label: str
+    amount: Decimal = Field(ge=0, allow_inf_nan=False)
+    currency: str
+
+
+class PriceCalculation(Schema):
+    mode: CalculationMode
+    listing_source: str
+    listing_external_id: str
+    currency: str
+    total: Decimal
+    total_rub: Decimal
+    lines: list[PriceLine]
+    assumptions: dict[str, Any]
+    warnings: list[str]
+    demonstration: bool
+    calculated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    version: str = "estimate-v1"

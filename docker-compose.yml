@@ -1,0 +1,89 @@
+name: ast-leasing
+services:
+  leasing:
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      PYTHONPATH: /app/backend
+      CODEX_HOME: /home/ast/.codex
+    volumes:
+      - documents:/data/documents
+      - codex_auth:/home/ast/.codex
+    restart: on-failure
+  postgres:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: ast
+      POSTGRES_PASSWORD: ${QUOTE_POSTGRES_PASSWORD:-ast}
+      POSTGRES_DB: ast
+    volumes:
+      - quote_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ast -d ast"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-bookworm
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - quote_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: .
+    env_file: .env
+    environment:
+      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
+      QUOTE_FILES_PATH: /data/quotes
+    command: ["uv", "run", "--no-sync", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - quote_pdf_data:/data/quotes
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+  quote_worker:
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
+      QUOTE_QUEUE_REDIS_URL: redis://redis:6379/0
+      QUOTE_FILES_PATH: /data/quotes
+      CODEX_HOME: /home/ast/.codex
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
+    volumes:
+      - quote_pdf_data:/data/quotes
+      - codex_auth:/home/ast/.codex
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${QUOTE_WEB_PORT:-8080}:80"
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+volumes:
+  documents:
+    external: true
+    name: ast-auto_documents
+  codex_auth:
+    external: true
+    name: ast-auto_codex_auth
+  quote_postgres_data:
+  quote_redis_data:
+  quote_pdf_data:

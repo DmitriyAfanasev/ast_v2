@@ -1,0 +1,13 @@
+# Opt-in: grants the browser container access to the host X11 session.
+services:
+  leasing:
+    user: "${AST_BROWSER_UID:-1000}:${AST_BROWSER_GID:-1000}"
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.leasing_worker"]
+    environment:
+      AUTO_RU_TRANSPORT: playwright
+      DISPLAY: "${DISPLAY:?DISPLAY must identify a running X11 display}"
+      XAUTHORITY: /tmp/ast-xauthority
+      HOME: /tmp
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - "${XAUTHORITY:?XAUTHORITY must point to the X11 authorization file}:/tmp/ast-xauthority:ro"

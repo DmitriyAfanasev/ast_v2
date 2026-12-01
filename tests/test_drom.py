@@ -1,0 +1,359 @@
+import json
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from app.domain.schemas import CarSearchFilters
+from app.parsers.drom import parse_drom_html, validate_listing_url
+from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
+from app.providers.drom import DromProvider
+
+URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
+PHOTO = "https://s12.auto.drom.ru/photo/v2/example/gen600.jpg"
+
+
+def vehicle(**changes):
+    record = {
+        "@type": "Car",
+        "name": "Toyota Camry",
+        "brand": {"@type": "Brand", "name": "Toyota"},
+        "model": "Camry",
+        "vehicleModelDate": "2025",
+        "offers": {"@type": "Offer", "url": URL, "price": 4000000, "priceCurrency": "RUB"},
+        "mileageFromOdometer": {"value": "8912", "unitCode": "KMT"},
+        "image": {"@type": "ImageObject", "url": PHOTO},
+        "vehicleIdentificationNumber": "528**************",
+    }
+    return record | changes
+
+
+def ld(record):
+    return '<script type="application/ld+json">' + json.dumps(record) + "</script>"
+
+
+# Synthetic, sanitized fragments following public DOM inspected 2026-11-26.
+SPECS = """<h1 data-ftid="page-title">Toyota Camry, 2025</h1>
+<table data-ftid="bulletin-specifications">
+<tr><th data-ftid="property">Двигатель</th>
+<td data-ftid="value">бензин, 2.0 л, гибрид</td></tr>
+<tr><th data-ftid="property">Мощность</th>
+<td data-ftid="value">152 л.с., <button>налог</button></td></tr>
+<tr><th data-ftid="property">Коробка передач</th><td data-ftid="value">вариатор</td></tr>
+<tr><th data-ftid="property">Цвет</th><td data-ftid="value">черный</td></tr>
+<tr><th data-ftid="property">Владельцы</th><td data-ftid="value">1</td></tr>
+</table>
+<div data-ftid="bulletin-description"><span data-ftid="value">Сервисная история.
++7 (999) 123-45-67 test@example.org</span></div>
+<div data-ftid="bull-page_bull-gallery_thumbnails">
+<a href="https://s12.auto.drom.ru/photo/v2/example/gen1200.jpg">Фото</a></div>"""
+SEARCH_SPECS = f'''<div data-ftid="bulls-list_bull">
+<a data-ftid="bull_title" href="{URL}">Toyota Camry, 2025</a>
+<div data-ftid="component_inline-bull-description">2.0 л (152 л.с.),
+гибрид, вариатор, передний, 8 912 км</div></div>'''
+
+
+def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin():
+    (car,) = parse_drom_html(ld(vehicle()) + SPECS, page_url=URL)
+    assert (car.source, car.external_id, car.source_url) == ("drom", "116283061", URL)
+    assert (car.brand, car.model, car.year, car.mileage_km) == ("Toyota", "Camry", 2025, 8912)
+    assert (car.price, car.currency, car.country) == (4000000, "RUB", "RU")
+    assert (car.fuel_type, car.transmission, car.color, car.power_hp) == (
+        "hybrid",
+        "cvt",
+        "black",
+        152,
+    )
+    assert car.engine_volume_cm3 is None and car.vin is None
+    assert car.extra["engine_volume_display"] == "2,0 л"
+    assert car.extra["attributes"]["Владельцы"] == "1"
+    assert car.photos == [PHOTO.replace("gen600", "gen1200")]
+    assert "test@example.org" not in car.description_original
+    assert "999" not in car.description_original
+    assert car.provenance["verification"] == "seller_claims_unverified"
+    assert not car.demonstration
+
+
+def test_search_deduplicates_offers_and_cars_and_uses_card_facts():
+    aggregate = {
+        "@type": "Product",
+        "offers": {
+            "@type": "AggregateOffer",
+            "offers": [vehicle()["offers"]],
+        },
+    }
+    (car,) = parse_drom_html(ld(aggregate) + ld(vehicle()) + SEARCH_SPECS)
+    assert (car.year, car.mileage_km, car.power_hp, car.transmission) == (2025, 8912, 152, "cvt")
+    assert car.description_original == "" and car.color is None
+
+
+def test_detail_facts_do_not_leak_into_recommendations():
+    other = vehicle(offers=vehicle()["offers"] | {"url": URL.replace("116283061", "116283062")})
+    primary, recommendation = parse_drom_html(ld(vehicle()) + ld(other) + SPECS, page_url=URL)
+    assert primary.color == "black"
+    assert recommendation.color is None and recommendation.description_original == ""
+
+
+def test_power_without_displacement_does_not_become_liters():
+    (car,) = parse_drom_html(
+        ld(vehicle()) + SPECS.replace("бензин, 2.0 л, гибрид", "электро"), page_url=URL
+    )
+    assert car.power_hp == 152
+    assert car.engine_volume_cm3 is None
+    assert "engine_volume_display" not in car.extra
+
+
+def test_missing_facts_stay_unknown_and_hidden_facts_are_ignored():
+    (car,) = parse_drom_html(
+        ld(vehicle(vehicleModelDate=None, mileageFromOdometer=None))
+        + "<div hidden>"
+        + SPECS
+        + "</div>",
+        page_url=URL,
+    )
+    assert car.year is None and car.mileage_km is None
+    assert car.color is None and car.power_hp is None
+    assert car.description_original == ""
+
+
+def test_empty_search_is_distinguished_from_unknown_or_broken_markup():
+    assert parse_drom_html(ld({"@type": "AggregateOffer", "offers": []})) == []
+    for html in (
+        "<html>layout changed</html>",
+        ld(vehicle(offers={})),
+        ld(
+            {
+                "@type": "AggregateOffer",
+                "offers": [{"@type": "Offer", "price": 1}],
+            }
+        ),
+    ):
+        with pytest.raises(ValueError):
+            parse_drom_html(html)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        URL.replace("https:", "http:"),
+        URL.replace("auto.drom.ru", "auto.drom.ru.evil.example"),
+        URL.replace("auto.drom.ru", "127.0.0.1"),
+        URL.replace("auto.drom.ru", "user@auto.drom.ru"),
+        URL.replace("auto.drom.ru", "auto.drom.ru:8443"),
+        URL.replace("/toyota/", "/../"),
+        URL + "?redirect=https://evil.example",
+        URL.replace("/116283061.html", "/"),
+        "https://baza.drom.ru/toyota/camry/116283061.html",
+    ],
+)
+def test_unsafe_urls_are_rejected(url):
+    with pytest.raises(ValueError):
+        validate_listing_url(url)
+
+
+def test_legacy_city_url_and_tracking_parameters():
+    legacy = "https://novosibirsk.drom.ru/toyota/camry/116283061.html"
+    assert validate_listing_url(legacy + "?utm_source=share#photos") == URL
+
+
+async def test_provider_filters_one_page_and_imports_known_id():
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text=ld(vehicle()) + (SPECS if request.url.path.endswith(".html") else SEARCH_SPECS),
+        )
+
+    p = DromProvider(transport=httpx.MockTransport(reply))
+    cars = await p.search(
+        CarSearchFilters(
+            brand="Toyota",
+            model="Camry",
+            year_from=2020,
+            max_mileage_km=10000,
+            transmission="cvt",
+            fuel_type="hybrid",
+            limit=1,
+        )
+    )
+    assert len(cars) == 1 and len(calls) == 2
+    assert str(calls[0].url) == "https://auto.drom.ru/toyota/camry/"
+    assert (await p.get_listing(cars[0].external_id)).color == "black"
+    assert await p.search(CarSearchFilters(year_from=2026)) == []
+    assert await p.search(CarSearchFilters(budget_rub=1)) == []
+    before = len(calls)
+    assert await p.search(CarSearchFilters(countries=["DE"])) == []
+    with pytest.raises(ValueError):
+        await p.search(CarSearchFilters(price_max=100))
+    with pytest.raises(ValueError):
+        await p.get_listing_by_url(URL + "?url=https://evil.example")
+    assert len(calls) == before
+    with pytest.raises(ProviderUnavailable):
+        await DromProvider(transport=httpx.MockTransport(reply)).get_listing("116283061")
+
+
+@pytest.mark.parametrize("encoding", ["windows-1251", "utf-8"])
+async def test_provider_decodes_declared_charset_for_search_and_detail(encoding):
+    def reply(request):
+        # ensure_ascii=False keeps Cyrillic bytes, matching Drom's actual response.
+        record = vehicle(color="черный", name="Toyota Camry — продажа")
+        html = (
+            '<script type="application/ld+json">'
+            + json.dumps(record, ensure_ascii=False)
+            + "</script>"
+            + (SPECS if request.url.path.endswith(".html") else SEARCH_SPECS)
+        )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": f"text/html; charset={encoding}"},
+            content=html.encode(encoding),
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    cars = await provider.search(CarSearchFilters(brand="Toyota", model="Camry"))
+    assert len(cars) == 1
+    assert cars[0].title == "Toyota Camry — продажа"
+    assert (cars[0].color, cars[0].fuel_type, cars[0].transmission) == ("black", "hybrid", "cvt")
+    detail = await provider.get_listing_by_url(URL)
+    assert detail.extra["attributes"]["Владельцы"] == "1"
+    assert detail.description_original.startswith("Сервисная история.")
+
+
+@pytest.mark.parametrize(
+    "status,html,error",
+    [
+        (403, "", ProviderAccessRestricted),
+        (429, "", ProviderAccessRestricted),
+        (302, "", ProviderUnavailable),
+        (503, "", ProviderUnavailable),
+        (200, "<title>Проверка безопасности</title>", ProviderAccessRestricted),
+        (200, "<h1>Подтвердите, что вы не робот</h1>", ProviderAccessRestricted),
+        (200, "<html>layout changed</html>", ProviderUnavailable),
+    ],
+)
+async def test_provider_stops_on_errors_without_redirects_or_retries(status, html, error):
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(
+            status,
+            headers={"Content-Type": "text/html", "Location": "https://evil.example"},
+            text=html,
+        )
+
+    with pytest.raises(error):
+        await DromProvider(transport=httpx.MockTransport(reply)).search(CarSearchFilters())
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["timeout", "json", "oversize", "encoding"])
+async def test_provider_reports_transport_and_payload_errors(kind):
+    def reply(request):
+        if kind == "timeout":
+            raise httpx.ReadTimeout("simulated", request=request)
+        if kind == "json":
+            return httpx.Response(200, json={})
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            content=b"x" * 3_000_001 if kind == "oversize" else b"\xff",
+        )
+
+    with pytest.raises(ProviderUnavailable):
+        await DromProvider(transport=httpx.MockTransport(reply)).search(CarSearchFilters())
+
+
+
+
+
+
+
+
+def test_drom_publication_date_comes_from_listing_metadata_not_promotion_or_description():
+    footer = "<div>Объявление 116283061 от 01.10.2026</div>"
+    html = ld(vehicle()) + SPECS + footer
+    html += '<div data-ftid="bulletin-description">Объявление 116283061 от 26.11.2026</div>'
+    (car,) = parse_drom_html(html, page_url=URL)
+    assert car.published_at == datetime(2026, 10, 1, tzinfo=UTC)
+    (summary,) = parse_drom_html(
+        ld(vehicle())
+        + SEARCH_SPECS.replace(
+            "</div></div>", '</div><div data-ftid="bull_date">сегодня</div></div>'
+        )
+    )
+    assert summary.published_at is None
+    assert summary.source_updated_at is not None
+
+
+@pytest.mark.parametrize("limit,expected", [(1, ["116283062"]), (20, ["116283062", "116283061"])])
+async def test_drom_search_reads_publication_dates_and_orders_newest_first(limit, expected):
+    other_url = URL.replace("116283061", "116283062")
+    old = vehicle()
+    new = vehicle(offers=vehicle()["offers"] | {"url": other_url})
+
+    def reply(request):
+        if request.url.path.endswith("116283061.html"):
+            html = ld(old) + "<div>Объявление 116283061 от 01.10.2026</div>"
+        elif request.url.path.endswith("116283062.html"):
+            html = ld(new) + "<div>Объявление 116283062 от 25.11.2026</div>"
+        else:
+            html = ld(old) + ld(new)
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text=html)
+
+    cars = await DromProvider(transport=httpx.MockTransport(reply)).search(
+        CarSearchFilters(limit=limit)
+    )
+    assert [c.external_id for c in cars] == expected
+    assert all(c.published_at is not None for c in cars)
+
+
+async def test_drom_publication_reads_are_bounded_and_keep_unknowns_on_detail_failure():
+    records = [
+        vehicle(offers=vehicle()["offers"] | {"url": URL.replace("116283061", str(116283061 + i))})
+        for i in range(10)
+    ]
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        if request.url.path.endswith(".html"):
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text="".join(ld(record) for record in records),
+        )
+
+    cars = await DromProvider(transport=httpx.MockTransport(reply)).search(CarSearchFilters())
+    assert len(calls) == 9  # One search + at most eight detail pages.
+    assert len(cars) == 10 and all(c.published_at is None for c in cars)
+
+
+async def test_drom_security_challenge_stops_publication_reads():
+    records = [
+        vehicle(offers=vehicle()["offers"] | {"url": URL.replace("116283061", str(116283061 + i))})
+        for i in range(10)
+    ]
+    detail_calls = []
+
+    def reply(request):
+        if request.url.path.endswith(".html"):
+            detail_calls.append(request)
+            return httpx.Response(403)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text="".join(ld(record) for record in records),
+        )
+
+    with pytest.raises(ProviderAccessRestricted):
+        await DromProvider(transport=httpx.MockTransport(reply)).search(CarSearchFilters())
+    assert len(detail_calls) <= 2
+
+
+
+

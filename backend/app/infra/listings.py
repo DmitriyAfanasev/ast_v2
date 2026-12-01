@@ -1,0 +1,101 @@
+"""Прямое получение объявления: только разрешённые сайты, без редиректов и браузера."""
+
+import asyncio
+import ipaddress
+import os
+import socket
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+import httpx
+
+from app.core.config import get_settings
+from app.domain.errors import InvalidListing
+from app.llm.leasing import photo_client
+from app.parsers.auto_ru import validate_listing_url as auto_url
+from app.parsers.drom import validate_listing_url as drom_url
+from app.providers.auto_ru import AutoRuProvider
+from app.providers.base import (
+    ProviderAccessRestricted,
+    ProviderRequestRejected,
+    ProviderUnavailable,
+)
+from app.providers.drom import DromProvider
+from app.quotes.models import QuoteError
+from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
+from app.services.leasing_workflow import render_offer
+from app.services.photo_review import prepare_reviewed_photos
+
+
+def resolve_link(url: str) -> tuple[str, str]:
+    host = urlsplit(url).hostname or ""
+    try:
+        if host.lower() == "auto.ru":
+            return "auto_ru", auto_url(url)
+        if host.lower() == "auto.drom.ru" or host.lower().endswith(".drom.ru"):
+            return "drom", drom_url(url)
+    except (InvalidListing, ValueError) as exc:
+        raise ValueError("Нужна прямая ссылка на объявление автомобиля") from exc
+    raise ValueError("Площадка или тип ссылки не поддерживаются")
+
+
+class PinnedTransport(httpx.AsyncBaseTransport):
+    """Проверяет DNS и соединяется с проверенным IP, сохраняя проверку TLS имени сайта."""
+
+    def __init__(self):
+        self.transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if host not in {"auto.ru", "auto.drom.ru"} or request.url.scheme != "https":
+            raise httpx.RequestError("Недопустимый адрес площадки", request=request)
+        records = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        ips = [ipaddress.ip_address(record[4][0]) for record in records]
+        if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+            raise httpx.RequestError("Адрес площадки не является публичным", request=request)
+        request.url = request.url.copy_with(host=str(ips[0]))
+        request.headers["Host"] = host
+        request.extensions["sni_hostname"] = host
+        return await self.transport.handle_async_request(request)
+
+    async def aclose(self):
+        await self.transport.aclose()
+
+
+class DirectListingProcessor:
+    async def prepare(self, url: str, platform: str) -> bytes:
+        actual_platform, canonical = resolve_link(url)
+        if actual_platform != platform:
+            raise QuoteError("Площадка ссылки не совпадает с заявкой")
+        provider = (
+            AutoRuProvider(transport=PinnedTransport())
+            if platform == "auto_ru"
+            else DromProvider(transport=PinnedTransport())
+        )
+        try:
+            listing = await provider.get_listing_by_url(canonical)
+        except ProviderAccessRestricted as exc:
+            raise QuoteError("Площадка ограничила доступ или запросила CAPTCHA") from exc
+        except ProviderRequestRejected as exc:
+            raise QuoteError("Объявление недоступно или удалено") from exc
+        except ProviderUnavailable as exc:
+            raise QuoteError(
+                "Не удалось получить объявление: площадка недоступна или ограничила доступ",
+                temporary=True,
+            ) from exc
+        if (
+            listing.price <= 0
+            or listing.currency != "RUB"
+            or not listing.brand
+            or not listing.model
+        ):
+            raise QuoteError("В объявлении недостаточно данных для расчёта КП")
+        vat = listing_vat(listing)
+        candidate = LeasingCandidate(listing, vat, Decimal(0))
+        price = final_price(
+            candidate,
+            Decimal(os.getenv("LEASING_VAT_RATE", "0.22")),
+            Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
+        )
+        photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
+        return await asyncio.to_thread(render_offer, candidate, price, photos)

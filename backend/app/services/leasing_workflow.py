@@ -52,17 +52,18 @@ def proposal_features(listing: CarListing) -> list[str]:
     result = ["Полный привод"] if drive.casefold().strip() in {"полный", "4wd", "awd"} else []
     items = list(dict.fromkeys(item.strip() for item in listing.equipment if item.strip()))
     preferences = (
-        r"панорам", r"камер[аы].*(?:360|кругов)", r"адаптивн.*круиз",
+        r"панорам|sky\s*lounge", r"автодоводчик", r"камер[аы].*(?:360|кругов)",
+        r"подогрев.*сиден|обогрев.*сиден", r"m\s*sport", r"адаптивн.*круиз",
         r"аудиосистем|harman", r"адаптивн.*фар", r"проекцион.*дисплей",
         r"подогрев.*сиден", r"климат", r"камер[аы].*задн", r"парков", r"круиз",
         r"курсовой устойчивости", r"светодиодн.*фар", r"carplay",
     )
     for pattern in preferences:
         for item in items:
-            if len(item) <= 65 and item not in result and re.search(pattern, item, re.IGNORECASE):
+            if len(item) <= 100 and item not in result and re.search(pattern, item, re.IGNORECASE):
                 result.append(item)
                 break
-    result.extend(item for item in items if len(item) <= 65 and item not in result)
+    result.extend(item for item in items if len(item) <= 100 and item not in result)
     return result[:6]
 
 
@@ -81,6 +82,14 @@ def render_offer(
     if images is None:
         raw = proposal_photos(listing.photos)
         images = [photo for photo in raw if photo is not None][:6]
+    images = list(images[:6])
+    available_images = [photo for photo in images if photo is not None]
+    if available_images:
+        for index in range(6):
+            if index >= len(images):
+                images.append(available_images[index % len(available_images)])
+            elif images[index] is None:
+                images[index] = available_images[index % len(available_images)]
     raw_attributes = listing.extra.get("attributes")
     attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
     drive = attributes.get("Привод")
@@ -106,13 +115,13 @@ def render_offer(
                         if listing.mileage_km is not None else "—"),
             "MILEAGE_UNIT": "км" if listing.mileage_km is not None and not is_new_without_mileage else "",
             "MILEAGE_STYLE": "mileage-new" if is_new_without_mileage else "",
-            "DELIVERY_SHORT": "РФ" if listing.city else "—",
+            "DELIVERY_SHORT": "РФ" if listing.country == "RU" else listing.country,
             "DELIVERY_UNIT": listing.city or "",
             "CLIENT_PRICE": f"{total:,.0f}".replace(",", " ") + " ₽",
             "PRICE_LABEL": "Предварительная цена",
             "PRICE_INCLUDES": ("Расчётная цена с НДС" if candidate.vat != VatStatus.UNKNOWN
                                else "НДС в объявлении не подтверждён"),
-            "TRIM": str(listing.extra.get("equipment_display") or "Не указана"),
+            "TRIM": str(listing.extra.get("equipment_display") or ""),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
             "BODY_INTERIOR": str(attributes.get("Кузов") or "Не указан"),
             "STEERING": str(attributes.get("Руль") or attributes.get("Расположение руля")
@@ -189,7 +198,11 @@ def render_offer(
                             '{{MILEAGE}}<small>{{MILEAGE_UNIT}}</small>')
     source = source.replace('<div class="k">{{MILEAGE}}',
                             '<div class="k {{MILEAGE_STYLE}}">{{MILEAGE}}')
-    source = source.replace('<div class="t">Срок поставки</div>', '<div class="t">Город</div>')
+    source = source.replace('<div class="t">Срок поставки</div>', '')
+    source = source.replace('<div class="trim">{{TRIM}}</div>',
+                            '{% if TRIM %}<div class="trim">{{TRIM}}</div>{% endif %}')
+    source = source.replace('<dt>Комплектация</dt><dd>{{TRIM}}</dd>',
+                            '{% if TRIM %}<dt>Комплектация</dt><dd>{{TRIM}}</dd>{% endif %}')
     source = source.replace(
         '<div class="st"><div class="k">{{DELIVERY_SHORT}}',
         '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}',
@@ -203,7 +216,8 @@ def render_offer(
         f".hx .model{{font-size:{45 if len(listing.model) <= 4 else 30 if len(listing.model) <= 9 else 23}pt}}"
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
         ".st .k.mileage-new{font-size:13pt}"
-        ".city-stat .k small{display:block;margin:1mm 0 0;line-height:1.15;"
+        ".city-stat .k{line-height:1.2;overflow-wrap:anywhere}"
+        ".city-stat .k small{display:block;margin:1mm 0 0;font-size:7pt;line-height:1.15;"
         "overflow-wrap:anywhere}</style>",
         1,
     )

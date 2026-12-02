@@ -40,6 +40,10 @@ class IncomingMail:
     references: str = ""
 
 
+class RetryableSendError(Exception):
+    """The SMTP message was definitely not submitted; retry is safe."""
+
+
 def parse_message(uid: int, data: bytes) -> IncomingMail:
     message = BytesParser(policy=policy.default).parsebytes(data)
     addresses = getaddresses(message.get_all("From", []))
@@ -171,7 +175,7 @@ class Mailbox:
             if status != "OK":
                 raise RuntimeError("Unable to mark mail as read")
 
-    def send_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
+    def build_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
         s = self.settings
         message = EmailMessage()
         message["From"] = s.address
@@ -190,11 +194,40 @@ class Mailbox:
         message.set_content(f"{text}\n\nИсходная заявка:\n{quoted}")
         if pdf is not None:
             message.add_attachment(pdf, maintype="application", subtype="pdf", filename="offer.pdf")
-        with smtplib.SMTP_SSL(
-            s.smtp_host, s.smtp_port, timeout=s.timeout, context=ssl.create_default_context()
-        ) as client:
-            client.login(s.address, s.password)
+        return message
+
+    def send_prepared(self, message: EmailMessage) -> None:
+        s = self.settings
+        try:
+            client = smtplib.SMTP_SSL(
+                s.smtp_host, s.smtp_port, timeout=s.timeout, context=ssl.create_default_context()
+            )
+        except (OSError, smtplib.SMTPServerDisconnected) as exc:
+            raise RetryableSendError("SMTP connection failed before submission") from exc
+        except smtplib.SMTPResponseException as exc:
+            if 400 <= exc.smtp_code < 500:
+                raise RetryableSendError("Temporary SMTP connection failure") from exc
+            raise
+        try:
+            try:
+                client.login(s.address, s.password)
+            except (OSError, smtplib.SMTPServerDisconnected) as exc:
+                raise RetryableSendError("SMTP login connection failed before submission") from exc
+            except smtplib.SMTPResponseException as exc:
+                if 400 <= exc.smtp_code < 500:
+                    raise RetryableSendError("Temporary SMTP login failure") from exc
+                raise
+            # A disconnect here may happen after the server accepted the message.
             client.send_message(message)
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def send_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
+        message = self.build_reply(original, text, pdf)
+        self.send_prepared(message)
         return message
 
     @staticmethod

@@ -5,6 +5,7 @@ import imaplib
 import logging
 import os
 import sqlite3
+import time
 from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
@@ -14,10 +15,49 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.llm.leasing import MailKind, classify_mail, leasing_client
 from app.services.leasing_workflow import prepare_offer
-from app.services.mailbox import Mailbox
+from app.services.mailbox import Mailbox, RetryableSendError
 
 log = logging.getLogger(__name__)
 MAX_TRANSIENT_RETRY_SECONDS = 300
+
+
+async def send_queued_replies(db: sqlite3.Connection, mailbox: Mailbox) -> None:
+    rows = db.execute(
+        "SELECT message_id, uid, validity, message, attempts FROM pending_outgoing "
+        "WHERE state='queued' AND next_attempt <= ? ORDER BY next_attempt, rowid LIMIT 20",
+        (time.time(),),
+    ).fetchall()
+    for message_id, uid, validity, raw, attempts in rows:
+        outgoing = BytesParser(policy=policy.default).parsebytes(raw)
+        db.execute("UPDATE pending_outgoing SET state='sending' WHERE message_id=?", (message_id,))
+        db.commit()
+        try:
+            await asyncio.to_thread(mailbox.send_prepared, outgoing)
+        except RetryableSendError:
+            attempts += 1
+            delay = min(30 * 2 ** min(attempts - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+            db.execute("UPDATE pending_outgoing SET state='queued', attempts=?, next_attempt=? "
+                       "WHERE message_id=?", (attempts, time.time() + delay, message_id))
+            db.commit()
+            log.warning("SMTP unavailable before submission for UID %s; retry in %s seconds",
+                        uid, delay, exc_info=True)
+            continue
+        except Exception:
+            db.execute("UPDATE pending_outgoing SET state='unknown' WHERE message_id=?", (message_id,))
+            db.execute("UPDATE messages SET status='failed_or_delivery_unknown' WHERE message_id=?",
+                       (message_id,))
+            db.commit()
+            log.exception("SMTP delivery for UID %s is unknown; manual review required", uid)
+            continue
+        db.execute("UPDATE messages SET status='sent' WHERE message_id=?", (message_id,))
+        db.execute("INSERT OR IGNORE INTO pending_read_flags VALUES (?, ?)", (validity, uid))
+        db.execute("INSERT OR IGNORE INTO pending_sent_copies VALUES (?, ?)",
+                   (str(outgoing["Message-ID"]), raw))
+        db.execute("DELETE FROM pending_outgoing WHERE message_id=?", (message_id,))
+        db.commit()
+        log.info("SMTP accepted reply for UID %s", uid)
+        await archive_reply(db, mailbox, outgoing)
+        await mark_processed_read(db, mailbox, uid, validity)
 
 
 async def mark_processed_read(
@@ -70,6 +110,10 @@ async def poll(db: sqlite3.Connection, mailbox: Mailbox, vat: Decimal, markup: D
                "(validity INTEGER NOT NULL, uid INTEGER NOT NULL, PRIMARY KEY (validity, uid))")
     db.execute("CREATE TABLE IF NOT EXISTS pending_sent_copies "
                "(message_id TEXT PRIMARY KEY, message BLOB NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS pending_outgoing "
+               "(message_id TEXT PRIMARY KEY, uid INTEGER NOT NULL, validity INTEGER NOT NULL, "
+               "message BLOB NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, "
+               "next_attempt REAL NOT NULL DEFAULT 0)")
     db.commit()
     row = db.execute("SELECT validity, uid FROM cursor WHERE id=1").fetchone()
     if row is None:
@@ -79,6 +123,7 @@ async def poll(db: sqlite3.Connection, mailbox: Mailbox, vat: Decimal, markup: D
         log.info("Initialized mail cursor; existing messages are skipped")
         return
     cursor = row[1]
+    await send_queued_replies(db, mailbox)
     validity, messages = await asyncio.to_thread(mailbox.read_after, cursor)
     if row and row[0] != validity:
         raise RuntimeError("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
@@ -144,36 +189,27 @@ async def poll(db: sqlite3.Connection, mailbox: Mailbox, vat: Decimal, markup: D
                     await mark_processed_read(db, mailbox, message.uid, validity)
                 continue
             pdf = await prepare_offer(message.text, settings, vat, markup)
-            # Persist before SMTP: a crash can leave an uncertain result, but never auto-resend it.
-            db.execute(
-                "UPDATE messages SET status='sending' WHERE message_id=?", (message.message_id,)
-            )
-            db.commit()
             body = (
                 "Направляем предварительное предложение во вложении. "
                 "Наличие и условия требуют подтверждения."
                 if pdf
                 else "Подходящий автомобиль по текущей выборке объявлений не найден."
             )
-            outgoing = await asyncio.to_thread(mailbox.send_reply, message, body, pdf)
-            if not isinstance(outgoing, EmailMessage) or not outgoing.get("Message-ID"):
-                raise RuntimeError("SMTP reply is missing the message copy")
-            log.info("SMTP accepted reply for UID %s", message.uid)
-            status = "sent"
+            outgoing = Mailbox.build_reply(mailbox, message, body, pdf)
+            db.execute("INSERT INTO pending_outgoing (message_id, uid, validity, message, state) "
+                       "VALUES (?, ?, ?, ?, 'queued')", (message.message_id, message.uid, validity,
+                                                        outgoing.as_bytes(policy=policy.SMTP)))
+            db.execute("UPDATE messages SET status='queued' WHERE message_id=?", (message.message_id,))
+            db.execute("UPDATE cursor SET uid=? WHERE id=1", (message.uid,))
+            db.commit()
+            await send_queued_replies(db, mailbox)
+            continue
         except Exception:
             log.exception("Processing or sending failed for UID %s", message.uid)
             status = "failed_or_delivery_unknown"
         db.execute("UPDATE messages SET status=? WHERE message_id=?", (status, message.message_id))
         db.execute("UPDATE cursor SET uid=? WHERE id=1", (message.uid,))
-        if status == "sent":
-            db.execute("INSERT OR IGNORE INTO pending_read_flags VALUES (?, ?)",
-                       (validity, message.uid))
-            db.execute("INSERT OR IGNORE INTO pending_sent_copies VALUES (?, ?)",
-                       (str(outgoing["Message-ID"]), outgoing.as_bytes(policy=policy.SMTP)))
         db.commit()
-        if status == "sent":
-            await archive_reply(db, mailbox, outgoing)
-            await mark_processed_read(db, mailbox, message.uid, validity)
 
 
 async def main() -> None:

@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
 
+from playwright.async_api import async_playwright
+
 from app.core.config import get_settings
 from app.domain.schemas import CarSearchFilters
 from app.domain.urls import validate_public_url
@@ -17,8 +19,8 @@ from app.parsers.avito import (
     ensure_available,
     validate_listing_url,
 )
+from app.providers.avito_proxy import playwright_proxy
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
-from playwright.async_api import async_playwright
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Page, Route
@@ -82,9 +84,6 @@ Object.defineProperty(navigator, 'webdriver', {get: () => false});
 
 CHROME_ARGS = [
     "--disable-blink-features=AutomationControlled",
-    "--disable-features=IsolateOrigins,site-per-process,SecurityContextFeaturePage",
-    "--disable-site-isolation-trials",
-    "--disable-web-security",
     "--no-sandbox",
     "--disable-dev-shm-usage",
     "--disable-infobars",
@@ -99,11 +98,17 @@ CHROME_ARGS = [
 @asynccontextmanager
 async def open_browser() -> AsyncIterator["BrowserContext"]:
     settings = get_settings()
+    proxy = playwright_proxy(settings.avito_proxy_url)
+    if proxy and proxy["server"].startswith("socks5://") and proxy.get("username"):
+        raise ProviderUnavailable(
+            "Playwright не поддерживает SOCKS5 с логином и паролем; нужен HTTP(S)-прокси"
+        )
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
             headless=settings.avito_browser_headless,
             executable_path=settings.avito_browser_executable_path or None,
             args=CHROME_ARGS,
+            **({"proxy": proxy} if proxy is not None else {}),
         )
         try:
             context = await browser.new_context(
@@ -170,7 +175,7 @@ async def set_range(page: "Page", name: str, lower: int | None, upper: int | Non
         old_url = page.url
         await field.fill(str(value))
         await field.press("Tab")
-        await page.wait_for_url(lambda url: str(url) != old_url, timeout=15000)
+        await page.wait_for_url(lambda url, previous=old_url: str(url) != previous, timeout=15000)
 
 
 async def apply_filters(page: "Page", filters: CarSearchFilters) -> None:
@@ -244,7 +249,7 @@ class PlaywrightAvitoBrowser:
                 if not urls:
                     text = await page.locator("body").inner_text()
                     ensure_available(text)
-                    if re.search(r"ничего не найдено|нет объявлений", text, re.I):
+                    if re.search(r"ничего не найдено|нет объявлений", text, re.IGNORECASE):
                         return []
                     raise ProviderUnavailable("Изменилась разметка выдачи Авито")
                 semaphore = asyncio.Semaphore(2)

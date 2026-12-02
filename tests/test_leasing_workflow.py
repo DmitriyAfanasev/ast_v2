@@ -18,7 +18,7 @@ from app.services.leasing_workflow import (
     proposal_photos,
     render_offer,
 )
-from app.services.mailbox import IncomingMail, MailSettings
+from app.services.mailbox import IncomingMail, MailSettings, RetryableSendError
 from PIL import Image
 from pypdf import PdfReader
 
@@ -188,6 +188,27 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     assert "Диски R20" in appendix and "Панорамная крыша" in appendix
 
 
+def test_offer_omits_unknown_trim_and_fills_empty_photo_slots() -> None:
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "red").save(image, "JPEG")
+    listing = CarListing(
+        source="drom", external_id="1", brand="BMW", model="X5", price=13950000,
+        currency="RUB", country="RU", city="Екатеринбург", transmission="automatic",
+        equipment=["Панорамная стеклянная крыша с подсветкой Sky Lounge",
+                   "Автодоводчики дверей", "Камеры кругового обзора 360°, передние и задние парктроники",
+                   "Подогрев передних и задних сидений, обогрев руля и зеркал",
+                   "Внешний и внутренний спортивный пакет M Sport"],
+        extra={"attributes": {"Привод": "4WD"}},
+    )
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+                       Decimal(14150000), [image.getvalue(), None])
+    cover = PdfReader(BytesIO(pdf)).pages[0].extract_text()
+    assert "РФЕкатеринбург" in "".join(cover.split()) and "Город" not in cover
+    assert "Комплектация" not in cover and "Не указана" not in cover
+    assert "Фото недоступно" not in cover
+    assert "Автодоводчики дверей" in cover and "M Sport" in cover
+
+
 @pytest.mark.asyncio
 async def test_prepare_offer_logs_scores_and_rejection_reasons(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -251,6 +272,65 @@ async def test_leasing_search_uses_only_configured_russian_providers(
 
 
 @pytest.mark.asyncio
+async def test_outgoing_queue_survives_restart_and_retries_before_smtp_submission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    class Mailbox:
+        settings = MailSettings("ast@example.test", "secret")
+        attempts = 0
+        sent = []
+
+        def read_after(self, uid: int) -> tuple:
+            messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
+            return 42, messages if uid < 2 else []
+
+        def send_prepared(self, message: EmailMessage) -> None:
+            self.attempts += 1
+            self.sent.append(message.as_bytes())
+            if self.attempts == 1:
+                raise RetryableSendError("network unreachable")
+
+        def archive_sent(self, message: EmailMessage) -> None:
+            pass
+
+        def mark_read(self, uid: int, validity: int) -> None:
+            pass
+
+    async def immediate(function: object, *args: object, **kwargs: object) -> object:
+        return function(*args, **kwargs)
+
+    async def classify(*args: object) -> MailKind:
+        return MailKind.REQUEST
+
+    async def prepare(*args: object) -> bytes:
+        return b"pdf"
+
+    clock = [1000.0]
+    monkeypatch.setattr("app.leasing_worker.asyncio.to_thread", immediate)
+    monkeypatch.setattr("app.leasing_worker.time.time", lambda: clock[0])
+    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
+    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
+    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
+    mailbox = Mailbox()
+    state = tmp_path / "state.sqlite3"
+    with sqlite3.connect(state) as db:
+        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
+        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
+        db.execute("INSERT INTO cursor VALUES (1,42,1)")
+        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
+        assert db.execute("SELECT state, attempts FROM pending_outgoing").fetchall() == [("queued", 1)]
+    with sqlite3.connect(state) as db:
+        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
+        assert mailbox.attempts == 1
+        clock[0] += 30
+        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
+        assert mailbox.attempts == 2
+        assert mailbox.sent[0] == mailbox.sent[1]
+        assert db.execute("SELECT status FROM messages").fetchone()[0] == "sent"
+        assert db.execute("SELECT count(*) FROM pending_outgoing").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
 async def test_poll_sends_once_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeMailbox:
         settings = MailSettings("ast@example.test", "secret")
@@ -260,7 +340,7 @@ async def test_poll_sends_once_and_persists(monkeypatch: pytest.MonkeyPatch) -> 
         def read_after(self, uid: int) -> tuple:
             return 42, [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
 
-        def send_reply(self, *args: object) -> EmailMessage:
+        def send_prepared(self, *args: object) -> EmailMessage:
             self.sent.append(args)
             message = EmailMessage()
             message["Message-ID"] = "<reply@example.test>"
@@ -305,7 +385,7 @@ async def test_failed_mark_as_read_retries_without_resending(monkeypatch: pytest
             messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
             return 42, messages if uid < 2 else []
 
-        def send_reply(self, *args: object) -> EmailMessage:
+        def send_prepared(self, *args: object) -> EmailMessage:
             self.sent += 1
             message = EmailMessage()
             message["Message-ID"] = "<reply@example.test>"
@@ -354,7 +434,7 @@ async def test_failed_sent_copy_retries_without_resending(
             messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
             return 42, messages if uid < 2 else []
 
-        def send_reply(self, *args: object) -> EmailMessage:
+        def send_prepared(self, *args: object) -> EmailMessage:
             self.sent += 1
             message = EmailMessage()
             message["Message-ID"] = "<reply@example.test>"
@@ -403,7 +483,7 @@ async def test_ambiguous_smtp_failure_is_not_retried(monkeypatch: pytest.MonkeyP
         def read_after(self, uid: int) -> tuple:
             return 42, [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
 
-        def send_reply(self, *args: object) -> None:
+        def send_prepared(self, *args: object) -> None:
             self.attempts += 1
             raise OSError("connection lost after SMTP submission")
 
@@ -440,7 +520,7 @@ async def test_non_request_does_not_search_or_send(
         def read_after(self, uid: int) -> tuple:
             return 42, [IncomingMail(2, "sender@example.test", "News", "<x@y>", "Hello")]
 
-        def send_reply(self, *args: object) -> None:
+        def send_prepared(self, *args: object) -> None:
             pytest.fail("Should not send a reply")
 
     async def classify(*args: object) -> MailKind:

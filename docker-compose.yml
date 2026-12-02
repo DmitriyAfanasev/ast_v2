@@ -12,6 +12,7 @@ services:
       - documents:/data/documents
       - codex_auth:/home/ast/.codex
     restart: on-failure
+
   postgres:
     image: postgres:16-bookworm
     environment:
@@ -26,6 +27,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+
   redis:
     image: redis:7-bookworm
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
@@ -37,6 +39,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  
   api:
     build: .
     env_file: .env
@@ -54,6 +57,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+
   quote_worker:
     build: .
     init: true
@@ -71,6 +75,7 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
     restart: unless-stopped
+
   frontend:
     build: ./frontend
     ports:
@@ -78,6 +83,7 @@ services:
     depends_on:
       api: {condition: service_healthy}
     restart: unless-stopped
+
 volumes:
   documents:
     external: true

@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     avito_browser_headless: bool = True
     avito_browser_executable_path: str | None = None
     avito_browser_action_timeout_ms: int = Field(default=12000, gt=0)
+    avito_proxy_url: SecretStr | None = None
     marketplace_transport: Literal["http", "selenium"] = "http"
     auto_ru_transport: Literal["default", "playwright"] = "playwright"
     mobile_api_username: str = ""

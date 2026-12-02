@@ -111,6 +111,17 @@ def test_modification_must_be_present_in_listing() -> None:
     assert score_listing(listing.model_copy(update={"title": "BMW X6 30d"}), filters) is None
 
 
+def test_modification_can_span_title_and_equipment() -> None:
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
+        "brand": "Lexus", "model": "LX", "title": "Lexus LX 700h IV, 2026",
+        "extra": {"equipment_display": "Boundary"},
+    })
+    filters = CarSearchFilters(brand="Lexus", model="LX", modification="700h Boundary")
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing.model_copy(update={"extra": {"equipment_display": "VIP"}}), filters) is None
+    assert score_listing(listing.model_copy(update={"title": "Lexus LX 600 IV, 2026"}), filters) is None
+
+
 def test_russian_automatic_transmission_matches_listing() -> None:
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"transmission": "automatic"}

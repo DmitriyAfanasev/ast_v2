@@ -90,7 +90,8 @@ def extract_seller_equipment(lines: list[str]) -> list[str]:
         line = " ".join(raw.split())
         if not in_equipment:
             if re.fullmatch(
-                r"(?:в\s+)?комплектаци[ия](?:\s+[«\"“][^»\"”]{1,80}[»\"”])?\s*:?",
+                r"(?:(?:в\s+)?комплектаци[ия](?:\s+[«\"“][^»\"”]{1,80}[»\"”])?"
+                r"|(?:ключевые\s+)?опции\s+и\s+оснащение|(?:ключевые|уникальные)\s+опции)\s*:?",
                 line,
                 re.IGNORECASE,
             ):
@@ -98,7 +99,7 @@ def extract_seller_equipment(lines: list[str]) -> list[str]:
             continue
         if not line:
             continue
-        match = re.match(r"^[◽◻▪▫●•✓✔\-–—]+[\ufe0f\s]*(.+)$", line)
+        match = re.match(r"^[◽◻▪▫●•✓✔📌\-–—]+[\ufe0f\s]*(.+)$", line)
         if not match:
             break
         item = mask_contacts(match[1].strip().rstrip(";.").strip())

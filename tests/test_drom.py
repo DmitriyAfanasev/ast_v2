@@ -74,6 +74,22 @@ def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin()
     assert not car.demonstration
 
 
+def test_seller_equipment_with_options_heading_and_dash_bullets():
+    description = """Ключевые опции и оснащение:
+— Панорамная стеклянная крыша с подсветкой Sky Lounge
+— Автодоводчики дверей
+— Камеры кругового обзора 360°, передние и задние парктроники
+— Подогрев передних и задних сидений, обогрев руля и зеркал
+— Внешний и внутренний спортивный пакет M Sport
+О компании:
+— Продажа автомобилей"""
+    html = ld(vehicle()) + SPECS.replace("Сервисная история.\n+7 (999) 123-45-67 test@example.org", description)
+    (car,) = parse_drom_html(html, page_url=URL)
+    assert len(car.equipment) == 5
+    assert car.equipment[0].startswith("Панорамная")
+    assert car.equipment[-1].endswith("M Sport")
+
+
 def test_search_deduplicates_offers_and_cars_and_uses_card_facts():
     aggregate = {
         "@type": "Product",

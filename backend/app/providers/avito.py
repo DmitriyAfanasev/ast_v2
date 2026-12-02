@@ -2,6 +2,7 @@
 
 from typing import Protocol
 
+from app.core.config import get_settings
 from app.domain.errors import InvalidProviderFilters
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.avito import AvitoDocument, parse_avito_listing, validate_listing_url
@@ -21,8 +22,12 @@ class AvitoProvider:
 
     def __init__(self, *, browser: AvitoBrowser | None = None) -> None:
         if browser is None:
+            if get_settings().avito_proxy_url:
+                from app.providers.avito_browser import PlaywrightAvitoBrowser
 
-            browser = SeleniumAvitoBrowser()
+                browser = PlaywrightAvitoBrowser()
+            else:
+                browser = SeleniumAvitoBrowser()
         self.browser = browser
         self._urls: dict[str, str] = {}
 

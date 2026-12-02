@@ -1,7 +1,7 @@
 from email.message import EmailMessage
 
 import pytest
-from app.services.mailbox import Mailbox, MailSettings, parse_message
+from app.services.mailbox import Mailbox, MailSettings, RetryableSendError, parse_message
 
 
 def test_parse_message_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,6 +26,9 @@ def test_parse_message_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
         def __exit__(self, *args: object) -> None:
             pass
 
+        def close(self) -> None:
+            pass
+
         def login(self, address: str, password: str) -> None:
             assert (address, password) == ("ast@example.test", "secret")
 
@@ -40,6 +43,37 @@ def test_parse_message_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent[0]["References"] == "<previous@example.test> <original@example.test>"
     assert "> Нужна Audi A8" in sent[0].get_body().get_content()
     assert list(sent[0].iter_attachments())[0].get_content_type() == "application/pdf"
+
+
+def test_smtp_connection_failure_is_retryable_but_submission_failure_is_uncertain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mailbox = Mailbox(MailSettings("ast@example.test", "secret"))
+    message = EmailMessage()
+
+    def fail_connect(*args: object, **kwargs: object) -> None:
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr("app.services.mailbox.smtplib.SMTP_SSL", fail_connect)
+    with pytest.raises(RetryableSendError):
+        mailbox.send_prepared(message)
+
+    class BrokenSubmission:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def login(self, *args: object) -> None:
+            pass
+
+        def send_message(self, message: EmailMessage) -> None:
+            raise OSError("connection lost after submission")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.services.mailbox.smtplib.SMTP_SSL", BrokenSubmission)
+    with pytest.raises(OSError):
+        mailbox.send_prepared(message)
 
 
 def test_reject_missing_sender_and_message_id() -> None:

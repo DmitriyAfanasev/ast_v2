@@ -73,7 +73,14 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         badge = re.escape(filters.modification.casefold())
         text = (f"{listing.title} {listing.model} {listing.description_original} "
                 f"{listing.extra.get('equipment_display', '')}").casefold()
-        if not re.search(r"(?<!\w)" + badge + r"(?!\w)", text) and not _bmw_x3_long_30l(
+        structured = (f"{listing.title} {listing.model} "
+                      f"{listing.extra.get('equipment_display', '')}").casefold()
+        parts = filters.modification.casefold().split()
+        split_match = len(parts) > 1 and all(
+            re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", structured)
+            for part in parts
+        )
+        if not re.search(r"(?<!\w)" + badge + r"(?!\w)", text) and not split_match and not _bmw_x3_long_30l(
             listing, filters.modification
         ):
             return None

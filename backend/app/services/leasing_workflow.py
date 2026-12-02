@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -19,7 +20,6 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.providers.base import Provider
 from app.providers.registry import get_provider
-from app.services.photo_review import prepare_reviewed_photos
 from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
@@ -28,11 +28,18 @@ from app.services.leasing_selection import (
     score_listing,
     select_candidate,
 )
+from app.services.photo_review import prepare_reviewed_photos
 
 log = logging.getLogger(__name__)
 STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
-RUSSIAN_PROVIDERS = frozenset({"auto_ru", "avito", "drom"})
+RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
+
+
+@dataclass(frozen=True)
+class PreparedOffer:
+    pdf: bytes
+    listing_url: str | None
 
 
 def proposal_photos(urls: list[str]) -> list[bytes | None]:
@@ -88,14 +95,16 @@ def render_offer(
     if images is None:
         raw = proposal_photos(listing.photos)
         images = [photo for photo in raw if photo is not None][:6]
-    images = list(images[:6])
-    available_images = [photo for photo in images if photo is not None]
-    if available_images:
-        for index in range(6):
-            if index >= len(images):
-                images.append(available_images[index % len(available_images)])
-            elif images[index] is None:
-                images[index] = available_images[index % len(available_images)]
+    # Keep an absent cover empty: a gallery photo is not necessarily a
+    # confirmed exterior three-quarter view.
+    cover = images[0] if images else None
+    unique_images: list[bytes | None] = [cover]
+    for photo in images[1:]:
+        if photo is not None and photo not in unique_images:
+            unique_images.append(photo)
+        if len(unique_images) == 6:
+            break
+    images = unique_images
     raw_attributes = listing.extra.get("attributes")
     attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
     drive = attributes.get("Привод")
@@ -187,7 +196,7 @@ def render_offer(
         data[key] = (
             f"https://proposal.invalid/photo-{index}.jpg"
             if index < len(images) and images[index] is not None
-            else "../assets/photo-placeholder.svg"
+            else "../assets/photo-placeholder.svg" if index == 0 else ""
         )
     for index in range(1, 7):
         data[f"FEATURE_{index}"] = ""
@@ -195,6 +204,15 @@ def render_offer(
         data[f"FEATURE_{index}"] = feature
     template = Environment(autoescape=select_autoescape(default=True), undefined=StrictUndefined)
     source = (STANDARD / "templates" / "a4.html").read_text()
+    for index in range(1, 6):
+        key = f"PHOTO_{index}"
+        tag = '<img src="{{' + key + '}}" alt="{{PHOTO_CAPTION}}">'
+        source = source.replace(tag, '{% if ' + key + ' %}' + tag + '{% endif %}')
+    source = source.replace('<div class="gal">',
+                            '{% if PHOTO_1 or PHOTO_2 or PHOTO_3 or PHOTO_4 or PHOTO_5 %}'
+                            '<div class="gal">', 1)
+    source = source.replace('</div><div class="cols">',
+                            '</div>{% endif %}<div class="cols">', 1)
     source = source.replace(" · {{COMPANY_DETAILS}}", "{% if COMPANY_DETAILS %} · {{COMPANY_DETAILS}}{% endif %}")
     for index in range(1, 7):
         key = f"FEATURE_{index}"
@@ -302,7 +320,7 @@ def render_offer(
 
 async def prepare_offer(
     text: str, settings: Settings, vat: Decimal, markup: Decimal
-) -> bytes | None:
+) -> PreparedOffer | None:
     client = leasing_client(settings)
     filters = await extract_request(text, client)
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
@@ -322,11 +340,29 @@ async def prepare_offer(
     async def search(name: str) -> tuple[Provider, list[CarListing]]:
         provider = get_provider(name)
         provider_filters = search_filters
-        if name == "drom" and filters.year_from is not None and filters.year_from == filters.year_to:
-            provider_filters = search_filters.model_copy(update={
+        model = (filters.model or "").replace(" ", "")
+        badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
+        combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
+        if name == "drom" and re.fullmatch(r"[a-zA-Z]{2,}", model) and badge:
+            provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
+        elif name == "auto_ru" and combined:
+            provider_filters = provider_filters.model_copy(update={"model": combined[1]})
+        if name == "drom" and (filters.year_from is not None or filters.year_to is not None):
+            provider_filters = provider_filters.model_copy(update={
                 "year_from": filters.year_from, "year_to": filters.year_to,
             })
-        return provider, await asyncio.wait_for(provider.search(provider_filters), timeout=130)
+        found = await asyncio.wait_for(provider.search(provider_filters), timeout=130)
+        if name == "drom" and provider_filters.model != search_filters.model:
+            alternate = provider_filters.model_copy(update={"model": search_filters.model})
+            try:
+                more = await asyncio.wait_for(provider.search(alternate), timeout=130)
+                seen = {(item.source, item.external_id) for item in found}
+                found.extend(item for item in more if (item.source, item.external_id) not in seen)
+            except Exception:
+                if not found:
+                    raise
+                log.warning("Additional model search failed for %s", name, exc_info=True)
+        return provider, found
 
     results = await asyncio.gather(*(search(name) for name in names), return_exceptions=True)
     for name, result in zip(names, results, strict=True):
@@ -455,7 +491,8 @@ async def prepare_offer(
         selected = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         log.info("Leasing proposal photos: source=%s available=%s of %s",
                  chosen.listing.source, sum(photo is not None for photo in selected), len(selected))
-        return await asyncio.to_thread(
+        pdf = await asyncio.to_thread(
             render_offer, chosen, final_price(chosen, vat, markup), selected
         )
+        return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
     return None

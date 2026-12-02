@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from app.auth.service import AuthStore
+from app.infra.auth import AuthStore
+from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import VehicleInfo
 
@@ -16,10 +17,10 @@ async def test_history_is_private_and_cursor_handles_identical_timestamps():
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = create_engine(url)
     try:
         repo = PostgresQuotes(pool)
-        await repo.migrate()
-        auth = AuthStore(pool)
+        auth = AuthStore(pool, engine)
         first = await auth.create_user(f"{uuid4()}@example.test", "test-password-123")
         second = await auth.create_user(f"{uuid4()}@example.test", "test-password-123")
         own = [
@@ -53,4 +54,5 @@ async def test_history_is_private_and_cursor_handles_identical_timestamps():
         assert await repo.list_for_user(first["id"], 2, other.id) == []
         assert await repo.list_for_user(first["id"], 2, uuid4()) == []
     finally:
+        await engine.dispose()
         await pool.close()

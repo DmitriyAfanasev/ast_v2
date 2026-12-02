@@ -4,13 +4,18 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
-
 from app.api.main import app
 from app.infra.files import LocalFiles
 from app.infra.listings import resolve_link
 from app.quotes.models import PreparedQuote, Quote, QuoteError, Status, VehicleInfo
 from app.quotes.service import QuoteService
+
+
+def injected(value):
+    async def dependency():
+        return value
+
+    return dependency
 
 
 class MemoryQuotes:
@@ -78,9 +83,11 @@ class Processor:
 @pytest.mark.asyncio
 async def test_create_process_download_and_duplicate(tmp_path):
     from app.api.dependencies import current_user
+    from app.api.injection import get_files, get_repo
 
     repo, processor, files = MemoryQuotes(), Processor(), LocalFiles(str(tmp_path))
-    app.state.repo, app.state.files = repo, files
+    app.dependency_overrides[get_repo] = injected(repo)
+    app.dependency_overrides[get_files] = injected(files)
     service = QuoteService(repo, processor, files)
     async def authenticated():
         return {"id": uuid4(), "email": "test@example.com"}
@@ -107,6 +114,8 @@ async def test_create_process_download_and_duplicate(tmp_path):
             assert pdf.status_code == 200 and pdf.content == b"%PDF-test"
     finally:
         app.dependency_overrides.pop(current_user, None)
+        app.dependency_overrides.pop(get_repo, None)
+        app.dependency_overrides.pop(get_files, None)
 
 
 @pytest.mark.asyncio
@@ -181,6 +190,7 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
 @pytest.mark.parametrize("analysis_fails", [False, True])
 async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monkeypatch, analysis_fails):
     from decimal import Decimal
+
     from app.domain.schemas import CarListing
     from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
@@ -220,7 +230,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
         "https://auto.drom.ru/toyota/camry/12345678.html", "drom"
     )).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
-    assert captured["price"] == Decimal("1000000")
+    assert captured["price"] == Decimal(1000000)
     assert captured["equipment"] == ([] if analysis_fails else ["Панорамная крыша"])
 
 
@@ -228,6 +238,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
 async def test_pinned_transport_rejects_private_dns(monkeypatch):
     import asyncio
     import socket
+
     from app.infra.listings import PinnedTransport
 
     async def lookup(*args, **kwargs):

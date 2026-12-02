@@ -137,13 +137,23 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
         if wanted and getattr(listing, field).casefold() != wanted.casefold():
-            return None
+            requested = re.sub(r"[\s-]+", "", wanted.casefold())
+            actual = re.sub(r"[\s-]+", "", listing.model.casefold())
+            badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
+            requested_full = requested + badge[1] if badge and re.fullmatch(r"[a-z]{2,}", requested) else requested
+            same_combined = field == "model" and requested_full == actual
+            actual_family = (field == "model" and re.fullmatch(r"[a-z]{2,}\d{3}", requested_full)
+                             and re.sub(r"\d{3}$", "", requested_full) == actual
+                             and re.search(r"(?<!\w)" + re.escape(actual) + r"[\s-]*" + requested_full[-3:] + r"(?!\w)", listing.title, re.I))
+            if not (same_combined or actual_family):
+                return None
     if filters.modification:
         badge = re.escape(filters.modification.casefold())
         text = (f"{listing.title} {listing.model} {listing.description_original} "
                 f"{listing.extra.get('equipment_display', '')}").casefold()
         structured = (f"{listing.title} {listing.model} "
                       f"{listing.extra.get('equipment_display', '')}").casefold()
+        structured = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", structured)
         parts = filters.modification.casefold().split()
         split_match = len(parts) > 1 and all(
             re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", structured)

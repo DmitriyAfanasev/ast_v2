@@ -38,7 +38,7 @@ class VisibleAutoRuLoader:
                         "--disable-webrtc",
                     ]
                 browser = await playwright.chromium.launch(
-                    executable_path=settings.avito_browser_executable_path or "/usr/bin/chromium",
+                    executable_path=settings.browser_executable_path or "/usr/bin/chromium",
                     headless=False,
                     args=args,
                 )

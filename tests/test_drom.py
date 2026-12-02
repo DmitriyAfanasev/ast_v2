@@ -202,7 +202,7 @@ async def test_provider_filters_one_page_and_imports_known_id():
         )
     )
     assert len(cars) == 1 and len(calls) == 2
-    assert str(calls[0].url) == "https://auto.drom.ru/toyota/camry/"
+    assert str(calls[0].url) == "https://auto.drom.ru/toyota/camry/?minyear=2020"
     assert (await p.get_listing(cars[0].external_id)).color == "black"
     assert await p.search(CarSearchFilters(year_from=2026)) == []
     assert await p.search(CarSearchFilters(budget_rub=1)) == []

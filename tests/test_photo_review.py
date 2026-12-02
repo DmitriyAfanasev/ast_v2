@@ -278,13 +278,13 @@ async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_excludes_prominent_text_from_cover_and_gallery(monkeypatch):
+async def test_keeps_photos_with_watermarks_outside_plates(monkeypatch):
     photos = [photo('red'), photo('blue'), photo('green')]
     monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: photos[int(urls[0])])
 
     class Reviewer:
         async def run(self, messages, images):
-            assert 'VAT/НДС' in messages[0]['content']
+            assert 'Watermarks and other text outside the plate do not' in messages[0]['content']
             return json.dumps({'photos': [{
                 'index': i,
                 'cover': image in (photos[0], photos[1]),
@@ -295,12 +295,11 @@ async def test_excludes_prominent_text_from_cover_and_gallery(monkeypatch):
             } for i, image in enumerate(images)]})
 
     result = await prepare_reviewed_photos(['0', '1', '2'], Reviewer())
-    assert result == [photos[1], photos[2]]
-    assert photos[0] not in result
+    assert result == photos
 
 
 @pytest.mark.asyncio
-async def test_missing_or_uncertain_overlay_check_uses_placeholder(monkeypatch):
+async def test_missing_overlay_classification_does_not_discard_photo(monkeypatch):
     original = photo('red')
     monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
 
@@ -311,11 +310,11 @@ async def test_missing_or_uncertain_overlay_check_uses_placeholder(monkeypatch):
                 'uncertain': False, 'regions': [],
             }]})
 
-    assert await prepare_reviewed_photos(['0'], Reviewer()) == []
+    assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
 
 
 @pytest.mark.asyncio
-async def test_final_overlay_check_can_reject_previously_selected_photo(monkeypatch):
+async def test_final_plate_uncertainty_rejects_previously_selected_photo(monkeypatch):
     original = photo('red')
     monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
 
@@ -326,7 +325,7 @@ async def test_final_overlay_check_can_reject_previously_selected_photo(monkeypa
             self.calls += 1
             return json.dumps({'photos': [{
                 'index': 0, 'cover': True, 'cover_certain': True,
-                'uncertain': False, 'text_overlay': 'none' if self.calls == 1 else 'prominent',
+                'uncertain': self.calls > 1,
                 'regions': [],
             }]})
 
@@ -334,7 +333,7 @@ async def test_final_overlay_check_can_reject_previously_selected_photo(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_searches_beyond_first_batch_when_all_have_text(monkeypatch):
+async def test_searches_beyond_first_batch_when_plate_checks_are_uncertain(monkeypatch):
     photos = [photo(color) for color in ('red', 'green', 'blue', 'yellow', 'white', 'black', 'purple')]
     seen = []
 
@@ -347,8 +346,8 @@ async def test_searches_beyond_first_batch_when_all_have_text(monkeypatch):
     class Reviewer:
         async def run(self, messages, images):
             return json.dumps({'photos': [{
-                'index': index, 'cover': True, 'cover_certain': True, 'uncertain': False,
-                'text_overlay': 'none' if image == photos[6] else 'prominent', 'regions': [],
+                'index': index, 'cover': True, 'cover_certain': True,
+                'uncertain': image != photos[6], 'regions': [],
             } for index, image in enumerate(images)]})
 
     assert await prepare_reviewed_photos([str(i) for i in range(7)], Reviewer()) == [photos[6]]
@@ -373,3 +372,20 @@ async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypat
             }]})
 
     assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
+
+
+@pytest.mark.asyncio
+async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
+    original = photo('red')
+    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+
+    class Reviewer:
+        async def run(self, messages, images):
+            return json.dumps({'photos': [{
+                'index': 0, 'cover': False, 'cover_certain': True,
+                'view': 'dashboard', 'view_certain': True, 'uncertain': False, 'regions': [],
+            }]})
+
+    result = await prepare_reviewed_photos(['0'], Reviewer())
+    assert result[0] is None
+    assert [image for image in result if image is not None] == [original]

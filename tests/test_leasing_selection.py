@@ -67,6 +67,31 @@ def test_required_drive_must_be_present_and_match() -> None:
     assert score_listing(front_drive, filters) is None
 
 
+def test_lexus_rx300_matches_both_marketplace_model_names() -> None:
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
+        "brand": "Lexus", "model": "RX300", "title": "Lexus RX300",
+        "extra": {"equipment_display": "2.0 AT 4WD Black Edition"},
+    })
+    filters = CarSearchFilters(brand="Lexus", model="RX", modification="300 Black Edition")
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing, filters.model_copy(update={"modification": "350 Black Edition"})) is None
+    auto = listing.model_copy(update={"model": "RX", "title": "Lexus RX 300 V"})
+    assert score_listing(auto, CarSearchFilters(brand="Lexus", model="RX300", modification="Black Edition")) is not None
+    assert score_listing(auto.model_copy(update={"title": "Lexus RX 350 V"}),
+                         CarSearchFilters(brand="Lexus", model="RX300")) is None
+
+
+def test_model_badge_matching_is_independent_of_brand() -> None:
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
+        "brand": "Mercedes-Benz", "model": "GLC300", "title": "Mercedes-Benz GLC300",
+        "extra": {"equipment_display": "Sport"},
+    })
+    assert score_listing(listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC",
+                                                    modification="300 Sport")) is not None
+    assert score_listing(listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC",
+                                                    modification="350 Sport")) is None
+
+
 def test_minimum_year_is_a_requirement_not_a_preference() -> None:
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing
     filters = CarSearchFilters(year_from=2025)

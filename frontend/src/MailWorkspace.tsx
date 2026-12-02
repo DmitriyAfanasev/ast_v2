@@ -7,6 +7,7 @@ type MailItem = {
   message_id: string; uid: number; status: string; category: string | null;
   sender: string | null; subject: string | null; request_text: string | null;
   response_text: string | null; response_has_pdf: boolean | null;
+  listing_url: string | null;
   received_at: string | null; received_at_source: string | null; sent_at: string | null;
   outgoing_state: string | null;
 };
@@ -30,6 +31,11 @@ function statusFor(item: MailItem) {
 function displayDate(item: MailItem) {
   if (!item.received_at) return 'Дата не сохранена';
   return `${item.received_at_source === 'observed' ? 'Обработано ' : 'Получено '}${dateFormatter.format(new Date(item.received_at))}`;
+}
+function listingLink(url: string | null) {
+  if (!url) return null;
+  try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : null; }
+  catch { return null; }
 }
 
 export default function MailWorkspace() {
@@ -88,7 +94,7 @@ export default function MailWorkspace() {
         {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <><div className="mail-list">{page.items.map(item => {
           const status = statusFor(item);
           const statusClass = status === 'sent' ? 'ready' : status === 'failed_or_delivery_unknown' || status === 'invalid_message' ? 'failed' : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
-          return <details className="mail-entry" key={item.message_id}><summary><div className="mail-entry-main"><span className="mail-avatar" aria-hidden="true">✉</span><div><strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong><p>{item.sender || 'Отправитель не сохранён'}</p></div></div><div className="mail-entry-meta"><span>{displayDate(item)}</span><span className={`status-badge status-${statusClass}`}><span/>{statuses[status] ?? status}</span><span className="mail-chevron" aria-hidden="true">⌄</span></div></summary><div className="mail-entry-content"><div><h3>Текст обращения</h3><p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p></div><div><h3>{status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3><p className="mail-message">{item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>{item.response_has_pdf && <p className="mail-attachment"><a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">{status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}</a></p>}{item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}</div></div></details>;
+          return <details className="mail-entry" key={item.message_id}><summary><div className="mail-entry-main"><span className="mail-avatar" aria-hidden="true">✉</span><div><strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong><p>{item.sender || 'Отправитель не сохранён'}</p></div></div><div className="mail-entry-meta"><span>{displayDate(item)}</span><span className={`status-badge status-${statusClass}`}><span/>{statuses[status] ?? status}</span><span className="mail-chevron" aria-hidden="true">⌄</span></div></summary><div className="mail-entry-content"><div><h3>Текст обращения</h3><p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p></div><div><h3>{status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3><p className="mail-message">{item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>{item.response_has_pdf && <p className="mail-attachment"><a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">{status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}</a></p>}{listingLink(item.listing_url) && <p className="mail-attachment"><a href={listingLink(item.listing_url)!} target="_blank" rel="noopener noreferrer">Открыть объявление</a></p>}{item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}</div></div></details>;
         })}</div>{page.next_cursor && <div className="history-more"><button disabled={more} onClick={() => void loadMore()}>{more ? 'Загружаем…' : 'Показать ещё'}</button></div>}</> : <div className="history-empty"><div className="empty-icon" aria-hidden="true">✉</div><h3>{error ? 'Не удалось загрузить историю' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
       </div>
       <p className="history-footnote">Старые записи без даты и классификации не учитываются в количестве заявок за день.</p>

@@ -1,16 +1,15 @@
 """Создание HTTP-приложения и подключение маршрутов."""
 
 import logging
-import os
 from contextlib import asynccontextmanager
 
+from dishka import make_async_container
+from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI
 
 from app.api.routers import auth, health, mail, platforms, quotes
-from app.auth.service import AuthStore
-from app.infra.files import LocalFiles
+from app.infra.container import ApplicationProvider
 from app.infra.postgres import PostgresQuotes
-from app.infra.runtime import pool
 
 
 class HealthAccessFilter(logging.Filter):
@@ -28,13 +27,11 @@ logging.getLogger("uvicorn.access").addFilter(HealthAccessFilter())
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db = await pool()
-    app.state.repo = PostgresQuotes(db)
-    await app.state.repo.migrate()
-    app.state.auth = AuthStore(db)
-    app.state.files = LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes"))
-    yield
-    await db.close()
+    try:
+        await app.state.dishka_container.get(PostgresQuotes)
+        yield
+    finally:
+        await app.state.dishka_container.close()
 
 
 app = FastAPI(title="AST Leasing API", version="1.0", lifespan=lifespan)
@@ -43,3 +40,5 @@ app.include_router(mail.router)
 app.include_router(quotes.router)
 app.include_router(platforms.router)
 app.include_router(health.router)
+
+setup_dishka(make_async_container(ApplicationProvider()), app)

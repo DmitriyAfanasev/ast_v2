@@ -8,8 +8,10 @@ from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
 
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.config import get_settings
-from app.infra.postgres import PostgresQuotes
 from app.infra.runtime import pool
 from app.llm.leasing import MailKind, classify_mail, leasing_client
 from app.mail.store import MailStore
@@ -123,7 +125,8 @@ async def poll(store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal
                 if kind == MailKind.OTHER:
                     await mark_processed_read(store, mailbox, message.uid, validity)
                 continue
-            pdf = await prepare_offer(message.text, settings, vat, markup)
+            offer = await prepare_offer(message.text, settings, vat, markup)
+            pdf = offer.pdf if offer else None
             body = (
                 "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
                 if pdf
@@ -133,7 +136,8 @@ async def poll(store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal
             part = outgoing.get_body(preferencelist=("plain",))
             response_text = part.get_content() if part else body
             await store.queue_reply(
-                message, validity, outgoing.as_bytes(policy=policy.SMTP), response_text, pdf
+                message, validity, outgoing.as_bytes(policy=policy.SMTP), response_text, pdf,
+                listing_url=offer.listing_url if offer else None,
             )
             await send_queued_replies(store, mailbox)
         except Exception:
@@ -141,6 +145,22 @@ async def poll(store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal
             await store.finish_message(
                 message.message_id, message.uid, "failed_or_delivery_unknown"
             )
+
+
+async def poll_with_retry_delay(
+    store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal, failures: int, interval: int
+) -> tuple[int, int]:
+    try:
+        await poll(store, mailbox, vat, markup)
+    except (OSError, imaplib.IMAP4.abort):
+        failures += 1
+        delay = min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+        log.warning("Temporary mail connection failure; retry in %s seconds", delay, exc_info=True)
+        return failures, delay
+    except Exception:
+        log.exception("Mail poll failed; retry in %s seconds", interval)
+        return 0, interval
+    return 0, interval
 
 
 async def main():
@@ -152,43 +172,35 @@ async def main():
         raise ValueError("Invalid VAT rate or markup")
     db = await pool()
     try:
-        await PostgresQuotes(db).migrate()
         store = MailStore(db, settings.mail_address)
-        async with db.acquire() as lock_connection:
+        async with AsyncSession(store.engine) as lock_connection:
             key = "ast-mail-worker:" + store.mailbox
-            if not await lock_connection.fetchval(
-                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key
+            if not await lock_connection.scalar(
+                select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
             ):
                 raise RuntimeError("Для этого почтового ящика уже запущен воркер PostgreSQL")
             try:
-                await store.cursor()  # Never silently start without an explicit SQLite import.
+                await store.ensure_cursor()
                 await store.recover_sending()
                 failures = 0
                 while True:
-                    if lock_connection.is_closed():
-                        raise RuntimeError("Потеряна блокировка почтового воркера")
-                    try:
-                        await poll(store, mailbox, vat, markup)
-                    except (OSError, imaplib.IMAP4.abort):
-                        failures += 1
-                        delay = min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
-                        log.warning(
-                            "Temporary mail connection failure; retry in %s seconds",
-                            delay,
-                            exc_info=True,
-                        )
-                    except Exception:
-                        failures = 0
-                        delay = settings.mail_poll_interval_seconds
-                        log.exception("Mail poll failed; retry in %s seconds", delay)
-                    else:
-                        failures = 0
-                        delay = settings.mail_poll_interval_seconds
+                    # Detect a lost session before doing any mailbox work: the
+                    # advisory lock is tied to this database connection.
+                    await lock_connection.execute(select(1))
+                    failures, delay = await poll_with_retry_delay(
+                        store, mailbox, vat, markup, failures, settings.mail_poll_interval_seconds
+                    )
                     await asyncio.sleep(delay)
             finally:
-                if not lock_connection.is_closed():
+                if lock_connection.is_active:
                     await lock_connection.execute(
-                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))", key
+                        select(func.pg_advisory_unlock(func.hashtextextended(key, 0)))
                     )
     finally:
         await db.close()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("fontTools").setLevel(logging.WARNING)
+    asyncio.run(main())

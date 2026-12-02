@@ -6,10 +6,9 @@ from contextlib import suppress
 
 import asyncpg
 import pytest
-from redis.asyncio import Redis
-
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import PreparedQuote, Status, VehicleInfo
+from redis.asyncio import Redis
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
@@ -35,7 +34,6 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
     pool = await asyncpg.create_pool(DB)
     repo = PostgresQuotes(pool)
-    await repo.migrate()
     async with pool.acquire() as c:
         await c.execute("TRUNCATE quote_vehicles, quote_owners, quote_outbox, quotes")
     redis = Redis.from_url(REDIS)
@@ -51,8 +49,8 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             == 1
         )
     # Simulate the former consumer dying after delivery. Use FastStream's envelope.
-    from faststream.redis import RedisBroker
     from app.infra.redis_adapters import StreamQueue
+    from faststream.redis import RedisBroker
 
     broker = RedisBroker(REDIS)
     await broker.start()

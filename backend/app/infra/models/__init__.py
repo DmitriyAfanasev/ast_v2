@@ -1,0 +1,39 @@
+"""ORM models registered on the shared metadata for Alembic."""
+
+from app.infra.models.base import Base
+from app.infra.models.login_attempt import LoginAttempt
+from app.infra.models.mail_cursor import MailCursor
+from app.infra.models.mail_message import MailMessage
+from app.infra.models.mail_pending_outgoing import MailPendingOutgoing
+from app.infra.models.mail_pending_read_flag import MailPendingReadFlag
+from app.infra.models.mail_pending_sent_copy import MailPendingSentCopy
+from app.infra.models.permission import Permission
+from app.infra.models.quote_outbox import QuoteOutbox
+from app.infra.models.quote_owner import QuoteOwner
+from app.infra.models.quote_record import QuoteRecord
+from app.infra.models.quote_vehicle import QuoteVehicle
+from app.infra.models.role import Role
+from app.infra.models.role_permission import RolePermission
+from app.infra.models.session import Session
+from app.infra.models.user import User
+from app.infra.models.user_role import UserRole
+
+__all__ = [
+    "Base",
+    "LoginAttempt",
+    "MailCursor",
+    "MailMessage",
+    "MailPendingOutgoing",
+    "MailPendingReadFlag",
+    "MailPendingSentCopy",
+    "Permission",
+    "QuoteOutbox",
+    "QuoteOwner",
+    "QuoteRecord",
+    "QuoteVehicle",
+    "Role",
+    "RolePermission",
+    "Session",
+    "User",
+    "UserRole",
+]

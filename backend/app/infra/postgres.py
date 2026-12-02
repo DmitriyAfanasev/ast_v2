@@ -1,165 +1,187 @@
 """Заявки и outbox изменяются в одной транзакции PostgreSQL."""
 
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import asyncpg
+from sqlalchemy import func, select, tuple_, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.infra.database import engine_from_pool
+from app.infra.models import QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
 from app.quotes.models import Quote, Status, VehicleInfo
-
-
-def as_quote(row):
-    if row is None:
-        return None
-    return Quote(**{**dict(row), "status": Status(row["status"])})
 
 
 class PostgresQuotes:
     def __init__(self, pool: asyncpg.Pool):
         self.pool = pool
+        self.engine = engine_from_pool(pool)
 
-    async def migrate(self):
-        migrations = Path(__file__).resolve().parents[2] / "migrations"
-        async with self.pool.acquire() as connection, connection.transaction():
-            await connection.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('ast-quote-migrations'))"
-            )
-            for name in ("001_quotes.sql", "002_auth.sql", "003_quote_vehicles.sql", "004_mail.sql"):
-                await connection.execute((migrations / name).read_text())
+    @staticmethod
+    def to_quote(record: QuoteRecord, vehicle: QuoteVehicle | None = None) -> Quote:
+        return Quote(
+            id=record.id,
+            url=record.url,
+            platform=record.platform,
+            status=Status(record.status),
+            attempt=record.attempt,
+            error=record.error,
+            result_key=record.result_key,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+            vehicle_make=vehicle.make if vehicle else None,
+            vehicle_model=vehicle.model if vehicle else None,
+            vehicle_year=vehicle.year if vehicle else None,
+        )
 
     async def create(self, url: str, platform: str, user_id: UUID | None = None) -> Quote:
-        async with self.pool.acquire() as c, c.transaction():
-            row = await c.fetchrow(
-                "INSERT INTO quotes(id,url,platform,status,attempt) VALUES($1,$2,$3,'queued',1) RETURNING *",
-                uuid4(),
-                url,
-                platform,
-            )
-            await c.execute("INSERT INTO quote_outbox(quote_id,attempt) VALUES($1,1)", row["id"])
+        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
+            record = QuoteRecord(id=uuid4(), url=url, platform=platform, status="queued", attempt=1)
+            db.add(record)
+            await db.flush()
+            db.add(QuoteOutbox(quote_id=record.id, attempt=1))
             if user_id is not None:
-                await c.execute(
-                    "INSERT INTO quote_owners(quote_id,user_id) VALUES($1,$2)", row["id"], user_id
-                )
-            return as_quote(row)
+                db.add(QuoteOwner(quote_id=record.id, user_id=user_id))
+            return self.to_quote(record)
 
     async def owned_by(self, quote_id: UUID, user_id: UUID) -> bool:
-        async with self.pool.acquire() as c:
-            return await c.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM quote_owners WHERE quote_id=$1 AND user_id=$2)",
-                quote_id,
-                user_id,
+        async with AsyncSession(self.engine) as db:
+            return bool(
+                await db.scalar(
+                    select(QuoteOwner.quote_id).where(
+                        QuoteOwner.quote_id == quote_id, QuoteOwner.user_id == user_id
+                    )
+                )
             )
 
     async def list_for_user(
         self, user_id: UUID, limit: int, before: UUID | None = None
     ) -> list[Quote]:
-        """Страница заявок владельца в устойчивом порядке от новых к старым."""
-        async with self.pool.acquire() as c:
-            rows = await c.fetch(
-                """
-                SELECT q.*, v.make AS vehicle_make, v.model AS vehicle_model,
-                       v.year AS vehicle_year FROM quotes q
-                JOIN quote_owners o ON o.quote_id=q.id
-                LEFT JOIN quote_vehicles v ON v.quote_id=q.id
-                WHERE o.user_id=$1 AND (
-                    $2::uuid IS NULL OR (q.created_at, q.id) < (
-                        SELECT cursor_quote.created_at, cursor_quote.id
-                        FROM quotes cursor_quote
-                        JOIN quote_owners cursor_owner ON cursor_owner.quote_id=cursor_quote.id
-                        WHERE cursor_quote.id=$2 AND cursor_owner.user_id=$1
-                    )
-                )
-                ORDER BY q.created_at DESC, q.id DESC
-                LIMIT $3
-                """,
-                user_id,
-                before,
-                limit,
+        query = (
+            select(QuoteRecord, QuoteVehicle)
+            .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
+            .outerjoin(QuoteVehicle, QuoteVehicle.quote_id == QuoteRecord.id)
+            .where(QuoteOwner.user_id == user_id)
+        )
+        if before is not None:
+            anchor = aliased(QuoteRecord)
+            owner = aliased(QuoteOwner)
+            cursor = (
+                select(anchor.created_at, anchor.id)
+                .join(owner, owner.quote_id == anchor.id)
+                .where(anchor.id == before, owner.user_id == user_id)
+                .scalar_subquery()
             )
-            return [as_quote(row) for row in rows]
+            query = query.where(tuple_(QuoteRecord.created_at, QuoteRecord.id) < cursor)
+        query = query.order_by(QuoteRecord.created_at.desc(), QuoteRecord.id.desc()).limit(limit)
+        async with AsyncSession(self.engine) as db:
+            return [
+                self.to_quote(record, vehicle)
+                for record, vehicle in (await db.execute(query)).all()
+            ]
 
     async def get_many_for_user(self, user_id: UUID, quote_ids: list[UUID]) -> list[Quote]:
-        """Обновляет только те заявки из списка, которые принадлежат пользователю."""
-        async with self.pool.acquire() as c:
-            rows = await c.fetch(
-                """
-                SELECT q.*, v.make AS vehicle_make, v.model AS vehicle_model,
-                       v.year AS vehicle_year FROM quotes q
-                JOIN quote_owners o ON o.quote_id=q.id
-                LEFT JOIN quote_vehicles v ON v.quote_id=q.id
-                WHERE o.user_id=$1 AND q.id=ANY($2::uuid[])
-                """,
-                user_id,
-                quote_ids,
-            )
-            return [as_quote(row) for row in rows]
+        query = (
+            select(QuoteRecord, QuoteVehicle)
+            .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
+            .outerjoin(QuoteVehicle, QuoteVehicle.quote_id == QuoteRecord.id)
+            .where(QuoteOwner.user_id == user_id, QuoteRecord.id.in_(quote_ids))
+        )
+        async with AsyncSession(self.engine) as db:
+            return [
+                self.to_quote(record, vehicle)
+                for record, vehicle in (await db.execute(query)).all()
+            ]
 
     async def get(self, quote_id: UUID) -> Quote | None:
-        async with self.pool.acquire() as c:
-            return as_quote(await c.fetchrow(
-                """SELECT q.*, v.make AS vehicle_make, v.model AS vehicle_model,
-                          v.year AS vehicle_year
-                   FROM quotes q LEFT JOIN quote_vehicles v ON v.quote_id=q.id WHERE q.id=$1""",
-                quote_id,
-            ))
+        async with AsyncSession(self.engine) as db:
+            row = (
+                await db.execute(
+                    select(QuoteRecord, QuoteVehicle)
+                    .outerjoin(QuoteVehicle, QuoteVehicle.quote_id == QuoteRecord.id)
+                    .where(QuoteRecord.id == quote_id)
+                )
+            ).first()
+            return self.to_quote(*row) if row else None
 
     async def retry(self, quote_id: UUID) -> Quote | None:
-        async with self.pool.acquire() as c, c.transaction():
-            row = await c.fetchrow(
-                "UPDATE quotes SET status='queued', attempt=attempt+1, error=NULL, updated_at=now() WHERE id=$1 AND status='failed' RETURNING *",
-                quote_id,
-            )
-            if row:
-                await c.execute(
-                    "INSERT INTO quote_outbox(quote_id,attempt) VALUES($1,$2)",
-                    quote_id,
-                    row["attempt"],
+        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
+            record = await db.scalar(
+                update(QuoteRecord)
+                .where(QuoteRecord.id == quote_id, QuoteRecord.status == "failed")
+                .values(
+                    status="queued",
+                    attempt=QuoteRecord.attempt + 1,
+                    error=None,
+                    updated_at=func.now(),
                 )
-            return as_quote(row)
+                .returning(QuoteRecord)
+            )
+            if record:
+                db.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))
+                return self.to_quote(record)
+            return None
 
     async def begin(self, quote_id: UUID, attempt: int) -> Quote | None:
-        async with self.pool.acquire() as c:
-            row = await c.fetchrow(
-                "UPDATE quotes SET status='processing', updated_at=now() WHERE id=$1 AND attempt=$2 AND status IN ('queued','processing') RETURNING *",
-                quote_id,
-                attempt,
+        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
+            record = await db.scalar(
+                update(QuoteRecord)
+                .where(
+                    QuoteRecord.id == quote_id,
+                    QuoteRecord.attempt == attempt,
+                    QuoteRecord.status.in_(["queued", "processing"]),
+                )
+                .values(status="processing", updated_at=func.now())
+                .returning(QuoteRecord)
             )
-            return as_quote(row)
+            return self.to_quote(record) if record else None
 
     async def complete(
         self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
     ) -> None:
-        async with self.pool.acquire() as c, c.transaction():
-            changed = await c.fetchval(
-                "UPDATE quotes SET status='ready',result_key=$3,error=NULL,updated_at=now() WHERE id=$1 AND attempt=$2 AND status='processing' RETURNING id",
-                quote_id,
-                attempt,
-                key,
+        async with AsyncSession(self.engine) as db, db.begin():
+            changed = await db.scalar(
+                update(QuoteRecord)
+                .where(
+                    QuoteRecord.id == quote_id,
+                    QuoteRecord.attempt == attempt,
+                    QuoteRecord.status == "processing",
+                )
+                .values(status="ready", result_key=key, error=None, updated_at=func.now())
+                .returning(QuoteRecord.id)
             )
             if changed and vehicle is not None:
-                await c.execute(
-                    """INSERT INTO quote_vehicles(quote_id,make,model,year) VALUES($1,$2,$3,$4)
-                       ON CONFLICT (quote_id) DO UPDATE
-                       SET make=EXCLUDED.make, model=EXCLUDED.model, year=EXCLUDED.year""",
-                    quote_id,
-                    vehicle.make,
-                    vehicle.model,
-                    vehicle.year,
+                statement = insert(QuoteVehicle).values(
+                    quote_id=quote_id, make=vehicle.make, model=vehicle.model, year=vehicle.year
+                )
+                await db.execute(
+                    statement.on_conflict_do_update(
+                        index_elements=[QuoteVehicle.quote_id],
+                        set_={
+                            "make": statement.excluded.make,
+                            "model": statement.excluded.model,
+                            "year": statement.excluded.year,
+                        },
+                    )
                 )
 
     async def fail(self, quote_id: UUID, attempt: int, message: str, retry: bool) -> None:
-        async with self.pool.acquire() as c, c.transaction():
-            row = await c.fetchrow(
-                "UPDATE quotes SET status=$3,attempt=attempt+$4,error=$5,updated_at=now() WHERE id=$1 AND attempt=$2 AND status='processing' RETURNING *",
-                quote_id,
-                attempt,
-                "queued" if retry else "failed",
-                int(retry),
-                message,
-            )
-            if row and retry:
-                await c.execute(
-                    "INSERT INTO quote_outbox(quote_id,attempt) VALUES($1,$2)",
-                    quote_id,
-                    row["attempt"],
+        async with AsyncSession(self.engine) as db, db.begin():
+            record = await db.scalar(
+                update(QuoteRecord)
+                .where(
+                    QuoteRecord.id == quote_id,
+                    QuoteRecord.attempt == attempt,
+                    QuoteRecord.status == "processing",
                 )
+                .values(
+                    status="queued" if retry else "failed",
+                    attempt=QuoteRecord.attempt + int(retry),
+                    error=message,
+                    updated_at=func.now(),
+                )
+                .returning(QuoteRecord)
+            )
+            if record and retry:
+                db.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))

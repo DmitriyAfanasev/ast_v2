@@ -3,26 +3,27 @@
 import os
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app.api.dependencies import current_user, is_mail_admin, same_origin
-from app.auth.service import COOKIE_NAME, SESSION_SECONDS
+from app.api.dependencies import current_user, same_origin
+from app.api.injection import get_auth
+from app.api.schemas.auth import LoginBody
+from app.core.security import COOKIE_NAME, SESSION_SECONDS
+from app.infra.auth import AuthStore
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-class LoginBody(BaseModel):
-    email: str = Field(min_length=1, max_length=254)
-    password: str = Field(min_length=1, max_length=1024)
-
-
 @router.post("/login", dependencies=[Depends(same_origin)])
-async def login(body: LoginBody, request: Request, response: Response):
-    auth = request.app.state.auth
+async def login(
+    body: LoginBody,
+    request: Request,
+    response: Response,
+    auth: Annotated[AuthStore, Depends(get_auth)],
+):
     user = await auth.authenticate(body.email, body.password)
     if not user:
-        raise HTTPException(401, "Неверный логин или пароль, либо вход временно ограничен")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль, либо вход временно ограничен")
     session = await auth.create_session(user["id"], request.cookies.get(COOKIE_NAME))
     response.set_cookie(
         COOKIE_NAME,
@@ -40,14 +41,16 @@ async def login(body: LoginBody, request: Request, response: Response):
 @router.get("/me")
 async def me(response: Response, user: Annotated[dict, Depends(current_user)]):
     response.headers["Cache-Control"] = "no-store"
-    return {**user, "is_admin": is_mail_admin(user)}
+    return user
 
 
 @router.post("/logout", dependencies=[Depends(same_origin)])
-async def logout(request: Request, response: Response):
+async def logout(
+    request: Request, response: Response, auth: Annotated[AuthStore, Depends(get_auth)],
+):
     session = request.cookies.get(COOKIE_NAME)
     if session:
-        await request.app.state.auth.delete_session(session)
+        await auth.delete_session(session)
     response.delete_cookie(
         COOKIE_NAME,
         path="/",

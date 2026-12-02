@@ -1,22 +1,24 @@
-"""Create an approved account: python -m app.auth.create_user EMAIL."""
+"""Create an approved account: python -m app.cli.create_user EMAIL."""
 
 import argparse
 import asyncio
 import getpass
 
-import asyncpg
+from sqlalchemy.exc import IntegrityError
 
-from app.auth.service import AuthStore, normalize_email
-from app.infra.postgres import PostgresQuotes
+from app.core.security import normalize_email
+from app.infra.auth import AuthStore
+from app.infra.database import create_engine
 from app.infra.runtime import pool
 
 
 async def create(email: str, password: str):
     db = await pool()
+    engine = create_engine()
     try:
-        await PostgresQuotes(db).migrate()
-        await AuthStore(db).create_user(email, password)
+        await AuthStore(db, engine).create_user(email, password)
     finally:
+        await engine.dispose()
         await db.close()
 
 
@@ -34,7 +36,7 @@ def main():
         parser.error("Пароли не совпадают")
     try:
         asyncio.run(create(email, password))
-    except asyncpg.UniqueViolationError:
+    except IntegrityError:
         parser.error("Пользователь с таким email уже существует")
     print("Пользователь создан.")
 

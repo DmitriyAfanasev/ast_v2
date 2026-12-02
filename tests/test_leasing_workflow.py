@@ -1,15 +1,11 @@
 import logging
-import sqlite3
 from decimal import Decimal
-from email.message import EmailMessage
 from io import BytesIO
-from pathlib import Path
 
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.leasing_worker import poll, poll_with_retry_delay
-from app.llm.leasing import MailKind
+from app.mail.worker import poll_with_retry_delay
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
     prepare_offer,
@@ -18,7 +14,6 @@ from app.services.leasing_workflow import (
     proposal_photos,
     render_offer,
 )
-from app.services.mailbox import IncomingMail, MailSettings, RetryableSendError
 from PIL import Image
 from pypdf import PdfReader
 
@@ -33,12 +28,11 @@ async def test_transient_poll_failure_retries_then_resets(monkeypatch: pytest.Mo
         if attempts < 3:
             raise OSError("TLS interrupted")
 
-    monkeypatch.setattr("app.leasing_worker.poll", fake_poll)
-    with sqlite3.connect(":memory:") as db:
-        assert await poll_with_retry_delay(db, None, Decimal(".22"), Decimal(0), 0) == (1, 30)
-        assert await poll_with_retry_delay(db, None, Decimal(".22"), Decimal(0), 1) == (2, 60)
-        assert await poll_with_retry_delay(db, None, Decimal(".22"), Decimal(0), 2) == (0, 60)
-        assert await poll_with_retry_delay(db, None, Decimal(".22"), Decimal(0), 0, 45) == (0, 45)
+    monkeypatch.setattr("app.mail.worker.poll", fake_poll)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 60) == (1, 30)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 1, 60) == (2, 60)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 2, 60) == (0, 60)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 45) == (0, 45)
 
 
 def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,6 +107,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
                 CarListing(
                     source="test",
                     external_id=str(i),
+                    source_url=f"https://example.com/{i}",
                     brand="Audi",
                     model="A8",
                     mileage_km=5000,
@@ -158,7 +153,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
         Decimal(200000),
     )
     assert pdf is not None
-    assert pdf == b"1100000.00"
+    assert pdf.pdf == b"1100000.00"
+    assert pdf.listing_url == "https://example.com/5"
 
 
 def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
@@ -198,9 +194,21 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     assert "Диски R20" in appendix and "Панорамная крыша" in appendix
 
 
-def test_offer_omits_unknown_trim_and_fills_empty_photo_slots() -> None:
+def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> None:
+    from app.services import leasing_workflow
+
+    rendered_html = []
+    html_class = leasing_workflow.HTML
+
+    def capture_html(*args, **kwargs):
+        rendered_html.append(kwargs["string"])
+        return html_class(*args, **kwargs)
+
+    monkeypatch.setattr(leasing_workflow, "HTML", capture_html)
     image = BytesIO()
     Image.new("RGB", (40, 40), "red").save(image, "JPEG")
+    second = BytesIO()
+    Image.new("RGB", (40, 40), "blue").save(second, "JPEG")
     listing = CarListing(
         source="drom", external_id="1", brand="BMW", model="X5", price=13950000,
         currency="RUB", country="RU", city="Екатеринбург", transmission="automatic",
@@ -211,12 +219,37 @@ def test_offer_omits_unknown_trim_and_fills_empty_photo_slots() -> None:
         extra={"attributes": {"Привод": "4WD"}},
     )
     pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
-                       Decimal(14150000), [image.getvalue(), None])
+                       Decimal(14150000), [image.getvalue(), None, image.getvalue(), second.getvalue()])
     cover = PdfReader(BytesIO(pdf)).pages[0].extract_text()
     assert "РФЕкатеринбург" in "".join(cover.split()) and "Город" not in cover
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
     assert "Автодоводчики дверей" in cover and "M Sport" in cover
+    assert rendered_html[0].count('src="https://proposal.invalid/photo-0.jpg"') == 1
+    assert rendered_html[0].count('src="https://proposal.invalid/photo-1.jpg"') == 1
+    assert 'src="https://proposal.invalid/photo-2.jpg"' not in rendered_html[0]
+    assert 'src="../assets/photo-placeholder.svg"' not in rendered_html[0]
+
+
+def test_offer_keeps_placeholder_when_no_confirmed_cover(monkeypatch) -> None:
+    from app.services import leasing_workflow
+
+    rendered_html = []
+    html_class = leasing_workflow.HTML
+
+    def capture_html(*args, **kwargs):
+        rendered_html.append(kwargs["string"])
+        return html_class(*args, **kwargs)
+
+    monkeypatch.setattr(leasing_workflow, "HTML", capture_html)
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "red").save(image, "JPEG")
+    listing = CarListing(source="drom", external_id="1", brand="BMW", model="X5",
+                         price=100, currency="RUB", country="RU")
+    render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100),
+                 [None, image.getvalue()])
+    assert 'src="../assets/photo-placeholder.svg"' in rendered_html[0]
+    assert rendered_html[0].count('src="https://proposal.invalid/photo-1.jpg"') == 1
 
 
 @pytest.mark.asyncio
@@ -279,273 +312,3 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
     assert result is None
     assert calls == ["auto_ru", "drom"]
-
-
-@pytest.mark.asyncio
-async def test_outgoing_queue_survives_restart_and_retries_before_smtp_submission(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    class Mailbox:
-        settings = MailSettings("ast@example.test", "secret")
-        attempts = 0
-        sent = []
-
-        def read_after(self, uid: int) -> tuple:
-            messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
-            return 42, messages if uid < 2 else []
-
-        def send_prepared(self, message: EmailMessage) -> None:
-            self.attempts += 1
-            self.sent.append(message.as_bytes())
-            if self.attempts == 1:
-                raise RetryableSendError("network unreachable")
-
-        def archive_sent(self, message: EmailMessage) -> None:
-            pass
-
-        def mark_read(self, uid: int, validity: int) -> None:
-            pass
-
-    async def immediate(function: object, *args: object, **kwargs: object) -> object:
-        return function(*args, **kwargs)
-
-    async def classify(*args: object) -> MailKind:
-        return MailKind.REQUEST
-
-    async def prepare(*args: object) -> bytes:
-        return b"pdf"
-
-    clock = [1000.0]
-    monkeypatch.setattr("app.leasing_worker.asyncio.to_thread", immediate)
-    monkeypatch.setattr("app.leasing_worker.time.time", lambda: clock[0])
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    mailbox = Mailbox()
-    state = tmp_path / "state.sqlite3"
-    with sqlite3.connect(state) as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert db.execute("SELECT state, attempts FROM pending_outgoing").fetchall() == [("queued", 1)]
-    with sqlite3.connect(state) as db:
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert mailbox.attempts == 1
-        clock[0] += 30
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert mailbox.attempts == 2
-        assert mailbox.sent[0] == mailbox.sent[1]
-        assert db.execute("SELECT status FROM messages").fetchone()[0] == "sent"
-        assert db.execute("SELECT count(*) FROM pending_outgoing").fetchone()[0] == 0
-
-
-@pytest.mark.asyncio
-async def test_poll_sends_once_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeMailbox:
-        settings = MailSettings("ast@example.test", "secret")
-        sent: list[tuple] = []
-        marked: list[tuple] = []
-
-        def read_after(self, uid: int) -> tuple:
-            return 42, [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
-
-        def send_prepared(self, *args: object) -> EmailMessage:
-            self.sent.append(args)
-            message = EmailMessage()
-            message["Message-ID"] = "<reply@example.test>"
-            message.set_content("КП")
-            return message
-
-        def archive_sent(self, message: EmailMessage) -> None:
-            pass
-
-        def mark_read(self, uid: int, validity: int) -> None:
-            self.marked.append((uid, validity))
-
-    async def prepare(*args: object) -> bytes:
-        return b"pdf"
-
-    async def classify(*args: object) -> MailKind:
-        return MailKind.REQUEST
-
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    mailbox = FakeMailbox()
-    with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, mailbox, Decimal("0.22"), Decimal(200000))
-        await poll(db, mailbox, Decimal("0.22"), Decimal(200000))
-        assert len(mailbox.sent) == 1
-        assert mailbox.marked == [(2, 42)]
-        assert db.execute("SELECT status FROM messages").fetchone()[0] == "sent"
-
-
-@pytest.mark.asyncio
-async def test_failed_mark_as_read_retries_without_resending(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Mailbox:
-        settings = MailSettings("ast@example.test", "secret")
-        sent = 0
-        mark_attempts = 0
-
-        def read_after(self, uid: int) -> tuple:
-            messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
-            return 42, messages if uid < 2 else []
-
-        def send_prepared(self, *args: object) -> EmailMessage:
-            self.sent += 1
-            message = EmailMessage()
-            message["Message-ID"] = "<reply@example.test>"
-            message.set_content("КП")
-            return message
-
-        def archive_sent(self, message: EmailMessage) -> None:
-            pass
-
-        def mark_read(self, uid: int, validity: int) -> None:
-            self.mark_attempts += 1
-            if self.mark_attempts == 1:
-                raise OSError("temporary IMAP failure")
-
-    async def prepare(*args: object) -> bytes:
-        return b"pdf"
-
-    async def classify(*args: object) -> MailKind:
-        return MailKind.REQUEST
-
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    mailbox = Mailbox()
-    with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert db.execute("SELECT uid FROM pending_read_flags").fetchall() == [(2,)]
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert db.execute("SELECT uid FROM pending_read_flags").fetchall() == []
-        assert mailbox.sent == 1 and mailbox.mark_attempts == 2
-
-
-@pytest.mark.asyncio
-async def test_failed_sent_copy_retries_without_resending(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    class Mailbox:
-        settings = MailSettings("ast@example.test", "secret")
-        sent = 0
-        archive_attempts = 0
-
-        def read_after(self, uid: int) -> tuple:
-            messages = [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
-            return 42, messages if uid < 2 else []
-
-        def send_prepared(self, *args: object) -> EmailMessage:
-            self.sent += 1
-            message = EmailMessage()
-            message["Message-ID"] = "<reply@example.test>"
-            message.set_content("КП")
-            message.add_attachment(b"pdf", maintype="application", subtype="pdf", filename="offer.pdf")
-            return message
-
-        def archive_sent(self, message: EmailMessage) -> None:
-            self.archive_attempts += 1
-            assert list(message.iter_attachments())[0].get_payload(decode=True) == b"pdf"
-            if self.archive_attempts == 1:
-                raise OSError("temporary IMAP failure")
-
-        def mark_read(self, uid: int, validity: int) -> None:
-            pass
-
-    async def prepare(*args: object) -> bytes:
-        return b"pdf"
-
-    async def classify(*args: object) -> MailKind:
-        return MailKind.REQUEST
-
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    mailbox = Mailbox()
-    state = tmp_path / "state.sqlite3"
-    with sqlite3.connect(state) as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert db.execute("SELECT count(*) FROM pending_sent_copies").fetchone()[0] == 1
-    with sqlite3.connect(state) as db:
-        await poll(db, mailbox, Decimal("0.22"), Decimal(0))
-        assert db.execute("SELECT count(*) FROM pending_sent_copies").fetchone()[0] == 0
-        assert mailbox.sent == 1 and mailbox.archive_attempts == 2
-
-
-@pytest.mark.asyncio
-async def test_ambiguous_smtp_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FailingMailbox:
-        settings = MailSettings("ast@example.test", "secret")
-        attempts = 0
-
-        def read_after(self, uid: int) -> tuple:
-            return 42, [IncomingMail(2, "manager@example.test", "Audi", "<a@b>", "Audi A8")]
-
-        def send_prepared(self, *args: object) -> None:
-            self.attempts += 1
-            raise OSError("connection lost after SMTP submission")
-
-    async def prepare(*args: object) -> bytes:
-        return b"pdf"
-
-    async def classify(*args: object) -> MailKind:
-        return MailKind.REQUEST
-
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    mailbox = FailingMailbox()
-    with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, mailbox, Decimal("0.22"), Decimal(200000))
-        await poll(db, mailbox, Decimal("0.22"), Decimal(200000))
-        assert mailbox.attempts == 1
-        assert (
-            db.execute("SELECT status FROM messages").fetchone()[0] == "failed_or_delivery_unknown"
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", [MailKind.OTHER, MailKind.UNCERTAIN])
-async def test_non_request_does_not_search_or_send(
-    monkeypatch: pytest.MonkeyPatch, kind: MailKind
-) -> None:
-    class FakeMailbox:
-        settings = MailSettings("ast@example.test", "secret")
-
-        def read_after(self, uid: int) -> tuple:
-            return 42, [IncomingMail(2, "sender@example.test", "News", "<x@y>", "Hello")]
-
-        def send_prepared(self, *args: object) -> None:
-            pytest.fail("Should not send a reply")
-
-    async def classify(*args: object) -> MailKind:
-        return kind
-
-    async def prepare(*args: object) -> bytes:
-        pytest.fail("Should not start a search")
-
-    monkeypatch.setattr("app.leasing_worker.leasing_client", lambda settings: None)
-    monkeypatch.setattr("app.leasing_worker.classify_mail", classify)
-    monkeypatch.setattr("app.leasing_worker.prepare_offer", prepare)
-    with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER)")
-        db.execute("CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT)")
-        db.execute("INSERT INTO cursor VALUES (1,42,1)")
-        await poll(db, FakeMailbox(), Decimal("0.22"), Decimal(200000))
-        status = db.execute("SELECT status FROM messages").fetchone()[0]
-        assert status == ("ignored_other" if kind == MailKind.OTHER else "classification_uncertain")

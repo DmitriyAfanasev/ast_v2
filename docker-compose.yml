@@ -3,7 +3,7 @@ services:
   leasing:
     build: .
     init: true
-    command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.leasing_worker"]
+    command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]
     env_file: .env
     environment:
       PYTHONPATH: /app/backend
@@ -12,6 +12,8 @@ services:
     volumes:
       - documents:/data/documents
       - codex_auth:/home/ast/.codex
+    depends_on:
+      postgres: {condition: service_healthy}
     restart: on-failure
 
   postgres:

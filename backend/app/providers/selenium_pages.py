@@ -29,9 +29,9 @@ class SeleniumPageLoader:
         self._check_url(url)
         options = webdriver.ChromeOptions()
         settings = get_settings()
-        if settings.avito_browser_headless:
+        if settings.browser_headless:
             options.add_argument("--headless=new")
-        binary = settings.avito_browser_executable_path or shutil.which("chromium")
+        binary = settings.browser_executable_path or shutil.which("chromium")
         if binary:
             options.binary_location = binary
         # Let the installed Chrome choose its own current User-Agent and

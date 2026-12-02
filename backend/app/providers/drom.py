@@ -3,7 +3,7 @@
 import asyncio
 import re
 from datetime import UTC, datetime
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -90,12 +90,14 @@ class DromProvider:
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
         listings = parse_drom_html(html, page_url=url if detail else None)
         if not detail:
-            match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", url)
+            parts = urlsplit(url)
+            base_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+            match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url)
             if match:
-                next_url = f"{match[1]}page{int(match[2] or 1) + 1}/"
-                if any(urljoin(url, link.get("href", "")) == next_url for link in
+                next_path = f"{match[1]}page{int(match[2] or 1) + 1}/"
+                if any(urlsplit(urljoin(url, link.get("href", "")))._replace(query="", fragment="").geturl() == next_path for link in
                        BeautifulSoup(html, "html.parser").find_all("a", href=True)):
-                    self._next_pages[url] = next_url
+                    self._next_pages[url] = next_path + (f"?{parts.query}" if parts.query else "")
         for listing in listings:
             if listing.source_url:
                 self._urls[listing.external_id] = listing.source_url
@@ -125,6 +127,16 @@ class DromProvider:
         if filters.year_from is not None and filters.year_from == filters.year_to:
             path += f"year-{filters.year_from}/"
             brand_path += f"year-{filters.year_from}/"
+        else:
+            params = {}
+            if filters.year_from is not None:
+                params["minyear"] = filters.year_from
+            if filters.year_to is not None:
+                params["maxyear"] = filters.year_to
+            if params:
+                query = "?" + urlencode(params)
+                path += query
+                brand_path += query
         try:
             listings = await self._fetch(path)
         except ProviderRequestRejected as exc:
@@ -134,7 +146,7 @@ class DromProvider:
             # strict model matching on one broader manufacturer page instead.
             path = brand_path
             listings = await self._fetch(path)
-        if filters.year_from is not None and filters.year_from == filters.year_to:
+        if filters.year_from is not None or filters.year_to is not None:
             # Follow only explicit pagination links, with a firm bound on requests.
             for _ in range(4):
                 next_page = self._next_pages.pop(path, None)

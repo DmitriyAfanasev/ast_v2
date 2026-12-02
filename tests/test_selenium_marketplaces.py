@@ -76,7 +76,7 @@ def test_selenium_loader_checks_main_document_status(
 
     monkeypatch.setattr(
         "app.providers.selenium_pages.get_settings",
-        lambda: SimpleNamespace(avito_browser_headless=True, avito_browser_executable_path=None),
+        lambda: SimpleNamespace(browser_headless=True, browser_executable_path=None),
     )
     monkeypatch.setattr("app.providers.selenium_pages.shutil.which", lambda name: None)
     monkeypatch.setattr("app.providers.selenium_pages.Service", lambda **kwargs: None)

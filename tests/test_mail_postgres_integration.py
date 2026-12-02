@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from email.message import EmailMessage
@@ -16,9 +15,9 @@ from app.api.main import app
 from app.infra.postgres import PostgresQuotes
 from app.llm.leasing import MailKind
 from app.mail.history import day_bounds, history
-from app.mail.import_sqlite import import_state, read_snapshot
 from app.mail.store import MailStore
 from app.mail.worker import poll
+from app.services.leasing_workflow import PreparedOffer
 from app.services.mailbox import IncomingMail, MailSettings, RetryableSendError
 
 
@@ -34,56 +33,50 @@ def prepared_mail() -> bytes:
     return message.as_bytes()
 
 
-def sqlite_snapshot(path):
-    with sqlite3.connect(path) as db:
-        db.executescript("""
-            CREATE TABLE cursor (id INTEGER PRIMARY KEY, validity INTEGER, uid INTEGER);
-            CREATE TABLE messages (message_id TEXT PRIMARY KEY, uid INTEGER, status TEXT);
-            CREATE TABLE pending_outgoing (message_id TEXT PRIMARY KEY, uid INTEGER, validity INTEGER,
-                message BLOB, state TEXT, attempts INTEGER, next_attempt REAL);
-            CREATE TABLE pending_read_flags (validity INTEGER, uid INTEGER, PRIMARY KEY(validity,uid));
-            CREATE TABLE pending_sent_copies (message_id TEXT PRIMARY KEY, message BLOB);
-            INSERT INTO cursor VALUES(1,42,100);
-            INSERT INTO messages VALUES('<queued@test>',99,'queued');
-            INSERT INTO messages VALUES('<sending@test>',100,'queued');
-        """)
-        raw = prepared_mail()
-        db.executemany(
-            "INSERT INTO pending_outgoing VALUES(?,?,?,?,?,?,?)",
-            [
-                ("<queued@test>", 99, 42, raw, "queued", 2, 0),
-                ("<sending@test>", 100, 42, raw, "sending", 0, 0),
-            ],
-        )
-        db.execute("INSERT INTO pending_read_flags VALUES(42,98)")
-        db.execute("INSERT INTO pending_sent_copies VALUES(?,?)", ("<sent@test>", raw))
-    return read_snapshot(path)
+def injected(value):
+    async def dependency():
+        return value
+
+    return dependency
 
 
-async def test_import_preserves_and_claims_without_duplicate(tmp_path):
+async def test_new_mailbox_initialization_and_outgoing_recovery():
     url = os.getenv("TEST_AUTH_DATABASE_URL")
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
     mailbox = f"{uuid4()}@example.test"
     try:
-        await PostgresQuotes(pool).migrate()
-        snapshot = sqlite_snapshot(tmp_path / "old.sqlite3")
-        counts = await import_state(pool, mailbox, snapshot)
-        assert counts == {"messages": 2, "outgoing": 2, "flags": 1, "copies": 1}
-        with pytest.raises(RuntimeError, match="уже существует"):
-            await import_state(pool, mailbox, snapshot)
         store = MailStore(pool, mailbox)
+        await store.ensure_cursor()
+        assert await store.cursor() == (None, None)
+        class ExistingMailbox:
+            def latest_uid(self):
+                return 42, 100
+
+        await poll(store, ExistingMailbox(), Decimal(".22"), Decimal(0))
+        await store.ensure_cursor()
         assert await store.cursor() == (42, 100)
+        raw = prepared_mail()
         async with pool.acquire() as c:
-            rows = await c.fetch(
-                "SELECT message_id,state,attempts,message FROM mail_pending_outgoing WHERE mailbox=$1 ORDER BY message_id",
-                mailbox,
-            )
-            assert [(r["state"], r["attempts"], bytes(r["message"])) for r in rows] == [
-                ("queued", 2, snapshot["outgoing"][0][3]),
-                ("sending", 0, snapshot["outgoing"][1][3]),
-            ]
+            for message_id, uid, state in (
+                ("<queued@test>", 99, "queued"),
+                ("<sending@test>", 100, "sending"),
+            ):
+                await c.execute(
+                    "INSERT INTO mail_messages(mailbox,message_id,uid,status) VALUES($1,$2,$3,'queued')",
+                    mailbox,
+                    message_id,
+                    uid,
+                )
+                await c.execute(
+                    "INSERT INTO mail_pending_outgoing(mailbox,message_id,uid,validity,message,state) VALUES($1,$2,$3,42,$4,$5)",
+                    mailbox,
+                    message_id,
+                    uid,
+                    raw,
+                    state,
+                )
         await store.recover_sending()
         async with pool.acquire() as c:
             assert (
@@ -110,31 +103,6 @@ async def test_import_preserves_and_claims_without_duplicate(tmp_path):
         await pool.close()
 
 
-async def test_import_rolls_back_invalid_state(tmp_path):
-    url = os.getenv("TEST_AUTH_DATABASE_URL")
-    if not url:
-        pytest.skip("Требуется отдельная тестовая база PostgreSQL")
-    pool = await asyncpg.create_pool(url)
-    mailbox = f"{uuid4()}@example.test"
-    try:
-        await PostgresQuotes(pool).migrate()
-        snapshot = sqlite_snapshot(tmp_path / "old.sqlite3")
-        row = list(snapshot["outgoing"][0])
-        row[4] = "invalid-state"
-        snapshot["outgoing"][0] = tuple(row)
-        with pytest.raises(asyncpg.CheckViolationError):
-            await import_state(pool, mailbox, snapshot)
-        async with pool.acquire() as c:
-            assert not await c.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM mail_cursors WHERE mailbox=$1)", mailbox
-            )
-            assert not await c.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM mail_messages WHERE mailbox=$1)", mailbox
-            )
-    finally:
-        await pool.close()
-
-
 async def test_postgres_mail_flow_retries_and_history(monkeypatch):
     url = os.getenv("TEST_AUTH_DATABASE_URL")
     if not url:
@@ -142,12 +110,10 @@ async def test_postgres_mail_flow_retries_and_history(monkeypatch):
     pool = await asyncpg.create_pool(url)
     address = f"{uuid4()}@example.test"
     try:
-        await PostgresQuotes(pool).migrate()
-        await import_state(
-            pool,
-            address,
-            {"cursor": (42, 1), "messages": [], "outgoing": [], "flags": [], "copies": []},
-        )
+        async with pool.acquire() as connection:
+            await connection.execute(
+                "INSERT INTO mail_cursors(mailbox,validity,uid) VALUES($1,42,1)", address
+            )
         store = MailStore(pool, address)
 
         class FakeMailbox:
@@ -188,7 +154,7 @@ async def test_postgres_mail_flow_retries_and_history(monkeypatch):
             return MailKind.REQUEST
 
         async def offer(*args):
-            return b"%PDF-test"
+            return PreparedOffer(pdf=b"%PDF-test", listing_url="https://example.com/listing")
 
         monkeypatch.setattr("app.mail.worker.classify_mail", classify)
         monkeypatch.setattr("app.mail.worker.prepare_offer", offer)
@@ -238,6 +204,7 @@ async def test_postgres_mail_flow_retries_and_history(monkeypatch):
         assert result["items"][0]["request_text"] == "Нужна Toyota"
         assert "предложение во вложении" in result["items"][0]["response_text"]
         assert result["items"][0]["response_has_pdf"] is True
+        assert result["items"][0]["listing_url"] == "https://example.com/listing"
         assert (await history(pool, address, date(2026, 3, 1), "Europe/Samara", 20, None))[
             "requests"
         ] == 0
@@ -259,12 +226,10 @@ async def test_history_api_requires_admin(monkeypatch):
     pool = await asyncpg.create_pool(url)
     address = f"{uuid4()}@example.test"
     try:
-        await PostgresQuotes(pool).migrate()
-        await import_state(
-            pool,
-            address,
-            {"cursor": (42, 1), "messages": [], "outgoing": [], "flags": [], "copies": []},
-        )
+        async with pool.acquire() as connection:
+            await connection.execute(
+                "INSERT INTO mail_cursors(mailbox,validity,uid) VALUES($1,42,1)", address
+            )
         async with pool.acquire() as c:
             await c.execute(
                 """INSERT INTO mail_messages
@@ -286,16 +251,20 @@ async def test_history_api_requires_admin(monkeypatch):
         class Auth:
             async def get_user(self, session):
                 if session == "admin":
-                    return {"id": uuid4(), "email": "boss@example.test"}
+                    return {
+                        "id": uuid4(),
+                        "email": "boss@example.test",
+                        "permissions": ["mail.history.read"],
+                    }
                 if session == "user":
                     return {"id": uuid4(), "email": "user@example.test"}
                 return None
 
-        monkeypatch.setattr(app.state, "auth", Auth(), raising=False)
-        monkeypatch.setattr(app.state, "repo", SimpleNamespace(pool=pool), raising=False)
-        monkeypatch.setattr(
-            "app.api.dependencies.get_settings",
-            lambda: SimpleNamespace(mail_admin_emails="boss@example.test"),
+        from app.api.injection import get_auth, get_repo
+
+        monkeypatch.setitem(app.dependency_overrides, get_auth, injected(Auth()))
+        monkeypatch.setitem(
+            app.dependency_overrides, get_repo, injected(PostgresQuotes(pool))
         )
         monkeypatch.setattr(
             "app.api.routers.mail.get_settings", lambda: SimpleNamespace(mail_address=address)
@@ -341,12 +310,10 @@ async def test_uncertain_smtp_is_never_retried(monkeypatch):
     pool = await asyncpg.create_pool(url)
     address = f"{uuid4()}@example.test"
     try:
-        await PostgresQuotes(pool).migrate()
-        await import_state(
-            pool,
-            address,
-            {"cursor": (42, 1), "messages": [], "outgoing": [], "flags": [], "copies": []},
-        )
+        async with pool.acquire() as connection:
+            await connection.execute(
+                "INSERT INTO mail_cursors(mailbox,validity,uid) VALUES($1,42,1)", address
+            )
         store = MailStore(pool, address)
 
         class FakeMailbox:
@@ -392,35 +359,43 @@ async def test_uncertain_smtp_is_never_retried(monkeypatch):
         await pool.close()
 
 
-async def test_cli_migrates_sqlite_without_modifying_it(tmp_path):
-    import subprocess
-    import sys
-
+@pytest.mark.parametrize("kind", [MailKind.OTHER, MailKind.UNCERTAIN])
+async def test_non_request_does_not_send_or_create_offer(monkeypatch, kind):
     url = os.getenv("TEST_AUTH_DATABASE_URL")
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
-    path = tmp_path / "old.sqlite3"
-    sqlite_snapshot(path)
-    before = path.read_bytes()
+    pool = await asyncpg.create_pool(url)
     address = f"{uuid4()}@example.test"
-    env = os.environ | {"QUOTE_DATABASE_URL": url, "MAIL_ADDRESS": address, "PYTHONPATH": "backend"}
-    result = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, "-m", "app.mail.import_sqlite", "--path", str(path)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert path.read_bytes() == before
-    result_again = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, "-m", "app.mail.import_sqlite", "--path", str(path)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result_again.returncode != 0 and "уже существует" in result_again.stderr
-    assert path.read_bytes() == before
+    try:
+        store = MailStore(pool, address)
+        await store.ensure_cursor()
+        await store.initialize_cursor(42, 1)
+
+        class Mailbox:
+            settings = MailSettings(address, "fake")
+
+            def read_after(self, uid):
+                return 42, [IncomingMail(2, "sender@example.test", "News", "<x@y>", "Hello")]
+
+            def mark_read(self, uid, validity):
+                pass
+
+            def send_prepared(self, outgoing):
+                pytest.fail("Письмо не должно отправляться")
+
+        async def classify(*args):
+            return kind
+
+        async def offer(*args):
+            pytest.fail("Поиск не должен запускаться")
+
+        monkeypatch.setattr("app.mail.worker.classify_mail", classify)
+        monkeypatch.setattr("app.mail.worker.prepare_offer", offer)
+        monkeypatch.setattr("app.mail.worker.leasing_client", lambda settings: None)
+        await poll(store, Mailbox(), Decimal(".22"), Decimal(0))
+        expected = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
+        assert await store.get_status("<x@y>") == expected
+        assert await store.cursor() == (42, 2)
+        assert not await store.due_outgoing()
+    finally:
+        await pool.close()

@@ -3,6 +3,13 @@
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import DateTime, and_, cast, func, literal, or_, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from app.infra.database import engine_from_pool
+from app.infra.models import MailMessage, MailPendingOutgoing
+
 
 def day_bounds(day: date | None, timezone: str):
     try:
@@ -23,39 +30,70 @@ async def history(
     mailbox = mailbox.strip().casefold()
     if not mailbox:
         raise ValueError("Почтовый ящик не настроен")
-    where = """m.mailbox=$1 AND m.category IS DISTINCT FROM 'other'
-        AND ($2::timestamptz IS NULL OR (m.received_at >= $2 AND m.received_at < $3))"""
-    async with pool.acquire() as c:
-        stats = await c.fetchrow(
-            f"""SELECT COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE m.category='request') AS requests,
-            COUNT(*) FILTER (WHERE m.category='request' AND m.status='sent') AS sent,
-            COUNT(*) FILTER (WHERE m.status IN ('failed_or_delivery_unknown','invalid_message','classification_uncertain') OR p.state='unknown') AS needs_attention
-            FROM mail_messages m LEFT JOIN mail_pending_outgoing p
-              ON p.mailbox=m.mailbox AND p.message_id=m.message_id
-            WHERE {where}""",
-            mailbox,
-            start,
-            end,
+    m, p = MailMessage, MailPendingOutgoing
+    criteria = [m.mailbox == mailbox, m.category.is_distinct_from("other")]
+    if start is not None:
+        criteria.extend((m.received_at >= start, m.received_at < end))
+    join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
+    stats_query = (
+        select(
+            func.count().label("total"),
+            func.count().filter(m.category == "request").label("requests"),
+            func.count().filter(m.category == "request", m.status == "sent").label("sent"),
+            func.count()
+            .filter(
+                or_(
+                    m.status.in_(
+                        [
+                            "failed_or_delivery_unknown",
+                            "invalid_message",
+                            "classification_uncertain",
+                        ]
+                    ),
+                    p.state == "unknown",
+                )
+            )
+            .label("needs_attention"),
         )
-        rows = await c.fetch(
-            f"""SELECT m.message_id,m.uid,m.status,m.category,m.sender,m.subject,
-            m.request_text,m.response_text,m.response_has_pdf,m.received_at,m.received_at_source,m.sent_at,
-            p.state AS outgoing_state
-            FROM mail_messages m LEFT JOIN mail_pending_outgoing p
-              ON p.mailbox=m.mailbox AND p.message_id=m.message_id
-            WHERE {where} AND ($4::text IS NULL OR
-              (COALESCE(m.received_at,'-infinity'::timestamptz),m.uid,m.message_id) <
-              (SELECT COALESCE(anchor.received_at,'-infinity'::timestamptz),anchor.uid,anchor.message_id
-               FROM mail_messages anchor WHERE anchor.mailbox=$1 AND anchor.message_id=$4))
-            ORDER BY COALESCE(m.received_at,'-infinity'::timestamptz) DESC,m.uid DESC,m.message_id DESC
-            LIMIT $5""",
-            mailbox,
-            start,
-            end,
-            before,
-            limit + 1,
+        .select_from(m)
+        .outerjoin(p, join)
+        .where(*criteria)
+    )
+    minus_infinity = cast(literal("-infinity"), DateTime(timezone=True))
+    received = func.coalesce(m.received_at, minus_infinity)
+    query = (
+        select(
+            m.message_id,
+            m.uid,
+            m.status,
+            m.category,
+            m.sender,
+            m.subject,
+            m.request_text,
+            m.response_text,
+            m.response_has_pdf,
+            m.listing_url,
+            m.received_at,
+            m.received_at_source,
+            m.sent_at,
+            p.state.label("outgoing_state"),
         )
+        .outerjoin(p, join)
+        .where(*criteria)
+    )
+    if before is not None:
+        anchor = aliased(MailMessage)
+        cursor = (
+            select(func.coalesce(anchor.received_at, minus_infinity), anchor.uid, anchor.message_id)
+            .where(anchor.mailbox == mailbox, anchor.message_id == before)
+            .scalar_subquery()
+        )
+        query = query.where(tuple_(received, m.uid, m.message_id) < cursor)
+    query = query.order_by(received.desc(), m.uid.desc(), m.message_id.desc()).limit(limit + 1)
+    engine = engine_from_pool(pool)
+    async with AsyncSession(engine) as db:
+        stats = (await db.execute(stats_query)).mappings().one()
+        rows = (await db.execute(query)).mappings().all()
     has_more = len(rows) > limit
     page = rows[:limit]
     return {

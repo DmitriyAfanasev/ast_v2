@@ -1,0 +1,40 @@
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    LargeBinary,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.infra.models.base import Base
+
+
+class MailPendingOutgoing(Base):
+    __tablename__ = "mail_pending_outgoing"
+    __table_args__ = (
+        CheckConstraint("state IN ('queued', 'sending', 'unknown')"),
+        Index(
+            "mail_outgoing_due",
+            "mailbox",
+            "next_attempt",
+            postgresql_where=text("state = 'queued'"),
+        ),
+    )
+    mailbox: Mapped[str] = mapped_column(Text, primary_key=True)
+    message_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    uid: Mapped[int] = mapped_column(BigInteger)
+    validity: Mapped[int] = mapped_column(BigInteger)
+    message: Mapped[bytes] = mapped_column(LargeBinary)
+    state: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    next_attempt: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

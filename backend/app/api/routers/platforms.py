@@ -1,15 +1,10 @@
 """Список поддерживаемых площадок."""
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+
+from app.api.schemas.platforms import PlatformResponse
 
 router = APIRouter(prefix="/api/platforms", tags=["platforms"])
-
-
-class PlatformResponse(BaseModel):
-    id: str
-    name: str
-    link_types: list[str]
 
 
 @router.get("", response_model=list[PlatformResponse])

@@ -5,7 +5,9 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from app.auth.service import AuthStore, session_hash
+from app.core.security import session_hash
+from app.infra.auth import AuthStore
+from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
 
 
@@ -15,20 +17,25 @@ async def test_auth_storage_and_quote_ownership():
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = create_engine(url)
     try:
         repo = PostgresQuotes(pool)
-        await repo.migrate()
-        await repo.migrate()
-        auth = AuthStore(pool)
-        user = await auth.create_user("USER@example.com", "correct-password")
-        assert await auth.authenticate("user@example.com", "wrong") is None
-        assert (await auth.authenticate("USER@example.com", "correct-password"))["id"] == user["id"]
+        auth = AuthStore(pool, engine)
+        email = f"{uuid4()}@example.com"
+        user = await auth.create_user(email.upper(), "correct-password")
+        assert await auth.authenticate(email, "wrong") is None
+        assert (await auth.authenticate(email.upper(), "correct-password"))["id"] == user["id"]
         session = await auth.create_session(user["id"])
         assert (await auth.get_user(session))["id"] == user["id"]
+        assert (await auth.get_user(session))["permissions"] == []
+        await auth.set_role(email, "admin", True)
+        assert "mail.history.read" in (await auth.get_user(session))["permissions"]
+        await auth.set_role(email, "admin", False)
+        assert (await auth.get_user(session))["permissions"] == []
         async with pool.acquire() as c:
-            assert await c.fetchval("SELECT session_hash FROM auth_sessions") == session_hash(
-                session
-            )
+            assert await c.fetchval(
+                "SELECT session_hash FROM auth_sessions WHERE user_id=$1", user["id"]
+            ) == session_hash(session)
         quote = await repo.create("https://example.com", "drom", user["id"])
         assert await repo.owned_by(quote.id, user["id"])
         assert not await repo.owned_by(quote.id, uuid4())
@@ -38,7 +45,8 @@ async def test_auth_storage_and_quote_ownership():
         await auth.delete_session(rotated)
         assert await auth.get_user(rotated) is None
         for _ in range(5):
-            assert await auth.authenticate("user@example.com", "wrong") is None
-        assert await auth.authenticate("user@example.com", "correct-password") is None
+            assert await auth.authenticate(email, "wrong") is None
+        assert await auth.authenticate(email, "correct-password") is None
     finally:
+        await engine.dispose()
         await pool.close()

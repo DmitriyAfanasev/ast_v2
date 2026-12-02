@@ -37,7 +37,7 @@ def test_probe_opens_page_and_parses(monkeypatch, capsys, site):
     monkeypatch.setattr(
         probe,
         "get_settings",
-        lambda: SimpleNamespace(avito_browser_headless=True, avito_browser_executable_path=None),
+        lambda: SimpleNamespace(browser_headless=True, browser_executable_path=None),
     )
     monkeypatch.setattr(probe.shutil, "which", lambda _: None)
     monkeypatch.setattr(probe, "Service", lambda **_: None)

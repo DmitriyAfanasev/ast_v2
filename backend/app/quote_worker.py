@@ -12,9 +12,12 @@ from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
+from app.infra.models import QuoteOutbox
 from app.infra.postgres import PostgresQuotes
 from app.infra.redis_adapters import StreamQueue
 from app.infra.runtime import pool, queue_url, stream_name
@@ -30,15 +33,19 @@ processing_limit = asyncio.Semaphore(concurrency)
 async def publish_outbox():
     while True:
         try:
-            async with state["pool"].acquire() as c, c.transaction():
-                rows = await c.fetch(
-                    "SELECT id,quote_id,attempt FROM quote_outbox WHERE published_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 20"
-                )
-                for row in rows:
-                    await state["queue"].publish(row["quote_id"], row["attempt"])
-                    await c.execute(
-                        "UPDATE quote_outbox SET published_at=now() WHERE id=$1", row["id"]
+            async with AsyncSession(state["engine"]) as db, db.begin():
+                rows = (
+                    await db.scalars(
+                        select(QuoteOutbox)
+                        .where(QuoteOutbox.published_at.is_(None))
+                        .order_by(QuoteOutbox.id)
+                        .with_for_update(skip_locked=True)
+                        .limit(20)
                     )
+                ).all()
+                for row in rows:
+                    await state["queue"].publish(row.quote_id, row.attempt)
+                    row.published_at = await db.scalar(select(func.now()))
             await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
@@ -51,7 +58,7 @@ async def publish_outbox():
 async def lifespan():
     state["pool"] = await pool()
     repo = PostgresQuotes(state["pool"])
-    await repo.migrate()
+    state["engine"] = repo.engine
     state["service"] = QuoteService(
         repo, DirectListingProcessor(), LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes"))
     )
@@ -103,14 +110,14 @@ consumer = f"{socket.gethostname()}-{uuid4().hex}"
 async def handle_quote(body: dict, message: RedisMessage):
     quote_id, attempt = UUID(body["quote_id"]), int(body["attempt"])
     # Блокировка сеанса сохраняется при commit и снимается при гибели воркера.
-    async with processing_limit, state["pool"].acquire() as c:
+    async with processing_limit, AsyncSession(state["engine"]) as db:
         lock = str(quote_id)
-        await c.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", lock)
+        await db.execute(select(func.pg_advisory_lock(func.hashtextextended(lock, 0))))
         try:
             await state["service"].process(quote_id, attempt)
             await message.ack(state["redis"], "ast-quote-workers")
         finally:
-            await c.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", lock)
+            await db.execute(select(func.pg_advisory_unlock(func.hashtextextended(lock, 0))))
 
 
 if __name__ == "__main__":

@@ -113,7 +113,9 @@ async def extract_request(text: str, client: CompletionClient) -> CarSearchFilte
                     "Use the nominative city name, for example Москва. "
                     "Use drive values full, front, or rear for all-wheel, front-wheel, "
                     "or rear-wheel drive. "
-                    "For a single specified year set both year_from and year_to. "
+                    "A single model year means that year or newer: set year_from to that year "
+                    "and leave year_to unset. Only set year_to when the email explicitly "
+                    "specifies an upper limit, an end of a range, or exactly that year. "
                     "Do not infer values absent from the email. brand and model must be present."
                 ),
             },

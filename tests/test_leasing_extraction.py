@@ -13,6 +13,20 @@ class Client:
 
 
 @pytest.mark.asyncio
+async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() -> None:
+    class YearClient(Client):
+        async def complete(self, messages: list[dict[str, str]]) -> str:
+            assert "A single model year means that year or newer" in messages[0]["content"]
+            assert "exactly that year" in messages[0]["content"]
+            return await super().complete(messages)
+
+    result = await extract_request(
+        "Lexus RX 300, 2025 год", YearClient({"brand": "Lexus", "model": "RX300", "year_from": 2025})
+    )
+    assert result.year_from == 2025 and result.year_to is None
+
+
+@pytest.mark.asyncio
 async def test_extract_does_not_invent_mileage_limit() -> None:
     result = await extract_request("Нужна Audi A8", Client({"brand": "Audi", "model": "A8"}))
     assert result.max_mileage_km is None

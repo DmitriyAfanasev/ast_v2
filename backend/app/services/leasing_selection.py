@@ -202,11 +202,6 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     for word in re.findall(r"[\w-]{3,}", filters.preferences.casefold()):
         if word in haystack:
             score += 1
-    if listing.year is not None and (filters.year_from is not None or filters.year_to is not None):
-        if (filters.year_from is None or listing.year >= filters.year_from) and (
-            filters.year_to is None or listing.year <= filters.year_to
-        ):
-            score += 1
     return score
 
 

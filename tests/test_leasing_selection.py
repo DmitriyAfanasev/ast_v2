@@ -67,6 +67,16 @@ def test_required_drive_must_be_present_and_match() -> None:
     assert score_listing(front_drive, filters) is None
 
 
+def test_minimum_year_is_a_requirement_not_a_preference() -> None:
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing
+    filters = CarSearchFilters(year_from=2025)
+    assert score_listing(listing.model_copy(update={"year": 2024}), filters) is None
+    assert score_listing(listing.model_copy(update={"year": 2025}), filters) == 0
+    assert score_listing(listing.model_copy(update={"year": 2026}), filters) == 0
+    exact = filters.model_copy(update={"year_to": 2025})
+    assert score_listing(listing.model_copy(update={"year": 2026}), exact) is None
+
+
 def test_score_and_vat() -> None:
     listing = candidate(1, 2_000_000, 1, VatStatus.UNKNOWN).listing.model_copy(
         update={

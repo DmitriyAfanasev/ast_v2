@@ -52,6 +52,8 @@ def test_url_guard(url):
 
 def test_trackers_are_stripped():
     assert validate_listing_url(URL + "?utm_source=share&from=copy#x") == URL
+    new_listing = "https://auto.ru/cars/new/group/lexus/gx/23625859/24007595/1133967224-c2e44cbb/"
+    assert validate_listing_url(new_listing + "?itemFrom=card-group") == new_listing
 
 
 def test_provider_single_fetch_filters_and_import():

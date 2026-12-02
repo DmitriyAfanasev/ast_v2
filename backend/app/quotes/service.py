@@ -24,10 +24,10 @@ class QuoteService:
         if quote is None:
             return
         try:
-            content = await self.processor.prepare(quote.url, quote.platform)
-            if not content.startswith(b"%PDF-"):
+            prepared = await self.processor.prepare(quote.url, quote.platform)
+            if not prepared.content.startswith(b"%PDF-"):
                 raise QuoteError("Не удалось сформировать PDF")
-            key = await self.files.save(quote_id, attempt, content)
+            key = await self.files.save(quote_id, attempt, prepared.content)
         except QuoteError as exc:
             await self.quotes.fail(
                 quote_id, attempt, str(exc), exc.temporary and attempt < self.max_attempts
@@ -37,4 +37,4 @@ class QuoteService:
             log.error("Ошибка обработки заявки %s", quote_id)
             await self.quotes.fail(quote_id, attempt, "Внутренняя ошибка обработки заявки", False)
             return
-        await self.quotes.complete(quote_id, attempt, key)
+        await self.quotes.complete(quote_id, attempt, key, prepared.vehicle)

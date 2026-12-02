@@ -9,7 +9,7 @@ import pytest
 from redis.asyncio import Redis
 
 from app.infra.postgres import PostgresQuotes
-from app.quotes.models import Status
+from app.quotes.models import PreparedQuote, Status, VehicleInfo
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
@@ -30,14 +30,14 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
 
         async def prepare(self, url, platform):
             Processor.calls += 1
-            return b"%PDF-integration"
+            return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
     pool = await asyncpg.create_pool(DB)
     repo = PostgresQuotes(pool)
     await repo.migrate()
     async with pool.acquire() as c:
-        await c.execute("TRUNCATE quote_outbox, quotes")
+        await c.execute("TRUNCATE quote_vehicles, quote_owners, quote_outbox, quotes")
     redis = Redis.from_url(REDIS)
     await redis.delete("test:queue:quotes")
     await redis.xgroup_create("test:queue:quotes", "ast-quote-workers", id="0", mkstream=True)
@@ -74,6 +74,9 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
                 break
         result = await repo.get(quote.id)
         assert result.status == Status.READY
+        assert (result.vehicle_make, result.vehicle_model, result.vehicle_year) == (
+            "Toyota", "Camry", 2021
+        )
         assert (tmp_path / result.result_key).read_bytes() == b"%PDF-integration"
         await asyncio.sleep(0.5)
         assert Processor.calls == 2

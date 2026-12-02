@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 Point = tuple[int, int]
 Region = tuple[int, int, int, int] | tuple[Point, Point, Point, Point]
 VIEWS = {"front", "dashboard", "rear_seats", "door", "other"}
+OVERLAY_STATES = {"none", "prominent", "uncertain"}
 
 
 class ImageReviewer(Protocol):
@@ -32,6 +33,8 @@ class PhotoReview:
     view_certain: bool = False
     categorized: bool = False
     view_quality: int = 3
+    text_overlay: str = "uncertain"
+    review_failed: bool = False
 
 
 def region_bounds(region: Region) -> tuple[int, int, int, int]:
@@ -85,6 +88,7 @@ async def review_images(
                     "Review each attached listing photo in order. Return only JSON: "
                     '{"photos":[{"index":0,"cover":false,"cover_certain":true,'
                     '"view":"other","view_certain":true,"view_quality":3,"uncertain":false,'
+                    '"text_overlay":"none",'
                     '"regions":[[[x1,y1],[x2,y2],[x3,y3],[x4,y4]]]}]}. '
                     "Return one object per image. cover is true only for the whole uncropped car "
                     "seen diagonally from the front with its front and side visible. "
@@ -96,6 +100,14 @@ async def review_images(
                     "view_quality is an integer 1 to 5: use 5 for a clear, wide, unobstructed "
                     "view showing the whole dashboard and steering wheel; use 1 to 3 when "
                     "the dashboard is only partly visible or viewed from outside. "
+                    "text_overlay must be exactly one of: prominent, none, uncertain. "
+                    "Use prominent if large or conspicuous text has been added on top of the "
+                    "photo anywhere in the frame, especially across the car: prices, VAT/НДС, "
+                    "advertising, contact details or a large watermark. This applies even when "
+                    "the text is accurate, and even if it is not a license plate. Use none only "
+                    "when you can clearly see there is no such overlay. Physical signs in the "
+                    "scene, the car's badges and license plates are not overlaid text. If unsure, "
+                    "use uncertain. Inspect every image for text regardless of its view. "
                     "For each license plate or advertising plate mounted in its position, "
                     "return its four precise outer corners in clockwise order, including any text "
                     "on the plate, following perspective and rotation. Coordinates are integers "
@@ -133,13 +145,14 @@ async def review_images(
         if (
             not isinstance(entry, dict)
             or not required <= entry.keys()
-            or entry.keys() - required - {"view", "view_certain", "view_quality"}
+            or entry.keys() - required - {"view", "view_certain", "view_quality", "text_overlay"}
         ):
             raise ValueError("Invalid image review item")
         idx, regions = entry["index"], entry["regions"]
         categorized = "view" in entry and "view_certain" in entry
         view, view_certain = entry.get("view", "other"), entry.get("view_certain", False)
         view_quality = entry.get("view_quality", 3)
+        text_overlay = entry.get("text_overlay", "uncertain")
         if (
             type(idx) is not int
             or idx < 0
@@ -151,7 +164,10 @@ async def review_images(
             or type(view_certain) is not bool
             or type(view_quality) is not int
             or not 1 <= view_quality <= 5
+            or not isinstance(view, str)
             or view not in VIEWS
+            or not isinstance(text_overlay, str)
+            or text_overlay not in OVERLAY_STATES
             or not isinstance(regions, list)
             or len(regions) > 100
         ):
@@ -174,6 +190,7 @@ async def review_images(
             view_certain,
             categorized,
             view_quality,
+            text_overlay,
         )
     return [result[i] for i in range(len(images))]
 
@@ -226,12 +243,12 @@ async def review_in_batches(
                 return await review_images(batch, client, already_masked=already_masked)
         except (TimeoutError, ValueError, RuntimeError) as error:
             log.warning(
-                "Photo batch could not be reviewed (%s); keeping originals", type(error).__name__
+                "Photo batch could not be reviewed (%s); photos will not be used", type(error).__name__
             )
-            return [PhotoReview(False, False, True, []) for _ in batch]
+            return [PhotoReview(False, False, True, [], review_failed=True) for _ in batch]
         except Exception:
-            log.warning("Photo batch could not be reviewed; keeping originals", exc_info=True)
-            return [PhotoReview(False, False, True, []) for _ in batch]
+            log.warning("Photo batch could not be reviewed; photos will not be used", exc_info=True)
+            return [PhotoReview(False, False, True, [], review_failed=True) for _ in batch]
 
     batches = [images[i : i + 3] for i in range(0, len(images), 3)]
     results = await asyncio.gather(*(review(batch) for batch in batches))
@@ -254,7 +271,7 @@ def covered_by_existing_mask(box: Region, previous: list[Region]) -> bool:
 
 
 async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> list[bytes | None]:
-    """Ищет ракурсы в первых 16 фото, сохраняя первый подходящий снимок обложки."""
+    """Ищет ракурсы без крупных надписей в первых 16 фото объявления."""
     images: list[bytes] = []
     seen: set[bytes] = set()
     reviews: list[PhotoReview] = []
@@ -268,44 +285,48 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
         if batch:
             images.extend(batch)
             reviews.extend(await review_in_batches(batch, client))
-        found = {r.view for r in reviews if r.view_certain}
+        safe = [r for r in reviews if r.text_overlay == "none"]
+        found = {r.view for r in safe if r.view_certain}
         if (
-            len(images) >= 6
-            and any(r.cover and r.cover_certain for r in reviews)
+            len(safe) >= 6
+            and any(r.cover and r.cover_certain for r in safe)
             and (
-                not any(r.categorized for r in reviews)
+                not any(r.categorized for r in safe)
                 or {"dashboard", "rear_seats", "door"} <= found
             )
         ):
             break
-    if not images:
+    safe_indexes = [i for i, review in enumerate(reviews) if review.text_overlay == "none"]
+    if not safe_indexes:
+        if images:
+            log.warning("No listing photos were confirmed free of prominent text overlays")
         return []
-    cover = next((i for i, r in enumerate(reviews) if r.cover and r.cover_certain), None)
-    if any(r.categorized for r in reviews):
-        front = next((i for i, review in enumerate(reviews)
-                      if i != cover and review.view == "front" and review.view_certain), None)
+    cover = next((i for i in safe_indexes if reviews[i].cover and reviews[i].cover_certain),
+                 safe_indexes[0])
+    if any(reviews[i].categorized for i in safe_indexes):
+        front = next((i for i in safe_indexes
+                      if i != cover and reviews[i].view == "front" and reviews[i].view_certain), None)
         chosen: list[int | None] = [cover, front]
         for view in ("dashboard", "rear_seats", "door"):
             candidates = [
                 i
-                for i, review in enumerate(reviews)
-                if review.view == view and review.view_certain and i not in chosen
+                for i in safe_indexes
+                if reviews[i].view == view and reviews[i].view_certain and i not in chosen
             ]
             chosen.append(
                 max(candidates, key=lambda i: (reviews[i].view_quality, -i)) if candidates else None
             )
         chosen.append(None)
     else:
-        # Прежняя резервная логика применяется при недоступном анализе фотографий.
-        selected = ([cover] if cover is not None else []) + [
-            i for i in range(len(images)) if i != cover
+        selected = [cover] + [
+            i for i in safe_indexes if i != cover
         ][:5]
         chosen = selected
     # Fill missing angles with unused photos from the same listing.
     chosen += [None] * (6 - len(chosen))
     for pos, index in enumerate(chosen):
         if index is None:
-            chosen[pos] = next((i for i in range(len(images)) if i not in chosen), None)
+            chosen[pos] = next((i for i in safe_indexes if i not in chosen), None)
     while chosen and chosen[-1] is None:
         chosen.pop()
     processed: list[bytes | None] = []
@@ -325,6 +346,13 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
     for pos, review in zip(indexes, second_pass, strict=True):
         original = chosen[pos]
         assert original is not None and processed[pos] is not None
+        if review.review_failed:
+            log.warning("Final photo check failed; keeping the initially verified photo %s", original)
+            continue
+        if review.text_overlay != "none":
+            log.warning("Photo %s was rejected on the final overlay check", original)
+            processed[pos] = None
+            continue
         new_regions = [
             region
             for region in review.regions

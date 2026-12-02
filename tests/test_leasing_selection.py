@@ -36,7 +36,7 @@ def test_price_and_unknown_vat() -> None:
     assert final_price(included, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
     assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
-    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
+    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
 
 
 def test_vat_label_in_listing_attributes() -> None:
@@ -156,3 +156,16 @@ def test_bmw_x3_long_name_requires_matching_badge_and_generation() -> None:
     assert score_listing(listing.model_copy(update={"extra": {
         "equipment_display": "xDrive30Li AT"
     }}), filters) is None
+
+
+def test_vat_for_full_vat_price_in_both_offer_workflows():
+    listing = candidate(1, 5_800_000, 0, VatStatus.UNKNOWN).listing
+    assert listing_vat(listing.model_copy(update={
+        'description_original': 'Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, доставка обсуждается.'
+    })) == VatStatus.INCLUDED
+    assert listing_vat(listing.model_copy(update={
+        'description_original': 'Возможна цена с полным НДС.'
+    })) == VatStatus.UNKNOWN
+    assert listing_vat(listing.model_copy(update={
+        'description_original': 'Цена указана с полным НДС, цена без НДС по запросу.'
+    })) == VatStatus.UNKNOWN

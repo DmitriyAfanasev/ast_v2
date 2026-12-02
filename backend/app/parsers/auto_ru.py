@@ -42,7 +42,7 @@ def validate_listing_url(url: str) -> str:
     if (
         parts.netloc != "auto.ru"
         or any(
-            not (key.startswith("utm_") or key in {"from", "ysclid", "yclid"})
+            not (key.startswith("utm_") or key in {"from", "ysclid", "yclid", "itemFrom"})
             for key, _ in parse_qsl(parts.query, keep_blank_values=True)
         )
         or not listing_path(parts.path)

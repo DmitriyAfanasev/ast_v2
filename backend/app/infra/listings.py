@@ -2,6 +2,7 @@
 
 import asyncio
 import ipaddress
+import logging
 import os
 import socket
 from decimal import Decimal
@@ -11,7 +12,8 @@ import httpx
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
-from app.llm.leasing import photo_client
+from app.llm.leasing import leasing_client, photo_client
+from app.llm.listing_analysis import analyze_listing, listing_source_text
 from app.parsers.auto_ru import validate_listing_url as auto_url
 from app.parsers.drom import validate_listing_url as drom_url
 from app.providers.auto_ru import AutoRuProvider
@@ -22,10 +24,12 @@ from app.providers.base import (
 )
 from app.providers.drom import DromProvider
 from app.providers.playwright_pages import VisibleAutoRuLoader
-from app.quotes.models import QuoteError
-from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
+from app.quotes.models import PreparedQuote, QuoteError, VehicleInfo
+from app.services.leasing_selection import LeasingCandidate, explicit_price_vat, final_price
 from app.services.leasing_workflow import render_offer
 from app.services.photo_review import prepare_reviewed_photos
+
+log = logging.getLogger(__name__)
 
 
 def resolve_link(url: str) -> tuple[str, str]:
@@ -64,7 +68,7 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
 
 class DirectListingProcessor:
-    async def prepare(self, url: str, platform: str) -> bytes:
+    async def prepare(self, url: str, platform: str) -> PreparedQuote:
         actual_platform, canonical = resolve_link(url)
         if actual_platform != platform:
             raise QuoteError("Площадка ссылки не совпадает с заявкой")
@@ -103,7 +107,12 @@ class DirectListingProcessor:
             or not listing.model
         ):
             raise QuoteError("В объявлении недостаточно данных для расчёта КП")
-        vat = listing_vat(listing)
+        try:
+            listing, vat = await analyze_listing(listing, leasing_client(get_settings()))
+        except Exception:
+            log.warning("Codex listing analysis failed for %s; using parsed details", platform,
+                        exc_info=True)
+            vat, _ = explicit_price_vat(listing_source_text(listing))
         candidate = LeasingCandidate(listing, vat, Decimal(0))
         price = final_price(
             candidate,
@@ -111,5 +120,6 @@ class DirectListingProcessor:
             Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
         )
         photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
-        return await asyncio.to_thread(render_offer, candidate, price, photos)
+        content = await asyncio.to_thread(render_offer, candidate, price, photos)
+        return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))
 

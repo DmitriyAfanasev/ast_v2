@@ -27,6 +27,23 @@ async def test_cli_passes_data_via_stdin_and_strips_secrets(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_cli_passes_output_schema_to_codex(tmp_path) -> None:
+    executable = tmp_path / "fake-codex"
+    executable.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,pathlib,sys\n"
+        "schema=json.loads(pathlib.Path(sys.argv[sys.argv.index('--output-schema')+1]).read_text())\n"
+        "assert schema['type'] == 'object'\n"
+        "pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text('{}')\n"
+    )
+    executable.chmod(0o700)
+    result = await CodexClient(str(executable)).complete_structured(
+        [{"role": "user", "content": "test"}], {"type": "object"}
+    )
+    assert json.loads(result) == {}
+
+
+@pytest.mark.asyncio
 async def test_photo_selection_preserves_missing_and_rejects_duplicates() -> None:
     class FakeCodex:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:

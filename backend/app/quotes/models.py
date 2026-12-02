@@ -24,6 +24,22 @@ class Quote:
     updated_at: datetime
     error: str | None = None
     result_key: str | None = None
+    vehicle_make: str | None = None
+    vehicle_model: str | None = None
+    vehicle_year: int | None = None
+
+
+@dataclass(frozen=True)
+class VehicleInfo:
+    make: str
+    model: str
+    year: int | None = None
+
+
+@dataclass(frozen=True)
+class PreparedQuote:
+    content: bytes
+    vehicle: VehicleInfo | None = None
 
 
 class QuoteError(Exception):

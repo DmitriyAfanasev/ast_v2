@@ -1,6 +1,7 @@
 """Bounded, non-interactive Codex CLI adapter for untrusted request data."""
 
 import asyncio
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -19,7 +20,11 @@ class CodexClient:
     async def complete(self, messages: list[dict[str, str]]) -> str:
         return await self.run(messages, [])
 
-    async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
+    async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
+        return await self.run(messages, [], schema=schema)
+
+    async def run(self, messages: list[dict[str, str]], images: list[bytes], *,
+                  schema: dict | None = None) -> str:
         if len(images) > 16 or any(len(image) > 6_000_000 for image in images):
             raise ValueError("Invalid image input")
         with tempfile.TemporaryDirectory(prefix="ast-codex-") as directory:
@@ -38,6 +43,10 @@ class CodexClient:
                 "--output-last-message",
                 str(output),
             ]
+            if schema is not None:
+                schema_path = root / "schema.json"
+                schema_path.write_text(json.dumps(schema), encoding="utf-8")
+                args.extend(["--output-schema", str(schema_path)])
             for index, content in enumerate(images):
                 path = root / f"photo-{index}.jpg"
                 path.write_bytes(content)

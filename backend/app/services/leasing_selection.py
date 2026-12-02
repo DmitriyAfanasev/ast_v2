@@ -14,6 +14,65 @@ class VatStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+_PRICE = r"(?:цена|цены|стоимость)"
+_INCLUDED_PRICE = re.compile(
+    rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?с\s+(?:полным\s+)?ндс\b"
+    rf"|\b{_PRICE}\s+(?:включает|включен|с\s+учетом)\s+(?:полного\s+)?ндс\b"
+    r"|\bндс\s+включен\s+в\s+(?:цену|стоимость)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_PRICE = re.compile(rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?без\s+ндс\b", re.IGNORECASE)
+_QUALIFIED_VAT = re.compile(
+    r"возмож|может|можно|при\s+услов|по\s+запрос|по\s+договоренност|"
+    r"физ(?:ическ\w*|\.?)\s*лиц|юр(?:идическ\w*|\.?)\s*лиц|доплат|сверху|\+\s*\d|"
+    r"(?:^|\s)не\s+(?:цена|цены|стоимость)",
+    re.IGNORECASE,
+)
+
+
+def explicit_price_vat(source: str) -> tuple[VatStatus, str]:
+    """Recognize only direct, unqualified statements about the advertised price."""
+    text = source.replace("ё", "е").replace("Ё", "Е")
+    found: list[tuple[VatStatus, re.Match[str]]] = []
+    for status, pattern in (
+        (VatStatus.INCLUDED, _INCLUDED_PRICE),
+        (VatStatus.EXCLUDED, _EXCLUDED_PRICE),
+    ):
+        for match in pattern.finditer(text):
+            start = max((text.rfind(char, 0, match.start()) for char in ",;\n.!?"), default=-1) + 1
+            ends = [text.find(char, match.end()) for char in ",;\n.!?"]
+            end = min((pos for pos in ends if pos >= 0), default=len(text))
+            if _QUALIFIED_VAT.search(text[start:end]):
+                return VatStatus.UNKNOWN, ""
+            found.append((status, match))
+    if not found or len({status for status, _ in found}) != 1:
+        return VatStatus.UNKNOWN, ""
+    status, match = found[0]
+    # Separate offers or added VAT make the price ambiguous even outside the matched clause.
+    if re.search(
+        r"\+\s*(?:\d|ндс)|\bплюс\s+(?:\d|ндс)|ндс\s+сверху|"
+        r"доплат\w*[^.!?\n]{0,20}ндс|ндс[^.!?\n]{0,20}доплат",
+        text,
+        re.IGNORECASE,
+    ):
+        return VatStatus.UNKNOWN, ""
+    if re.search(
+        r"\b(?:только\s+)?для\s+(?:юр(?:идическ\w*|\.?)|физ(?:ическ\w*|\.?))\s*лиц",
+        text,
+        re.IGNORECASE,
+    ):
+        return VatStatus.UNKNOWN, ""
+    if re.search(r"\bндс\s+не\s+(?:включен|учтен)\b", text, re.IGNORECASE):
+        return VatStatus.UNKNOWN, ""
+    if status == VatStatus.INCLUDED and re.search(r"\bбез\s+ндс\b", text, re.IGNORECASE):
+        return VatStatus.UNKNOWN, ""
+    if status == VatStatus.EXCLUDED and re.search(
+        r"\bс\s+(?:полным\s+)?ндс\b", text, re.IGNORECASE
+    ):
+        return VatStatus.UNKNOWN, ""
+    return status, source[match.start() : match.end()]
+
+
 @dataclass(frozen=True)
 class LeasingCandidate:
     listing: CarListing
@@ -28,18 +87,28 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def listing_vat(listing: CarListing) -> VatStatus:
-    """Only explicit statements in source text establish an included VAT price."""
-    text = f"{listing.title} {listing.description_original}".casefold()
-    excluded = bool(re.search(r"\bбез\s+ндс\b", text))
-    included = bool(re.search(r"\bс\s+ндс\b|\bндс\s+включ[её]н", text))
+    """Use explicit price wording or an uncontradicted marketplace VAT label."""
+    text = f"{listing.title}\n{listing.description_original}"
+    price_status, _ = explicit_price_vat(text)
     attributes = listing.extra.get("attributes")
+    label_excluded = False
+    label_included = False
     if isinstance(attributes, dict):
         labels = " ".join(str(key) for key in attributes).casefold()
-        excluded |= bool(re.search(r"\bбез\s+ндс\b", labels))
-        included |= bool(re.search(r"\bпродажа\s+с\s+ндс\b", labels))
-    if included and not excluded:
+        label_excluded = bool(re.search(r"\bбез\s+ндс\b", labels))
+        label_included = bool(re.search(r"\bпродажа\s+с\s+ндс\b", labels))
+    if label_included and label_excluded:
+        return VatStatus.UNKNOWN
+    if price_status == VatStatus.INCLUDED:
+        return VatStatus.UNKNOWN if label_excluded else price_status
+    if price_status == VatStatus.EXCLUDED:
+        return VatStatus.UNKNOWN if label_included else price_status
+    # A qualifying or conflicting statement must not be overridden by a badge.
+    if re.search(r"\bндс\b", text, re.IGNORECASE):
+        return VatStatus.UNKNOWN
+    if label_included:
         return VatStatus.INCLUDED
-    if excluded and not included:
+    if label_excluded:
         return VatStatus.EXCLUDED
     return VatStatus.UNKNOWN
 
@@ -131,7 +200,7 @@ def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal)
     if vat_rate < 0 or markup < 0 or not vat_rate.is_finite() or not markup.is_finite():
         raise ValueError("VAT rate and markup must be finite and non-negative")
     price = candidate.listing.price
-    if candidate.vat != VatStatus.INCLUDED:
+    if candidate.vat == VatStatus.EXCLUDED:
         price *= 1 + vat_rate
     return (price + markup).quantize(Decimal("0.01"))
 

@@ -148,7 +148,7 @@ async def test_prepare_offer_selects_cheapest_of_five(monkeypatch: pytest.Monkey
         Decimal(200000),
     )
     assert pdf is not None
-    assert pdf == b"1420000.00"
+    assert pdf == b"1200000.00"
 
 
 def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
@@ -240,7 +240,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     assert "color: requested='black', actual='white'" in caplog.text
     assert "id=over-budget" in caplog.text
     assert "score=0" in caplog.text
-    assert "final_price=244.00 budget=100 eligible=False" in caplog.text
+    assert "final_price=200.00 budget=100 eligible=False" in caplog.text
 
 
 @pytest.mark.asyncio

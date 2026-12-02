@@ -97,6 +97,7 @@ class CarSearchFilters(Schema):
     fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
     fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None
+    drive: str | None = Field(default=None, max_length=100)
     limit: int = Field(default=20, ge=1, le=100)
 
     @field_validator("countries")

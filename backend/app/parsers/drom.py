@@ -210,6 +210,9 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
                 continue
             summary_card = cards.get(record["source_url"])
             if summary_card is not None:
+                subtitle = _text(summary_card.select_one('[data-ftid="bull_subtitle"]'))
+                if subtitle:
+                    record["extra"]["equipment_display"] = subtitle
                 record["city"] = parse_city(
                     _text(summary_card.select_one('[data-ftid="bull_location"]'))
                 )

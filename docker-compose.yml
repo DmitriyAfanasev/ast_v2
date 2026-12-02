@@ -8,6 +8,7 @@ services:
     environment:
       PYTHONPATH: /app/backend
       CODEX_HOME: /home/ast/.codex
+      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
     volumes:
       - documents:/data/documents
       - codex_auth:/home/ast/.codex

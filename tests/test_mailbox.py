@@ -274,3 +274,13 @@ def test_sent_header_scan_incomplete_never_appends(monkeypatch):
     with pytest.raises(RuntimeError, match="Incomplete"):
         Mailbox(MailSettings("ast@example.test", "secret", sent_folder="Sent")).archive_sent(message)
     assert not appended
+
+
+def test_internal_date_uses_server_timestamp():
+    from datetime import UTC, datetime
+
+    from app.services.mailbox import internal_date
+
+    parts = [(b'1 (UID 42 INTERNALDATE "02-Dec-2026 10:11:12 +0400" BODY[] {4}', b'test')]
+    assert internal_date(parts) == datetime(2026, 12, 2, 6, 11, 12, tzinfo=UTC)
+    assert internal_date([(b'1 (UID 42)', b'test')]) is None

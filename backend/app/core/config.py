@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     mail_smtp_host: str = "smtp.yandex.ru"
     mail_smtp_port: int = 465
     mail_sent_folder: str = ""
+    mail_admin_emails: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     
     company_contact: str = "AST Auto · demo@example.test"

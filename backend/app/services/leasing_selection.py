@@ -172,6 +172,20 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         wanted = getattr(filters, field)
         if wanted and str(getattr(listing, field)).casefold() != str(wanted).casefold():
             return None
+    if filters.drive:
+        def normalize_drive(value: str) -> str:
+            value = value.casefold().strip().replace("ё", "е")
+            aliases = {
+                "полный": "full", "полный привод": "full", "4wd": "full", "awd": "full",
+                "передний": "front", "передний привод": "front", "fwd": "front",
+                "задний": "rear", "задний привод": "rear", "rwd": "rear",
+            }
+            return aliases.get(value, value)
+
+        attrs = listing.extra.get("attributes")
+        actual_drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
+        if not actual_drive or normalize_drive(actual_drive) != normalize_drive(filters.drive):
+            return None
     if filters.max_mileage_km is not None and (
         listing.mileage_km is None or listing.mileage_km > filters.max_mileage_km
     ):
@@ -214,11 +228,8 @@ def select_candidate(
     eligible = [
         item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
     ]
-    top = sorted(
-        eligible, key=lambda item: (-item.score, item.listing.source, item.listing.external_id)
-    )[:5]
     return min(
-        top,
+        eligible,
         key=lambda item: (
             final_price(item, vat_rate, markup),
             -item.score,

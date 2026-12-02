@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api.routers import auth, health, platforms, quotes
+from app.api.routers import auth, health, mail, platforms, quotes
 from app.auth.service import AuthStore
 from app.infra.files import LocalFiles
 from app.infra.postgres import PostgresQuotes
@@ -39,6 +39,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AST Leasing API", version="1.0", lifespan=lifespan)
 app.include_router(auth.router)
+app.include_router(mail.router)
 app.include_router(quotes.router)
 app.include_router(platforms.router)
 app.include_router(health.router)

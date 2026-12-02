@@ -24,7 +24,7 @@ class PostgresQuotes:
             await connection.execute(
                 "SELECT pg_advisory_xact_lock(hashtext('ast-quote-migrations'))"
             )
-            for name in ("001_quotes.sql", "002_auth.sql", "003_quote_vehicles.sql"):
+            for name in ("001_quotes.sql", "002_auth.sql", "003_quote_vehicles.sql", "004_mail.sql"):
                 await connection.execute((migrations / name).read_text())
 
     async def create(self, url: str, platform: str, user_id: UUID | None = None) -> Quote:

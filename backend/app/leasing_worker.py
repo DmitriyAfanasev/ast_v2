@@ -215,6 +215,14 @@ async def poll(db: sqlite3.Connection, mailbox: Mailbox, vat: Decimal, markup: D
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("fontTools").setLevel(logging.WARNING)
+    backend = os.getenv("MAIL_STATE_BACKEND", "sqlite").strip().casefold()
+    if backend == "postgres":
+        from app.mail.worker import main as postgres_main
+
+        await postgres_main()
+        return
+    if backend != "sqlite":
+        raise ValueError("MAIL_STATE_BACKEND must be sqlite or postgres")
     settings = get_settings()
     mailbox = Mailbox.from_settings(settings)
     vat = Decimal(os.environ.get("LEASING_VAT_RATE", "0.22"))

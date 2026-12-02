@@ -4,11 +4,12 @@ import imaplib
 import re
 import smtplib
 import ssl
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesHeaderParser, BytesParser
-from email.utils import getaddresses, make_msgid
+from email.utils import getaddresses, make_msgid, parsedate_to_datetime
 
 from bs4 import BeautifulSoup
 
@@ -38,6 +39,24 @@ class IncomingMail:
     automated: bool = False
     parse_error: bool = False
     references: str = ""
+    received_at: datetime | None = None
+
+
+def internal_date(parts: list) -> datetime | None:
+    """Use the server's receipt time, not the sender-controlled Date header."""
+    for part in parts:
+        metadata = part[0] if isinstance(part, tuple) and part else part
+        if not isinstance(metadata, bytes):
+            continue
+        match = re.search(rb'\bINTERNALDATE\s+"([^\"]+)"', metadata, re.IGNORECASE)
+        if not match:
+            continue
+        try:
+            value = parsedate_to_datetime(match.group(1).decode('ascii'))
+            return value.astimezone(UTC) if value.tzinfo else None
+        except (ValueError, TypeError, UnicodeError, OverflowError):
+            return None
+    return None
 
 
 class RetryableSendError(Exception):
@@ -49,6 +68,8 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
         raise ValueError("Message must have one sender and a Message-ID")
+    if any("\x00" in str(value) for value in (addresses[0][1], message["Message-ID"], message.get("Subject", ""))):
+        raise ValueError("Message headers contain a null character")
     body = message.get_body(preferencelist=("plain", "html"))
     if body is None:
         raise ValueError("Message has no text or HTML body")
@@ -65,7 +86,7 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
         addresses[0][1],
         str(message.get("Subject", "")),
         str(message["Message-ID"]),
-        content,
+        content.replace("\x00", "\ufffd"),
         (
             str(message.get("Auto-Submitted", "no")).strip().lower() != "no"
             or str(message.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
@@ -115,14 +136,14 @@ class Mailbox:
             uids = sorted(int(uid) for uid in (result[0] or b"").split() if int(uid) > last_uid)
             messages = []
             for uid in uids[:limit]:
-                status, parts = client.uid("fetch", str(uid), "(BODY.PEEK[])")
+                status, parts = client.uid("fetch", str(uid), "(BODY.PEEK[] INTERNALDATE)")
                 if status != "OK":
                     raise RuntimeError("IMAP fetch failed")
                 raw = next((part[1] for part in parts if isinstance(part, tuple)), None)
                 if raw is None:
                     raise RuntimeError("IMAP message missing")
                 try:
-                    messages.append(parse_message(uid, raw))
+                    messages.append(replace(parse_message(uid, raw), received_at=internal_date(parts)))
                 except (ValueError, LookupError, TypeError, UnicodeError):
                     messages.append(
                         IncomingMail(
@@ -132,6 +153,7 @@ class Mailbox:
                             f"<invalid-{int(validity[0])}-{uid}@ast.invalid>",
                             "",
                             parse_error=True,
+                            received_at=internal_date(parts),
                         )
                     )
             return int(validity[0]), messages

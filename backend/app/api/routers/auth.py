@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.api.dependencies import current_user, same_origin
+from app.api.dependencies import current_user, is_mail_admin, same_origin
 from app.auth.service import COOKIE_NAME, SESSION_SECONDS
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -40,7 +40,7 @@ async def login(body: LoginBody, request: Request, response: Response):
 @router.get("/me")
 async def me(response: Response, user: Annotated[dict, Depends(current_user)]):
     response.headers["Cache-Control"] = "no-store"
-    return user
+    return {**user, "is_admin": is_mail_admin(user)}
 
 
 @router.post("/logout", dependencies=[Depends(same_origin)])

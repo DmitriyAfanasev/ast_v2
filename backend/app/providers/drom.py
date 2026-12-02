@@ -3,8 +3,10 @@
 import asyncio
 import re
 from datetime import UTC, datetime
+from urllib.parse import urljoin
 
 import httpx
+from bs4 import BeautifulSoup
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
@@ -29,6 +31,7 @@ class DromProvider:
         self._transport = transport
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
+        self._next_pages: dict[str, str] = {}
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
         if self._transport is None and get_settings().marketplace_transport == "selenium":
@@ -86,6 +89,13 @@ class DromProvider:
 
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
         listings = parse_drom_html(html, page_url=url if detail else None)
+        if not detail:
+            match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", url)
+            if match:
+                next_url = f"{match[1]}page{int(match[2] or 1) + 1}/"
+                if any(urljoin(url, link.get("href", "")) == next_url for link in
+                       BeautifulSoup(html, "html.parser").find_all("a", href=True)):
+                    self._next_pages[url] = next_url
         for listing in listings:
             if listing.source_url:
                 self._urls[listing.external_id] = listing.source_url
@@ -112,6 +122,9 @@ class DromProvider:
             brand_path = path
             if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", model):
                 path += model + "/"
+        if filters.year_from is not None and filters.year_from == filters.year_to:
+            path += f"year-{filters.year_from}/"
+            brand_path += f"year-{filters.year_from}/"
         try:
             listings = await self._fetch(path)
         except ProviderRequestRejected as exc:
@@ -119,7 +132,16 @@ class DromProvider:
                 raise
             # Model routes can differ from the site's displayed names. Retain
             # strict model matching on one broader manufacturer page instead.
-            listings = await self._fetch(brand_path)
+            path = brand_path
+            listings = await self._fetch(path)
+        if filters.year_from is not None and filters.year_from == filters.year_to:
+            # Follow only explicit pagination links, with a firm bound on requests.
+            for _ in range(4):
+                next_page = self._next_pages.pop(path, None)
+                if not next_page or len(listings) >= filters.limit:
+                    break
+                path = next_page
+                listings.extend(await self._fetch(path))
         candidates = [
             listing for listing in listings if matches(listing, filters, allow_missing=True)
         ]

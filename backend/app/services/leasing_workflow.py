@@ -26,6 +26,7 @@ from app.services.leasing_selection import (
     final_price,
     listing_vat,
     score_listing,
+    select_candidate,
 )
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,12 @@ def prioritize_search_results(
     listings: list[CarListing], filters: CarSearchFilters,
 ) -> list[CarListing]:
     """Check complete matches first; keep incomplete summaries eligible for detail lookup."""
-    return sorted(listings, key=lambda listing: score_listing(listing, filters) is None)
+    modification = CarSearchFilters(modification=filters.modification) if filters.modification else None
+    return sorted(listings, key=lambda listing: (
+        score_listing(listing, filters) is None,
+        modification is not None and score_listing(listing, modification) is None,
+        listing.price if listing.price > 0 else Decimal("Infinity"),
+    ))
 
 
 def render_offer(
@@ -315,7 +321,12 @@ async def prepare_offer(
 
     async def search(name: str) -> tuple[Provider, list[CarListing]]:
         provider = get_provider(name)
-        return provider, await asyncio.wait_for(provider.search(search_filters), timeout=130)
+        provider_filters = search_filters
+        if name == "drom" and filters.year_from is not None and filters.year_from == filters.year_to:
+            provider_filters = search_filters.model_copy(update={
+                "year_from": filters.year_from, "year_to": filters.year_to,
+            })
+        return provider, await asyncio.wait_for(provider.search(provider_filters), timeout=130)
 
     results = await asyncio.gather(*(search(name) for name in names), return_exceptions=True)
     for name, result in zip(names, results, strict=True):
@@ -371,7 +382,7 @@ async def prepare_offer(
         raise RuntimeError("Unable to load candidate listing details")
     candidates = []
     criteria = ("brand", "model", "modification", "city", "year_from", "year_to",
-                "engine_volume_cm3", "fuel_type", "transmission", "color", "power_hp",
+                "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
     for listing in details:
@@ -411,6 +422,9 @@ async def prepare_offer(
                                 "engine_volume_cm3": actual,
                                 "engine_volume_display": listing.extra.get("engine_volume_display"),
                             }
+                        elif key == "drive":
+                            attrs = listing.extra.get("attributes")
+                            actual = attrs.get("Привод") if isinstance(attrs, dict) else None
                         reasons.append(
                             f"{key}: requested={getattr(filters, key)!r}, actual={actual!r}"
                         )
@@ -433,10 +447,8 @@ async def prepare_offer(
     log.info("Leasing rejection counts by criterion: %s", rejected)
     if not candidates and any(isinstance(result, BaseException) for result in results):
         raise RuntimeError("No eligible listings; at least one search provider failed")
-    top = sorted(candidates, key=lambda x: (-x.score, x.listing.source, x.listing.external_id))[:5]
-    log.info("Leasing top candidates: %s", [(x.listing.source, x.listing.external_id, str(x.score))
-                                           for x in top])
-    for chosen in sorted(top, key=lambda x: (final_price(x, vat, markup), -x.score)):
+    chosen = select_candidate(candidates, vat_rate=vat, markup=markup)
+    if chosen is not None:
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))

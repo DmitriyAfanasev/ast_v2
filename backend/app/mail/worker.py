@@ -1,0 +1,194 @@
+"""Почтовый воркер с PostgreSQL: очередь SMTP и история заявок."""
+
+import asyncio
+import imaplib
+import logging
+import os
+from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
+
+from app.core.config import get_settings
+from app.infra.postgres import PostgresQuotes
+from app.infra.runtime import pool
+from app.llm.leasing import MailKind, classify_mail, leasing_client
+from app.mail.store import MailStore
+from app.services.leasing_workflow import prepare_offer
+from app.services.mailbox import Mailbox, RetryableSendError
+
+log = logging.getLogger(__name__)
+MAX_TRANSIENT_RETRY_SECONDS = 300
+
+
+async def mark_processed_read(store: MailStore, mailbox: Mailbox, uid: int, validity: int) -> bool:
+    try:
+        await asyncio.to_thread(mailbox.mark_read, uid, validity)
+    except Exception:
+        log.warning("Unable to mark processed mail UID %s as read; will retry", uid, exc_info=True)
+        return False
+    await store.delete_flag(validity, uid)
+    return True
+
+
+async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing) -> bool:
+    try:
+        await asyncio.to_thread(mailbox.archive_sent, outgoing)
+    except Exception:
+        log.warning(
+            "Unable to save sent reply to Sent; will retry without resending", exc_info=True
+        )
+        return False
+    await store.delete_copy(str(outgoing["Message-ID"]))
+    return True
+
+
+async def send_queued_replies(store: MailStore, mailbox: Mailbox):
+    for due in await store.due_outgoing():
+        entry = await store.claim_outgoing(due["message_id"])
+        if entry is None:
+            continue
+        message_id, uid, validity = entry["message_id"], entry["uid"], entry["validity"]
+        try:
+            raw = bytes(entry["message"])
+            outgoing = BytesParser(policy=policy.default).parsebytes(raw)
+            if not outgoing["Message-ID"]:
+                raise ValueError("Prepared mail has no Message-ID")
+            await asyncio.to_thread(mailbox.send_prepared, outgoing)
+        except RetryableSendError:
+            attempts = entry["attempts"] + 1
+            delay = min(30 * 2 ** min(attempts - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+            await store.retry_outgoing(message_id, attempts, delay)
+            log.warning(
+                "SMTP unavailable before submission for UID %s; retry in %s seconds", uid, delay
+            )
+            continue
+        except Exception:
+            await store.unknown_outgoing(message_id)
+            log.exception("SMTP delivery for UID %s is unknown; manual review required", uid)
+            continue
+        await store.sent_outgoing(message_id, uid, validity, str(outgoing["Message-ID"]), raw)
+        await archive_reply(store, mailbox, outgoing)
+        await mark_processed_read(store, mailbox, uid, validity)
+
+
+async def poll(store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal):
+    expected_validity, cursor = await store.cursor()
+    if expected_validity is None:
+        validity, uid = await asyncio.to_thread(mailbox.latest_uid)
+        await store.initialize_cursor(validity, uid)
+        log.info("Initialized mail cursor; existing messages are skipped")
+        return
+    validity, messages = await asyncio.to_thread(mailbox.read_after, cursor)
+    if validity != expected_validity:
+        raise RuntimeError("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
+    await send_queued_replies(store, mailbox)
+    for copy in await store.pending_copies():
+        outgoing = BytesParser(policy=policy.default).parsebytes(bytes(copy["message"]))
+        if not await archive_reply(store, mailbox, outgoing):
+            break
+    for flag in await store.pending_flags(validity):
+        if not await mark_processed_read(store, mailbox, flag["uid"], validity):
+            break
+    log.info("Mail check: cursor UID %s, new messages %s", cursor, len(messages))
+    for message in messages:
+        if await store.get_status(message.message_id):
+            await store.advance_cursor(message.uid)
+            continue
+        if message.sender.casefold() == mailbox.settings.address.casefold():
+            await store.advance_cursor(message.uid)
+            continue
+        if not await store.start_message(message, validity):
+            await store.advance_cursor(message.uid)
+            continue
+        try:
+            if message.parse_error:
+                await store.set_category(message.message_id, "uncertain")
+                await store.finish_message(message.message_id, message.uid, "invalid_message")
+                continue
+            settings = get_settings()
+            kind = (
+                MailKind.OTHER
+                if message.automated
+                else await classify_mail(message.subject, message.text, leasing_client(settings))
+            )
+            await store.set_category(message.message_id, kind.value)
+            if kind != MailKind.REQUEST:
+                status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
+                await store.finish_message(
+                    message.message_id,
+                    message.uid,
+                    status,
+                    read=(validity, message.uid) if kind == MailKind.OTHER else None,
+                )
+                if kind == MailKind.OTHER:
+                    await mark_processed_read(store, mailbox, message.uid, validity)
+                continue
+            pdf = await prepare_offer(message.text, settings, vat, markup)
+            body = (
+                "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
+                if pdf
+                else "Подходящий автомобиль по текущей выборке объявлений не найден."
+            )
+            outgoing = Mailbox.build_reply(mailbox, message, body, pdf)
+            part = outgoing.get_body(preferencelist=("plain",))
+            response_text = part.get_content() if part else body
+            await store.queue_reply(
+                message, validity, outgoing.as_bytes(policy=policy.SMTP), response_text, pdf
+            )
+            await send_queued_replies(store, mailbox)
+        except Exception:
+            log.exception("Processing or sending failed for UID %s", message.uid)
+            await store.finish_message(
+                message.message_id, message.uid, "failed_or_delivery_unknown"
+            )
+
+
+async def main():
+    settings = get_settings()
+    mailbox = Mailbox.from_settings(settings)
+    vat = Decimal(os.environ.get("LEASING_VAT_RATE", "0.22"))
+    markup = Decimal(os.environ["LEASING_MARKUP_RUB"])
+    if not vat.is_finite() or not markup.is_finite() or vat < 0 or markup < 0:
+        raise ValueError("Invalid VAT rate or markup")
+    db = await pool()
+    try:
+        await PostgresQuotes(db).migrate()
+        store = MailStore(db, settings.mail_address)
+        async with db.acquire() as lock_connection:
+            key = "ast-mail-worker:" + store.mailbox
+            if not await lock_connection.fetchval(
+                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key
+            ):
+                raise RuntimeError("Для этого почтового ящика уже запущен воркер PostgreSQL")
+            try:
+                await store.cursor()  # Never silently start without an explicit SQLite import.
+                await store.recover_sending()
+                failures = 0
+                while True:
+                    if lock_connection.is_closed():
+                        raise RuntimeError("Потеряна блокировка почтового воркера")
+                    try:
+                        await poll(store, mailbox, vat, markup)
+                    except (OSError, imaplib.IMAP4.abort):
+                        failures += 1
+                        delay = min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+                        log.warning(
+                            "Temporary mail connection failure; retry in %s seconds",
+                            delay,
+                            exc_info=True,
+                        )
+                    except Exception:
+                        failures = 0
+                        delay = settings.mail_poll_interval_seconds
+                        log.exception("Mail poll failed; retry in %s seconds", delay)
+                    else:
+                        failures = 0
+                        delay = settings.mail_poll_interval_seconds
+                    await asyncio.sleep(delay)
+            finally:
+                if not lock_connection.is_closed():
+                    await lock_connection.execute(
+                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))", key
+                    )
+    finally:
+        await db.close()

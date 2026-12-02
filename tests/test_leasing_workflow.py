@@ -92,8 +92,18 @@ def test_complete_match_after_first_thirty_is_prioritized_without_dropping_unkno
     assert [item.external_id for item in ranked[1:]] == [item.external_id for item in listings[:-1]]
 
 
+def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None:
+    filters = CarSearchFilters(brand="Lexus", model="RX300", modification="Black Edition",
+                               color="black")
+    base = dict(source="drom", brand="Lexus", model="RX300", currency="RUB", country="RU")
+    listings = [CarListing(external_id="cheap", price=100, **base),
+                CarListing(external_id="trim", price=200,
+                           extra={"equipment_display": "2.0 AT Black Edition"}, **base)]
+    assert prioritize_search_results(listings, filters)[0].external_id == "trim"
+
+
 @pytest.mark.asyncio
-async def test_prepare_offer_selects_cheapest_of_five(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
     async def extract(text: str, client: object) -> CarSearchFilters:
         return CarSearchFilters(brand="Audi", model="A8", max_mileage_km=10000, color="black")
 
@@ -106,7 +116,7 @@ async def test_prepare_offer_selects_cheapest_of_five(monkeypatch: pytest.Monkey
                     brand="Audi",
                     model="A8",
                     mileage_km=5000,
-                    price=1_000_000 + i * 1000,
+                    price=900_000 if i == 5 else 1_000_000 + i * 1000,
                     currency="RUB",
                     country="RU",
                     color="black",
@@ -148,7 +158,7 @@ async def test_prepare_offer_selects_cheapest_of_five(monkeypatch: pytest.Monkey
         Decimal(200000),
     )
     assert pdf is not None
-    assert pdf == b"1200000.00"
+    assert pdf == b"1100000.00"
 
 
 def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:

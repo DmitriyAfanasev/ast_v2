@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Request
 
 from app.auth.service import COOKIE_NAME
+from app.core.config import get_settings
 
 
 async def same_origin(request: Request):
@@ -29,6 +30,18 @@ async def current_user(request: Request):
     if not user:
         raise HTTPException(401, "Требуется вход")
     return user
+
+
+async def require_admin(user: Annotated[dict, Depends(current_user)]):
+    if not is_mail_admin(user):
+        raise HTTPException(403, "Доступ к почтовой истории только для администраторов")
+    return user
+
+
+def is_mail_admin(user: dict) -> bool:
+    email = str(user.get("email", "")).strip().casefold()
+    admins = {item.strip().casefold() for item in get_settings().mail_admin_emails.split(",")}
+    return bool(email) and email in admins
 
 
 async def require_quote_owner(

@@ -49,6 +49,7 @@ SPECS = """<h1 data-ftid="page-title">Toyota Camry, 2025</h1>
 <a href="https://s12.auto.drom.ru/photo/v2/example/gen1200.jpg">Фото</a></div>"""
 SEARCH_SPECS = f'''<div data-ftid="bulls-list_bull">
 <a data-ftid="bull_title" href="{URL}">Toyota Camry, 2025</a>
+<div data-ftid="bull_subtitle">2.0 AT Black Edition</div>
 <div data-ftid="component_inline-bull-description">2.0 л (152 л.с.),
 гибрид, вариатор, передний, 8 912 км</div></div>'''
 
@@ -72,6 +73,11 @@ def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin()
     assert "999" not in car.description_original
     assert car.provenance["verification"] == "seller_claims_unverified"
     assert not car.demonstration
+
+
+def test_search_card_keeps_the_listed_trim():
+    (car,) = parse_drom_html(ld(vehicle()) + SEARCH_SPECS)
+    assert car.extra["equipment_display"] == "2.0 AT Black Edition"
 
 
 def test_seller_equipment_with_options_heading_and_dash_bullets():
@@ -209,6 +215,43 @@ async def test_provider_filters_one_page_and_imports_known_id():
     assert len(calls) == before
     with pytest.raises(ProviderUnavailable):
         await DromProvider(transport=httpx.MockTransport(reply)).get_listing("116283061")
+
+
+async def test_provider_searches_the_requested_year_page():
+    calls = []
+
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text=ld(vehicle()) + (SPECS if request.url.path.endswith(".html") else SEARCH_SPECS),
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    await provider.search(CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020))
+    assert calls[0] == "https://auto.drom.ru/toyota/camry/year-2020/"
+
+
+async def test_year_search_follows_only_advertised_pagination():
+    calls = []
+
+    def reply(request):
+        calls.append(str(request.url))
+        next_link = ('<a href="/toyota/camry/year-2020/page2/">2</a>'
+                     if request.url.path == "/toyota/camry/year-2020/" else "")
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text=ld(vehicle()) + next_link + (SPECS if request.url.path.endswith(".html") else SEARCH_SPECS),
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    await provider.search(CarSearchFilters(brand="Toyota", model="Camry", year_from=2020,
+                                           year_to=2020, limit=100))
+    assert calls[:2] == ["https://auto.drom.ru/toyota/camry/year-2020/",
+                          "https://auto.drom.ru/toyota/camry/year-2020/page2/"]
+    assert not any("page3" in url for url in calls)
 
 
 @pytest.mark.parametrize("encoding", ["windows-1251", "utf-8"])

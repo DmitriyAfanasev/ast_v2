@@ -49,11 +49,22 @@ def test_vat_label_in_listing_attributes() -> None:
     assert listing_vat(listing.model_copy(update={"description_original": "без НДС"})) == VatStatus.UNKNOWN
 
 
-def test_cheapest_of_five_best() -> None:
+def test_cheapest_among_all_matches_before_preference_score() -> None:
     values = [candidate(i, 1000 + i, 10 - i, VatStatus.INCLUDED) for i in range(5)]
     values += [candidate(6, 1, 4, VatStatus.INCLUDED), candidate(7, 100_000, 20, VatStatus.UNKNOWN)]
     result = select_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
-    assert result is not None and result.listing.external_id == "0"
+    assert result is not None and result.listing.external_id == "6"
+
+
+def test_required_drive_must_be_present_and_match() -> None:
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing
+    filters = CarSearchFilters(drive="полный")
+    assert score_listing(listing, filters) is None
+    for drive in ("4WD", "AWD", "полный"):
+        with_drive = listing.model_copy(update={"extra": {"attributes": {"Привод": drive}}})
+        assert score_listing(with_drive, filters) is not None
+    front_drive = listing.model_copy(update={"extra": {"attributes": {"Привод": "передний"}}})
+    assert score_listing(front_drive, filters) is None
 
 
 def test_score_and_vat() -> None:

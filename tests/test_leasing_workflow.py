@@ -188,7 +188,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
 
 
 @pytest.mark.asyncio
-async def test_shortlist_combines_sources_limits_agent_and_prioritizes_recent(monkeypatch):
+async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(monkeypatch):
     now = datetime.now(UTC)
     analyzed = []
 
@@ -201,11 +201,15 @@ async def test_shortlist_combines_sources_limits_agent_and_prioritizes_recent(mo
 
         async def search(self, filters):
             assert filters.vehicle_condition == "new" and filters.sort_by_price
+            # Interleave prices so both sources appear among the five cheapest.
+            base = 100 if self.source == "auto_ru" else 101
             return [CarListing(source=self.source, external_id=str(i), brand="Audi", model="A8",
-                               price=200 if self.source == "drom" and i == 5 else 100 + i,
+                               price=base + i * 2,
                                currency="RUB", country="RU", description_original="Авто",
+                               # The most expensive Drom listing is the newest.
                                published_at=now - timedelta(days=1 if self.source == "drom" and i == 5 else 30),
-                               photos=["https://example.com/a.jpg"], extra={"vehicle_condition": "new"})
+                               photos=["https://example.com/a.jpg"], mileage_km=15,
+                               extra={"vehicle_condition": "new"})
                     for i in range(6)]
 
         async def get_listing(self, listing_id):
@@ -225,9 +229,50 @@ async def test_shortlist_combines_sources_limits_agent_and_prioritizes_recent(mo
     monkeypatch.setattr("app.services.leasing_workflow.render_offer",
                         lambda candidate, total, images: candidate.listing.source.encode())
     offer = await prepare_offer("текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0))
-    assert offer is not None and offer.pdf == b"drom"
-    assert len(analyzed) == 5 and ("drom", "5") in analyzed
-    assert {source for source, _ in analyzed} == {"drom", "auto_ru"}
+    assert offer is not None and offer.pdf == b"auto_ru"
+    assert len(analyzed) == 5
+    assert {source for source, _ in analyzed} == {"auto_ru", "drom"}
+    assert ("drom", "5") not in analyzed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition,requested,mileage,eligible", [
+    ("new", None, 15, True),
+    ("new", None, 16, False),
+    ("new", None, None, False),
+    ("new", 100, 16, False),
+    ("new", 10, 11, False),
+    ("used", None, 16, True),
+])
+async def test_new_car_mileage_limit(monkeypatch, condition, requested, mileage, eligible):
+    async def extract(text, client):
+        return CarSearchFilters(brand="Audi", model="A8", vehicle_condition=condition,
+                                max_mileage_km=requested)
+
+    listing = CarListing(source="auto_ru", external_id="1", brand="Audi", model="A8",
+                         price=100, currency="RUB", country="RU", mileage_km=mileage,
+                         photos=["https://example.com/a.jpg"], extra={"vehicle_condition": condition})
+
+    class Provider:
+        async def search(self, filters):
+            return [listing]
+
+        async def get_listing(self, listing_id):
+            return listing
+
+    async def review(urls, client):
+        return [b"photo"]
+
+    async def render_in_test(func, *args):
+        return func(*args)
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    monkeypatch.setattr("app.services.leasing_workflow.asyncio.to_thread", render_in_test)
+    offer = await prepare_offer("текст", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0))
+    assert (offer is not None) is eligible
 
 
 def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:

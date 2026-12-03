@@ -8,6 +8,7 @@ from app.services.leasing_selection import (
     final_price,
     listing_vat,
     score_listing,
+    select_best_candidate,
     select_candidate,
 )
 
@@ -66,6 +67,26 @@ def test_cheapest_among_all_matches_before_preference_score() -> None:
     values += [candidate(6, 1, 4, VatStatus.INCLUDED), candidate(7, 100_000, 20, VatStatus.UNKNOWN)]
     result = select_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
     assert result is not None and result.listing.external_id == "6"
+
+
+def test_best_candidate_uses_score_then_price_inside_shortlist() -> None:
+    values = [
+        candidate(1, 1000, 0, VatStatus.INCLUDED),
+        candidate(2, 1100, 2, VatStatus.INCLUDED),
+        candidate(3, 1200, 2, VatStatus.INCLUDED),
+    ]
+    result = select_best_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
+    assert result is not None and result.listing.external_id == "2"
+
+
+def test_best_candidate_falls_back_to_cheapest_when_scores_are_equal() -> None:
+    values = [
+        candidate(1, 1200, 0, VatStatus.INCLUDED),
+        candidate(2, 1000, 0, VatStatus.INCLUDED),
+        candidate(3, 1100, 0, VatStatus.INCLUDED),
+    ]
+    result = select_best_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
+    assert result is not None and result.listing.external_id == "2"
 
 
 def test_optional_blue_color_scores_normalized_listing_without_excluding_other_colors():

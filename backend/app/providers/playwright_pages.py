@@ -1,7 +1,10 @@
 """Visible browser loader for Auto.ru, using a fresh temporary session."""
 
+import asyncio
+import json
 import logging
 import re
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
@@ -18,11 +21,75 @@ from app.providers.selenium_pages import SeleniumPageLoader
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class AutoRuPage:
+    html: str
+    catalog_specs: dict[str, str]
+
+
+def parse_catalog_specs(payload: object) -> dict[str, str]:
+    """Extract catalog facts; they are not facts about an individual vehicle."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        return {}
+    groups = payload["data"].get("tech_info_group")
+    if not isinstance(groups, list) or len(groups) > 100:
+        return {}
+    result: dict[str, str] = {}
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("entity"), list):
+            continue
+        for item in group["entity"][:100]:
+            if not isinstance(item, dict):
+                continue
+            name, value, units = item.get("name"), item.get("value"), item.get("units", "")
+            if not isinstance(name, str) or not isinstance(value, str) or not isinstance(units, str):
+                continue
+            name = " ".join(name.split())[:150]
+            value = " ".join(f"{value} {units}".split())[:500]
+            if name and value:
+                result.setdefault(name, value)
+    return result
+
+
+def matches_catalog_request(url: str, method: str, status: int, body: str | None, tech_id: str) -> bool:
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or parts.hostname != "auto.ru"
+            or parts.path != "/-/ajax/desktop-search/getCatalogTechInfo/"
+            or method != "POST" or status != 200):
+        return False
+    try:
+        value = json.loads(body or "{}")
+    except (ValueError, TypeError):
+        return False
+    return isinstance(value, dict) and str(value.get("tech_param_id")) == tech_id
+
+
+async def open_catalog_specs(page) -> None:
+    """Open the detail panel and log which step failed for this listing."""
+    step = "ожидание кнопки"
+    try:
+        button = page.get_by_role("button", name="Все характеристики", exact=True).first
+        await button.wait_for(state="visible", timeout=10000)
+        step = "закрытие перекрывающего окна"
+        closer = page.get_by_test_id("modalCloser")
+        if await closer.count() and await closer.first.is_visible():
+            await closer.first.click(timeout=2000)
+        step = "нажатие кнопки"
+        await button.click(timeout=10000)
+        step = "загрузка характеристик"
+        options = page.locator('[class*="ModificationInfo__optionName-"]')
+        await options.first.wait_for(state="visible", timeout=10000)
+        log.info("Auto.ru: характеристики открыты url=%s count=%s", page.url, await options.count())
+    except PlaywrightError as exc:
+        log.info("Auto.ru: не удалось открыть полный список характеристик url=%s этап=%s ошибка=%s",
+                 page.url, step, type(exc).__name__)
+
+
 class VisibleAutoRuLoader:
     def __init__(self, *, pinned_ip: str | None = None) -> None:
         self.pinned_ip = pinned_ip
 
-    async def load(self, url: str) -> str:
+    async def load(self, url: str) -> AutoRuPage:
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
         settings = get_settings()
@@ -42,8 +109,42 @@ class VisibleAutoRuLoader:
                     headless=False,
                     args=args,
                 )
+                pending: set[asyncio.Task] = set()
                 try:
                     page = await browser.new_page(locale="ru-RU", service_workers="block")
+                    match = re.fullmatch(
+                        r"/cars/new/group/[a-z0-9_-]+/[a-z0-9_-]+/(\d+)/\d+/[0-9]+-[a-zA-Z0-9]+/",
+                        urlsplit(url).path,
+                    )
+                    tech_id = match[1] if match else None
+                    catalog: dict[str, str] = {}
+                    catalog_ready = asyncio.Event()
+
+                    async def capture_catalog(response):
+                        if not tech_id or not matches_catalog_request(
+                            response.url, response.request.method, response.status,
+                            response.request.post_data, tech_id,
+                        ):
+                            return
+                        try:
+                            body = await response.body()
+                            if len(body) > 1_000_000:
+                                return
+                            catalog.update(parse_catalog_specs(json.loads(body)))
+                            if catalog:
+                                catalog_ready.set()
+                        except (PlaywrightError, ValueError, UnicodeError):
+                            log.info("Auto.ru: не удалось разобрать ответ каталога url=%s", url)
+
+                    def on_response(response):
+                        if urlsplit(response.url).path != "/-/ajax/desktop-search/getCatalogTechInfo/":
+                            return
+                        task = asyncio.create_task(capture_catalog(response))
+                        pending.add(task)
+                        task.add_done_callback(pending.discard)
+
+                    if tech_id:
+                        page.on("response", on_response)
                     if self.pinned_ip:
                         async def restrict_request(route):
                             parts = urlsplit(route.request.url)
@@ -75,25 +176,24 @@ class VisibleAutoRuLoader:
                     if status != 200:
                         raise ProviderUnavailable(f"Auto.ru недоступен (HTTP {status})")
                     # The site loads the catalog characteristics only after opening this panel.
-                    if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
-                        button = page.get_by_role("button", name="Все характеристики", exact=True)
+                    if tech_id:
                         try:
-                            await button.first.wait_for(state="visible", timeout=5000)
-                            closer = page.get_by_test_id("modalCloser")
-                            if await closer.count() and await closer.first.is_visible():
-                                await closer.first.click(timeout=2000)
-                            await button.first.click(timeout=5000)
-                            await page.locator('[class*="ModificationInfo__optionName-"]').first.wait_for(
-                                timeout=5000
-                            )
-                        except PlaywrightError:
-                            # The main listing remains useful when the panel is unavailable.
-                            log.info("Auto.ru: не удалось открыть полный список характеристик")
+                            await asyncio.wait_for(catalog_ready.wait(), timeout=3)
+                        except TimeoutError:
+                            pass
+                    if catalog:
+                        log.info("Auto.ru: характеристики получены из каталога url=%s count=%s", url, len(catalog))
+                    elif "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
+                        await open_catalog_specs(page)
                     html = await page.content()
                     if len(html.encode("utf-8")) > 8_000_000:
                         raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
-                    return html
+                    return AutoRuPage(html=html, catalog_specs=catalog)
                 finally:
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
                     await browser.close()
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc

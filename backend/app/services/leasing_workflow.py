@@ -25,6 +25,7 @@ from app.providers.registry import get_provider
 from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
+    apply_new_car_mileage_limit,
     final_price,
     listing_vat,
     score_listing,
@@ -60,13 +61,22 @@ def proposal_features(listing: CarListing) -> list[str]:
     attrs = listing.extra.get("attributes")
     drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
     result = ["Полный привод"] if drive.casefold().strip() in {"полный", "4wd", "awd"} else []
-    items = list(dict.fromkeys(item.strip() for item in listing.equipment if item.strip()))
+    technical = re.compile(r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
+                           r"\b\d+\s+мест(?:а)?\b|\bмест\s*:\s*\d+", re.IGNORECASE)
+    items = list(dict.fromkeys(item.strip() for item in listing.equipment
+                               if item.strip() and not technical.search(item)))
     preferences = (
-        r"панорам|sky\s*lounge", r"автодоводчик", r"камер[аы].*(?:360|кругов)",
-        r"подогрев.*сиден|обогрев.*сиден", r"m\s*sport", r"адаптивн.*круиз",
-        r"аудиосистем|harman", r"адаптивн.*фар", r"проекцион.*дисплей",
-        r"подогрев.*сиден", r"климат", r"камер[аы].*задн", r"парков", r"круиз",
-        r"курсовой устойчивости", r"светодиодн.*фар", r"carplay",
+        r"цифров\w*\s+(?:панел\w*|прибор\w*)|виртуальн\w*\s+(?:панел\w*|прибор\w*|cockpit)|virtual\s+cockpit",
+        r"мультимеди\w*.*(?:экран|диспле|систем)|(?:экран|диспле\w*).*(?:мультимеди|сенсор)|сенсорн\w*\s+(?:экран|диспле)",
+        r"многофункциональн\w*\s+рул|мультирул",
+        r"панорам|sky\s*lounge", r"камер\w*.*(?:360|кругов)|кругов\w*\s+обзор",
+        r"массаж.*сиден|сиден\w*.*массаж", r"вентиляц\w*.*сиден|сиден\w*.*вентиляц",
+        r"подогрев.*сиден|обогрев.*сиден|сиден\w*.*подогрев", r"автодоводчик|доводчик",
+        r"адаптивн.*круиз", r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
+        r"аудиосистем|harman|bang\s*\&\s*olufsen|bose|bowers",
+        r"адаптивн.*фар|матричн\w*\s+фар|светодиодн.*фар", r"климат", r"carplay|android\s+auto",
+        r"легкосплавн\w*\s+диск|лит\w*\s+диск", r"(?:кожан\w*|кож\w*|ч[её]рн\w*).*(?:обивк|сиден|салон)",
+        r"камер\w*.*задн|парков|круиз|курсовой устойчивости|m\s*sport",
     )
     for pattern in preferences:
         for item in items:
@@ -107,7 +117,7 @@ def render_offer(
     raw_attributes = listing.extra.get("attributes")
     attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
     drive = attributes.get("Привод")
-    is_new_without_mileage = listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
+    is_new_without_mileage = listing.mileage_km == 0 and listing.extra.get("vehicle_condition") == "new"
     fuel = {
         "petrol": "Бензин", "diesel": "Дизель", "hybrid": "Гибрид", "electric": "Электро",
     }.get(listing.fuel_type or "", listing.fuel_type or "Не указано")
@@ -184,6 +194,7 @@ def render_offer(
                            else "Без НДС в объявлении"),
             "WHY_3_TITLE": "Состояние",
             "WHY_3_TEXT": ("Новый" if listing.extra.get("vehicle_condition") == "new"
+                           or listing.extra.get("considered_new_by_mileage") is True
                            else str(attributes.get("Состояние") or "Не указано")),
             "WHY_4_TITLE": "Условия",
             "WHY_4_TEXT": "По согласованию",
@@ -321,12 +332,13 @@ async def prepare_offer(
     text: str, settings: Settings, vat: Decimal, markup: Decimal
 ) -> PreparedOffer | None:
     client = leasing_client(settings)
-    filters = await extract_request(text, client)
+    filters = apply_new_car_mileage_limit(await extract_request(text, client))
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
     # Provider-side strict filters would discard partial matches and use the old pricing engine.
     search_filters = CarSearchFilters(
         brand=filters.brand, model=filters.model, countries=["RU"], limit=100,
-        vehicle_condition=filters.vehicle_condition, sort_by_price=True,
+        vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
+        sort_by_price=True,
         search_colors=color_alternatives(filters.color),
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
@@ -477,6 +489,10 @@ async def prepare_offer(
                          listing.source, listing.external_id, listing.source_url, reasons)
                 continue
             for key in criteria:
+                if (key == "max_mileage_km" and listing.mileage_km is None
+                        and filters.vehicle_condition == "new"
+                        and listing.extra.get("vehicle_condition") == "new"):
+                    continue
                 if getattr(filters, key) is not None:
                     only = filters.model_copy(update={
                         name: (getattr(filters, name) if name == key else None)
@@ -495,6 +511,8 @@ async def prepare_offer(
                                 "engine_volume_cm3": actual,
                                 "engine_volume_display": listing.extra.get("engine_volume_display"),
                             }
+                        elif key == "vehicle_condition":
+                            actual = listing.extra.get("vehicle_condition")
                         elif key in {"drive", "body_type", "steering_wheel"}:
                             attrs = listing.extra.get("attributes")
                             label = {"drive": "Привод", "body_type": "Кузов", "steering_wheel": "Руль"}[key]
@@ -505,6 +523,10 @@ async def prepare_offer(
             log.info("Leasing candidate source=%s id=%s url=%s rejected: %s",
                      listing.source, listing.external_id, listing.source_url, reasons)
             continue
+        if filters.vehicle_condition == "new" and listing.mileage_km is not None:
+            listing = listing.model_copy(update={"extra": {
+                **listing.extra, "considered_new_by_mileage": True,
+            }})
         item = LeasingCandidate(listing, listing_vat(listing), score)
         total = final_price(item, vat, markup)
         within_budget = filters.budget_rub is None or total <= filters.budget_rub

@@ -23,7 +23,7 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.drom import DromProvider
-from app.providers.playwright_pages import VisibleAutoRuLoader
+from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.models import PreparedQuote, QuoteError, VehicleInfo
 from app.services.leasing_selection import LeasingCandidate, explicit_price_vat, final_price
 from app.services.leasing_workflow import render_offer
@@ -81,8 +81,11 @@ class DirectListingProcessor:
                 if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
                     raise ProviderUnavailable("Auto.ru: недопустимый IP-адрес")
                 provider = AutoRuProvider()
-                html = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
-                listings = provider._parse_listings(html, page_url=canonical)
+                page = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
+                listings = provider._parse_listings(
+                    page.html if isinstance(page, AutoRuPage) else page, page_url=canonical,
+                    catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
+                )
                 listing = next((item for item in listings if item.source_url == canonical), None)
                 if listing is None:
                     raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")

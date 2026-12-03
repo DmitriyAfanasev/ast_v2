@@ -14,7 +14,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives
 from app.llm.leasing import extract_request, leasing_client
 from app.providers.registry import get_provider
-from app.services.leasing_selection import score_listing
+from app.services.leasing_selection import apply_new_car_mileage_limit, score_listing
 from app.services.leasing_workflow import prioritize_search_results
 
 log = logging.getLogger(__name__)
@@ -22,9 +22,10 @@ log = logging.getLogger(__name__)
 
 async def search_email(text: str) -> dict:
     settings = get_settings()
-    filters = await extract_request(text, leasing_client(settings))
+    filters = apply_new_car_mileage_limit(await extract_request(text, leasing_client(settings)))
     search_filters = CarSearchFilters(
-        brand=filters.brand, model=filters.model, vehicle_condition=filters.vehicle_condition,
+        brand=filters.brand, model=filters.model,
+        vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
         year_from=filters.year_from, year_to=filters.year_to, countries=["RU"],
         sort_by_price=True, limit=100, search_colors=color_alternatives(filters.color),
     )

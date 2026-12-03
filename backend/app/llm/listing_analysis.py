@@ -87,6 +87,8 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
                 "Return up to 30 distinct, explicitly present options for this exact car, ordered "
                 "by usefulness to a buyer: for example panoramic roof, seat heating or massage, "
                 "cameras, driver assistance, audio, lighting and climate control. Include specific "
+                "explicitly described digital instrument clusters, multimedia displays, "
+                "multifunction steering wheels, alloy wheels and seat upholstery. "
                 "named packages or branded equipment when explicitly stated. Do not treat general "
                 "sales claims, standard equipment inferred from the model, absent features, "
                 "optional upgrades or equipment of other vehicles as present. Do not return an "

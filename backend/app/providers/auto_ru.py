@@ -18,7 +18,7 @@ from app.providers.base import (
     matches,
 )
 from app.providers.model_routes import find_model_route
-from app.providers.playwright_pages import VisibleAutoRuLoader
+from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,11 @@ class AutoRuProvider:
     async def fetch_listings(self, url: str) -> list[CarListing]:
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
             try:
-                return self._parse_listings(await self._visible_browser.load(url), page_url=url)
+                page = await self._visible_browser.load(url)
+                return self._parse_listings(
+                    page.html if isinstance(page, AutoRuPage) else page, page_url=url,
+                    catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
+                )
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         if self._transport is None and get_settings().marketplace_transport == "selenium":
@@ -101,10 +105,16 @@ class AutoRuProvider:
                 "Не удалось загрузить или разобрать публичный HTML Auto.ru"
             ) from exc
 
-    def _parse_listings(self, html: str, *, page_url: str | None = None) -> list[CarListing]:
+    def _parse_listings(self, html: str, *, page_url: str | None = None,
+                        catalog_specs: dict[str, str] | None = None) -> list[CarListing]:
         self._search_html = html
         listings = parse_auto_ru_html(html, page_url=page_url)
         for listing in listings:
+            if catalog_specs and listing.source_url == page_url:
+                existing = listing.extra.get("catalog_specs")
+                listing.extra["catalog_specs"] = {
+                    **catalog_specs, **(existing if isinstance(existing, dict) else {}),
+                }
             if listing.source_url is not None:
                 if "/cars/new/group/" in urlsplit(listing.source_url).path:
                     listing.extra["vehicle_condition"] = "new"
@@ -142,6 +152,8 @@ class AutoRuProvider:
             year_params["year_from"] = filters.year_from
         if filters.year_to is not None:
             year_params["year_to"] = filters.year_to
+        if filters.search_max_mileage_km is not None:
+            year_params["km_age_to"] = filters.search_max_mileage_km
         colors = {"black": "040001", "white": "FAFBFB", "grey": "97948F"}
         if filters.search_colors and all(color in colors for color in filters.search_colors):
             year_params["color"] = [colors[color] for color in filters.search_colors]

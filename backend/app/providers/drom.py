@@ -139,7 +139,8 @@ class DromProvider:
             path += filters.vehicle_condition + "/"
             brand_path += filters.vehicle_condition + "/"
         if (filters.year_from is not None and filters.year_from == filters.year_to
-                and not filters.vehicle_condition and not filters.search_colors):
+                and not filters.vehicle_condition and not filters.search_colors
+                and filters.search_max_mileage_km is None):
             path += f"year-{filters.year_from}/"
             brand_path += f"year-{filters.year_from}/"
             if filters.sort_by_price:
@@ -151,6 +152,8 @@ class DromProvider:
                 params["minyear"] = filters.year_from
             if filters.year_to is not None:
                 params["maxyear"] = filters.year_to
+            if filters.search_max_mileage_km is not None:
+                params["maxprobeg"] = filters.search_max_mileage_km
             if filters.sort_by_price:
                 params["order"] = "price"
             color_ids = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}

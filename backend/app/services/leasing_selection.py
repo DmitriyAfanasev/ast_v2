@@ -90,6 +90,13 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     return filters.model_copy(update={"max_mileage_km": 10_000})
 
 
+def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
+    if filters.vehicle_condition != "new":
+        return filters
+    maximum = min(filters.max_mileage_km, 100) if filters.max_mileage_km is not None else 100
+    return filters.model_copy(update={"max_mileage_km": maximum})
+
+
 def listing_vat(listing: CarListing) -> VatStatus:
     """Use explicit price wording or an uncontradicted marketplace VAT label."""
     text = f"{listing.title}\n{listing.description_original}"
@@ -138,7 +145,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     """Require usable facts and mandatory request constraints before scoring wishes."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
-    if filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
+    if filters.vehicle_condition == "new":
+        if listing.mileage_km is None and listing.extra.get("vehicle_condition") != "new":
+            return None
+        if listing.mileage_km is not None and listing.mileage_km > 100:
+            return None
+    elif filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
         return None
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
@@ -218,10 +230,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         actual = str(attrs.get("Руль", "")).casefold()
         if not actual or wanted not in actual:
             return None
-    if filters.max_mileage_km is not None and (
-        listing.mileage_km is None or listing.mileage_km > filters.max_mileage_km
-    ):
-        return None
+    if filters.max_mileage_km is not None:
+        if listing.mileage_km is None:
+            if filters.vehicle_condition != "new" or listing.extra.get("vehicle_condition") != "new":
+                return None
+        elif listing.mileage_km > filters.max_mileage_km:
+            return None
     score = Decimal(0)
     haystack = " ".join(
         [

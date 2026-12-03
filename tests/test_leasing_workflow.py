@@ -222,7 +222,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
             self.source = source
 
         async def search(self, filters):
-            assert filters.vehicle_condition == "new" and filters.sort_by_price
+            assert filters.vehicle_condition is None and filters.search_max_mileage_km is None and filters.sort_by_price
             # Interleave prices so both sources appear among the five cheapest.
             base = 100 if self.source == "auto_ru" else 101
             return [CarListing(source=self.source, external_id=str(i), brand="Audi", model="A8",
@@ -235,7 +235,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
                     for i in range(6)]
 
         async def get_listing(self, listing_id):
-            return (await self.search(CarSearchFilters(vehicle_condition="new", sort_by_price=True)))[int(listing_id)]
+            return (await self.search(CarSearchFilters(sort_by_price=True)))[int(listing_id)]
 
     async def analyze(listing, client):
         analyzed.append((listing.source, listing.external_id))
@@ -260,9 +260,11 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
 @pytest.mark.asyncio
 @pytest.mark.parametrize("condition,requested,mileage,eligible", [
     ("new", None, 15, True),
-    ("new", None, 16, False),
-    ("new", None, None, False),
-    ("new", 100, 16, False),
+    ("new", None, 16, True),
+    ("new", None, 100, True),
+    ("new", None, 101, False),
+    ("new", None, None, True),
+    ("new", 100, 16, True),
     ("new", 10, 11, False),
     ("used", None, 16, True),
 ])

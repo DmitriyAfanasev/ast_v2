@@ -99,13 +99,13 @@ def test_optional_blue_color_scores_normalized_listing_without_excluding_other_c
     assert green_score == 0
 
 
-def test_new_vehicle_is_a_hard_requirement():
+def test_new_vehicle_matches_low_mileage():
     listing = CarListing(source="drom", external_id="1", brand="Lexus", model="RX", price=100,
-                         currency="RUB", country="RU", extra={"vehicle_condition": "new"})
+                         currency="RUB", country="RU", mileage_km=100, extra={"vehicle_condition": "new"})
     filters = CarSearchFilters(brand="Lexus", model="RX", vehicle_condition="new")
     assert score_listing(listing, filters) is not None
-    assert score_listing(listing.model_copy(update={"extra": {"vehicle_condition": "used"}}), filters) is None
-    assert score_listing(listing.model_copy(update={"extra": {}}), filters) is None
+    assert score_listing(listing.model_copy(update={"extra": {"vehicle_condition": "used"}}), filters) is not None
+    assert score_listing(listing.model_copy(update={"mileage_km": None}), filters) is not None
 
 
 def test_required_drive_must_be_present_and_match() -> None:

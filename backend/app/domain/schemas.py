@@ -92,6 +92,7 @@ class CarSearchFilters(Schema):
     power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     color: str | None = None
     search_colors: list[str] = Field(default_factory=list, exclude=True)
+    search_max_mileage_km: int | None = Field(default=None, ge=0, exclude=True)
     preferences: str = Field(
         default="", validation_alias=AliasChoices("preferences", "additional_wishes")
     )

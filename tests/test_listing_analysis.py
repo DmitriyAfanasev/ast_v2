@@ -55,6 +55,18 @@ async def test_sourced_details_enrich_but_do_not_override_price_or_existing_fiel
 
 
 @pytest.mark.asyncio
+async def test_optional_or_absent_features_are_not_added():
+    response = result(
+        drive={"value": "полный", "quote": "Полный привод"},
+        equipment=[{"value": "панорамная крыша", "quote": "панорамная крыша"}],
+    )
+    listing = car("Полный привод отсутствует\nВозможна панорамная крыша")
+    enriched, _ = await analyze_listing(listing, FakeClient(response))
+    assert not enriched.extra["attributes"].get("Привод")
+    assert enriched.equipment == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("text,vat", [
     ("Возможна продажа с НДС", {"status": "included", "quote": "Возможна продажа с НДС"}),
     ("Для юрлиц цена с НДС +22%", {"status": "included", "quote": "Для юрлиц цена с НДС +22%"}),

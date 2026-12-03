@@ -13,6 +13,25 @@ class Client:
 
 
 @pytest.mark.asyncio
+async def test_new_car_required_even_if_agent_groups_it_with_price_wish():
+    result = await extract_request(
+        "Нужен новый автомобиль Lexus RX 300, желательно подешевле",
+        Client({"brand": "Lexus", "model": "RX", "modification": "300",
+                "preferences": "Новый автомобиль, желательно подешевле"}),
+    )
+    assert result.vehicle_condition == "new"
+
+
+@pytest.mark.asyncio
+async def test_optional_new_car_is_not_a_hard_requirement():
+    result = await extract_request(
+        "Нужен Lexus RX 300, желательно новый автомобиль",
+        Client({"brand": "Lexus", "model": "RX", "preferences": "желательно новый автомобиль"}),
+    )
+    assert result.vehicle_condition is None
+
+
+@pytest.mark.asyncio
 async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() -> None:
     class YearClient(Client):
         async def complete(self, messages: list[dict[str, str]]) -> str:

@@ -6,10 +6,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
 
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
@@ -19,6 +18,7 @@ from app.documents.photos import proposal_photo
 from app.domain.listing_data import merge_listing_data
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.leasing import extract_request, leasing_client, photo_client
+from app.llm.listing_analysis import analyze_listing
 from app.providers.base import Provider
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
@@ -93,12 +93,8 @@ def render_offer(
 ) -> bytes:
     """Render a preliminary A4 PDF, using only packaged local resources."""
     listing = candidate.listing
-    if images is None:
-        raw = proposal_photos(listing.photos)
-        images = cast(list[bytes | None], [photo for photo in raw if photo is not None][:6])
-    assert images is not None
-    # Keep an absent cover empty: a gallery photo is not necessarily a
-    # confirmed exterior three-quarter view.
+    if not images or not images[0]:
+        raise ValueError("Невозможно создать КП без основного фото автомобиля")
     cover = images[0] if images else None
     unique_images: list[bytes | None] = [cover]
     for photo in images[1:]:
@@ -328,7 +324,8 @@ async def prepare_offer(
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
     # Provider-side strict filters would discard partial matches and use the old pricing engine.
     search_filters = CarSearchFilters(
-        brand=filters.brand, model=filters.model, countries=["RU"], limit=100
+        brand=filters.brand, model=filters.model, countries=["RU"], limit=100,
+        vehicle_condition=filters.vehicle_condition, sort_by_price=True,
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     names = list(dict.fromkeys(
@@ -418,9 +415,44 @@ async def prepare_offer(
     details = await asyncio.gather(*(detailed(provider, listing) for provider, listing in pending))
     if pending and not any(listing is not None for listing in details):
         raise RuntimeError("Unable to load candidate listing details")
+    now = datetime.now(UTC)
+    detail_count = sum(item is not None for item in details)
+    unique = {(listing.source, listing.external_id): listing for listing in details if listing is not None}
+
+    def is_recent(listing: CarListing) -> bool:
+        return listing.published_at is not None and now - timedelta(days=14) <= listing.published_at <= now
+
+    def analysis_priority(listing: CarListing) -> tuple:
+        complete = score_listing(listing, filters) is not None
+        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
+        return (not complete, not is_recent(listing), final_price(candidate, vat, markup), listing.source,
+                listing.external_id)
+
+    shortlist = sorted(unique.values(), key=analysis_priority)[:5]
+    log.info("Leasing shortlist: candidates=%s selected=%s (max 5)", len(unique), len(shortlist))
+    analysis_limit = asyncio.Semaphore(3)
+
+    async def analyze_detail(listing: CarListing | None) -> CarListing | None:
+        if listing is None or not listing.description_original.strip():
+            return listing
+        try:
+            async with analysis_limit:
+                result, _ = await asyncio.wait_for(analyze_listing(listing, client), timeout=90)
+            evidence = result.extra.get("codex_listing_evidence")
+            log.info("Leasing description analysis source=%s id=%s evidence=%s equipment=%s",
+                     listing.source, listing.external_id,
+                     list(evidence) if isinstance(evidence, dict) else [],
+                     len(result.equipment))
+            return result
+        except Exception as exc:
+            log.warning("Leasing description analysis failed source=%s id=%s error=%s; "
+                        "using parsed listing", listing.source, listing.external_id, type(exc).__name__)
+            return listing
+
+    details = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
     candidates = []
     criteria = ("brand", "model", "modification", "city", "year_from", "year_to",
-                "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp",
+                "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp", "vehicle_condition",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
     for detail_listing in details:
@@ -481,21 +513,32 @@ async def prepare_offer(
             candidates.append(item)
     log.info(
         "Leasing search: providers=%s listings=%s details=%s eligible=%s",
-        len(successes), len(pending), sum(item is not None for item in details), len(candidates),
+        len(successes), len(pending), detail_count, len(candidates),
     )
     log.info("Leasing rejection counts by criterion: %s", rejected)
     if not candidates and any(isinstance(result, BaseException) for result in results):
         raise RuntimeError("No eligible listings; at least one search provider failed")
-    chosen = select_candidate(candidates, vat_rate=vat, markup=markup)
-    if chosen is not None:
+    had_candidates = bool(candidates)
+    while candidates:
+        recent_candidates = [item for item in candidates if is_recent(item.listing)]
+        chosen = select_candidate(recent_candidates or candidates, vat_rate=vat, markup=markup)
+        if chosen is None:
+            break
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))
         selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         log.info("Leasing proposal photos: source=%s available=%s of %s",
                  chosen.listing.source, sum(photo is not None for photo in selected_photos), len(selected_photos))
+        if not selected_photos or not selected_photos[0]:
+            log.warning("Leasing candidate source=%s id=%s rejected: no verified front photo",
+                        chosen.listing.source, chosen.listing.external_id)
+            candidates.remove(chosen)
+            continue
         pdf = await asyncio.to_thread(
             render_offer, chosen, final_price(chosen, vat, markup), selected_photos
         )
         return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
+    if had_candidates:
+        raise RuntimeError("Не найдено подходящее объявление с проверенным основным фото")
     return None

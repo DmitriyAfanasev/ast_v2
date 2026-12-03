@@ -6,6 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import COLORS
 
 
 class VatStatus(StrEnum):
@@ -21,7 +22,10 @@ _INCLUDED_PRICE = re.compile(
     r"|\bндс\s+включен\s+в\s+(?:цену|стоимость)\b",
     re.IGNORECASE,
 )
-_EXCLUDED_PRICE = re.compile(rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?без\s+ндс\b", re.IGNORECASE)
+_EXCLUDED_PRICE = re.compile(
+    rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?без\s+(?:учета\s+)?ндс\b"
+    r"|\bндс\s+не\s+входит\s+в\s+(?:цену|стоимость)\b", re.IGNORECASE
+)
 _QUALIFIED_VAT = re.compile(
     r"возмож|может|можно|при\s+услов|по\s+запрос|по\s+договоренност|"
     r"физ(?:ическ\w*|\.?)\s*лиц|юр(?:идическ\w*|\.?)\s*лиц|доплат|сверху|\+\s*\d|"
@@ -134,6 +138,8 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     """Require usable facts and mandatory request constraints before scoring wishes."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
+    if filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
+        return None
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
         if wanted and getattr(listing, field).casefold() != wanted.casefold():
@@ -151,6 +157,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         badge = re.escape(filters.modification.casefold())
         text = (f"{listing.title} {listing.model} {listing.description_original} "
                 f"{listing.extra.get('equipment_display', '')}").casefold()
+        text = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", text)
         structured = (f"{listing.title} {listing.model} "
                       f"{listing.extra.get('equipment_display', '')}").casefold()
         structured = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", structured)
@@ -209,8 +216,14 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             listing.color or "",
         ]
     ).casefold()
-    for word in re.findall(r"[\w-]{3,}", filters.preferences.casefold()):
-        if word in haystack:
+    words = re.findall(r"[\w-]{3,}", filters.preferences.casefold())
+    color_tokens = {variant.casefold() for variants in COLORS.values() for variant in variants}
+    requested_colors = {color for color, variants in COLORS.items()
+                        if any(variant.casefold() in words for variant in variants)}
+    if listing.color and listing.color.casefold() in requested_colors:
+        score += 1
+    for word in words:
+        if word not in color_tokens and word not in {"желательно", "предпочтительно", "цвет"} and word in haystack:
             score += 1
     return score
 

@@ -1,7 +1,9 @@
 """Single-page public Auto.ru adapter with HTTP and Selenium transports."""
 
 import asyncio
+import logging
 import re
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -15,19 +17,11 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
+from app.providers.model_routes import find_model_route
 from app.providers.playwright_pages import VisibleAutoRuLoader
 from app.providers.selenium_pages import SeleniumPageLoader
 
-# Irregular model paths; ordinary ASCII names can be used as path components.
-SLUGS = {
-    "bmw": {"x5": "x5", "x3": "x3", "x6": "x6"},
-    "audi": {"q5": "q5", "q7": "q7", "a6": "a6"},
-    "toyota": {"camry": "camry", "rav4": "rav_4", "land cruiser": "land_cruiser"},
-    "kia": {},
-    "hyundai": {},
-    "volkswagen": {},
-    "ford": {},
-}
+log = logging.getLogger(__name__)
 
 
 class AutoRuProvider:
@@ -38,6 +32,7 @@ class AutoRuProvider:
         self._browser = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         self._visible_browser = VisibleAutoRuLoader()
         self._urls: dict[str, str] = {}
+        self._search_html = ""
 
     async def fetch_listings(self, url: str) -> list[CarListing]:
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
@@ -107,9 +102,12 @@ class AutoRuProvider:
             ) from exc
 
     def _parse_listings(self, html: str, *, page_url: str | None = None) -> list[CarListing]:
+        self._search_html = html
         listings = parse_auto_ru_html(html, page_url=page_url)
         for listing in listings:
             if listing.source_url is not None:
+                if "/cars/new/group/" in urlsplit(listing.source_url).path:
+                    listing.extra["vehicle_condition"] = "new"
                 self._urls[listing.external_id] = listing.source_url
         while len(self._urls) > 200:
             self._urls.pop(next(iter(self._urls)))
@@ -125,22 +123,31 @@ class AutoRuProvider:
         path = "https://auto.ru/cars/"
         brand = (filters.make or "").casefold()
         brand_slug = brand.replace("-", "_")
-        model_name = (filters.model or "").casefold()
         if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
             path += brand_slug + "/"
         brand_path = path
-        model_slug = SLUGS.get(brand, {}).get(model_name)
-        if model_slug is None and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,59}", model_name):
-            model_slug = model_name.replace("-", "_")
-        if brand_path != "https://auto.ru/cars/" and model_slug:
-            path += model_slug + "/"
+        brand_listings = None
+        if filters.model and brand_path != "https://auto.ru/cars/":
+            brand_listings = await self.fetch_listings(brand_path + "all/")
+            route = find_model_route(self._search_html, brand=brand_slug, model=filters.model,
+                                     provider="auto_ru")
+            if route:
+                path = route
+            else:
+                log.warning("Auto.ru model route not found: brand=%s model=%s; searching brand page",
+                            filters.brand, filters.model)
         # robots.txt disallows query URLs: all ranges are post-filtered.
+        section = "new" if filters.vehicle_condition == "new" else "used" if filters.vehicle_condition == "used" else "all"
         try:
-            listings = await self.fetch_listings(path + "all/")
+            listings = (brand_listings if path == brand_path and brand_listings is not None and section == "all"
+                        else await self.fetch_listings(path + section + "/"))
         except ProviderRequestRejected as exc:
             if exc.status_code != 404 or path == brand_path:
                 raise
-            listings = await self.fetch_listings(brand_path + "all/")
+            listings = (brand_listings if brand_listings is not None and section == "all"
+                        else await self.fetch_listings(brand_path + section + "/"))
+        if filters.sort_by_price:
+            listings.sort(key=lambda listing: listing.price)
         return [listing for listing in listings if matches(listing, filters)][: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:

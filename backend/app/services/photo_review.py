@@ -303,6 +303,9 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
         return []
     cover = next((i for i in safe_indexes if reviews[i].cover and reviews[i].cover_certain),
                  None)
+    if cover is None:
+        cover = next((i for i in safe_indexes
+                      if reviews[i].view == "front" and reviews[i].view_certain), None)
     if any(reviews[i].categorized for i in safe_indexes):
         front = next((i for i in safe_indexes
                       if i != cover and reviews[i].view == "front" and reviews[i].view_certain), None)
@@ -363,6 +366,19 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
                 processed[pos] = await asyncio.to_thread(mask_photo, cast(bytes, processed[pos]), new_regions)
             except (OSError, ValueError):
                 log.warning("Unable to apply additional photo masks", exc_info=True)
+    if processed and processed[0] is None:
+        def is_front(pos: int) -> bool:
+            index = chosen[pos]
+            if index is None or processed[pos] is None:
+                return False
+            review = reviews[index]
+            return (review.cover and review.cover_certain) or (
+                review.view == "front" and review.view_certain
+            )
+
+        replacement = next((pos for pos in range(1, len(processed)) if is_front(pos)), None)
+        if replacement is not None:
+            processed[0], processed[replacement] = processed[replacement], None
     if any(review.uncertain for review in reviews):
         log.warning("Some photo regions were not confidently identified")
     log.info("Photo review: selected_after_final_check=%s", sum(p is not None for p in processed))

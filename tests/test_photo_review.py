@@ -374,6 +374,39 @@ async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_front_view_can_be_used_as_cover_when_cover_flag_is_false(monkeypatch):
+    original = photo('red')
+    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+
+    class Reviewer:
+        async def run(self, messages, images):
+            return json.dumps({'photos': [{
+                'index': 0, 'cover': False, 'cover_certain': True,
+                'view': 'front', 'view_certain': True, 'uncertain': False, 'regions': [],
+            }]})
+
+    assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
+
+
+@pytest.mark.asyncio
+async def test_second_front_photo_replaces_cover_rejected_in_final_check(monkeypatch):
+    photos = [photo('red'), photo('blue')]
+    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: photos[int(urls[0])])
+
+    class Reviewer:
+        async def run(self, messages, images):
+            final = 'Dark polygons are existing masks' in messages[1]['content']
+            return json.dumps({'photos': [{
+                'index': i, 'cover': True, 'cover_certain': True,
+                'view': 'front', 'view_certain': True,
+                'uncertain': final and image == photos[0], 'regions': [],
+            } for i, image in enumerate(images)]})
+
+    result = await prepare_reviewed_photos(['0', '1'], Reviewer())
+    assert result[0] == photos[1]
+
+
+@pytest.mark.asyncio
 async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
     original = photo('red')
     monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)

@@ -98,6 +98,8 @@ class CarSearchFilters(Schema):
     fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None
     drive: str | None = Field(default=None, max_length=100)
+    vehicle_condition: Literal["new", "used"] | None = None
+    sort_by_price: bool = False
     limit: int = Field(default=20, ge=1, le=100)
 
     @field_validator("countries")

@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 
@@ -16,6 +17,12 @@ from app.services.leasing_workflow import (
 )
 from PIL import Image
 from pypdf import PdfReader
+
+
+def sample_photo() -> bytes:
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "red").save(image, "JPEG")
+    return image.getvalue()
 
 
 @pytest.mark.asyncio
@@ -56,7 +63,8 @@ def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
         mileage_km=54,
         photos=["https://example.com/one.jpg", "https://example.com/two.jpg"],
     )
-    pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(1420000))
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(1420000),
+                       proposal_photos(listing.photos))
     assert len(calls) == 2
     assert len(PdfReader(BytesIO(pdf)).pages[0].images) >= 2
 
@@ -97,7 +105,11 @@ def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None
 
 
 @pytest.mark.asyncio
-async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("missing_cheapest", [False, True, "all"])
+async def test_prepare_offer_selects_cheapest_across_all_candidates(
+    monkeypatch: pytest.MonkeyPatch, missing_cheapest: bool | str,
+) -> None:
+    analyzed = []
     async def extract(text: str, client: object) -> CarSearchFilters:
         return CarSearchFilters(brand="Audi", model="A8", max_mileage_km=10000, color="black")
 
@@ -120,7 +132,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
                     power_hp=200,
                     fuel_type="petrol",
                     transmission="automatic",
-                    photos=[f"https://example.com/{n}.jpg" for n in range(4)],
+                    description_original="Мощность 200 л.с.",
+                    photos=[f"https://example.com/{i}/{n}.jpg" for n in range(4)],
                     equipment=["a", "b", "c"],
                 )
                 for i in range(6)
@@ -133,7 +146,17 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
     monkeypatch.setattr("app.services.leasing_workflow.proposal_photo", lambda urls: b"fake")
 
+    async def analyze(listing, client):
+        analyzed.append(listing.external_id)
+        if listing.external_id == "0":
+            raise RuntimeError("agent unavailable")
+        return listing, VatStatus.UNKNOWN
+
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+
     async def review(urls: list[str], client: object) -> list[bytes | None]:
+        if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
+            return [None, b"gallery"]
         return [b"fake"]
 
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
@@ -142,7 +165,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
         "app.services.leasing_workflow.render_offer",
         lambda candidate, total, images: f"{total}".encode(),
     )
-    pdf = await prepare_offer(
+    async def run():
+        return await prepare_offer(
         "Audi A8",
         Settings(
             llm_api_key="test",
@@ -151,10 +175,59 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(monkeypatch:
         ),
         Decimal("0.22"),
         Decimal(200000),
-    )
+        )
+    if missing_cheapest == "all":
+        with pytest.raises(RuntimeError, match="проверенным основным фото"):
+            await run()
+        return
+    pdf = await run()
+    assert len(analyzed) == 5
     assert pdf is not None
-    assert pdf.pdf == b"1100000.00"
-    assert pdf.listing_url == "https://example.com/5"
+    assert pdf.pdf == (b"1200000.00" if missing_cheapest else b"1100000.00")
+    assert pdf.listing_url == ("https://example.com/0" if missing_cheapest else "https://example.com/5")
+
+
+@pytest.mark.asyncio
+async def test_shortlist_combines_sources_limits_agent_and_prioritizes_recent(monkeypatch):
+    now = datetime.now(UTC)
+    analyzed = []
+
+    async def extract(text, client):
+        return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
+
+    class Provider:
+        def __init__(self, source):
+            self.source = source
+
+        async def search(self, filters):
+            assert filters.vehicle_condition == "new" and filters.sort_by_price
+            return [CarListing(source=self.source, external_id=str(i), brand="Audi", model="A8",
+                               price=200 if self.source == "drom" and i == 5 else 100 + i,
+                               currency="RUB", country="RU", description_original="Авто",
+                               published_at=now - timedelta(days=1 if self.source == "drom" and i == 5 else 30),
+                               photos=["https://example.com/a.jpg"], extra={"vehicle_condition": "new"})
+                    for i in range(6)]
+
+        async def get_listing(self, listing_id):
+            return (await self.search(CarSearchFilters(vehicle_condition="new", sort_by_price=True)))[int(listing_id)]
+
+    async def analyze(listing, client):
+        analyzed.append((listing.source, listing.external_id))
+        return listing, VatStatus.UNKNOWN
+
+    async def review(urls, client):
+        return [b"photo"]
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", Provider)
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer",
+                        lambda candidate, total, images: candidate.listing.source.encode())
+    offer = await prepare_offer("текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0))
+    assert offer is not None and offer.pdf == b"drom"
+    assert len(analyzed) == 5 and ("drom", "5") in analyzed
+    assert {source for source, _ in analyzed} == {"drom", "auto_ru"}
 
 
 def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
@@ -165,7 +238,7 @@ def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
             "Кузов": "внедорожник", "Руль": "левый", "Привод": "полный"},
             "catalog_specs": {"Колёсная база": "2975 мм", "Клиренс": "214 мм"}},
     )
-    pdf = render_offer(LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)), Decimal(9190000), [])
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)), Decimal(9190000), [sample_photo()])
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 2
     cover = pages[0].extract_text()
@@ -185,7 +258,7 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     assert proposal_features(listing)[:3] == [
         "Полный привод", "Панорамная крыша", "Камера кругового обзора 360°"
     ]
-    pdf = render_offer(LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)), Decimal(9190000), [])
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)), Decimal(9190000), [sample_photo()])
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 2
     cover = pages[0].extract_text()
@@ -231,25 +304,12 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     assert 'src="../assets/photo-placeholder.svg"' not in rendered_html[0]
 
 
-def test_offer_keeps_placeholder_when_no_confirmed_cover(monkeypatch) -> None:
-    from app.services import leasing_workflow
-
-    rendered_html = []
-    html_class = leasing_workflow.HTML
-
-    def capture_html(*args, **kwargs):
-        rendered_html.append(kwargs["string"])
-        return html_class(*args, **kwargs)
-
-    monkeypatch.setattr(leasing_workflow, "HTML", capture_html)
-    image = BytesIO()
-    Image.new("RGB", (40, 40), "red").save(image, "JPEG")
+def test_offer_rejects_missing_cover() -> None:
     listing = CarListing(source="drom", external_id="1", brand="BMW", model="X5",
                          price=100, currency="RUB", country="RU")
-    render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100),
-                 [None, image.getvalue()])
-    assert 'src="../assets/photo-placeholder.svg"' in rendered_html[0]
-    assert rendered_html[0].count('src="https://proposal.invalid/photo-1.jpg"') == 1
+    with pytest.raises(ValueError, match="без основного фото"):
+        render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100),
+                     [None, sample_photo()])
 
 
 @pytest.mark.asyncio

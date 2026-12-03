@@ -51,6 +51,19 @@ def listing_source_text(listing: CarListing) -> str:
     return (f"{listing.title}\n{facts}\n{listing.description_original}")[:30000]
 
 
+def _unqualified_quote(source: str, quote: str) -> bool:
+    position = source.find(quote)
+    if position < 0:
+        return False
+    start = source.rfind("\n", 0, position) + 1
+    end = source.find("\n", position + len(quote))
+    line = source[start:end if end >= 0 else len(source)]
+    return not re.search(
+        r"\b(?:нет|без|отсутств\w*|не\s+(?:установ\w*|входит|имеет\w*)|"
+        r"возмож\w*|опциональ\w*|по\s+запросу)\b", line, re.I
+    )
+
+
 def conservative_vat(analysis: ListingAnalysis | None, source: str) -> VatStatus:
     """Use verifiable source text; a model quote alone cannot override ambiguity."""
     status, _ = explicit_price_vat(source)
@@ -93,7 +106,7 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
     attrs = dict(extra.get("attributes") or {})
 
     def verified(item: Evidence | None) -> TypeGuard[Evidence]:
-        return (item is not None and item.quote in source and len(item.quote.strip()) >= 3
+        return (item is not None and _unqualified_quote(source, item.quote) and len(item.quote.strip()) >= 3
                 and item.value.casefold() in item.quote.casefold())
 
     for key in ("trim", "body", "year", "mileage", "city", "drive", "engine_volume", "power",

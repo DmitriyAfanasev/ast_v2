@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -89,10 +89,10 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
     analysis = ListingAnalysis.model_validate_json(response)
     evidence: dict[str, object] = {}
     updates: dict[str, object] = {}
-    extra = dict(listing.extra)
+    extra: dict[str, Any] = dict(listing.extra)
     attrs = dict(extra.get("attributes") or {})
 
-    def verified(item: Evidence | None) -> bool:
+    def verified(item: Evidence | None) -> TypeGuard[Evidence]:
         return (item is not None and item.quote in source and len(item.quote.strip()) >= 3
                 and item.value.casefold() in item.quote.casefold())
 

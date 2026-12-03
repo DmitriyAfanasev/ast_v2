@@ -7,7 +7,6 @@ from sqlalchemy import DateTime, and_, cast, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.infra.database import engine_from_pool
 from app.infra.models import MailMessage, MailPendingOutgoing
 
 
@@ -24,7 +23,7 @@ def day_bounds(day: date | None, timezone: str):
 
 
 async def history(
-    pool, mailbox: str, day: date | None, timezone: str, limit: int, before: str | None
+    session: AsyncSession, mailbox: str, day: date | None, timezone: str, limit: int, before: str | None
 ):
     start, end = day_bounds(day, timezone)
     mailbox = mailbox.strip().casefold()
@@ -90,10 +89,8 @@ async def history(
         )
         query = query.where(tuple_(received, m.uid, m.message_id) < cursor)
     query = query.order_by(received.desc(), m.uid.desc(), m.message_id.desc()).limit(limit + 1)
-    engine = engine_from_pool(pool)
-    async with AsyncSession(engine) as db:
-        stats = (await db.execute(stats_query)).mappings().one()
-        rows = (await db.execute(query)).mappings().all()
+    stats = (await session.execute(stats_query)).mappings().one()
+    rows = (await session.execute(query)).mappings().all()
     has_more = len(rows) > limit
     page = rows[:limit]
     return {

@@ -2,7 +2,6 @@ import json
 from decimal import Decimal
 
 import pytest
-
 from app.domain.schemas import CarListing
 from app.llm.listing_analysis import analyze_listing
 from app.services.leasing_selection import VatStatus

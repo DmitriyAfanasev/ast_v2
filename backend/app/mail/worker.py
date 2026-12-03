@@ -8,11 +8,12 @@ from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
 
+from dishka import make_async_container
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.infra.runtime import pool
+from app.infra.container import ApplicationProvider
 from app.llm.leasing import MailKind, classify_mail, leasing_client
 from app.mail.store import MailStore
 from app.services.leasing_workflow import prepare_offer
@@ -80,6 +81,8 @@ async def poll(store: MailStore, mailbox: Mailbox, vat: Decimal, markup: Decimal
         await store.initialize_cursor(validity, uid)
         log.info("Initialized mail cursor; existing messages are skipped")
         return
+    if cursor is None:
+        raise RuntimeError("Курсор почтового ящика повреждён")
     validity, messages = await asyncio.to_thread(mailbox.read_after, cursor)
     if validity != expected_validity:
         raise RuntimeError("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
@@ -170,12 +173,13 @@ async def main():
     markup = Decimal(os.environ["LEASING_MARKUP_RUB"])
     if not vat.is_finite() or not markup.is_finite() or vat < 0 or markup < 0:
         raise ValueError("Invalid VAT rate or markup")
-    db = await pool()
+    container = make_async_container(ApplicationProvider())
     try:
-        store = MailStore(db, settings.mail_address)
-        async with AsyncSession(store.engine) as lock_connection:
+        async with container() as lock_scope, container() as work_scope:
+            lock_session = await lock_scope.get(AsyncSession)
+            store = await work_scope.get(MailStore)
             key = "ast-mail-worker:" + store.mailbox
-            if not await lock_connection.scalar(
+            if not await lock_session.scalar(
                 select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
             ):
                 raise RuntimeError("Для этого почтового ящика уже запущен воркер PostgreSQL")
@@ -186,18 +190,18 @@ async def main():
                 while True:
                     # Detect a lost session before doing any mailbox work: the
                     # advisory lock is tied to this database connection.
-                    await lock_connection.execute(select(1))
+                    await lock_session.execute(select(1))
                     failures, delay = await poll_with_retry_delay(
                         store, mailbox, vat, markup, failures, settings.mail_poll_interval_seconds
                     )
                     await asyncio.sleep(delay)
             finally:
-                if lock_connection.is_active:
-                    await lock_connection.execute(
+                if lock_session.is_active:
+                    await lock_session.execute(
                         select(func.pg_advisory_unlock(func.hashtextextended(key, 0)))
                     )
     finally:
-        await db.close()
+        await container.close()
 
 
 if __name__ == "__main__":

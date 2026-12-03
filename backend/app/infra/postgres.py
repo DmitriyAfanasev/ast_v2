@@ -2,21 +2,18 @@
 
 from uuid import UUID, uuid4
 
-import asyncpg
 from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.infra.database import engine_from_pool
 from app.infra.models import QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
 from app.quotes.models import Quote, Status, VehicleInfo
 
 
 class PostgresQuotes:
-    def __init__(self, pool: asyncpg.Pool):
-        self.pool = pool
-        self.engine = engine_from_pool(pool)
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
     @staticmethod
     def to_quote(record: QuoteRecord, vehicle: QuoteVehicle | None = None) -> Quote:
@@ -36,19 +33,19 @@ class PostgresQuotes:
         )
 
     async def create(self, url: str, platform: str, user_id: UUID | None = None) -> Quote:
-        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
+        async with self.session.begin():
             record = QuoteRecord(id=uuid4(), url=url, platform=platform, status="queued", attempt=1)
-            db.add(record)
-            await db.flush()
-            db.add(QuoteOutbox(quote_id=record.id, attempt=1))
+            self.session.add(record)
+            await self.session.flush()
+            self.session.add(QuoteOutbox(quote_id=record.id, attempt=1))
             if user_id is not None:
-                db.add(QuoteOwner(quote_id=record.id, user_id=user_id))
+                self.session.add(QuoteOwner(quote_id=record.id, user_id=user_id))
             return self.to_quote(record)
 
     async def owned_by(self, quote_id: UUID, user_id: UUID) -> bool:
-        async with AsyncSession(self.engine) as db:
+        async with self.session.begin():
             return bool(
-                await db.scalar(
+                await self.session.scalar(
                     select(QuoteOwner.quote_id).where(
                         QuoteOwner.quote_id == quote_id, QuoteOwner.user_id == user_id
                     )
@@ -75,10 +72,10 @@ class PostgresQuotes:
             )
             query = query.where(tuple_(QuoteRecord.created_at, QuoteRecord.id) < cursor)
         query = query.order_by(QuoteRecord.created_at.desc(), QuoteRecord.id.desc()).limit(limit)
-        async with AsyncSession(self.engine) as db:
+        async with self.session.begin():
             return [
                 self.to_quote(record, vehicle)
-                for record, vehicle in (await db.execute(query)).all()
+                for record, vehicle in (await self.session.execute(query)).all()
             ]
 
     async def get_many_for_user(self, user_id: UUID, quote_ids: list[UUID]) -> list[Quote]:
@@ -88,16 +85,16 @@ class PostgresQuotes:
             .outerjoin(QuoteVehicle, QuoteVehicle.quote_id == QuoteRecord.id)
             .where(QuoteOwner.user_id == user_id, QuoteRecord.id.in_(quote_ids))
         )
-        async with AsyncSession(self.engine) as db:
+        async with self.session.begin():
             return [
                 self.to_quote(record, vehicle)
-                for record, vehicle in (await db.execute(query)).all()
+                for record, vehicle in (await self.session.execute(query)).all()
             ]
 
     async def get(self, quote_id: UUID) -> Quote | None:
-        async with AsyncSession(self.engine) as db:
+        async with self.session.begin():
             row = (
-                await db.execute(
+                await self.session.execute(
                     select(QuoteRecord, QuoteVehicle)
                     .outerjoin(QuoteVehicle, QuoteVehicle.quote_id == QuoteRecord.id)
                     .where(QuoteRecord.id == quote_id)
@@ -106,8 +103,8 @@ class PostgresQuotes:
             return self.to_quote(*row) if row else None
 
     async def retry(self, quote_id: UUID) -> Quote | None:
-        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
-            record = await db.scalar(
+        async with self.session.begin():
+            record = await self.session.scalar(
                 update(QuoteRecord)
                 .where(QuoteRecord.id == quote_id, QuoteRecord.status == "failed")
                 .values(
@@ -119,13 +116,13 @@ class PostgresQuotes:
                 .returning(QuoteRecord)
             )
             if record:
-                db.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))
+                self.session.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))
                 return self.to_quote(record)
             return None
 
     async def begin(self, quote_id: UUID, attempt: int) -> Quote | None:
-        async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
-            record = await db.scalar(
+        async with self.session.begin():
+            record = await self.session.scalar(
                 update(QuoteRecord)
                 .where(
                     QuoteRecord.id == quote_id,
@@ -140,8 +137,8 @@ class PostgresQuotes:
     async def complete(
         self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
     ) -> None:
-        async with AsyncSession(self.engine) as db, db.begin():
-            changed = await db.scalar(
+        async with self.session.begin():
+            changed = await self.session.scalar(
                 update(QuoteRecord)
                 .where(
                     QuoteRecord.id == quote_id,
@@ -155,7 +152,7 @@ class PostgresQuotes:
                 statement = insert(QuoteVehicle).values(
                     quote_id=quote_id, make=vehicle.make, model=vehicle.model, year=vehicle.year
                 )
-                await db.execute(
+                await self.session.execute(
                     statement.on_conflict_do_update(
                         index_elements=[QuoteVehicle.quote_id],
                         set_={
@@ -167,8 +164,8 @@ class PostgresQuotes:
                 )
 
     async def fail(self, quote_id: UUID, attempt: int, message: str, retry: bool) -> None:
-        async with AsyncSession(self.engine) as db, db.begin():
-            record = await db.scalar(
+        async with self.session.begin():
+            record = await self.session.scalar(
                 update(QuoteRecord)
                 .where(
                     QuoteRecord.id == quote_id,
@@ -184,4 +181,4 @@ class PostgresQuotes:
                 .returning(QuoteRecord)
             )
             if record and retry:
-                db.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))
+                self.session.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))

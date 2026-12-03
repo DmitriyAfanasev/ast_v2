@@ -3,15 +3,15 @@
 import os
 from typing import Annotated
 
+from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.api.dependencies import current_user, same_origin
-from app.api.injection import get_auth
 from app.api.schemas.auth import LoginBody
 from app.core.security import COOKIE_NAME, SESSION_SECONDS
 from app.infra.auth import AuthStore
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=DishkaRoute)
 
 
 @router.post("/login", dependencies=[Depends(same_origin)])
@@ -19,7 +19,7 @@ async def login(
     body: LoginBody,
     request: Request,
     response: Response,
-    auth: Annotated[AuthStore, Depends(get_auth)],
+    auth: FromDishka[AuthStore],
 ):
     user = await auth.authenticate(body.email, body.password)
     if not user:
@@ -46,7 +46,7 @@ async def me(response: Response, user: Annotated[dict, Depends(current_user)]):
 
 @router.post("/logout", dependencies=[Depends(same_origin)])
 async def logout(
-    request: Request, response: Response, auth: Annotated[AuthStore, Depends(get_auth)],
+    request: Request, response: Response, auth: FromDishka[AuthStore],
 ):
     session = request.cookies.get(COOKIE_NAME)
     if session:

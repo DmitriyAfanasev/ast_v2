@@ -9,6 +9,7 @@ from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import VehicleInfo
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
 @pytest.mark.asyncio
@@ -18,9 +19,10 @@ async def test_history_is_private_and_cursor_handles_identical_timestamps():
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
     engine = create_engine(url)
+    session = async_sessionmaker(engine, expire_on_commit=False)()
     try:
-        repo = PostgresQuotes(pool)
-        auth = AuthStore(pool, engine)
+        repo = PostgresQuotes(session)
+        auth = AuthStore(session)
         first = await auth.create_user(f"{uuid4()}@example.test", "test-password-123")
         second = await auth.create_user(f"{uuid4()}@example.test", "test-password-123")
         own = [
@@ -54,5 +56,6 @@ async def test_history_is_private_and_cursor_handles_identical_timestamps():
         assert await repo.list_for_user(first["id"], 2, other.id) == []
         assert await repo.list_for_user(first["id"], 2, uuid4()) == []
     finally:
+        await session.close()
         await engine.dispose()
         await pool.close()

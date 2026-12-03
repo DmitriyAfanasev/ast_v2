@@ -4,23 +4,23 @@ from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
+from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.api.dependencies import current_user, require_quote_owner, same_origin
-from app.api.injection import get_files, get_repo
 from app.api.schemas.quotes import CreateQuote, QuoteHistoryResponse, QuoteResponse
 from app.infra.files import LocalFiles
 from app.infra.listings import resolve_link
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import Status
 
-router = APIRouter(prefix="/api/quotes", tags=["quotes"])
+router = APIRouter(prefix="/api/quotes", tags=["quotes"], route_class=DishkaRoute)
 
 
 @router.get("", response_model=QuoteHistoryResponse)
 async def list_quotes(
     response: Response,
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
+    repo: FromDishka[PostgresQuotes],
     user: Annotated[dict, Depends(current_user)],
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     before: UUID | None = None,
@@ -38,7 +38,7 @@ async def list_quotes(
 @router.get("/updates", response_model=list[QuoteResponse])
 async def quote_updates(
     response: Response,
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
+    repo: FromDishka[PostgresQuotes],
     user: Annotated[dict, Depends(current_user)],
     ids: Annotated[list[UUID], Query(min_length=1, max_length=50)],
 ):
@@ -55,7 +55,7 @@ async def quote_updates(
 )
 async def create_quote(
     body: CreateQuote,
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
+    repo: FromDishka[PostgresQuotes],
     user: Annotated[dict, Depends(current_user)],
 ):
     try:
@@ -68,7 +68,7 @@ async def create_quote(
 @router.get("/{quote_id}", response_model=QuoteResponse)
 async def get_quote(
     quote_id: UUID,
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
+    repo: FromDishka[PostgresQuotes],
     _: Annotated[None, Depends(require_quote_owner)],
 ):
     quote = await repo.get(quote_id)
@@ -85,7 +85,7 @@ async def get_quote(
 )
 async def retry_quote(
     quote_id: UUID,
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
+    repo: FromDishka[PostgresQuotes],
     _: Annotated[None, Depends(require_quote_owner)],
 ):
     quote = await repo.retry(quote_id)
@@ -106,8 +106,8 @@ async def retry_quote(
 async def download_pdf(
     quote_id: UUID,
     _: Annotated[None, Depends(require_quote_owner)],
-    repo: Annotated[PostgresQuotes, Depends(get_repo)],
-    files: Annotated[LocalFiles, Depends(get_files)],
+    repo: FromDishka[PostgresQuotes],
+    files: FromDishka[LocalFiles],
 ):
     quote = await repo.get(quote_id)
     if not quote:

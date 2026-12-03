@@ -139,8 +139,8 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         if wanted and getattr(listing, field).casefold() != wanted.casefold():
             requested = re.sub(r"[\s-]+", "", wanted.casefold())
             actual = re.sub(r"[\s-]+", "", listing.model.casefold())
-            badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
-            requested_full = requested + badge[1] if badge and re.fullmatch(r"[a-z]{2,}", requested) else requested
+            badge_match = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
+            requested_full = requested + badge_match[1] if badge_match and re.fullmatch(r"[a-z]{2,}", requested) else requested
             same_combined = field == "model" and requested_full == actual
             actual_family = (field == "model" and re.fullmatch(r"[a-z]{2,}\d{3}", requested_full)
                              and re.sub(r"\d{3}$", "", requested_full) == actual

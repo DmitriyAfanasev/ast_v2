@@ -169,7 +169,7 @@ class Mailbox:
             if status != "OK":
                 raise RuntimeError("Unable to select mail folder")
             _, validity = client.response("UIDVALIDITY")
-            status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]
+            status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]  # type: ignore[arg-type]
             if status != "OK" or not validity or not validity[0]:
                 raise RuntimeError("IMAP snapshot failed")
             return int(validity[0]), max(
@@ -259,7 +259,7 @@ class Mailbox:
         Неполный ответ не считается отсутствием копии: после него нельзя безопасно
         повторять APPEND, поскольку предыдущая попытка могла уже завершиться успешно.
         """
-        status, result = client.uid("search", None, "ALL")
+        status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]
         if status != "OK" or not result or result[0] is None:
             raise RuntimeError("Unable to enumerate Sent folder for reply")
         try:
@@ -322,7 +322,7 @@ class Mailbox:
             if status != "OK":
                 raise RuntimeError("Unable to select Sent folder")
             message_id = str(message["Message-ID"])
-            status, matches = client.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')
+            status, matches = client.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')  # type: ignore[arg-type]
             if status == "OK":
                 if matches and matches[0]:
                     return

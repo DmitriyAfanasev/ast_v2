@@ -12,13 +12,14 @@ import asyncpg
 import httpx
 import pytest
 from app.api.main import app
-from app.infra.postgres import PostgresQuotes
+from app.infra.database import engine_from_pool
 from app.llm.leasing import MailKind
 from app.mail.history import day_bounds, history
 from app.mail.store import MailStore
 from app.mail.worker import poll
 from app.services.leasing_workflow import PreparedOffer
 from app.services.mailbox import IncomingMail, MailSettings, RetryableSendError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
 def prepared_mail() -> bytes:
@@ -33,11 +34,6 @@ def prepared_mail() -> bytes:
     return message.as_bytes()
 
 
-def injected(value):
-    async def dependency():
-        return value
-
-    return dependency
 
 
 async def test_new_mailbox_initialization_and_outgoing_recovery():
@@ -45,9 +41,12 @@ async def test_new_mailbox_initialization_and_outgoing_recovery():
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = engine_from_pool(pool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    session = sessions()
     mailbox = f"{uuid4()}@example.test"
     try:
-        store = MailStore(pool, mailbox)
+        store = MailStore(session, mailbox)
         await store.ensure_cursor()
         assert await store.cursor() == (None, None)
         class ExistingMailbox:
@@ -93,13 +92,17 @@ async def test_new_mailbox_initialization_and_outgoing_recovery():
                 )
                 == "failed_or_delivery_unknown"
             )
-        claims = await asyncio.gather(
-            store.claim_outgoing("<queued@test>"), store.claim_outgoing("<queued@test>")
-        )
+        async with sessions() as other_session:
+            other_store = MailStore(other_session, mailbox)
+            claims = await asyncio.gather(
+                store.claim_outgoing("<queued@test>"), other_store.claim_outgoing("<queued@test>")
+            )
         assert sum(claim is not None for claim in claims) == 1
         await store.retry_outgoing("<queued@test>", 3, 0)
         assert [row["message_id"] for row in await store.due_outgoing()] == ["<queued@test>"]
     finally:
+        await session.close()
+        await engine.dispose()
         await pool.close()
 
 
@@ -108,13 +111,16 @@ async def test_postgres_mail_flow_retries_and_history(monkeypatch):
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = engine_from_pool(pool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    session = sessions()
     address = f"{uuid4()}@example.test"
     try:
         async with pool.acquire() as connection:
             await connection.execute(
                 "INSERT INTO mail_cursors(mailbox,validity,uid) VALUES($1,42,1)", address
             )
-        store = MailStore(pool, address)
+        store = MailStore(session, address)
 
         class FakeMailbox:
             settings = MailSettings(address, "fake")
@@ -199,16 +205,20 @@ async def test_postgres_mail_flow_retries_and_history(monkeypatch):
                 )
                 == 0
             )
-        result = await history(pool, address, date(2026, 3, 2), "Europe/Samara", 20, None)
+        async with sessions() as read_session:
+            result = await history(read_session, address, date(2026, 3, 2), "Europe/Samara", 20, None)
         assert result["requests"] == result["sent"] == 1
         assert result["items"][0]["request_text"] == "Нужна Toyota"
         assert "предложение во вложении" in result["items"][0]["response_text"]
         assert result["items"][0]["response_has_pdf"] is True
         assert result["items"][0]["listing_url"] == "https://example.com/listing"
-        assert (await history(pool, address, date(2026, 3, 1), "Europe/Samara", 20, None))[
-            "requests"
-        ] == 0
+        async with sessions() as read_session:
+            assert (await history(read_session, address, date(2026, 3, 1), "Europe/Samara", 20, None))[
+                "requests"
+            ] == 0
     finally:
+        await session.close()
+        await engine.dispose()
         await pool.close()
 
 
@@ -219,11 +229,14 @@ def test_day_bounds_respects_dst():
         day_bounds(date(2026, 1, 1), "Not/A_Timezone")
 
 
-async def test_history_api_requires_admin(monkeypatch):
+async def test_history_api_requires_admin(monkeypatch, dishka_overrides):
     url = os.getenv("TEST_AUTH_DATABASE_URL")
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = engine_from_pool(pool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    session = sessions()
     address = f"{uuid4()}@example.test"
     try:
         async with pool.acquire() as connection:
@@ -260,12 +273,9 @@ async def test_history_api_requires_admin(monkeypatch):
                     return {"id": uuid4(), "email": "user@example.test"}
                 return None
 
-        from app.api.injection import get_auth, get_repo
+        from app.infra.auth import AuthStore
 
-        monkeypatch.setitem(app.dependency_overrides, get_auth, injected(Auth()))
-        monkeypatch.setitem(
-            app.dependency_overrides, get_repo, injected(PostgresQuotes(pool))
-        )
+        dishka_overrides({AuthStore: Auth()}, sessions=sessions)
         monkeypatch.setattr(
             "app.api.routers.mail.get_settings", lambda: SimpleNamespace(mail_address=address)
         )
@@ -300,6 +310,8 @@ async def test_history_api_requires_admin(monkeypatch):
             )
             assert (await client.get("/api/mail/requests?tz=bad/zone")).status_code == 422
     finally:
+        await session.close()
+        await engine.dispose()
         await pool.close()
 
 
@@ -308,13 +320,16 @@ async def test_uncertain_smtp_is_never_retried(monkeypatch):
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = engine_from_pool(pool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    session = sessions()
     address = f"{uuid4()}@example.test"
     try:
         async with pool.acquire() as connection:
             await connection.execute(
                 "INSERT INTO mail_cursors(mailbox,validity,uid) VALUES($1,42,1)", address
             )
-        store = MailStore(pool, address)
+        store = MailStore(session, address)
 
         class FakeMailbox:
             settings = MailSettings(address, "fake")
@@ -356,6 +371,8 @@ async def test_uncertain_smtp_is_never_retried(monkeypatch):
                 == "failed_or_delivery_unknown"
             )
     finally:
+        await session.close()
+        await engine.dispose()
         await pool.close()
 
 
@@ -365,9 +382,12 @@ async def test_non_request_does_not_send_or_create_offer(monkeypatch, kind):
     if not url:
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
+    engine = engine_from_pool(pool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    session = sessions()
     address = f"{uuid4()}@example.test"
     try:
-        store = MailStore(pool, address)
+        store = MailStore(session, address)
         await store.ensure_cursor()
         await store.initialize_cursor(42, 1)
 
@@ -398,4 +418,6 @@ async def test_non_request_does_not_send_or_create_offer(monkeypatch, kind):
         assert await store.cursor() == (42, 2)
         assert not await store.due_outgoing()
     finally:
+        await session.close()
+        await engine.dispose()
         await pool.close()

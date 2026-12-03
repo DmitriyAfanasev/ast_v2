@@ -6,9 +6,11 @@ from contextlib import suppress
 
 import asyncpg
 import pytest
+from app.infra.database import engine_from_pool
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import PreparedQuote, Status, VehicleInfo
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
@@ -33,7 +35,9 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
 
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
     pool = await asyncpg.create_pool(DB)
-    repo = PostgresQuotes(pool)
+    engine = engine_from_pool(pool)
+    session = async_sessionmaker(engine, expire_on_commit=False)()
+    repo = PostgresQuotes(session)
     async with pool.acquire() as c:
         await c.execute("TRUNCATE quote_vehicles, quote_owners, quote_outbox, quotes")
     redis = Redis.from_url(REDIS)
@@ -84,4 +88,6 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         with suppress(asyncio.CancelledError):
             await task
         await redis.aclose()
+        await session.close()
+        await engine.dispose()
         await pool.close()

@@ -6,10 +6,11 @@ from contextlib import asynccontextmanager
 from dishka import make_async_container
 from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.routers import auth, health, mail, platforms, quotes
 from app.infra.container import ApplicationProvider
-from app.infra.postgres import PostgresQuotes
 
 
 class HealthAccessFilter(logging.Filter):
@@ -28,7 +29,9 @@ logging.getLogger("uvicorn.access").addFilter(HealthAccessFilter())
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        await app.state.dishka_container.get(PostgresQuotes)
+        engine = await app.state.dishka_container.get(AsyncEngine)
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
         yield
     finally:
         await app.state.dishka_container.close()

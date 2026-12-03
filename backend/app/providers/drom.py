@@ -95,7 +95,7 @@ class DromProvider:
             match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url)
             if match:
                 next_path = f"{match[1]}page{int(match[2] or 1) + 1}/"
-                if any(urlsplit(urljoin(url, link.get("href", "")))._replace(query="", fragment="").geturl() == next_path for link in
+                if any(urlsplit(urljoin(url, str(link.get("href", ""))))._replace(query="", fragment="").geturl() == next_path for link in
                        BeautifulSoup(html, "html.parser").find_all("a", href=True)):
                     self._next_pages[url] = next_path + (f"?{parts.query}" if parts.query else "")
         for listing in listings:

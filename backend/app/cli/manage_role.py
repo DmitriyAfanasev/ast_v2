@@ -3,19 +3,20 @@
 import argparse
 import asyncio
 
+from dishka import make_async_container
+
 from app.infra.auth import AuthStore
-from app.infra.database import create_engine
-from app.infra.runtime import pool
+from app.infra.container import ApplicationProvider
 
 
 async def update(action: str, email: str, role: str):
-    db = await pool()
-    engine = create_engine()
+    container = make_async_container(ApplicationProvider())
     try:
-        await AuthStore(db, engine).set_role(email, role, action == "grant")
+        async with container() as scope:
+            auth = await scope.get(AuthStore)
+            await auth.set_role(email, role, action == "grant")
     finally:
-        await engine.dispose()
-        await db.close()
+        await container.close()
 
 
 def main():

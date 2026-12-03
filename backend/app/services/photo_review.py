@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, floor
-from typing import Protocol
+from typing import Protocol, cast
 
 from PIL import Image, ImageDraw
 
@@ -341,7 +341,7 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
             processed.append(images[i])
     indexes = [i for i, image in enumerate(processed) if image is not None]
     second_pass = await review_in_batches(
-        [processed[i] for i in indexes], client, already_masked=True
+        [cast(bytes, processed[i]) for i in indexes], client, already_masked=True
     )
     for pos, review in zip(indexes, second_pass, strict=True):
         original = chosen[pos]
@@ -360,7 +360,7 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> lis
         ]
         if new_regions:
             try:
-                processed[pos] = await asyncio.to_thread(mask_photo, processed[pos], new_regions)
+                processed[pos] = await asyncio.to_thread(mask_photo, cast(bytes, processed[pos]), new_regions)
             except (OSError, ValueError):
                 log.warning("Unable to apply additional photo masks", exc_info=True)
     if any(review.uncertain for review in reviews):

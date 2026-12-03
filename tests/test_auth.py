@@ -2,16 +2,10 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from app.api.injection import get_auth, get_repo
 from app.api.main import app
 from app.core.security import hash_password, session_hash, verify_password
-
-
-def injected(value):
-    async def dependency():
-        return value
-
-    return dependency
+from app.infra.auth import AuthStore
+from app.infra.postgres import PostgresQuotes
 
 
 class MemoryAuth:
@@ -63,10 +57,9 @@ def test_password_hashes_are_salted_and_verified():
 
 
 @pytest.mark.asyncio
-async def test_login_session_rotation_and_logout(monkeypatch):
+async def test_login_session_rotation_and_logout(monkeypatch, dishka_overrides):
     auth = MemoryAuth()
-    monkeypatch.setitem(app.dependency_overrides, get_repo, injected(OwnerRepo(uuid4())))
-    monkeypatch.setitem(app.dependency_overrides, get_auth, injected(auth))
+    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "true")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://test"
@@ -108,10 +101,9 @@ async def test_login_session_rotation_and_logout(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cannot_read_or_retry_another_users_quote(monkeypatch):
+async def test_cannot_read_or_retry_another_users_quote(monkeypatch, dishka_overrides):
     auth = MemoryAuth()
-    monkeypatch.setitem(app.dependency_overrides, get_repo, injected(OwnerRepo(uuid4())))
-    monkeypatch.setitem(app.dependency_overrides, get_auth, injected(auth))
+    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -125,10 +117,9 @@ async def test_cannot_read_or_retry_another_users_quote(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_same_origin_with_port_and_cross_site_writes(monkeypatch):
+async def test_same_origin_with_port_and_cross_site_writes(monkeypatch, dishka_overrides):
     auth = MemoryAuth()
-    monkeypatch.setitem(app.dependency_overrides, get_repo, injected(OwnerRepo(uuid4())))
-    monkeypatch.setitem(app.dependency_overrides, get_auth, injected(auth))
+    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
     credentials = {"email": "user@example.com", "password": "correct-password"}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080"

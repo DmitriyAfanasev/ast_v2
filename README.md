@@ -143,7 +143,7 @@ pending-сообщений; при нескольких процессах су�
 хранятся в PostgreSQL. Почтовый процесс
 не использует очередь Redis для SMTP-отправки.
 
-Проверки: `uv run pytest -q` и `npm ci --prefix frontend && npm run build --prefix frontend`.
+Проверки: `uv run pytest -q`, `uv run ruff check backend/app tests`, `uv run mypy` и `npm ci --prefix frontend && npm run build --prefix frontend`.
 Интеграционный тест `tests/test_quote_integration.py` запускается только при заданных
 `TEST_QUOTE_DATABASE_URL` и `TEST_QUOTE_REDIS_URL`; он **очищает таблицы заявок и
 тестовый stream**, поэтому используйте исключительно отдельные тестовые сервисы.

@@ -87,8 +87,8 @@ class DirectListingProcessor:
                 if listing is None:
                     raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
             else:
-                provider = DromProvider(transport=PinnedTransport())
-                listing = await provider.get_listing_by_url(canonical)
+                drom_provider = DromProvider(transport=PinnedTransport())
+                listing = await drom_provider.get_listing_by_url(canonical)
         except OSError as exc:
             raise QuoteError("Не удалось определить адрес площадки", temporary=True) from exc
         except ProviderAccessRestricted as exc:

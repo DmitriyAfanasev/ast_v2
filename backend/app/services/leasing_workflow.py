@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
@@ -94,7 +95,8 @@ def render_offer(
     listing = candidate.listing
     if images is None:
         raw = proposal_photos(listing.photos)
-        images = [photo for photo in raw if photo is not None][:6]
+        images = cast(list[bytes | None], [photo for photo in raw if photo is not None][:6])
+    assert images is not None
     # Keep an absent cover empty: a gallery photo is not necessarily a
     # confirmed exterior three-quarter view.
     cover = images[0] if images else None
@@ -267,7 +269,7 @@ def render_offer(
                 '<rect width="600" height="400" fill="#d5d9df"/>'
                 '<text x="300" y="205" text-anchor="middle" fill="#596273" '
                 'font-family="sans-serif" font-size="25">Фото недоступно</text></svg>'
-            ).encode("utf-8")
+            ).encode()
             return {"file_obj": io.BytesIO(placeholder), "mime_type": "image/svg+xml"}
         return default_url_fetcher(url, **kwargs)
 
@@ -421,9 +423,10 @@ async def prepare_offer(
                 "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
-    for listing in details:
-        if listing is None:
+    for detail_listing in details:
+        if detail_listing is None:
             continue
+        listing = detail_listing
         score = score_listing(listing, filters)
         if score is None:
             reasons = []
@@ -488,11 +491,11 @@ async def prepare_offer(
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))
-        selected = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
+        selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         log.info("Leasing proposal photos: source=%s available=%s of %s",
-                 chosen.listing.source, sum(photo is not None for photo in selected), len(selected))
+                 chosen.listing.source, sum(photo is not None for photo in selected_photos), len(selected_photos))
         pdf = await asyncio.to_thread(
-            render_offer, chosen, final_price(chosen, vat, markup), selected
+            render_offer, chosen, final_price(chosen, vat, markup), selected_photos
         )
         return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
     return None

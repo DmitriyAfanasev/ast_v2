@@ -4,22 +4,22 @@ import argparse
 import asyncio
 import getpass
 
+from dishka import make_async_container
 from sqlalchemy.exc import IntegrityError
 
 from app.core.security import normalize_email
 from app.infra.auth import AuthStore
-from app.infra.database import create_engine
-from app.infra.runtime import pool
+from app.infra.container import ApplicationProvider
 
 
 async def create(email: str, password: str):
-    db = await pool()
-    engine = create_engine()
+    container = make_async_container(ApplicationProvider())
     try:
-        await AuthStore(db, engine).create_user(email, password)
+        async with container() as scope:
+            auth = await scope.get(AuthStore)
+            await auth.create_user(email, password)
     finally:
-        await engine.dispose()
-        await db.close()
+        await container.close()
 
 
 def main():

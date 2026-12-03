@@ -261,8 +261,10 @@ def test_sent_header_scan_incomplete_never_appends(monkeypatch):
         def login(self, *args): pass
         def select(self, *args, **kwargs): return "OK", []
         def uid(self, command, *args):
-            if command == "search" and args[-1] != "ALL": return "NO", [b"unavailable"]
-            if command == "search": return "OK", [b"10 11"]
+            if command == "search" and args[-1] != "ALL":
+                return "NO", [b"unavailable"]
+            if command == "search":
+                return "OK", [b"10 11"]
             return "OK", [(b'1 (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {0}', b'\r\n'), b')']
         def append(self, *args):
             appended.append(args)

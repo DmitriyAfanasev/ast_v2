@@ -2,8 +2,6 @@ import json
 from io import BytesIO
 
 import pytest
-from PIL import Image
-
 from app.services.photo_review import (
     covered_by_existing_mask,
     mask_photo,
@@ -11,6 +9,7 @@ from app.services.photo_review import (
     review_images,
     review_in_batches,
 )
+from PIL import Image
 
 
 def photo(color: str) -> bytes:

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -136,16 +136,24 @@ class AutoRuProvider:
             else:
                 log.warning("Auto.ru model route not found: brand=%s model=%s; searching brand page",
                             filters.brand, filters.model)
-        # robots.txt disallows query URLs: all ranges are post-filtered.
         section = "new" if filters.vehicle_condition == "new" else "used" if filters.vehicle_condition == "used" else "all"
+        year_params = {}
+        if filters.year_from is not None:
+            year_params["year_from"] = filters.year_from
+        if filters.year_to is not None:
+            year_params["year_to"] = filters.year_to
+        colors = {"black": "040001", "white": "FAFBFB", "grey": "97948F"}
+        if filters.search_colors and all(color in colors for color in filters.search_colors):
+            year_params["color"] = [colors[color] for color in filters.search_colors]
+        query = "?" + urlencode(year_params, doseq=True) if year_params else ""
         try:
-            listings = (brand_listings if path == brand_path and brand_listings is not None and section == "all"
-                        else await self.fetch_listings(path + section + "/"))
+            listings = (brand_listings if path == brand_path and brand_listings is not None and section == "all" and not query
+                        else await self.fetch_listings(path + section + "/" + query))
         except ProviderRequestRejected as exc:
             if exc.status_code != 404 or path == brand_path:
                 raise
-            listings = (brand_listings if brand_listings is not None and section == "all"
-                        else await self.fetch_listings(brand_path + section + "/"))
+            listings = (brand_listings if brand_listings is not None and section == "all" and not query
+                        else await self.fetch_listings(brand_path + section + "/" + query))
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         return [listing for listing in listings if matches(listing, filters)][: filters.limit]

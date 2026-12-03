@@ -19,6 +19,28 @@ from PIL import Image
 from pypdf import PdfReader
 
 
+@pytest.mark.asyncio
+async def test_year_range_is_sent_to_both_search_providers(monkeypatch):
+    received = {}
+
+    async def extract(text, client):
+        return CarSearchFilters(brand="Porsche", model="Panamera", year_from=2026, year_to=2027)
+
+    class Provider:
+        def __init__(self, name):
+            self.name = name
+
+        async def search(self, filters):
+            received[self.name] = (filters.year_from, filters.year_to)
+            return []
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", Provider)
+    assert await prepare_offer("текст", Settings(enabled_providers="auto_ru,drom"),
+                               Decimal("0.22"), Decimal(0)) is None
+    assert received == {"auto_ru": (2026, 2027), "drom": (2026, 2027)}
+
+
 def sample_photo() -> bytes:
     image = BytesIO()
     Image.new("RGB", (40, 40), "red").save(image, "JPEG")

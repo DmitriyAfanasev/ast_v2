@@ -139,22 +139,27 @@ class DromProvider:
             path += filters.vehicle_condition + "/"
             brand_path += filters.vehicle_condition + "/"
         if (filters.year_from is not None and filters.year_from == filters.year_to
-                and not filters.vehicle_condition):
+                and not filters.vehicle_condition and not filters.search_colors):
             path += f"year-{filters.year_from}/"
             brand_path += f"year-{filters.year_from}/"
             if filters.sort_by_price:
                 path += "?order=price"
                 brand_path += "?order=price"
         else:
-            params: dict[str, int | str] = {}
+            params: dict[str, int | str | list[str]] = {}
             if filters.year_from is not None:
                 params["minyear"] = filters.year_from
             if filters.year_to is not None:
                 params["maxyear"] = filters.year_to
             if filters.sort_by_price:
                 params["order"] = "price"
+            color_ids = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
+            if filters.search_colors and all(color in color_ids for color in filters.search_colors):
+                params["colorid[]"] = list(dict.fromkeys(
+                    code for color in filters.search_colors for code in color_ids[color]
+                ))
             if params:
-                query = "?" + urlencode(params)
+                query = "?" + urlencode(params, doseq=True)
                 path += query
                 brand_path += query
         try:

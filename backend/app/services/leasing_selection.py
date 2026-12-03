@@ -6,7 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import COLORS
+from app.domain.taxonomy import COLORS, color_alternatives
 
 
 class VatStatus(StrEnum):
@@ -185,10 +185,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
                 volume = int(Decimal(match[1].replace(",", ".")) * 1000)
         if volume is None or abs(volume - filters.engine_volume_cm3) > 100:
             return None
-    for field in ("fuel_type", "transmission", "color", "power_hp"):
+    for field in ("fuel_type", "transmission", "power_hp"):
         wanted = getattr(filters, field)
         if wanted and str(getattr(listing, field)).casefold() != str(wanted).casefold():
             return None
+    if filters.color and listing.color not in color_alternatives(filters.color):
+        return None
     if filters.drive:
         def normalize_drive(value: str) -> str:
             value = value.casefold().strip().replace("ё", "е")
@@ -202,6 +204,19 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         attrs = listing.extra.get("attributes")
         actual_drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
         if not actual_drive or normalize_drive(actual_drive) != normalize_drive(filters.drive):
+            return None
+    attrs = listing.extra.get("attributes")
+    attrs = attrs if isinstance(attrs, dict) else {}
+    if filters.body_type:
+        actual = str(attrs.get("Кузов") or attrs.get("Тип кузова") or "").casefold().replace("ё", "е")
+        wanted = filters.body_type.casefold().replace("ё", "е")
+        if not actual or wanted not in actual:
+            return None
+    if filters.steering_wheel:
+        aliases = {"left": "лев", "левый": "лев", "right": "прав", "правый": "прав"}
+        wanted = aliases.get(filters.steering_wheel.casefold(), filters.steering_wheel.casefold())
+        actual = str(attrs.get("Руль", "")).casefold()
+        if not actual or wanted not in actual:
             return None
     if filters.max_mileage_km is not None and (
         listing.mileage_km is None or listing.mileage_km > filters.max_mileage_km

@@ -91,6 +91,7 @@ class CarSearchFilters(Schema):
     engine_volume_cm3: int | None = Field(default=None, gt=0)
     power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     color: str | None = None
+    search_colors: list[str] = Field(default_factory=list, exclude=True)
     preferences: str = Field(
         default="", validation_alias=AliasChoices("preferences", "additional_wishes")
     )
@@ -98,6 +99,8 @@ class CarSearchFilters(Schema):
     fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None
     drive: str | None = Field(default=None, max_length=100)
+    body_type: str | None = Field(default=None, max_length=100)
+    steering_wheel: str | None = Field(default=None, max_length=100)
     vehicle_condition: Literal["new", "used"] | None = None
     sort_by_price: bool = False
     limit: int = Field(default=20, ge=1, le=100)

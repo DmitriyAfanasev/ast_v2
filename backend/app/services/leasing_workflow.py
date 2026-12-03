@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.listing_data import merge_listing_data
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import color_alternatives
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
 from app.providers.base import Provider
@@ -326,6 +327,7 @@ async def prepare_offer(
     search_filters = CarSearchFilters(
         brand=filters.brand, model=filters.model, countries=["RU"], limit=100,
         vehicle_condition=filters.vehicle_condition, sort_by_price=True,
+        search_colors=color_alternatives(filters.color),
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     names = list(dict.fromkeys(
@@ -346,7 +348,7 @@ async def prepare_offer(
             provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
         elif name == "auto_ru" and combined:
             provider_filters = provider_filters.model_copy(update={"model": combined[1]})
-        if name == "drom" and (filters.year_from is not None or filters.year_to is not None):
+        if name in {"drom", "auto_ru"} and (filters.year_from is not None or filters.year_to is not None):
             provider_filters = provider_filters.model_copy(update={
                 "year_from": filters.year_from, "year_to": filters.year_to,
             })
@@ -452,7 +454,7 @@ async def prepare_offer(
     details = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
     candidates = []
     criteria = ("brand", "model", "modification", "city", "year_from", "year_to",
-                "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp", "vehicle_condition",
+                "engine_volume_cm3", "fuel_type", "transmission", "drive", "body_type", "steering_wheel", "color", "power_hp", "vehicle_condition",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
     for detail_listing in details:
@@ -493,9 +495,10 @@ async def prepare_offer(
                                 "engine_volume_cm3": actual,
                                 "engine_volume_display": listing.extra.get("engine_volume_display"),
                             }
-                        elif key == "drive":
+                        elif key in {"drive", "body_type", "steering_wheel"}:
                             attrs = listing.extra.get("attributes")
-                            actual = attrs.get("Привод") if isinstance(attrs, dict) else None
+                            label = {"drive": "Привод", "body_type": "Кузов", "steering_wheel": "Руль"}[key]
+                            actual = attrs.get(label) if isinstance(attrs, dict) else None
                         reasons.append(
                             f"{key}: requested={getattr(filters, key)!r}, actual={actual!r}"
                         )

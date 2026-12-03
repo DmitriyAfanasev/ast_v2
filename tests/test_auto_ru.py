@@ -82,13 +82,28 @@ def test_provider_single_fetch_filters_and_import():
             )
         )
         assert len(cars) == 1 and len(requests) == 2
-        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/"
+        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/?year_from=2020"
         assert (await p.get_listing(cars[0].external_id)).year == 2020
         assert (await p.get_listing_by_url(URL)).mileage_km == 141000
         assert await p.search(CarSearchFilters(year_min=2021)) == []
         assert await p.search(CarSearchFilters(budget_rub=1)) == []
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_search_sends_year_range_to_auto_ru():
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=SEARCH_HTML + '<a href="/cars/bmw/x5/all/">X5</a>')
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="BMW", model="X5", year_from=2020, year_to=2022)
+    )
+    assert requests[-1] == "https://auto.ru/cars/bmw/x5/all/?year_from=2020&year_to=2022"
 
 
 @pytest.mark.asyncio

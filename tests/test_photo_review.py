@@ -2,8 +2,6 @@ import json
 from io import BytesIO
 
 import pytest
-from PIL import Image
-
 from app.services.photo_review import (
     covered_by_existing_mask,
     mask_photo,
@@ -11,6 +9,7 @@ from app.services.photo_review import (
     review_images,
     review_in_batches,
 )
+from PIL import Image, ImageDraw
 
 
 def photo(color: str) -> bytes:
@@ -278,13 +277,13 @@ async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_keeps_photos_with_watermarks_outside_plates(monkeypatch):
+async def test_keeps_photos_with_unrelated_text_outside_plates(monkeypatch):
     photos = [photo('red'), photo('blue'), photo('green')]
     monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: photos[int(urls[0])])
 
     class Reviewer:
         async def run(self, messages, images):
-            assert 'Watermarks and other text outside the plate do not' in messages[0]['content']
+            assert 'Leave unrelated dates, native car markings' in messages[0]['content']
             return json.dumps({'photos': [{
                 'index': i,
                 'cover': image in (photos[0], photos[1]),
@@ -296,6 +295,76 @@ async def test_keeps_photos_with_watermarks_outside_plates(monkeypatch):
 
     result = await prepare_reviewed_photos(['0', '1', '2'], Reviewer())
     assert result == photos
+
+
+@pytest.mark.asyncio
+async def test_retouches_showroom_sign_and_checks_photo_again(monkeypatch):
+    wall = (120, 80, 50)
+    car = (25, 30, 35)
+    image = Image.new("RGB", (200, 200), wall)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((30, 60, 42, 99), fill="yellow")
+    draw.rectangle((20, 100, 185, 165), fill=car)
+    content = BytesIO()
+    image.save(content, "PNG")
+    original = content.getvalue()
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+
+    class Reviewer:
+        calls = 0
+
+        async def run(self, messages, images):
+            self.calls += 1
+            text = []
+            if self.calls == 1:
+                assert images == [original]
+                assert "physical showroom signs" in messages[0]["content"]
+                text = [[[145, 295], [215, 295], [215, 498], [145, 498]]]
+            else:
+                assert "final check" in messages[1]["content"]
+                with Image.open(BytesIO(images[0])) as edited:
+                    assert edited.getpixel((36, 76)) == pytest.approx(wall, abs=10)
+                    assert edited.getpixel((100, 130)) == pytest.approx(car, abs=5)
+            return json.dumps({"photos": [{
+                "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
+                "regions": [], "text_regions": text, "text_unsafe": False,
+            }]})
+
+    reviewer = Reviewer()
+    (result,) = await prepare_reviewed_photos(["0"], reviewer)
+    assert reviewer.calls == 2
+    assert result is not None and result != original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text_unsafe", [False, True])
+async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, text_unsafe):
+    photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black", "purple")]
+    requested = []
+
+    def download(urls):
+        requested.append(urls[0])
+        return photos[int(urls[0])]
+
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", download)
+    text = [[[50, 50], [450, 50], [450, 120], [50, 120]]]
+
+    class Reviewer:
+        async def run(self, messages, images):
+            final = "final check" in messages[1]["content"]
+            entries = []
+            for i, image in enumerate(images):
+                has_text = image == photos[0] or (final and image not in photos)
+                entries.append({
+                    "index": i, "cover": image in (photos[0], photos[6]), "cover_certain": True,
+                    "uncertain": False, "regions": [], "text_unsafe": text_unsafe and has_text,
+                    "text_regions": text if has_text and not text_unsafe else [],
+                })
+            return json.dumps({"photos": entries})
+
+    result = await prepare_reviewed_photos([str(i) for i in range(len(photos))], Reviewer())
+    assert requested == [str(i) for i in range(len(photos))]
+    assert result == [photos[6], *photos[1:6]]
 
 
 @pytest.mark.asyncio

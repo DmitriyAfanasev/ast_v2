@@ -14,6 +14,7 @@ from app.services.leasing_workflow import (
     proposal_photos,
     render_offer,
 )
+from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
 
@@ -170,7 +171,9 @@ def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
     assert len(pages) == 2
     cover = pages[0].extract_text()
     appendix = pages[1].extract_text()
-    assert "Premium M Sport" in cover and "внедорожник" in cover and "левый" in cover
+    assert "Premium M Sport" in cover and "внедорожник" in cover
+    assert "Привод полный" in " ".join(cover.split())
+    assert "Руль" not in cover and "левый" not in cover
     assert "Колёсная база" in appendix and "2975 мм" in appendix and "Клиренс" in appendix
     assert "каталога площадки" in appendix
 
@@ -192,6 +195,32 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     appendix = pages[1].extract_text()
     assert "Самара" in cover and "Новый" in cover and "Полный привод" in cover
     assert "Диски R20" in appendix and "Панорамная крыша" in appendix
+    assert appendix.startswith("Оснащение:")
+    assert "Данные из описания продавца" not in appendix
+    assert "Автомобиль по данным объявления" not in " ".join(cover.split())
+
+
+@pytest.mark.parametrize("listed, inferred, expected", [
+    ((None, None), ("black", "beige"), ("Чёрный (по фото)", "Бежевый (по фото)")),
+    (("white", "коричневый"), ("black", "beige"), ("Белый", "Коричневый")),
+    (("Не указано", "—"), (None, None), (None, None)),
+])
+def test_offer_uses_reported_or_photo_colors_and_omits_unknown_colors(listed, inferred, expected):
+    listing = CarListing(
+        source="test", external_id="1", brand="BMW", model="X3", price=100,
+        currency="RUB", country="RU", fuel_type="petrol", color=listed[0],
+        extra={"attributes": {"Цвет салона": listed[1]}},
+    )
+    photos = ReviewedPhotos([], body_color=inferred[0], interior_color=inferred[1])
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(120), photos)
+    cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
+    if expected[0]:
+        assert expected[0].casefold() in cover.casefold()
+        assert f"Цвет салона {expected[1]}" in cover
+    else:
+        assert "Цвет салона" not in cover
+        assert "НЕ УКАЗАНО" not in cover
+    assert ("по фото" in cover.casefold()) == (listed[0] is None)
 
 
 def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> None:
@@ -215,7 +244,9 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
         equipment=["Панорамная стеклянная крыша с подсветкой Sky Lounge",
                    "Автодоводчики дверей", "Камеры кругового обзора 360°, передние и задние парктроники",
                    "Подогрев передних и задних сидений, обогрев руля и зеркал",
-                   "Внешний и внутренний спортивный пакет M Sport"],
+                   "Внешний и внутренний спортивный пакет M Sport", "Вентиляция передних сидений",
+                   "Память положения сидений", "Адаптивные фары", "Проекционный дисплей",
+                   "Подогрев руля", "Электропривод багажника", "Ассистент движения по полосе"],
         extra={"attributes": {"Привод": "4WD"}},
     )
     pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
@@ -225,6 +256,11 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
     assert "Автодоводчики дверей" in cover and "M Sport" in cover
+    assert "Электропривод багажника" in cover and "Ассистент движения по полосе" not in cover
+    assert "Условия" not in cover and "Черновик" not in cover
+    assert "Действительно до" not in cover and "1.0.0-rc3" not in cover
+    assert rendered_html[0].count("<ul>") == 2
+    assert 'class="why"' not in rendered_html[0] and 'class="note"' not in rendered_html[0]
     assert rendered_html[0].count('src="https://proposal.invalid/photo-0.jpg"') == 1
     assert rendered_html[0].count('src="https://proposal.invalid/photo-1.jpg"') == 1
     assert 'src="https://proposal.invalid/photo-2.jpg"' not in rendered_html[0]
@@ -250,6 +286,8 @@ def test_offer_keeps_placeholder_when_no_confirmed_cover(monkeypatch) -> None:
                  [None, image.getvalue()])
     assert 'src="../assets/photo-placeholder.svg"' in rendered_html[0]
     assert rendered_html[0].count('src="https://proposal.invalid/photo-1.jpg"') == 1
+    assert '<h3>Оснащение</h3>' not in rendered_html[0]
+    assert '<dt>Привод</dt><dd>Не указан</dd>' in rendered_html[0]
 
 
 @pytest.mark.asyncio

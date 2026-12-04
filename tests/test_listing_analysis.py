@@ -21,7 +21,7 @@ class FakeClient:
 def result(**changes):
     return {"trim": None, "body": None, "year": None, "mileage": None, "city": None,
             "drive": None, "engine_volume": None, "power": None,
-            "fuel": None, "transmission": None, "color": None, "price": None,
+            "fuel": None, "transmission": None, "color": None, "interior_color": None, "price": None,
             "equipment": [], "vat": {"status": "unknown", "quote": ""}} | changes
 
 
@@ -34,10 +34,11 @@ def car(description):
 @pytest.mark.asyncio
 async def test_sourced_details_enrich_but_do_not_override_price_or_existing_fields():
     listing = car("Кузов: внедорожник. Комплектация M Sport. Панорамная крыша. "
-                  "Мощность 381 л.с. Цена включает НДС.")
+                  "Цвет салона: бежевый. Мощность 381 л.с. Цена включает НДС.")
     response = result(
         trim={"value": "M Sport", "quote": "Комплектация M Sport"},
         body={"value": "внедорожник", "quote": "Кузов: внедорожник"},
+        interior_color={"value": "бежевый", "quote": "Цвет салона: бежевый"},
         power={"value": "381", "quote": "Мощность 381 л.с."},
         price={"value": "1", "quote": "Мощность 381 л.с."},
         equipment=[{"value": "Панорамная крыша", "quote": "Панорамная крыша"},
@@ -49,6 +50,7 @@ async def test_sourced_details_enrich_but_do_not_override_price_or_existing_fiel
     assert enriched.price == Decimal(10000000)
     assert enriched.power_hp == 381 and enriched.extra["equipment_display"] == "M Sport"
     assert enriched.extra["attributes"]["Кузов"] == "внедорожник"
+    assert enriched.extra["attributes"]["Цвет салона"] == "бежевый"
     assert enriched.equipment == ["Панорамная крыша"]
     assert "price" not in enriched.extra["codex_listing_evidence"]
     assert enriched.extra["codex_listing_evidence"]["trim"]["quote"] == "Комплектация M Sport"

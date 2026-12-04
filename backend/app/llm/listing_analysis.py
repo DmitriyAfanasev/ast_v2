@@ -39,6 +39,7 @@ class ListingAnalysis(BaseModel):
     fuel: Evidence | None
     transmission: Evidence | None
     color: Evidence | None
+    interior_color: Evidence | None
     price: Evidence | None
     equipment: list[Evidence] = Field(max_length=30)
     vat: VatEvidence
@@ -71,7 +72,8 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
                 "For each known field return value and a short exact verbatim quote from the "
                 "listing proving it, otherwise null. equipment includes only actual car options. "
                 "Each value must be a verbatim substring of its quote. Color means exterior "
-                "body color, city means the vehicle's location, and year means production year. "
+                "body color, interior_color means the stated seat upholstery color, city means "
+                "the vehicle's location, and year means production year. "
                 "Use only explicitly stated trim and body type. Mileage must be in km; power "
                 "must contain only digits; engine volume must be expressed in liters. "
                 "price must be the displayed listing price, not a discount or monthly payment. "
@@ -97,7 +99,7 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
                 and item.value.casefold() in item.quote.casefold())
 
     for key in ("trim", "body", "year", "mileage", "city", "drive", "engine_volume", "power",
-                "fuel", "transmission", "color", "price"):
+                "fuel", "transmission", "color", "interior_color", "price"):
         item = getattr(analysis, key)
         if verified(item):
             if key == "price":
@@ -109,6 +111,8 @@ async def analyze_listing(listing: CarListing, client: StructuredClient) -> tupl
         extra["equipment_display"] = analysis.trim.value
     if verified(analysis.body) and not attrs.get("Кузов"):
         attrs["Кузов"] = analysis.body.value
+    if verified(analysis.interior_color) and not attrs.get("Цвет салона"):
+        attrs["Цвет салона"] = analysis.interior_color.value
     if verified(analysis.city) and not listing.city:
         updates["city"] = analysis.city.value
     if verified(analysis.drive) and not attrs.get("Привод"):

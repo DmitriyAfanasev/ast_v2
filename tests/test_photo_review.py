@@ -2,6 +2,7 @@ import json
 from io import BytesIO
 
 import pytest
+from app.documents.drom_watermark import remove_drom_watermark, watermark_templates
 from app.services.photo_review import (
     covered_by_existing_mask,
     mask_photo,
@@ -458,3 +459,94 @@ async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
     result = await prepare_reviewed_photos(['0'], Reviewer())
     assert result[0] is None
     assert [image for image in result if image is not None] == [original]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("third_body, expected", [("чёрный", "black"), (None, None)])
+async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
+    monkeypatch, third_body, expected,
+):
+    photos = [photo(color) for color in ("black", "green", "white")]
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    observations = [("black", None), ("grey", "бежевый"), (third_body, ["unsupported"])]
+
+    class Reviewer:
+        async def run(self, messages, images):
+            final = "final check" in messages[1]["content"]
+            return json.dumps({"photos": [{
+                "index": i, "cover": image == photos[0], "cover_certain": True,
+                "uncertain": False, "regions": [],
+                "body_color": "red" if final else observations[photos.index(image)][0],
+                "interior_color": "red" if final else observations[photos.index(image)][1],
+            } for i, image in enumerate(images)]})
+
+    result = await prepare_reviewed_photos(["0", "1", "2"], Reviewer())
+    assert result == photos
+    assert result.body_color == expected
+    assert result.interior_color == "beige"
+
+
+@pytest.mark.asyncio
+async def test_exterior_becomes_cover_when_no_front_three_quarter_photo_is_available(monkeypatch):
+    photos = [photo("blue"), photo("green")]
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+
+    class Reviewer:
+        async def run(self, messages, images):
+            return json.dumps({"photos": [{
+                "index": i, "cover": False, "cover_certain": True,
+                "view": "exterior" if image == photos[1] else "dashboard", "view_certain": True,
+                "uncertain": False, "regions": [],
+            } for i, image in enumerate(images)]})
+
+    assert await prepare_reviewed_photos(["0", "1"], Reviewer()) == [photos[1], None, photos[0]]
+
+
+@pytest.mark.asyncio
+async def test_drom_watermark_cannot_leave_cover_empty_after_plate_check(monkeypatch):
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+
+    class Reviewer:
+        async def run(self, messages, images):
+            final = "final check" in messages[1]["content"]
+            return json.dumps({"photos": [{
+                "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
+                "regions": [] if final else [[450, 480, 550, 520]],
+                "text_unsafe": True, "drom_watermark_only": True,
+            }]})
+
+    (cover,) = await prepare_reviewed_photos(["0"], Reviewer())
+    with Image.open(BytesIO(cover or b"")) as image:
+        assert max(image.getpixel((50, 50))) < 45
+        assert image.getpixel((5, 5))[0] > 200
+
+
+@pytest.mark.parametrize("variant", [0, 1])
+def test_drom_overlay_is_removed_without_redrawing_background(variant):
+    color = (54, 75, 96)
+    original = Image.new("RGB", (600, 800), color)
+    mask = Image.fromarray((watermark_templates()[variant] * 255).astype("uint8"))
+    overlay = Image.new("L", original.size)
+    overlay.paste(mask.point(lambda value: round(value * 0.08)), (145, 490))
+    watermarked = Image.composite(Image.new("RGB", original.size, "white"), original, overlay)
+    buffer = BytesIO()
+    watermarked.save(buffer, "PNG")
+    content = buffer.getvalue()
+    url = "https://s31.auto.drom.ru/photo/one/gen1200.jpg"
+
+    retouched = remove_drom_watermark(url, content)
+    assert retouched != content
+    assert remove_drom_watermark("https://example.com/photo/a.jpg", content) == content
+    clean = BytesIO()
+    original.save(clean, "PNG")
+    assert remove_drom_watermark(url, clean.getvalue()) == clean.getvalue()
+    with Image.open(BytesIO(retouched)) as edited:
+        inside_mask = next(
+            (x + 145, y + 490)
+            for y in range(2, mask.height - 2)
+            for x in range(2, mask.width - 2)
+            if mask.crop((x - 2, y - 2, x + 3, y + 3)).getextrema()[0] == 255
+        )
+        assert edited.getpixel(inside_mask) == pytest.approx(color, abs=5)
+        assert edited.getpixel((30, 30)) == pytest.approx(color, abs=3)

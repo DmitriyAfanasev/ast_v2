@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
 
@@ -17,6 +18,7 @@ from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.listing_data import merge_listing_data
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import normalize_taxonomy
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.providers.base import Provider
 from app.providers.registry import get_provider
@@ -28,12 +30,17 @@ from app.services.leasing_selection import (
     score_listing,
     select_candidate,
 )
-from app.services.photo_review import prepare_reviewed_photos
+from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 
 log = logging.getLogger(__name__)
 STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
 RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
+COLOR_LABELS = {
+    "black": "Чёрный", "white": "Белый", "grey": "Серый", "silver": "Серебристый",
+    "blue": "Синий", "red": "Красный", "green": "Зелёный", "brown": "Коричневый",
+    "beige": "Бежевый", "yellow": "Жёлтый", "orange": "Оранжевый",
+}
 
 
 @dataclass(frozen=True)
@@ -72,7 +79,19 @@ def proposal_features(listing: CarListing) -> list[str]:
                 result.append(item)
                 break
     result.extend(item for item in items if len(item) <= 100 and item not in result)
-    return result[:6]
+    return result[:12]
+
+
+def display_color(value: object, photo_color: str | None = None) -> str:
+    if isinstance(value, str):
+        canonical = normalize_taxonomy("color", value)
+        if canonical and canonical not in {
+            "-", "—", "не указан", "не указана", "не указано", "нет данных",
+            "неизвестно", "unknown", "none", "null", "n/a",
+        }:
+            return COLOR_LABELS.get(canonical, value.strip())
+    inferred = COLOR_LABELS.get(photo_color or "")
+    return f"{inferred} (по фото)" if inferred else ""
 
 
 def prioritize_search_results(
@@ -92,6 +111,17 @@ def render_offer(
 ) -> bytes:
     """Render a preliminary A4 PDF, using only packaged local resources."""
     listing = candidate.listing
+    raw_attributes = listing.extra.get("attributes")
+    attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
+    interior_colors = (
+        display_color(attributes.get(key))
+        for key in ("Цвет салона", "Цвет обивки", "Цвет интерьера")
+    )
+    interior_color = next(filter(None, interior_colors), "")
+    body_color = display_color(listing.color)
+    if isinstance(images, ReviewedPhotos):
+        body_color = display_color(listing.color, images.body_color)
+        interior_color = display_color(interior_color, images.interior_color)
     if images is None:
         raw = proposal_photos(listing.photos)
         images = [photo for photo in raw if photo is not None][:6]
@@ -105,19 +135,12 @@ def render_offer(
         if len(unique_images) == 6:
             break
     images = unique_images
-    raw_attributes = listing.extra.get("attributes")
-    attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
-    drive = attributes.get("Привод")
+    drive = str(attributes.get("Привод") or "").strip()
     is_new_without_mileage = listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
     fuel = {
         "petrol": "Бензин", "diesel": "Дизель", "hybrid": "Гибрид", "electric": "Электро",
     }.get(listing.fuel_type or "", listing.fuel_type or "Не указано")
-    color = {
-        "black": "Чёрный", "white": "Белый", "grey": "Серый", "silver": "Серебристый",
-        "blue": "Синий", "red": "Красный", "green": "Зелёный", "brown": "Коричневый",
-        "beige": "Бежевый", "yellow": "Жёлтый", "orange": "Оранжевый",
-    }.get(listing.color or "", listing.color or "Не указан")
-    data = json.loads((STANDARD / "data" / "quote.example.json").read_text())
+    data = json.loads((STANDARD / "data" / "quote.example.json").read_text(encoding="utf-8"))
     data.update({key: "—" for key in data})
     data.update(
         {
@@ -138,10 +161,10 @@ def render_offer(
                                else "НДС в объявлении не подтверждён"),
             "TRIM": str(listing.extra.get("equipment_display") or ""),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
-            "BODY_INTERIOR": str(attributes.get("Кузов") or "Не указан"),
-            "STEERING": str(attributes.get("Руль") or attributes.get("Расположение руля")
-                            or "Не указан"),
-            "COLOR": color,
+            "BODY_TYPE": str(attributes.get("Кузов") or "").strip(),
+            "INTERIOR_COLOR": interior_color,
+            "DRIVE": drive or "Не указан",
+            "COLOR": body_color,
             "AVAILABILITY": listing.city or "Не подтверждено",
             "ENGINE_VOLUME": str(listing.engine_volume_cm3 / 1000)
             if listing.engine_volume_cm3
@@ -164,30 +187,11 @@ def render_offer(
             "QUOTE_ID": "Предварительное",
             "DATE": datetime.now().strftime("%d.%m.%Y"),
             "COMPANY_NAME": "АСТ",
-            "TAGLINE": "Автомобиль по данным объявления",
-            "FOOTNOTE": "Черновик: наличие, характеристики и условия требуют подтверждения.",
             "PHOTO_CAPTION": "Фото из объявления, принадлежность автомобилю не подтверждена"
             if any(images)
             else "Фото не предоставлено",
-            "REVISION_LABEL": "АСТ 1.0.0-rc3",
-            "VALID_UNTIL": "по согласованию",
-            "PRICE_NOTE": "Условия уточняются",
-            "DELIVERY_DETAILS": "По согласованию",
-            "PAYMENT_TERMS": "По согласованию",
-            "DOCUMENTS": "По согласованию",
             "COMPANY_DETAILS": "",
             "CONTACT_LINE": "",
-            "WHY_1_TITLE": "Наличие",
-            "WHY_1_TEXT": listing.city or "Не подтверждено",
-            "WHY_2_TITLE": "НДС",
-            "WHY_2_TEXT": ("Включён в цену" if candidate.vat == VatStatus.INCLUDED
-                           else "Требует подтверждения" if candidate.vat == VatStatus.UNKNOWN
-                           else "Без НДС в объявлении"),
-            "WHY_3_TITLE": "Состояние",
-            "WHY_3_TEXT": ("Новый" if listing.extra.get("vehicle_condition") == "new"
-                           else str(attributes.get("Состояние") or "Не указано")),
-            "WHY_4_TITLE": "Условия",
-            "WHY_4_TEXT": "По согласованию",
         }
     )
     for index, key in enumerate(
@@ -198,12 +202,8 @@ def render_offer(
             if index < len(images) and images[index] is not None
             else "../assets/photo-placeholder.svg" if index == 0 else ""
         )
-    for index in range(1, 7):
-        data[f"FEATURE_{index}"] = ""
-    for index, feature in enumerate(proposal_features(listing), 1):
-        data[f"FEATURE_{index}"] = feature
     template = Environment(autoescape=select_autoescape(default=True), undefined=StrictUndefined)
-    source = (STANDARD / "templates" / "a4.html").read_text()
+    source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
     for index in range(1, 6):
         key = f"PHOTO_{index}"
         tag = '<img src="{{' + key + '}}" alt="{{PHOTO_CAPTION}}">'
@@ -214,10 +214,6 @@ def render_offer(
     source = source.replace('</div><div class="cols">',
                             '</div>{% endif %}<div class="cols">', 1)
     source = source.replace(" · {{COMPANY_DETAILS}}", "{% if COMPANY_DETAILS %} · {{COMPANY_DETAILS}}{% endif %}")
-    for index in range(1, 7):
-        key = f"FEATURE_{index}"
-        source = source.replace("<li>{{" + key + "}}</li>",
-                                "{% if " + key + " %}<li>{{" + key + "}}</li>{% endif %}")
     source = source.replace('{{MILEAGE}}<small>км</small>',
                             '{{MILEAGE}}<small>{{MILEAGE_UNIT}}</small>')
     source = source.replace('<div class="k">{{MILEAGE}}',
@@ -227,22 +223,56 @@ def render_offer(
                             '{% if TRIM %}<div class="trim">{{TRIM}}</div>{% endif %}')
     source = source.replace('<dt>Комплектация</dt><dd>{{TRIM}}</dd>',
                             '{% if TRIM %}<dt>Комплектация</dt><dd>{{TRIM}}</dd>{% endif %}')
+    source = source.replace('<dt>Руль</dt><dd>{{STEERING}}</dd>',
+                            '<dt>Привод</dt><dd>{{DRIVE}}</dd>')
+    source = source.replace('<div class="tag">{{TAGLINE}}</div>', '')
+    source = source.replace('<span>{{COLOR}}</span>',
+                            '{% if COLOR %}<span>{{COLOR}}</span>{% endif %}')
+    source = source.replace(
+        '<dt>Кузов / салон</dt><dd>{{BODY_INTERIOR}}</dd>',
+        '{% if BODY_TYPE %}<dt>Кузов</dt><dd>{{BODY_TYPE}}</dd>{% endif %}'
+        '{% if INTERIOR_COLOR %}<dt>Цвет салона</dt><dd>{{INTERIOR_COLOR}}</dd>{% endif %}',
+    )
     source = source.replace(
         '<div class="st"><div class="k">{{DELIVERY_SHORT}}',
         '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}',
     )
-    html = template.from_string(source).render(**data)
+    layout = BeautifulSoup(source, "html.parser")
+    for block in layout.select(".cols > .cond, .cols > .card:has(> ul), .why, .note"):
+        block.decompose()
+    features = proposal_features(listing)
+    split = (len(features) + 1) // 2
+    equipment_columns = [column for column in (features[:split], features[split:]) if column]
+    if equipment_columns:
+        cards = layout.select_one(".cols")
+        assert cards is not None
+        cards.append(BeautifulSoup("""
+            <section class="card equipment">
+                <h3>Оснащение</h3>
+                <div class="equipment-lists">
+                    {% for column in equipment_columns %}
+                    <ul>{% for feature in column %}<li>{{ feature }}</li>{% endfor %}</ul>
+                    {% endfor %}
+                </div>
+            </section>
+        """, "html.parser"))
+    html = template.from_string(str(layout)).render(**data, equipment_columns=equipment_columns)
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
     html = html.replace(
         "</style>",
-        ".hx{width:48mm}.tag{max-width:46mm}.chips{display:block}"
+        ".hx{width:48mm}.chips{display:block}"
         f".hx .model{{font-size:{45 if len(listing.model) <= 4 else 30 if len(listing.model) <= 9 else 23}pt}}"
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
         ".st .k.mileage-new{font-size:13pt}"
         ".city-stat .k{line-height:1.2;overflow-wrap:anywhere}"
         ".city-stat .k small{display:block;margin:1mm 0 0;font-size:7pt;line-height:1.15;"
-        "overflow-wrap:anywhere}</style>",
+        "overflow-wrap:anywhere}"
+        ".cols{grid-template-columns:62mm minmax(0,1fr)}"
+        ".equipment-lists{display:flex;gap:4mm}"
+        ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"
+        ".equipment-lists ul+ul{border-left:1px solid var(--line);padding-left:4mm}"
+        "</style>",
         1,
     )
     root = STANDARD.resolve()
@@ -308,10 +338,8 @@ def render_offer(
             @page { size: A4; margin: 15mm; }
             body { font-family: sans-serif; font-size: 9pt; color: #111318; }
             h1 { font-size: 17pt; margin: 0 0 4mm; }
-            p { color: #5b626b; margin: 0 0 6mm; }
             li { padding: 1.4mm 0; break-inside: avoid; }
-            </style></head><body><h1>Оснащение по объявлению</h1>
-            <p>Данные из описания продавца; комплектация требует подтверждения.</p>
+            </style></head><body><h1>Оснащение:</h1>
             <ul>{% for item in equipment %}<li>{{ item }}</li>{% endfor %}</ul></body></html>""")
         appendix = HTML(string=equipment_template.render(equipment=listing.equipment[:60])).render()
         document = document.copy(document.pages + appendix.pages)

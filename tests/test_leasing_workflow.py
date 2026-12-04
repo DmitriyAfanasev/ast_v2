@@ -19,6 +19,21 @@ from PIL import Image
 from pypdf import PdfReader
 
 
+def test_offer_renders_exact_manual_price_without_seller_vat():
+    listing = CarListing(
+        source="drom", external_id="1", brand="Audi", model="A5",
+        price=1000000, currency="RUB", country="RU",
+    )
+    pdf = render_offer(
+        LeasingCandidate(listing, VatStatus.EXCLUDED, Decimal(0)),
+        Decimal("6212345.57"), [], fixed_price=True,
+    )
+    cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
+    assert "6 212 345,57 ₽" in cover
+    assert "итоговая цена" in cover.casefold()
+    assert "НДС" not in cover
+
+
 @pytest.mark.asyncio
 async def test_transient_poll_failure_retries_then_resets(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0

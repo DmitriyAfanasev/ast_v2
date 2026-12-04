@@ -64,6 +64,7 @@ function vehicleFromUrl(quote: Quote): string | null {
 
 export default function QuoteWorkspace() {
   const [url, setUrl] = useState('');
+  const [manualPrice, setManualPrice] = useState('');
   const [items, setItems] = useState<Quote[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,15 +130,23 @@ export default function QuoteWorkspace() {
 
   async function createQuote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setCreating(true);
     setFormError('');
     setAnnouncement('');
+    const price = manualPrice.replace(/\s/g, '').replace(',', '.').replace(/^0+(?=\d)/, '');
+    if (price && (!/^\d{1,10}(\.\d{1,2})?$/.test(price) || Number(price) <= 0)) {
+      setFormError('Введите положительную цену в рублях. Допустимо до 10 цифр до запятой и до 2 после.');
+      return;
+    }
+    setCreating(true);
     try {
       const quote = await request<Quote>('/api/quotes', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url.trim() }),
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url.trim(), manual_price_rub: price || null }),
       });
       setItems(current => [quote, ...current.filter(item => item.id !== quote.id)]);
       setUrl('');
+      setManualPrice('');
       setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
@@ -177,8 +186,13 @@ export default function QuoteWorkspace() {
           <p className="create-description">Вставьте прямую ссылку на объявление. Подготовим предварительное КП в PDF.</p>
           <form onSubmit={createQuote}>
             <label htmlFor="quote-url">Ссылка на объявление</label>
+            <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://auto.ru/..."/></div>
+            <label htmlFor="quote-price" className="workspace-price-label">Итоговая цена, ₽ <span>(необязательно)</span></label>
             <div className="workspace-form-row">
-              <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://auto.ru/..."/></div>
+              <div className="workspace-input">
+                <input id="quote-price" inputMode="decimal" value={manualPrice} disabled={creating}
+                  onChange={event => setManualPrice(event.target.value)} placeholder="Автоматический расчёт"/>
+              </div>
               <button className="workspace-submit" disabled={creating || loading || sessionExpired}><Icon name="plus"/>{creating ? 'Создаём…' : 'Создать КП'}</button>
             </div>
             {formError && <p className="workspace-form-error" role="alert">{formError}</p>}

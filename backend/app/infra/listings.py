@@ -68,7 +68,9 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
 
 class DirectListingProcessor:
-    async def prepare(self, url: str, platform: str) -> PreparedQuote:
+    async def prepare(
+        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
+    ) -> PreparedQuote:
         actual_platform, canonical = resolve_link(url)
         if actual_platform != platform:
             raise QuoteError("Площадка ссылки не совпадает с заявкой")
@@ -100,12 +102,9 @@ class DirectListingProcessor:
                 "Не удалось получить объявление: площадка недоступна или ограничила доступ",
                 temporary=True,
             ) from exc
-        if (
-            listing.price <= 0
-            or listing.currency != "RUB"
-            or not listing.brand
-            or not listing.model
-        ):
+        if not listing.brand or not listing.model:
+            raise QuoteError("В объявлении недостаточно данных об автомобиле")
+        if manual_price_rub is None and (listing.price <= 0 or listing.currency != "RUB"):
             raise QuoteError("В объявлении недостаточно данных для расчёта КП")
         try:
             listing, vat = await analyze_listing(listing, leasing_client(get_settings()))
@@ -114,12 +113,16 @@ class DirectListingProcessor:
                         exc_info=True)
             vat, _ = explicit_price_vat(listing_source_text(listing))
         candidate = LeasingCandidate(listing, vat, Decimal(0))
-        price = final_price(
-            candidate,
-            Decimal(os.getenv("LEASING_VAT_RATE", "0.22")),
-            Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
-        )
+        price = manual_price_rub
+        if price is None:
+            price = final_price(
+                candidate,
+                Decimal(os.getenv("LEASING_VAT_RATE", "0.22")),
+                Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
+            )
         photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
-        content = await asyncio.to_thread(render_offer, candidate, price, photos)
+        content = await asyncio.to_thread(
+            render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None
+        )
         return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))
 

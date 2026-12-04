@@ -108,6 +108,7 @@ def prioritize_search_results(
 
 def render_offer(
     candidate: LeasingCandidate, total: Decimal, images: list[bytes | None] | None = None,
+    *, fixed_price: bool = False,
 ) -> bytes:
     """Render a preliminary A4 PDF, using only packaged local resources."""
     listing = candidate.listing
@@ -140,6 +141,20 @@ def render_offer(
     fuel = {
         "petrol": "Бензин", "diesel": "Дизель", "hybrid": "Гибрид", "electric": "Электро",
     }.get(listing.fuel_type or "", listing.fuel_type or "Не указано")
+    if fixed_price:
+        rubles, kopecks = f"{total:,.2f}".split(".")
+        price = rubles.replace(",", " ")
+        if kopecks != "00":
+            price += f",{kopecks}"
+        price_label = "Итоговая цена"
+        price_note = ""
+        brand_subtitle = ""
+    else:
+        price = f"{total:,.0f}".replace(",", " ")
+        price_label = "Предварительная цена"
+        vat_known = candidate.vat != VatStatus.UNKNOWN
+        price_note = "Расчётная цена с НДС" if vat_known else "НДС в объявлении не подтверждён"
+        brand_subtitle = "Авто с НДС" if vat_known else "НДС требует подтверждения"
     data = json.loads((STANDARD / "data" / "quote.example.json").read_text(encoding="utf-8"))
     data.update({key: "—" for key in data})
     data.update(
@@ -155,10 +170,9 @@ def render_offer(
             "MILEAGE_STYLE": "mileage-new" if is_new_without_mileage else "",
             "DELIVERY_SHORT": "РФ" if listing.country == "RU" else listing.country,
             "DELIVERY_UNIT": listing.city or "",
-            "CLIENT_PRICE": f"{total:,.0f}".replace(",", " ") + " ₽",
-            "PRICE_LABEL": "Предварительная цена",
-            "PRICE_INCLUDES": ("Расчётная цена с НДС" if candidate.vat != VatStatus.UNKNOWN
-                               else "НДС в объявлении не подтверждён"),
+            "CLIENT_PRICE": price + " ₽",
+            "PRICE_LABEL": price_label,
+            "PRICE_INCLUDES": price_note,
             "TRIM": str(listing.extra.get("equipment_display") or ""),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
             "BODY_TYPE": str(attributes.get("Кузов") or "").strip(),
@@ -182,8 +196,7 @@ def render_offer(
                 fuel if listing.fuel_type else None,
                 f"{listing.power_hp} л.с." if listing.power_hp else None,
             ) if value) or "Не указан",
-            "BRAND_SUBTITLE": ("Авто с НДС" if candidate.vat != VatStatus.UNKNOWN
-                               else "НДС требует подтверждения"),
+            "BRAND_SUBTITLE": brand_subtitle,
             "QUOTE_ID": "Предварительное",
             "DATE": datetime.now().strftime("%d.%m.%Y"),
             "COMPANY_NAME": "АСТ",
@@ -272,7 +285,8 @@ def render_offer(
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"
         ".equipment-lists ul+ul{border-left:1px solid var(--line);padding-left:4mm}"
-        "</style>",
+        + (".price .v{font-size:19pt}" if fixed_price and len(price) > 12 else "")
+        + "</style>",
         1,
     )
     root = STANDARD.resolve()

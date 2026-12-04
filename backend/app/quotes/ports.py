@@ -1,5 +1,6 @@
 """Границы сценариев: хранилище само гарантирует транзакционную публикацию."""
 
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -7,7 +8,9 @@ from app.quotes.models import PreparedQuote, Quote, VehicleInfo
 
 
 class Quotes(Protocol):
-    async def create(self, url: str, platform: str) -> Quote: ...
+    async def create(
+        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
+    ) -> Quote: ...
     async def get(self, quote_id: UUID) -> Quote | None: ...
     async def retry(self, quote_id: UUID) -> Quote | None: ...
     async def begin(self, quote_id: UUID, attempt: int) -> Quote | None: ...
@@ -18,7 +21,9 @@ class Quotes(Protocol):
 
 
 class ListingProcessor(Protocol):
-    async def prepare(self, url: str, platform: str) -> PreparedQuote: ...
+    async def prepare(
+        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
+    ) -> PreparedQuote: ...
 
 
 class Files(Protocol):

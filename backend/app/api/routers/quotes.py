@@ -62,7 +62,9 @@ async def create_quote(
         platform, url = resolve_link(body.url)
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(422, "Площадка или тип ссылки не поддерживаются") from exc
-    return asdict(await repo.create(url, platform, user["id"]))
+    return asdict(
+        await repo.create(url, platform, user["id"], manual_price_rub=body.manual_price_rub)
+    )
 
 
 @router.get("/{quote_id}", response_model=QuoteResponse)

@@ -1,6 +1,7 @@
 """HTTP schemas for quotes."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -10,6 +11,10 @@ from app.quotes.models import Status
 
 class CreateQuote(BaseModel):
     url: str = Field(min_length=1, max_length=4096, description="Прямая HTTPS-ссылка на объявление")
+    manual_price_rub: Decimal | None = Field(
+        default=None, gt=0, max_digits=12, decimal_places=2, allow_inf_nan=False,
+        description="Итоговая цена в рублях без автоматического расчёта",
+    )
 
 
 class QuoteResponse(BaseModel):
@@ -25,6 +30,7 @@ class QuoteResponse(BaseModel):
     vehicle_make: str | None = None
     vehicle_model: str | None = None
     vehicle_year: int | None = None
+    manual_price_rub: Decimal | None = None
 
 
 class QuoteHistoryResponse(BaseModel):

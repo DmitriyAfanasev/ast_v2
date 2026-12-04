@@ -3,6 +3,7 @@
 import asyncio
 import os
 from contextlib import suppress
+from decimal import Decimal
 
 import asyncpg
 import pytest
@@ -25,10 +26,10 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     import app.quote_worker as worker
 
     class Processor:
-        calls = 0
+        prices = []
 
-        async def prepare(self, url, platform):
-            Processor.calls += 1
+        async def prepare(self, url, platform, *, manual_price_rub=None):
+            Processor.prices.append((url, manual_price_rub))
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
@@ -39,7 +40,10 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     redis = Redis.from_url(REDIS)
     await redis.delete("test:queue:quotes")
     await redis.xgroup_create("test:queue:quotes", "ast-quote-workers", id="0", mkstream=True)
-    quote = await repo.create("https://auto.drom.ru/toyota/camry/12345678.html", "drom")
+    price = Decimal("1250000.57")
+    quote = await repo.create(
+        "https://auto.drom.ru/toyota/camry/12345678.html", "drom", manual_price_rub=price
+    )
     async with pool.acquire() as c:
         assert (
             await c.fetchval(
@@ -77,7 +81,8 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         )
         assert (tmp_path / result.result_key).read_bytes() == b"%PDF-integration"
         await asyncio.sleep(0.5)
-        assert Processor.calls == 2
+        assert result.manual_price_rub == price
+        assert sorted(Processor.prices) == [(quote.url, price), (second.url, None)]
         assert (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"] == 0
     finally:
         task.cancel()

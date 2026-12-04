@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
@@ -27,6 +28,7 @@ class Quote:
     vehicle_make: str | None = None
     vehicle_model: str | None = None
     vehicle_year: int | None = None
+    manual_price_rub: Decimal | None = None
 
 
 @dataclass(frozen=True)

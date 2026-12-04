@@ -8,6 +8,8 @@
 @media(max-width:700px){.header nav{gap:12px}.header .work-link{display:inline;font-size:12px}.header .button.light{padding:8px 10px}}
 @media(max-width:650px){.workspace-input{flex:none;width:100%;height:50px}}
 .history-vehicle{min-width:0}.history-vehicle strong{display:block;color:#303945;font-size:13px;font-weight:800;line-height:1.35;overflow-wrap:anywhere}.history-vehicle small{display:block;margin-top:4px;color:#929aa4;font-size:12px}
+.create-main form .workspace-price-label{margin-top:16px}
+.workspace-price-label span{color:#717b89;font-weight:400}
 @media(min-width:851px){.history-columns,.history-row{grid-template-columns:minmax(0,1.8fr) minmax(120px,1.1fr) minmax(95px,.75fr) minmax(90px,.8fr) minmax(120px,.9fr);gap:18px}}
 @media(min-width:651px) and (max-width:850px){.history-columns,.history-row{grid-template-columns:minmax(0,1.4fr) minmax(90px,1fr) minmax(85px,.8fr) minmax(85px,.8fr) minmax(100px,.9fr);gap:10px}}
 @media(max-width:650px){.history-vehicle{grid-column:1/-1}.history-vehicle strong{font-size:14px}}

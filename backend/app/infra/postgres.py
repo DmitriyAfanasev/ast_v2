@@ -1,5 +1,6 @@
 """Заявки и outbox изменяются в одной транзакции PostgreSQL."""
 
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -33,11 +34,18 @@ class PostgresQuotes:
             vehicle_make=vehicle.make if vehicle else None,
             vehicle_model=vehicle.model if vehicle else None,
             vehicle_year=vehicle.year if vehicle else None,
+            manual_price_rub=record.manual_price_rub,
         )
 
-    async def create(self, url: str, platform: str, user_id: UUID | None = None) -> Quote:
+    async def create(
+        self, url: str, platform: str, user_id: UUID | None = None, *,
+        manual_price_rub: Decimal | None = None,
+    ) -> Quote:
         async with AsyncSession(self.engine, expire_on_commit=False) as db, db.begin():
-            record = QuoteRecord(id=uuid4(), url=url, platform=platform, status="queued", attempt=1)
+            record = QuoteRecord(
+                id=uuid4(), url=url, platform=platform, status="queued", attempt=1,
+                manual_price_rub=manual_price_rub,
+            )
             db.add(record)
             await db.flush()
             db.add(QuoteOutbox(quote_id=record.id, attempt=1))

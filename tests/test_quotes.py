@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import uuid4
 
 import httpx
@@ -23,9 +24,12 @@ class MemoryQuotes:
         self.item = None
         self.outbox = []
 
-    async def create(self, url, platform, user_id=None):
+    async def create(self, url, platform, user_id=None, *, manual_price_rub=None):
         now = datetime.now(UTC)
-        self.item = Quote(uuid4(), url, platform, Status.QUEUED, 1, now, now)
+        self.item = Quote(
+            uuid4(), url, platform, Status.QUEUED, 1, now, now,
+            manual_price_rub=manual_price_rub,
+        )
         self.outbox.append(1)
         return self.item
 
@@ -72,16 +76,19 @@ class Processor:
     def __init__(self):
         self.calls = 0
         self.error = None
+        self.prices = []
 
-    async def prepare(self, url, platform):
+    async def prepare(self, url, platform, *, manual_price_rub=None):
         self.calls += 1
+        self.prices.append(manual_price_rub)
         if self.error:
             raise self.error
         return PreparedQuote(b"%PDF-test", VehicleInfo("Toyota", "Camry", 2021))
 
 
 @pytest.mark.asyncio
-async def test_create_process_download_and_duplicate(tmp_path):
+@pytest.mark.parametrize("manual_price", [None, "1250000.57"])
+async def test_create_process_download_and_duplicate(tmp_path, manual_price):
     from app.api.dependencies import current_user
     from app.api.injection import get_files, get_repo
 
@@ -97,15 +104,18 @@ async def test_create_process_download_and_duplicate(tmp_path):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            response = await client.post(
-                "/api/quotes", json={"url": "https://auto.drom.ru/toyota/camry/12345678.html"}
-            )
+            payload = {"url": "https://auto.drom.ru/toyota/camry/12345678.html"}
+            if manual_price is not None:
+                payload["manual_price_rub"] = manual_price
+            response = await client.post("/api/quotes", json=payload)
             assert response.status_code == 202
+            assert response.json()["manual_price_rub"] == manual_price
             quote = repo.item
             assert (await client.get(f"/api/quotes/{quote.id}")).json()["status"] == "queued"
             await service.process(quote.id, 1)
             await service.process(quote.id, 1)
             assert processor.calls == 1
+            assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
             data = (await client.get(f"/api/quotes/{quote.id}")).json()
             assert (data["vehicle_make"], data["vehicle_model"], data["vehicle_year"]) == (
                 "Toyota", "Camry", 2021
@@ -122,7 +132,8 @@ async def test_create_process_download_and_duplicate(tmp_path):
 async def test_failed_retry_and_temporary_limit(tmp_path):
     repo, processor = MemoryQuotes(), Processor()
     service = QuoteService(repo, processor, LocalFiles(str(tmp_path)), max_attempts=2)
-    quote = await service.create("url", "drom")
+    price = Decimal("1250000.57")
+    quote = await service.create("url", "drom", manual_price_rub=price)
     processor.error = QuoteError("Площадка временно недоступна", temporary=True)
     await service.process(quote.id, 1)
     assert repo.item.status == Status.QUEUED and repo.outbox == [1, 2]
@@ -132,6 +143,16 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
     await repo.retry(quote.id)
     await service.process(quote.id, 3)
     assert repo.item.status == Status.READY
+    assert processor.prices == [price, price, price]
+
+
+@pytest.mark.parametrize("price", ["0", "-1", "0.001", "10000000000", "NaN", "Infinity", True])
+def test_invalid_manual_price_is_rejected(price):
+    from app.api.schemas.quotes import CreateQuote
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="manual_price_rub"):
+        CreateQuote(url="https://auto.drom.ru/toyota/camry/12345678.html", manual_price_rub=price)
 
 
 @pytest.mark.parametrize(
@@ -189,8 +210,6 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("analysis_fails", [False, True])
 async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monkeypatch, analysis_fails):
-    from decimal import Decimal
-
     from app.domain.schemas import CarListing
     from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
@@ -214,7 +233,8 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
     async def photos(*args):
         return []
 
-    def render(candidate, price, images):
+    def render(candidate, price, images, *, fixed_price):
+        assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
         return b"pdf"
 
@@ -299,18 +319,20 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("description", "expected_vat", "expected_price"),
+    ("description", "manual_price", "expected_vat", "expected_price"),
     [
-        ("Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, автомобиль для европейского рынка.", "included", "5800000.00"),
-        ("Цена без НДС.", "excluded", "7076000.00"),
-        ("Возможна цена с полным НДС.", "unknown", "5800000.00"),
+        (
+            "Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, автомобиль для европейского рынка.",
+            None, "included", "5900000.00",
+        ),
+        ("Цена без НДС.", None, "excluded", "7176000.00"),
+        ("Возможна цена с полным НДС.", None, "unknown", "5900000.00"),
+        ("Цена без НДС.", Decimal("6212345.57"), "excluded", "6212345.57"),
     ],
 )
 async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
-    monkeypatch, description, expected_vat, expected_price
+    monkeypatch, description, manual_price, expected_vat, expected_price
 ):
-    from decimal import Decimal
-
     from app.domain.schemas import CarListing
     from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
@@ -335,7 +357,8 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     async def photos(*args):
         return []
 
-    def render(candidate, price, images):
+    def render(candidate, price, images, *, fixed_price):
+        assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b'pdf'
 
@@ -346,8 +369,9 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     monkeypatch.setattr('app.infra.listings.leasing_client', lambda settings: None)
     monkeypatch.setattr('app.infra.listings.photo_client', lambda settings: None)
     monkeypatch.setenv('LEASING_VAT_RATE', '0.22')
-    monkeypatch.setenv('LEASING_MARKUP_RUB', '0')
+    monkeypatch.setenv('LEASING_MARKUP_RUB', '100000')
     assert (await DirectListingProcessor().prepare(
-        'https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html', 'drom'
+        'https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html', 'drom',
+        manual_price_rub=manual_price,
     )).content == b'pdf'
     assert captured == {'vat': VatStatus(expected_vat), 'price': Decimal(expected_price)}

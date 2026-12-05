@@ -17,11 +17,13 @@ class MailKind(StrEnum):
 
 
 def leasing_client(settings: Settings) -> CodexClient:
-    return CodexClient(settings.codex_executable, settings.codex_timeout_seconds)
+    return CodexClient(settings.codex_executable, settings.codex_timeout_seconds,
+                       model=settings.codex_text_model, reasoning_effort=settings.codex_text_reasoning_effort)
 
 
 def photo_client(settings: Settings) -> CodexClient:
-    return CodexClient(settings.codex_executable, settings.codex_photo_timeout_seconds)
+    return CodexClient(settings.codex_executable, settings.codex_photo_timeout_seconds,
+                       model=settings.codex_photo_model, reasoning_effort=settings.codex_photo_reasoning_effort)
 
 
 async def classify_mail(subject: str, text: str, client: CompletionClient) -> MailKind:

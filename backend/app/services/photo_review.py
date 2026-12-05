@@ -36,10 +36,12 @@ class ReviewedPhotos(list[bytes | None]):
     def __init__(
         self, images: Iterable[bytes | None], *,
         body_color: str | None = None, interior_color: str | None = None,
+        diagnostics: dict[str, int] | None = None,
     ) -> None:
         super().__init__(images)
         self.body_color = body_color
         self.interior_color = interior_color
+        self.diagnostics = diagnostics or {}
 
 
 @dataclass(frozen=True)
@@ -564,4 +566,15 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
         selected_images,
         body_color=consensus_color(review.body_color for review in reviews),
         interior_color=consensus_color(review.interior_color for review in reviews),
+        diagnostics={
+            "photo_urls": len(urls),
+            "downloaded_unique": len(images),
+            "review_failed": sum(review.review_failed for review in reviews),
+            "plate_uncertain": sum(not review.review_failed and review.uncertain for review in reviews),
+            "text_unsafe": sum(review.text_unsafe is True for review in reviews),
+            "final_check_rejected": sum(image is None for image in processed.values()),
+            "confirmed_cover_candidates": sum(
+                select_cover([i], reviews) is not None for i in range(len(reviews))
+            ),
+        },
     )

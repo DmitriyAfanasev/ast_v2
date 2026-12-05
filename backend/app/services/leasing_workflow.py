@@ -409,6 +409,9 @@ async def prepare_offer(
     if not names:
         raise RuntimeError("No Russian leasing search providers are enabled")
     log.info("Leasing Russian providers: %s", names)
+    log.info("Leasing marketplace filters: auto_ru_recent_days=%s no_damage=%s in_stock=%s; "
+             "listings filtered by the marketplace are not individually visible",
+             search_filters.search_recent_days, search_filters.search_no_damage, search_filters.search_in_stock)
 
     async def search(name: str) -> tuple[Provider, list[CarListing]]:
         provider = get_provider(name)
@@ -450,6 +453,10 @@ async def prepare_offer(
     for provider, listings in successes:
         selected = 0
         for listing in prioritize_search_results(listings, filters):
+            if selected >= 30:
+                log.info("Leasing candidate source=%s id=%s url=%s not examined: "
+                         "provider detail limit=30", listing.source, listing.external_id, listing.source_url)
+                continue
             if listing.year is not None and (
                 (filters.year_from is not None and listing.year < filters.year_from)
                 or (filters.year_to is not None and listing.year > filters.year_to)
@@ -463,8 +470,6 @@ async def prepare_offer(
                 continue
             pending.append((provider, listing))
             selected += 1
-            if selected >= 30:
-                break
     semaphore = asyncio.Semaphore(3)
 
     async def detailed(provider: Provider, listing: CarListing) -> CarListing | None:
@@ -474,16 +479,16 @@ async def prepare_offer(
                     provider.get_listing(listing.external_id), timeout=45
                 )
             if (detail.source, detail.external_id) != (listing.source, listing.external_id):
-                log.warning("Leasing candidate source=%s id=%s: detail identity mismatch "
-                            "source=%s id=%s", listing.source, listing.external_id,
+                log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail identity mismatch "
+                            "source=%s id=%s", listing.source, listing.external_id, listing.source_url,
                             detail.source, detail.external_id)
                 return None
             return CarListing.model_validate(
                 merge_listing_data(listing.model_dump(mode="json"), detail.model_dump(mode="json"))
             )
         except Exception as exc:
-            log.warning("Leasing candidate source=%s id=%s: detail unavailable: %s",
-                        listing.source, listing.external_id, type(exc).__name__)
+            log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s",
+                        listing.source, listing.external_id, listing.source_url, type(exc).__name__)
             return None
 
     details = await asyncio.gather(*(detailed(provider, listing) for provider, listing in pending))
@@ -498,7 +503,11 @@ async def prepare_offer(
         return (not complete, final_price(candidate, vat, markup), listing.source,
                 listing.external_id)
 
-    shortlist = sorted(unique.values(), key=analysis_priority)[:5]
+    ranked = sorted(unique.values(), key=analysis_priority)
+    shortlist = ranked[:5]
+    for listing in ranked[5:]:
+        log.info("Leasing candidate source=%s id=%s url=%s not examined: "
+                 "description analysis limit=5", listing.source, listing.external_id, listing.source_url)
     log.info("Leasing shortlist: candidates=%s selected=%s (max 5)", len(unique), len(shortlist))
     analysis_limit = asyncio.Semaphore(3)
 
@@ -592,6 +601,10 @@ async def prepare_offer(
                  item.vat, total, filters.budget_rub, within_budget)
         if within_budget:
             candidates.append(item)
+        else:
+            log.info("Leasing candidate source=%s id=%s url=%s rejected: "
+                     "final_price=%s exceeds budget=%s", listing.source, listing.external_id,
+                     listing.source_url, total, filters.budget_rub)
     log.info(
         "Leasing search: providers=%s listings=%s details=%s eligible=%s",
         len(successes), len(pending), detail_count, len(candidates),
@@ -607,12 +620,21 @@ async def prepare_offer(
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))
-        selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
+        try:
+            selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
+        except Exception as exc:
+            log.warning("Leasing candidate source=%s id=%s url=%s photo processing failed error=%s",
+                        chosen.listing.source, chosen.listing.external_id,
+                        chosen.listing.source_url, type(exc).__name__)
+            raise
         log.info("Leasing proposal photos: source=%s available=%s of %s",
                  chosen.listing.source, sum(photo is not None for photo in selected_photos), len(selected_photos))
         if not selected_photos or not selected_photos[0]:
-            log.warning("Leasing candidate source=%s id=%s rejected: no verified front photo",
-                        chosen.listing.source, chosen.listing.external_id)
+            diagnostics = selected_photos.diagnostics if isinstance(selected_photos, ReviewedPhotos) else {}
+            log.warning("Leasing candidate source=%s id=%s url=%s rejected: "
+                        "no verified front photo; photo_diagnostics=%s",
+                        chosen.listing.source, chosen.listing.external_id,
+                        chosen.listing.source_url, diagnostics)
             candidates.remove(chosen)
             continue
         pdf = await asyncio.to_thread(

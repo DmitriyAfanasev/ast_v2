@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     templates_path: str = "templates"
 
     codex_executable: str = "codex"
+    codex_text_model: str = "gpt-5.6-luna"
+    codex_text_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = "medium"
+    codex_photo_model: str = "gpt-6.1-terra"
+    codex_photo_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = "medium"
     codex_timeout_seconds: int = Field(default=180, gt=0)
     codex_photo_timeout_seconds: int = Field(default=120, gt=0)
 

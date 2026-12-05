@@ -13,9 +13,12 @@ class CompletionClient(Protocol):
 
 
 class CodexClient:
-    def __init__(self, executable: str = "codex", timeout: int = 180) -> None:
+    def __init__(self, executable: str = "codex", timeout: int = 180, *,
+                 model: str = "", reasoning_effort: str = "") -> None:
         self.executable = executable
         self.timeout = timeout
+        self.model = model
+        self.reasoning_effort = reasoning_effort
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         return await self.run(messages, [])
@@ -43,6 +46,10 @@ class CodexClient:
                 "--output-last-message",
                 str(output),
             ]
+            if self.model:
+                args.extend(["--model", self.model])
+            if self.reasoning_effort:
+                args.extend(["--config", f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"])
             if schema is not None:
                 schema_path = root / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")

@@ -515,3 +515,40 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
     assert seen[0].search_recent_days == 14
     assert seen[0].search_no_damage is True
     assert seen[0].search_in_stock is True
+
+
+@pytest.mark.asyncio
+async def test_logs_detail_failures_and_photo_rejection_with_listing_context(monkeypatch, caplog):
+    year = datetime.now().year
+    listings = [
+        CarListing(source="auto_ru", external_id="bad-detail", source_url="https://example.com/1",
+                   brand="Mazi", model="A8", price=100, currency="RUB", country="RU", year=year),
+        CarListing(source="auto_ru", external_id="bad-photo", source_url="https://example.com/2",
+                   brand="Audi", model="A8", price=200, currency="RUB", country="RU", year=year),
+    ]
+
+    async def extract(text, client):
+        return CarSearchFilters(brand="Audi", model="A8")
+
+    class Provider:
+        async def search(self, filters):
+            return listings
+
+        async def get_listing(self, listing_id):
+            if listing_id == "bad-detail":
+                raise TimeoutError()
+            return listings[1]
+
+    async def review(urls, client):
+        return ReviewedPhotos([], diagnostics={"photo_urls": 0, "downloaded_unique": 0})
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    with caplog.at_level(logging.INFO, logger="app.services.leasing_workflow"):
+        with pytest.raises(RuntimeError, match="проверенным основным фото"):
+            await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0))
+    assert "id=bad-detail url=https://example.com/1 rejected: detail unavailable error=TimeoutError" in caplog.text
+    assert "id=bad-photo url=https://example.com/2 rejected: no verified front photo" in caplog.text
+    assert "'downloaded_unique': 0" in caplog.text
+    assert "listings filtered by the marketplace are not individually visible" in caplog.text

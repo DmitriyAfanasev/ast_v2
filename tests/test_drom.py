@@ -201,7 +201,7 @@ async def test_provider_filters_one_page_and_imports_known_id():
         )
     )
     assert len(cars) == 1 and len(calls) == 3
-    assert str(calls[1].url) == "https://auto.drom.ru/toyota/camry/?minyear=2020"
+    assert str(calls[1].url) == "https://auto.drom.ru/toyota/camry/hybrid/?transmission%5B%5D=3&minyear=2020"
     assert (await p.get_listing(cars[0].external_id)).color == "black"
     assert await p.search(CarSearchFilters(year_from=2026)) == []
     assert await p.search(CarSearchFilters(budget_rub=1)) == []
@@ -478,3 +478,63 @@ def test_new_car_condition_is_preserved_from_listing():
     </tr></table>"""
     (car,) = parse_drom_html(ld(vehicle()) + details, page_url=URL)
     assert car.extra["vehicle_condition"] == "new"
+
+
+@pytest.mark.asyncio
+async def test_search_sends_requested_engine_and_price_sort_to_drom():
+    calls = []
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, headers={"Content-Type": "text/html"},
+                              text=ld(vehicle()) + SEARCH_SPECS)
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    await provider.search(CarSearchFilters(brand="Toyota", model="Camry", fuel_type="petrol",
+        transmission="automatic", engine_volume_cm3=2000, power_hp=155, drive="front",
+        search_max_mileage_km=10000, sort_by_price=True))
+    from urllib.parse import parse_qs, urlsplit
+    search_url = next(url for url in calls if "/benzin/" in url)
+    query = parse_qs(urlsplit(search_url).query)
+    assert query["transmission[]"] == ["2", "5"]
+    assert query["minpower"] == query["maxpower"] == ["155"]
+    assert query["mv"] == ["1.9"] and query["xv"] == ["2.1"]
+    assert query["privod"] == ["1"] and query["maxprobeg"] == ["10000"]
+    assert query["order"] == ["price"]
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_later_page_failure_preserves_five_candidates_unless_access_restricted(restricted):
+    cars = []
+    for i in range(5):
+        url = f"https://auto.drom.ru/novosibirsk/toyota/camry/11628306{i}.html"
+        cars.append(vehicle(offers={"@type": "Offer", "url": url, "price": 4000000 + i,
+                                   "priceCurrency": "RUB"}))
+    page = "".join(ld(car) for car in cars) + SEARCH_SPECS
+    page += '<a href="/toyota/camry/page2/">2</a>'
+    def reply(request):
+        if "page2" in request.url.path:
+            if restricted:
+                return httpx.Response(403, headers={"Content-Type": "text/html"}, text="blocked")
+            raise httpx.ReadTimeout("temporarily unavailable", request=request)
+        return httpx.Response(200, headers={"Content-Type": "text/html"},
+                              text=page if not request.url.path.endswith('.html') else ld(cars[0]) + SPECS)
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    filters = CarSearchFilters(brand="Toyota", model="Camry", year_from=2025, sort_by_price=True)
+    if restricted:
+        with pytest.raises(ProviderAccessRestricted):
+            await provider.search(filters)
+    else:
+        found = await provider.search(filters)
+        assert len(found) == 5
+        assert [car.price for car in found] == sorted(car.price for car in found)
+
+
+async def test_later_page_failure_with_insufficient_candidates_fails_search():
+    page = ld(vehicle()) + SEARCH_SPECS + '<a href="/toyota/camry/page2/">2</a>'
+    def reply(request):
+        if "page2" in request.url.path:
+            raise httpx.ReadTimeout("temporarily unavailable", request=request)
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text=page)
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    with pytest.raises(ProviderUnavailable, match="ReadTimeout"):
+        await provider.search(CarSearchFilters(brand="Toyota", model="Camry", year_from=2025,
+                                               sort_by_price=True))

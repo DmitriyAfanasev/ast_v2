@@ -8,9 +8,26 @@ from app.providers.auto_ru import AutoRuProvider
 from app.providers.playwright_pages import (
     matches_catalog_request,
     open_catalog_specs,
+    open_equipment_options,
     parse_catalog_specs,
 )
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("present", [True, False])
+async def test_all_options_control_extracts_trim_catalog(present):
+    control = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
+    options = SimpleNamespace(first=SimpleNamespace(wait_for=AsyncMock()),
+                              all_text_contents=AsyncMock(return_value=["Подогрев сидений", "Климат-контроль"]))
+    closer = SimpleNamespace(click=AsyncMock())
+    panel = SimpleNamespace(locator=lambda selector: options, get_by_test_id=lambda key: closer)
+    page = SimpleNamespace(url="https://auto.ru/test", locator=lambda selector: panel,
+                           get_by_role=lambda *args, **kwargs: SimpleNamespace(count=AsyncMock(return_value=int(present)), first=control))
+    result = await open_equipment_options(page)
+    assert result == (["Подогрев сидений", "Климат-контроль"] if present else [])
+    assert control.click.await_count == int(present)
+    assert closer.click.await_count == int(present)
 
 
 def make_page():

@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.services.leasing_selection import (
     LeasingCandidate,
@@ -10,6 +11,7 @@ from app.services.leasing_selection import (
     score_listing,
     select_best_candidate,
     select_candidate,
+    use_default_color_priority,
 )
 
 
@@ -67,6 +69,37 @@ def test_cheapest_among_all_matches_before_preference_score() -> None:
     values += [candidate(6, 1, 4, VatStatus.INCLUDED), candidate(7, 100_000, 20, VatStatus.UNKNOWN)]
     result = select_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
     assert result is not None and result.listing.external_id == "6"
+
+
+def test_default_color_order_breaks_equal_price_ties():
+    def car(number, color, price=100):
+        item = candidate(number, price, 0, VatStatus.UNKNOWN)
+        return LeasingCandidate(item.listing.model_copy(update={"color": color}), item.vat, item.score)
+
+    values = [car(1, "red"), car(2, "серый"), car(3, "white"), car(4, "чёрный")]
+    def choose(items):
+        return select_candidate(items, vat_rate=Decimal(0), markup=Decimal(0), prefer_default_colors=True)
+    assert choose(values) == values[3]
+    assert choose(values[:3]) == values[2]
+    assert choose(values[:2]) == values[1]
+    assert choose([car(4, "black", 120_000), car(5, "red", 100_000)]).listing.color == "black"
+    assert choose([car(4, "black", 120_001), car(5, "red", 100_000)]).listing.color == "red"
+    assert choose([car(4, "black", 130_000), car(5, "white", 100_000),
+                   car(6, "red", 90_000)]).listing.color == "white"
+    assert choose([values[3], car(6, None)]) == values[3]
+    preferred_red = LeasingCandidate(values[0].listing, values[0].vat, Decimal(1))
+    assert choose([preferred_red, values[3]]) == values[3]
+
+
+@pytest.mark.parametrize("filters,enabled", [
+    (CarSearchFilters(), True),
+    (CarSearchFilters(color="blue"), False),
+    (CarSearchFilters(preferences="желательно белого цвета"), False),
+    (CarSearchFilters(preferences="желательно синий"), False),
+    (CarSearchFilters(preferences="желательно камера"), True),
+])
+def test_default_color_priority_only_without_color_request(filters, enabled):
+    assert use_default_color_priority(filters) is enabled
 
 
 def test_best_candidate_uses_score_then_price_inside_shortlist() -> None:
@@ -196,7 +229,7 @@ def test_missing_facts_are_rejected_only_when_required() -> None:
                                year_to=2025, preferences="зелёный или чёрный")
     assert score_listing(listing, filters) is not None
     assert score_listing(listing.model_copy(update={"city": "Владивосток"}), filters) is None
-    assert score_listing(listing, filters.model_copy(update={"max_mileage_km": 10000})) is None
+    assert score_listing(listing, filters.model_copy(update={"max_mileage_km": 10000})) is not None
     assert score_listing(listing, filters.model_copy(update={"engine_volume_cm3": 4000})) is None
 
 

@@ -15,7 +15,7 @@ from app.services.leasing_workflow import prepare_offer
 @pytest.mark.parametrize("mileage,condition,eligible", [
     (0, "new", True), (15, "used", True), (100, "used", True),
     (100, None, True), (10_000, "new", True), (10_001, "used", False),
-    (None, "new", True), (None, "used", False), (None, None, False),
+    (None, "new", True), (None, "used", True), (None, None, True),
 ])
 def test_new_condition_accepts_at_most_10000_km(mileage, condition, eligible):
     listing = CarListing(source="test", external_id="1", brand="Audi", model="A8", price=100, year=datetime.now().year,
@@ -52,7 +52,7 @@ async def test_workflow_searches_all_conditions_and_accepts_low_mileage_used_car
         return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
     listing = CarListing(source="auto_ru", external_id="1", brand="Audi", model="A8", price=100, year=datetime.now().year,
                          currency="RUB", country="RU", mileage_km=100,
-                         photos=["https://example.com/a.jpg"], extra={"vehicle_condition": "used"})
+                         photos=["https://example.com/a.jpg"], equipment=["Климат-контроль"], extra={"vehicle_condition": "used"})
     class Provider:
         async def search(self, filters):
             assert filters.vehicle_condition is None and filters.search_max_mileage_km == 10_000
@@ -77,12 +77,12 @@ async def test_workflow_searches_all_conditions_and_accepts_low_mileage_used_car
 
 
 @pytest.mark.asyncio
-async def test_workflow_accepts_new_car_with_unknown_mileage(monkeypatch):
+async def test_workflow_accepts_car_with_unknown_mileage_without_new_label(monkeypatch):
     async def extract(text, client):
         return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
     listing = CarListing(source="auto_ru", external_id="1", brand="Audi", model="A8", price=100, year=datetime.now().year,
                          currency="RUB", country="RU", mileage_km=None,
-                         photos=["https://example.com/a.jpg"], extra={"vehicle_condition": "new"})
+                         photos=["https://example.com/a.jpg"], equipment=["Климат-контроль"])
     class Provider:
         async def search(self, filters):
             assert filters.search_max_mileage_km == 10_000

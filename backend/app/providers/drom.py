@@ -88,8 +88,11 @@ class DromProvider:
                     raise ProviderAccessRestricted("Drom запросил проверку безопасности")
                 return self._parse_listings(html, url, detail=detail)
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError) as exc:
+            log.warning("Drom fetch failed url=%s detail=%s error=%s", url, detail,
+                        type(exc).__name__, exc_info=True)
             raise ProviderUnavailable(
-                "Не удалось загрузить или разобрать публичный HTML Drom"
+                f"Не удалось загрузить или разобрать публичный HTML Drom "
+                f"({type(exc).__name__})"
             ) from exc
 
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
@@ -135,6 +138,9 @@ class DromProvider:
             else:
                 log.warning("Drom model route not found: brand=%s model=%s; searching brand page",
                             filters.brand, filters.model)
+        fuel_paths = {"petrol": "benzin", "diesel": "dizel", "hybrid": "hybrid", "electric": "electro"}
+        if filters.fuel_type in fuel_paths:
+            path += fuel_paths[filters.fuel_type] + "/"
         if filters.vehicle_condition:
             path += filters.vehicle_condition + "/"
             brand_path += filters.vehicle_condition + "/"
@@ -149,6 +155,18 @@ class DromProvider:
                 brand_path += "?order=price"
         else:
             params: dict[str, int | str | list[str]] = {}
+            if filters.engine_volume_cm3:
+                params["mv"] = str(max(0, filters.engine_volume_cm3 - 100) / 1000)
+                params["xv"] = str((filters.engine_volume_cm3 + 100) / 1000)
+            if filters.power_hp is not None:
+                params["minpower"] = str(filters.power_hp)
+                params["maxpower"] = str(filters.power_hp)
+            transmissions = {"automatic": ["2", "5"], "manual": ["1"], "robot": ["4"], "cvt": ["3"]}
+            if filters.transmission in transmissions:
+                params["transmission[]"] = transmissions[filters.transmission]
+            drive = {"front": "1", "rear": "2", "full": "3"}.get(filters.drive or "")
+            if drive:
+                params["privod"] = drive
             if filters.search_in_stock:
                 params["whereabouts[]"] = ["0"]
             if filters.search_no_damage:
@@ -187,9 +205,25 @@ class DromProvider:
                 if not next_page or len(listings) >= filters.limit:
                     break
                 path = next_page
-                listings.extend(await self._fetch(path))
+                try:
+                    listings.extend(await self._fetch(path))
+                except (ProviderAccessRestricted, ProviderRequestRejected):
+                    raise
+                except ProviderUnavailable:
+                    # The site has already supplied price-ordered results. A later
+                    # page must not erase a usable shortlist from previous pages.
+                    local = filters.model_copy(update={"engine_volume_cm3": None})
+                    available = [item for item in listings if item.price > 0
+                                 and matches(item, local, allow_missing=True)]
+                    if not filters.sort_by_price or len(available) < 5:
+                        raise
+                    log.warning("Drom pagination incomplete url=%s; retaining %s candidates "
+                                "from earlier pages, comparison may be incomplete", path,
+                                len(available), exc_info=True)
+                    break
+        local_filters = filters.model_copy(update={"engine_volume_cm3": None})
         candidates = [
-            listing for listing in listings if matches(listing, filters, allow_missing=True)
+            listing for listing in listings if matches(listing, local_filters, allow_missing=True)
         ]
         # Read at most eight primary detail pages, retaining the summary on a transient failure.
         semaphore = asyncio.Semaphore(2)
@@ -222,9 +256,10 @@ class DromProvider:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        candidates = [listing for listing in candidates if matches(listing, filters)]
+        candidates = [listing for listing in candidates if matches(listing, local_filters, allow_missing=True)]
         now = datetime.now(UTC)
-        candidates.sort(key=lambda listing: publication_sort_key(listing.published_at, now=now))
+        candidates.sort(key=(lambda listing: listing.price) if filters.sort_by_price else
+                        (lambda listing: publication_sort_key(listing.published_at, now=now)))
         return candidates[: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:

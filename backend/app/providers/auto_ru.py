@@ -38,10 +38,15 @@ class AutoRuProvider:
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
             try:
                 page = await self._visible_browser.load(url)
-                return self._parse_listings(
+                listings = self._parse_listings(
                     page.html if isinstance(page, AutoRuPage) else page, page_url=url,
                     catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
                 )
+                if isinstance(page, AutoRuPage) and page.catalog_equipment:
+                    for listing in listings:
+                        if listing.source_url == url:
+                            listing.extra["catalog_equipment"] = page.catalog_equipment
+                return listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         if self._transport is None and get_settings().marketplace_transport == "selenium":
@@ -130,24 +135,44 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        path = "https://auto.ru/cars/"
+        # Without an explicit country region Auto.ru can silently choose a city
+        # based on the browser's location, hiding listings from other regions.
+        base_path = "https://auto.ru/rossiya/cars/"
+        path = base_path
         brand = (filters.make or "").casefold()
         brand_slug = brand.replace("-", "_")
         if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
             path += brand_slug + "/"
         brand_path = path
         brand_listings = None
-        if filters.model and brand_path != "https://auto.ru/cars/":
+        if filters.model and brand_path != base_path:
             brand_listings = await self.fetch_listings(brand_path + "all/")
             route = find_model_route(self._search_html, brand=brand_slug, model=filters.model,
                                      provider="auto_ru")
             if route:
-                path = route
+                path = route.replace("https://auto.ru/cars/", base_path, 1)
             else:
                 log.warning("Auto.ru model route not found: brand=%s model=%s; searching brand page",
                             filters.brand, filters.model)
         section = "new" if filters.vehicle_condition == "new" else "used" if filters.vehicle_condition == "used" else "all"
         year_params: dict = {"with_discount": "false"}
+        if filters.sort_by_price:
+            year_params["sort"] = "price-asc"
+        if filters.engine_volume_cm3:
+            year_params["displacement_from"] = max(0, filters.engine_volume_cm3 - 100)
+            year_params["displacement_to"] = filters.engine_volume_cm3 + 100
+        if filters.power_hp is not None:
+            year_params["power_from"] = str(filters.power_hp)
+            year_params["power_to"] = str(filters.power_hp)
+        engine = {"petrol": "GASOLINE", "diesel": "DIESEL", "electric": "ELECTRO", "hybrid": "HYBRID"}.get(filters.fuel_type or "")
+        transmission = {"automatic": "AUTOMATIC", "manual": "MECHANICAL", "robot": "ROBOT", "cvt": "VARIATOR"}.get(filters.transmission or "")
+        drive = {"front": "FORWARD_CONTROL", "full": "ALL_WHEEL_DRIVE", "rear": "REAR_DRIVE"}.get(filters.drive or "")
+        if engine:
+            year_params["engine_group"] = engine
+        if transmission:
+            year_params["transmission"] = transmission
+        if drive:
+            year_params["gear_type"] = drive
         if filters.search_in_stock:
             year_params["in_stock"] = "IN_STOCK"
         if filters.search_no_damage:
@@ -174,7 +199,8 @@ class AutoRuProvider:
                         else await self.fetch_listings(brand_path + section + "/" + query))
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
-        return [listing for listing in listings if matches(listing, filters)][: filters.limit]
+        local_filters = filters.model_copy(update={"engine_volume_cm3": None})
+        return [listing for listing in listings if matches(listing, local_filters, allow_missing=True)][: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:
         url = validate_listing_url(url)

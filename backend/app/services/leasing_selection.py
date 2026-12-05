@@ -6,7 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import COLORS, color_alternatives
+from app.domain.taxonomy import COLORS, color_alternatives, normalize_taxonomy
 
 
 class VatStatus(StrEnum):
@@ -91,6 +91,7 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 NEW_CAR_MAX_MILEAGE_KM = 10_000
+POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
 
 
 def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
@@ -148,12 +149,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     """Require usable facts and mandatory request constraints before scoring wishes."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
-    if filters.vehicle_condition == "new":
-        if listing.mileage_km is None and listing.extra.get("vehicle_condition") != "new":
-            return None
-        if listing.mileage_km is not None and listing.mileage_km > NEW_CAR_MAX_MILEAGE_KM:
-            return None
-    elif filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
+    if filters.vehicle_condition and filters.vehicle_condition != "new" and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
         return None
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
@@ -233,12 +229,9 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         actual = str(attrs.get("Руль", "")).casefold()
         if not actual or wanted not in actual:
             return None
-    if filters.max_mileage_km is not None:
-        if listing.mileage_km is None:
-            if filters.vehicle_condition != "new" or listing.extra.get("vehicle_condition") != "new":
-                return None
-        elif listing.mileage_km > filters.max_mileage_km:
-            return None
+    if (filters.max_mileage_km is not None and listing.mileage_km is not None
+            and listing.mileage_km > filters.max_mileage_km):
+        return None
     score = Decimal(0)
     haystack = " ".join(
         [
@@ -269,18 +262,41 @@ def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal)
     return (price + markup).quantize(Decimal("0.01"))
 
 
+def use_default_color_priority(filters: CarSearchFilters) -> bool:
+    if filters.color:
+        return False
+    words = set(re.findall(r"[\w-]{3,}", filters.preferences.casefold()))
+    russian_color = re.compile(r"^(?:ч[её]рн|бел|сер(?:ый|ого|ому|ым|ом|ая|ой|ую|ые|ых)|"
+                               r"серебрист|син|голуб|красн|зел[её]н|коричнев|бежев|ж[её]лт|оранжев)")
+    return not (any(russian_color.match(word) for word in words) or
+                any(variant.casefold() in words for variants in COLORS.values() for variant in variants))
+
+
+def color_priority(listing: CarListing, enabled: bool) -> int:
+    if not enabled:
+        return 0
+    color = normalize_taxonomy("color", listing.color)
+    return {"black": 0, "white": 1, "grey": 2}.get(color, 3)
+
+
 def select_candidate(
     candidates: list[LeasingCandidate],
     *,
     vat_rate: Decimal,
     markup: Decimal,
+    prefer_default_colors: bool = False,
 ) -> LeasingCandidate | None:
     eligible = [
         item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
     ]
+    if prefer_default_colors and eligible:
+        cheapest = min(final_price(item, vat_rate, markup) for item in eligible)
+        eligible = [item for item in eligible
+                    if final_price(item, vat_rate, markup) <= cheapest + POPULAR_COLOR_PREMIUM_RUB]
     return min(
         eligible,
         key=lambda item: (
+            color_priority(item.listing, prefer_default_colors),
             final_price(item, vat_rate, markup),
             -item.score,
             item.listing.source,

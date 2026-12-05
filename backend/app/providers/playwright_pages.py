@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 class AutoRuPage:
     html: str
     catalog_specs: dict[str, str]
+    catalog_equipment: list[str] = field(default_factory=list)
 
 
 def parse_catalog_specs(payload: object) -> dict[str, str]:
@@ -83,6 +84,28 @@ async def open_catalog_specs(page) -> None:
     except PlaywrightError as exc:
         log.info("Auto.ru: не удалось открыть полный список характеристик url=%s этап=%s ошибка=%s",
                  page.url, step, type(exc).__name__)
+
+
+async def open_equipment_options(page) -> list[str]:
+    """Read the trim catalog panel, keeping it distinct from seller equipment."""
+    try:
+        control = page.get_by_role("button", name="Все опции", exact=True)
+        if not await control.count() or not await control.first.is_visible():
+            return []
+        await control.first.click(timeout=5000)
+        panel = page.locator('[role="dialog"] [class*="CardComplectationCurtain-"]')
+        options = panel.locator('[class*="ComplectationOptions__groupOption-"] [class*="ListItem2__listText-"]')
+        await options.first.wait_for(state="visible", timeout=5000)
+        result = list(dict.fromkeys(" ".join(item.split()) for item in await options.all_text_contents() if item.strip()))[:200]
+        try:
+            await panel.get_by_test_id("Curtain__closer").click(timeout=5000)
+        except PlaywrightError:
+            log.info("Auto.ru: не удалось закрыть список опций url=%s", page.url)
+        log.info("Auto.ru: опции комплектации получены url=%s count=%s", page.url, len(result))
+        return result
+    except PlaywrightError as exc:
+        log.info("Auto.ru: не удалось открыть список опций url=%s ошибка=%s", page.url, type(exc).__name__)
+        return []
 
 
 class VisibleAutoRuLoader:
@@ -175,6 +198,9 @@ class VisibleAutoRuLoader:
                         )
                     if status != 200:
                         raise ProviderUnavailable(f"Auto.ru недоступен (HTTP {status})")
+                    catalog_equipment = []
+                    if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
+                        catalog_equipment = await open_equipment_options(page)
                     # The site loads the catalog characteristics only after opening this panel.
                     if tech_id:
                         try:
@@ -188,7 +214,7 @@ class VisibleAutoRuLoader:
                     html = await page.content()
                     if len(html.encode("utf-8")) > 8_000_000:
                         raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
-                    return AutoRuPage(html=html, catalog_specs=catalog)
+                    return AutoRuPage(html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment)
                 finally:
                     for task in pending:
                         task.cancel()

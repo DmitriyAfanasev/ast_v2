@@ -82,7 +82,7 @@ def test_provider_single_fetch_filters_and_import():
             )
         )
         assert len(cars) == 1 and len(requests) == 2
-        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/?with_discount=false&year_from=2020"
+        assert str(requests[1].url) == "https://auto.ru/rossiya/cars/bmw/x5/all/?with_discount=false&engine_group=DIESEL&transmission=AUTOMATIC&year_from=2020"
         assert (await p.get_listing(cars[0].external_id)).year == 2020
         assert (await p.get_listing_by_url(URL)).mileage_km == 141000
         assert await p.search(CarSearchFilters(year_min=2021)) == []
@@ -103,7 +103,7 @@ async def test_search_sends_year_range_to_auto_ru():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="BMW", model="X5", year_from=2020, year_to=2022)
     )
-    assert requests[-1] == "https://auto.ru/cars/bmw/x5/all/?with_discount=false&year_from=2020&year_to=2022"
+    assert requests[-1] == "https://auto.ru/rossiya/cars/bmw/x5/all/?with_discount=false&year_from=2020&year_to=2022"
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_search_uses_model_route_published_by_auto_ru() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="F-150")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/all/?with_discount=false"]
+    assert requests == ["https://auto.ru/rossiya/cars/ford/all/", "https://auto.ru/rossiya/cars/ford/f_150/all/?with_discount=false"]
 
 
 @pytest.mark.asyncio
@@ -133,7 +133,7 @@ async def test_new_search_uses_new_section():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="F-150", vehicle_condition="new", sort_by_price=True)
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/new/?with_discount=false"]
+    assert requests == ["https://auto.ru/rossiya/cars/ford/all/", "https://auto.ru/rossiya/cars/ford/f_150/new/?with_discount=false&sort=price-asc"]
 
 
 @pytest.mark.asyncio
@@ -147,7 +147,7 @@ async def test_search_uses_model_path_for_simple_models() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/?with_discount=false"]
+    assert requests == ["https://auto.ru/rossiya/cars/ford/all/", "https://auto.ru/rossiya/cars/ford/ranger/all/?with_discount=false"]
 
 
 @pytest.mark.asyncio
@@ -163,7 +163,7 @@ async def test_unknown_model_route_falls_back_only_on_404() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/?with_discount=false", "https://auto.ru/cars/ford/all/?with_discount=false"]
+    assert requests == ["https://auto.ru/rossiya/cars/ford/all/", "https://auto.ru/rossiya/cars/ford/ranger/all/?with_discount=false", "https://auto.ru/rossiya/cars/ford/all/?with_discount=false"]
 
 
 @pytest.mark.parametrize(
@@ -369,6 +369,27 @@ def test_public_equipment_list_keeps_options_not_category_counts():
     assert car.equipment == ["Подогрев сидений", "Круиз-контроль"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_link,expected_path", [
+    ('<a href="/cars/mazda/cx_5/all/">Mazda CX-5</a>', '/rossiya/cars/mazda/cx_5/all/'),
+    ('', '/rossiya/cars/mazda/all/'),
+])
+async def test_search_uses_all_russia_even_when_model_route_is_resolved(monkeypatch, model_link, expected_path):
+    provider = AutoRuProvider()
+    requested = []
+
+    async def fetch(url):
+        requested.append(url)
+        provider._search_html = model_link
+        return []
+
+    monkeypatch.setattr(provider, "fetch_listings", fetch)
+    await provider.search(CarSearchFilters(brand="Mazda", model="CX-5", sort_by_price=True))
+    assert all(url.startswith("https://auto.ru/rossiya/cars/") for url in requested)
+    assert expected_path in requested[-1]
+    assert "sort=price-asc" in requested[-1]
+
+
 def test_undiscounted_visible_price_overrides_jsonld():
     url = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
     html = DETAIL_HTML + '''<div class="PriceUsedOfferNew-x">
@@ -392,4 +413,24 @@ async def test_auto_ru_search_uses_undiscounted_prices_and_recent_filter():
     query = parse_qs(requests[-1].url.query.decode())
     assert query == {"with_discount": ["false"], "top_days": ["14"],
                      "km_age_to": ["10000"], "year_from": ["2026"]}
-    assert requests[-1].url.path == "/cars/all/"
+    assert requests[-1].url.path == "/rossiya/cars/all/"
+
+
+@pytest.mark.asyncio
+async def test_search_sends_requested_engine_and_price_sort_to_auto_ru():
+    urls = []
+    def handler(request):
+        urls.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=SEARCH_HTML + '<a href="/cars/bmw/x5/all/">X5</a>')
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="BMW", model="X5", fuel_type="petrol", transmission="automatic",
+                         engine_volume_cm3=2000, power_hp=155, search_max_mileage_km=10000,
+                         sort_by_price=True))
+    from urllib.parse import parse_qs, urlsplit
+    query = parse_qs(urlsplit(urls[-1]).query)
+    assert query["sort"] == ["price-asc"] and query["engine_group"] == ["GASOLINE"]
+    assert query["transmission"] == ["AUTOMATIC"]
+    assert query["displacement_from"] == ["1900"] and query["displacement_to"] == ["2100"]
+    assert query["power_from"] == query["power_to"] == ["155"]
+    assert query["km_age_to"] == ["10000"]

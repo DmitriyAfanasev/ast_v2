@@ -246,7 +246,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
                                currency="RUB", country="RU", description_original="Авто",
                                # The most expensive Drom listing is the newest.
                                published_at=now - timedelta(days=1 if self.source == "drom" and i == 5 else 30),
-                               photos=["https://example.com/a.jpg"], mileage_km=15,
+                               photos=["https://example.com/a.jpg"], mileage_km=15, equipment=["Климат-контроль"],
                                extra={"vehicle_condition": "new"})
                     for i in range(6)]
 
@@ -268,7 +268,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
                         lambda candidate, total, images: candidate.listing.source.encode())
     offer = await prepare_offer("текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0))
     assert offer is not None and offer.pdf == b"auto_ru"
-    assert len(analyzed) == 5
+    assert len(analyzed) == 11  # five per source plus the selected listing refresh
     assert {source for source, _ in analyzed} == {"auto_ru", "drom"}
     assert ("drom", "5") not in analyzed
 
@@ -291,7 +291,7 @@ async def test_new_car_mileage_limit(monkeypatch, condition, requested, mileage,
 
     listing = CarListing(source="auto_ru", external_id="1", brand="Audi", model="A8",
                          price=100, currency="RUB", country="RU", year=datetime.now().year, mileage_km=mileage,
-                         photos=["https://example.com/a.jpg"], extra={"vehicle_condition": condition})
+                         photos=["https://example.com/a.jpg"], equipment=["Климат-контроль"], extra={"vehicle_condition": condition})
 
     class Provider:
         async def search(self, filters):
@@ -347,18 +347,15 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     ]
     pdf = render_offer(LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)), Decimal(9190000), [sample_photo()])
     pages = PdfReader(BytesIO(pdf)).pages
-    assert len(pages) == 2
+    assert len(pages) == 1
     cover = pages[0].extract_text()
-    appendix = pages[1].extract_text()
     assert "Самара" in cover and "Новый" in cover and "Полный привод" in cover
-    assert "Диски R20" in appendix and "Панорамная крыша" in appendix
-    assert appendix.startswith("Оснащение:")
-    assert "Данные из описания продавца" not in appendix
+    assert "Диски R20" in cover and "Панорамная крыша" in cover
     assert "Автомобиль по данным объявления" not in " ".join(cover.split())
 
 
 @pytest.mark.parametrize("listed, inferred, expected", [
-    ((None, None), ("black", "beige"), ("Чёрный (по фото)", "Бежевый (по фото)")),
+    ((None, None), ("black", "beige"), ("Чёрный", "Бежевый")),
     (("white", "коричневый"), ("black", "beige"), ("Белый", "Коричневый")),
     (("Не указано", "—"), (None, None), (None, None)),
 ])
@@ -377,7 +374,7 @@ def test_offer_uses_reported_or_photo_colors_and_omits_unknown_colors(listed, in
     else:
         assert "Цвет салона" not in cover
         assert "НЕ УКАЗАНО" not in cover
-    assert ("по фото" in cover.casefold()) == (listed[0] is None)
+    assert "по фото" not in cover.casefold()
 
 
 def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> None:
@@ -524,7 +521,8 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
         CarListing(source="auto_ru", external_id="bad-detail", source_url="https://example.com/1",
                    brand="Mazi", model="A8", price=100, currency="RUB", country="RU", year=year),
         CarListing(source="auto_ru", external_id="bad-photo", source_url="https://example.com/2",
-                   brand="Audi", model="A8", price=200, currency="RUB", country="RU", year=year),
+                   brand="Audi", model="A8", price=200, currency="RUB", country="RU", year=year,
+                   equipment=["Климат-контроль"]),
     ]
 
     async def extract(text, client):
@@ -552,3 +550,105 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
     assert "id=bad-photo url=https://example.com/2 rejected: no verified front photo" in caplog.text
     assert "'downloaded_unique': 0" in caplog.text
     assert "listings filtered by the marketplace are not individually visible" in caplog.text
+
+
+def test_model_slug_and_empty_equipment_are_presentable():
+    from app.services.leasing_workflow import display_model
+    assert [display_model(x) for x in ("cx_5", "rx360", "a8", "iX", "Land Cruiser")] == [
+        "CX-5", "RX360", "A8", "iX", "Land Cruiser"]
+    listing = CarListing(source="auto_ru", external_id="1", brand="mazda", model="cx_5",
+                         price=100, currency="RUB", country="RU")
+    pdf = render_offer(LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100),
+                       [sample_photo()])
+    page = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
+    assert "CX-5" in page and "cx_5" not in page
+    assert "Оснащение" in page and "требует уточнения" in page
+
+
+@pytest.mark.asyncio
+async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch):
+    calls = []
+    async def extract(text, client):
+        return CarSearchFilters(brand="Mazda", model="CX-5", engine_volume_cm3=2000,
+                                power_hp=155, fuel_type="petrol", transmission="automatic")
+    class Provider:
+        async def search(self, filters):
+            calls.append(("filters", filters))
+            return [self.listing()]
+        def listing(self):
+            return CarListing(source="auto_ru", external_id="1", brand="Mazda", model="cx_5",
+                              price=100, currency="RUB", country="RU", year=datetime.now().year,
+                              mileage_km=5, engine_volume_cm3=2000, power_hp=155,
+                              fuel_type="petrol", transmission="automatic", photos=["https://example.com/photo.jpg"])
+        async def get_listing(self, listing_id):
+            calls.append(("detail", listing_id))
+            car = self.listing()
+            if sum(kind == "detail" for kind, _ in calls) > 1:
+                car.equipment = ["Климат-контроль"]
+            return car
+    async def review(urls, client): return [b"photo"]
+    async def to_thread(fn, *args): return fn(*args)
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr("app.services.leasing_workflow.asyncio.to_thread", to_thread)
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer",
+                        lambda candidate, *args: ",".join(candidate.listing.equipment).encode())
+    offer = await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0))
+    assert offer is not None and offer.pdf.decode() == "Климат-контроль"
+    filters = calls[0][1]
+    assert filters.search_max_mileage_km == 10000 and filters.year_from == datetime.now().year
+    assert (filters.engine_volume_cm3, filters.power_hp, filters.fuel_type, filters.transmission) == (2000, 155, "petrol", "automatic")
+    assert sum(kind == "detail" for kind, _ in calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_call", [1, 2])
+@pytest.mark.parametrize("error,expected_calls,success", [
+    ("temporary", 3, True),
+    ("restricted", 2, False),
+])
+async def test_listing_detail_retries_transient_failure(monkeypatch, error, expected_calls, success, failure_call):
+    from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
+
+    listing = CarListing(source="drom", external_id="1", brand="Mazda", model="CX-5",
+                         price=100, currency="RUB", country="RU", year=datetime.now().year, mileage_km=5,
+                         photos=["https://example.com/photo.jpg"], equipment=["Климат-контроль"])
+    calls = []
+
+    async def extract(text, client):
+        return CarSearchFilters(brand="Mazda", model="CX-5")
+
+    class Provider:
+        async def search(self, filters):
+            return [listing]
+
+        async def get_listing(self, listing_id):
+            calls.append(listing_id)
+            if len(calls) == failure_call:
+                if error == "restricted":
+                    raise ProviderAccessRestricted("challenge")
+                raise ProviderUnavailable("temporary failure")
+            return listing
+
+    async def review(urls, client):
+        return [b"photo"]
+
+    async def no_wait(seconds):
+        pass
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    monkeypatch.setattr("app.services.leasing_workflow.asyncio.sleep", no_wait)
+    if success:
+        offer = await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
+        assert offer is not None
+    elif failure_call == 1:
+        with pytest.raises(RuntimeError, match="Unable to load candidate listing details"):
+            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
+    else:
+        with pytest.raises(RuntimeError):
+            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
+    assert len(calls) == (1 if error == "restricted" and failure_call == 1 else expected_calls)

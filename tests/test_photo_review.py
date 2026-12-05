@@ -259,6 +259,21 @@ async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gallery_uses_photos_with_residual_text_when_clean_photos_are_missing(monkeypatch):
+    photos = [photo(c) for c in ("red", "green", "blue")]
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+
+    class Reviewer:
+        async def run(self, messages, images):
+            return json.dumps({"photos": [{
+                "index": i, "cover": image == photos[0], "cover_certain": True,
+                "uncertain": False, "regions": [], "text_unsafe": image != photos[0],
+            } for i, image in enumerate(images)]})
+
+    assert await prepare_reviewed_photos(["0", "1", "2"], Reviewer()) == photos
+
+
+@pytest.mark.asyncio
 async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypatch):
     photos = [photo("red"), photo("green"), photo("blue")]
     monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])

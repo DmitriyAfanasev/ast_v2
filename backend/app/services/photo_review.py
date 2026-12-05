@@ -240,7 +240,7 @@ async def review_images(
         view, view_certain = entry.get("view", "other"), entry.get("view_certain", False)
         view_quality = entry.get("view_quality", 3)
         text_overlay = entry.get("text_overlay", "uncertain")
-        text_regions = entry.get("text_regions", [])
+        text_regions = entry.get("text_regions", [])                                                                                                                                            
         text_unsafe = entry.get("text_unsafe")
         drom_watermark_only = entry.get("drom_watermark_only", False)
         if (
@@ -448,11 +448,10 @@ async def process_selected_photos(
         except (OSError, ValueError, cv2.error):
             if review.text_regions:
                 log.warning("Unable to retouch text on photo %s", i, exc_info=True)
-                if review.drom_watermark_only:
-                    try:
-                        edited[i] = await asyncio.to_thread(mask_photo, images[i], review.regions)
-                    except (OSError, ValueError):
-                        log.warning("Unable to mask plates on backup photo %s", i, exc_info=True)
+                try:
+                    edited[i] = await asyncio.to_thread(mask_photo, images[i], review.regions)
+                except (OSError, ValueError):
+                    log.warning("Unable to mask plates on backup photo %s", i, exc_info=True)
                 continue
             if review.drom_watermark_only:
                 log.warning("Unable to mask plates on backup photo %s", i, exc_info=True)
@@ -462,10 +461,8 @@ async def process_selected_photos(
     second_pass = await review_in_batches(list(edited.values()), client, already_masked=True)
     for (i, image), review in zip(edited.items(), second_pass, strict=True):
         if review.review_failed:
-            if reviews[i].drom_watermark_only:
+            if reviews[i].drom_watermark_only or reviews[i].text_regions or reviews[i].text_unsafe:
                 drom_backups[i] = image
-                continue
-            if reviews[i].text_regions:
                 continue
             log.warning("Final photo check failed; keeping the initially verified photo %s", i)
             processed[i] = image
@@ -487,10 +484,7 @@ async def process_selected_photos(
         if review.text_regions or review.text_unsafe or (
             reviews[i].text_regions and review.text_unsafe is None
         ):
-            if review.drom_watermark_only:
-                drom_backups[i] = image
-            else:
-                log.warning("Photo %s was rejected after the final text check", i)
+            drom_backups[i] = image
             continue
         processed[i] = image
     return processed, drom_backups
@@ -509,7 +503,6 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
         safe_indexes = [
             i for i, review in enumerate(reviews)
             if not (review.review_failed or review.uncertain)
-            and (not review.text_unsafe or review.drom_watermark_only)
             and (i not in processed or processed[i] is not None)
         ]
         safe = [reviews[i] for i in safe_indexes]
@@ -548,7 +541,22 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
         if backup is not None:
             chosen = [backup, *chosen[1:]]
             processed[backup] = drom_backups[backup]
-            log.info("Using photo %s with a residual Drom watermark as the cover", backup)
+            log.info("Using photo %s with residual text as the cover", backup)
+    if chosen and chosen[0] is not None:
+        # A photo with residual text is preferable to an empty gallery slot.
+        # These backups have already passed the initial plate check and masking.
+        for index in sorted(drom_backups):
+            if index in chosen:
+                continue
+            try:
+                slot = chosen.index(None, 1)
+                chosen[slot] = index
+            except ValueError:
+                if len(chosen) >= 6:
+                    break
+                chosen.append(index)
+            processed[index] = drom_backups[index]
+            log.info("Using photo %s with residual text in the gallery", index)
     log.info(
         "Photo review: listing_urls=%s downloaded_unique=%s review_failed=%s "
         "plate_uncertain=%s text_unsafe=%s selected_after_final_check=%s",

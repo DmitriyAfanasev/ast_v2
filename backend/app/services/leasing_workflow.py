@@ -21,16 +21,18 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives, normalize_taxonomy
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
-from app.providers.base import Provider
+from app.providers.base import Provider, ProviderAccessRestricted, ProviderRequestRejected, ProviderUnavailable
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
     LeasingCandidate,
+    POPULAR_COLOR_PREMIUM_RUB,
     VatStatus,
-    apply_new_car_mileage_limit,
+    color_priority,
     final_price,
     listing_vat,
     score_listing,
     select_candidate,
+    use_default_color_priority,
 )
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 
@@ -63,14 +65,19 @@ def proposal_photos(urls: list[str]) -> list[bytes | None]:
 
 
 def proposal_features(listing: CarListing) -> list[str]:
-    """Select a short, sourced summary; the full seller list is shown separately."""
+    """Select a short, sourced summary for the first page."""
     attrs = listing.extra.get("attributes")
     drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
     result = ["Полный привод"] if drive.casefold().strip() in {"полный", "4wd", "awd"} else []
     technical = re.compile(r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
                            r"\b\d+\s+мест(?:а)?\b|\bмест\s*:\s*\d+", re.IGNORECASE)
+    catalog = listing.extra.get("catalog_equipment")
+    catalog_items = [item.strip() for item in catalog if isinstance(item, str) and item.strip()] if isinstance(catalog, list) else []
     items = list(dict.fromkeys(item.strip() for item in listing.equipment
-                               if item.strip() and not technical.search(item)))
+                               if item.strip() and not technical.search(item)
+                               and not re.fullmatch(r"\d+\s+опци(?:я|и|й)", item.strip(), re.IGNORECASE)))
+    items.extend(f"{item} (по каталогу)" for item in catalog_items
+                 if not technical.search(item) and item.casefold() not in {value.casefold() for value in items})
     preferences = (
         r"цифров\w*\s+(?:панел\w*|прибор\w*)|виртуальн\w*\s+(?:панел\w*|прибор\w*|cockpit)|virtual\s+cockpit",
         r"мультимеди\w*.*(?:экран|диспле|систем)|(?:экран|диспле\w*).*(?:мультимеди|сенсор)|сенсорн\w*\s+(?:экран|диспле)",
@@ -93,6 +100,22 @@ def proposal_features(listing: CarListing) -> list[str]:
     return result[:12]
 
 
+def display_trim(value: object) -> str:
+    """An option count from a marketplace is not a trim name."""
+    text = " ".join(str(value or "").split())
+    if re.fullmatch(r"\d+\s+опци(?:я|и|й)", text, re.IGNORECASE):
+        return ""
+    return text
+
+
+def display_model(value: str) -> str:
+    """Turn marketplace slugs into readable model names without changing mixed-case names."""
+    value = value.strip().replace("_", "-")
+    if value.islower() and re.fullmatch(r"[a-z]+-?\d+[a-z0-9-]*", value):
+        return value.upper()
+    return value
+
+
 def display_color(value: object, photo_color: str | None = None) -> str:
     if isinstance(value, str):
         canonical = normalize_taxonomy("color", value)
@@ -102,7 +125,7 @@ def display_color(value: object, photo_color: str | None = None) -> str:
         }:
             return COLOR_LABELS.get(canonical, value.strip())
     inferred = COLOR_LABELS.get(photo_color or "")
-    return f"{inferred} (по фото)" if inferred else ""
+    return inferred or ""
 
 
 def prioritize_search_results(
@@ -110,11 +133,22 @@ def prioritize_search_results(
 ) -> list[CarListing]:
     """Check complete matches first; keep incomplete summaries eligible for detail lookup."""
     modification = CarSearchFilters(modification=filters.modification) if filters.modification else None
-    return sorted(listings, key=lambda listing: (
-        score_listing(listing, filters) is None,
-        modification is not None and score_listing(listing, modification) is None,
-        listing.price if listing.price > 0 else Decimal("Infinity"),
-    ))
+    use_color = use_default_color_priority(filters)
+    def group(listing: CarListing) -> tuple[bool, bool]:
+        return (score_listing(listing, filters) is None,
+                modification is not None and score_listing(listing, modification) is None)
+    minima: dict[tuple[bool, bool], Decimal] = {}
+    for listing in listings:
+        if listing.price > 0:
+            key = group(listing)
+            minima[key] = min(minima.get(key, listing.price), listing.price)
+    def rank(listing: CarListing) -> tuple:
+        key = group(listing)
+        price = listing.price if listing.price > 0 else Decimal("Infinity")
+        within = use_color and price <= minima.get(key, Decimal(0)) + POPULAR_COLOR_PREMIUM_RUB
+        return (*key, not within if use_color else False,
+                color_priority(listing, within), price)
+    return sorted(listings, key=rank)
 
 
 def render_offer(
@@ -172,8 +206,9 @@ def render_offer(
     data.update({key: "—" for key in data})
     data.update(
         {
-            "MAKE": listing.brand,
-            "MODEL_MAIN": listing.model,
+            "MAKE": (listing.brand.upper() if len(listing.brand) <= 3 else listing.brand.title())
+            if listing.brand.islower() else listing.brand,
+            "MODEL_MAIN": display_model(listing.model),
             "MODEL_SUFFIX": "",
             "YEAR": str(listing.year or "—"),
             "MILEAGE": ("Новый" if is_new_without_mileage else
@@ -186,7 +221,7 @@ def render_offer(
             "CLIENT_PRICE": price + " ₽",
             "PRICE_LABEL": price_label,
             "PRICE_INCLUDES": price_note,
-            "TRIM": str(listing.extra.get("equipment_display") or ""),
+            "TRIM": display_trim(listing.extra.get("equipment_display")),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
             "BODY_TYPE": str(attributes.get("Кузов") or "").strip(),
             "INTERIOR_COLOR": interior_color,
@@ -280,6 +315,8 @@ def render_offer(
     features = proposal_features(listing)
     split = (len(features) + 1) // 2
     equipment_columns = [column for column in (features[:split], features[split:]) if column]
+    if not equipment_columns:
+        equipment_columns = [["Оснащение требует уточнения"]]
     if equipment_columns:
         cards = layout.select_one(".cols")
         assert cards is not None
@@ -370,16 +407,35 @@ def render_offer(
                      for i, row in enumerate(rows[:split])]
             appendix = HTML(string=appendix_template.render(pairs=pairs)).render()
             document = document.copy(document.pages + appendix.pages)
-    if listing.equipment:
+    catalog_equipment = listing.extra.get("catalog_equipment")
+    catalog_equipment = [item for item in catalog_equipment if isinstance(item, str) and item.strip()] if isinstance(catalog_equipment, list) else []
+    # Show each option only once, keeping catalogue provenance for the remainder.
+    shown = {" ".join(item.removesuffix(" (по каталогу)").split()).casefold() for item in features}
+    def remaining(items: list[str]) -> list[str]:
+        result = []
+        for item in items:
+            value = " ".join(item.split())
+            key = value.casefold()
+            if value and key not in shown:
+                shown.add(key)
+                result.append(value)
+        return result
+
+    remaining_equipment = remaining(listing.equipment)
+    remaining_catalog = remaining(catalog_equipment)
+    if remaining_equipment or remaining_catalog:
         equipment_template = Environment(autoescape=True).from_string("""<!doctype html>
             <html lang="ru"><head><meta charset="utf-8"><style>
             @page { size: A4; margin: 15mm; }
             body { font-family: sans-serif; font-size: 9pt; color: #111318; }
             h1 { font-size: 17pt; margin: 0 0 4mm; }
             li { padding: 1.4mm 0; break-inside: avoid; }
-            </style></head><body><h1>Оснащение:</h1>
-            <ul>{% for item in equipment %}<li>{{ item }}</li>{% endfor %}</ul></body></html>""")
-        appendix = HTML(string=equipment_template.render(equipment=listing.equipment[:60])).render()
+            </style></head><body><h1>Дополнительное оснащение</h1>
+            {% if equipment %}<ul>{% for item in equipment %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
+            {% if catalog %}<h2>Оснащение по каталогу комплектации</h2>
+            <p>Оснащение конкретного автомобиля требует подтверждения.</p>
+            <ul>{% for item in catalog %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</body></html>""")
+        appendix = HTML(string=equipment_template.render(equipment=remaining_equipment, catalog=remaining_catalog)).render()
         document = document.copy(document.pages + appendix.pages)
     return document.write_pdf()
 
@@ -388,7 +444,9 @@ async def prepare_offer(
     text: str, settings: Settings, vat: Decimal, markup: Decimal
 ) -> PreparedOffer | None:
     client = leasing_client(settings)
-    filters = apply_new_car_mileage_limit(await extract_request(text, client))
+    filters = await extract_request(text, client)
+    if filters.max_mileage_km is None:
+        filters = filters.model_copy(update={"max_mileage_km": 10_000})
     if filters.year_from is None and filters.year_to is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
@@ -398,7 +456,9 @@ async def prepare_offer(
         vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
         sort_by_price=True, year_from=filters.year_from, year_to=filters.year_to,
         search_colors=color_alternatives(filters.color),
-        search_max_mileage_km=filters.max_mileage_km if filters.vehicle_condition == "new" else None,
+        search_max_mileage_km=filters.max_mileage_km,
+        engine_volume_cm3=filters.engine_volume_cm3, power_hp=filters.power_hp,
+        fuel_type=filters.fuel_type, transmission=filters.transmission, drive=filters.drive,
         search_recent_days=14, search_no_damage=True, search_in_stock=True,
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
@@ -447,8 +507,8 @@ async def prepare_offer(
         else:
             log.info("Leasing provider %s returned %s listings", name, len(result[1]))
     successes = [result for result in results if isinstance(result, tuple)]
-    if not successes:
-        raise RuntimeError("All search providers failed")
+    if len(successes) != len(names):
+        raise RuntimeError("Не удалось проверить все площадки; сравнение цен невозможно")
     pending = []
     for provider, listings in successes:
         selected = 0
@@ -474,10 +534,23 @@ async def prepare_offer(
 
     async def detailed(provider: Provider, listing: CarListing) -> CarListing | None:
         try:
-            async with semaphore:
-                detail = await asyncio.wait_for(
-                    provider.get_listing(listing.external_id), timeout=45
-                )
+            for attempt in range(2):
+                try:
+                    async with semaphore:
+                        detail = await asyncio.wait_for(
+                            provider.get_listing(listing.external_id), timeout=45
+                        )
+                    break
+                except (ProviderAccessRestricted, ProviderRequestRejected):
+                    raise
+                except (ProviderUnavailable, TimeoutError) as exc:
+                    if attempt:
+                        raise
+                    log.warning("Leasing candidate source=%s id=%s url=%s detail fetch failed: "
+                                "error=%s reason=%s; retrying once",
+                                listing.source, listing.external_id, listing.source_url,
+                                type(exc).__name__, str(exc))
+                    await asyncio.sleep(1)
             if (detail.source, detail.external_id) != (listing.source, listing.external_id):
                 log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail identity mismatch "
                             "source=%s id=%s", listing.source, listing.external_id, listing.source_url,
@@ -487,8 +560,8 @@ async def prepare_offer(
                 merge_listing_data(listing.model_dump(mode="json"), detail.model_dump(mode="json"))
             )
         except Exception as exc:
-            log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s",
-                        listing.source, listing.external_id, listing.source_url, type(exc).__name__)
+            log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s reason=%s",
+                        listing.source, listing.external_id, listing.source_url, type(exc).__name__, str(exc))
             return None
 
     details = await asyncio.gather(*(detailed(provider, listing) for provider, listing in pending))
@@ -497,18 +570,36 @@ async def prepare_offer(
     detail_count = sum(item is not None for item in details)
     unique = {(listing.source, listing.external_id): listing for listing in details if listing is not None}
 
+    analysis_minima: dict[tuple[str, bool], Decimal] = {}
+    for listing in unique.values():
+        complete = score_listing(listing, filters) is not None
+        price = final_price(LeasingCandidate(listing, listing_vat(listing), Decimal(0)), vat, markup)
+        key = (listing.source, complete)
+        analysis_minima[key] = min(analysis_minima.get(key, price), price)
+
     def analysis_priority(listing: CarListing) -> tuple:
         complete = score_listing(listing, filters) is not None
         candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
-        return (not complete, final_price(candidate, vat, markup), listing.source,
-                listing.external_id)
+        price = final_price(candidate, vat, markup)
+        use_color = use_default_color_priority(filters)
+        within = use_color and price <= analysis_minima[(listing.source, complete)] + POPULAR_COLOR_PREMIUM_RUB
+        return (not complete, not within if use_color else False, color_priority(listing, within),
+                price, listing.source, listing.external_id)
 
     ranked = sorted(unique.values(), key=analysis_priority)
-    shortlist = ranked[:5]
-    for listing in ranked[5:]:
+    counts: dict[str, int] = {}
+    shortlist = []
+    skipped = []
+    for listing in ranked:
+        if counts.get(listing.source, 0) < 5:
+            shortlist.append(listing)
+            counts[listing.source] = counts.get(listing.source, 0) + 1
+        else:
+            skipped.append(listing)
+    for listing in skipped:
         log.info("Leasing candidate source=%s id=%s url=%s not examined: "
-                 "description analysis limit=5", listing.source, listing.external_id, listing.source_url)
-    log.info("Leasing shortlist: candidates=%s selected=%s (max 5)", len(unique), len(shortlist))
+                 "description analysis limit=5 per source", listing.source, listing.external_id, listing.source_url)
+    log.info("Leasing shortlist: candidates=%s selected=%s (max 5 per source)", len(unique), len(shortlist))
     analysis_limit = asyncio.Semaphore(3)
 
     async def analyze_detail(listing: CarListing | None) -> CarListing | None:
@@ -613,13 +704,43 @@ async def prepare_offer(
     if not candidates and any(isinstance(result, BaseException) for result in results):
         raise RuntimeError("No eligible listings; at least one search provider failed")
     had_candidates = bool(candidates)
+    refreshed: set[tuple[str, str]] = set()
+    providers_by_source = {name: result[0] for name, result in zip(names, results, strict=True)
+                           if isinstance(result, tuple)}
     while candidates:
-        chosen = select_candidate(candidates, vat_rate=vat, markup=markup)
+        chosen = select_candidate(candidates, vat_rate=vat, markup=markup,
+                                  prefer_default_colors=use_default_color_priority(filters))
         if chosen is None:
             break
+        identity = (chosen.listing.source, chosen.listing.external_id)
+        provider = providers_by_source.get(chosen.listing.source)
+        if identity not in refreshed and provider is not None:
+            refreshed.add(identity)
+            fresh = await detailed(provider, chosen.listing)
+            if fresh is None:
+                candidates.remove(chosen)
+                continue
+            fresh = await analyze_detail(fresh)
+            score = score_listing(fresh, filters) if fresh is not None else None
+            candidates.remove(chosen)
+            if fresh is not None and score is not None:
+                updated = LeasingCandidate(fresh, listing_vat(fresh), score)
+                if filters.budget_rub is None or final_price(updated, vat, markup) <= filters.budget_rub:
+                    candidates.append(updated)
+            continue
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))
+        features = proposal_features(chosen.listing)
+        catalog = chosen.listing.extra.get("catalog_equipment")
+        has_catalog = isinstance(catalog, list) and any(
+            isinstance(item, str) and f"{item.strip()} (по каталогу)" in features for item in catalog
+        )
+        if not has_catalog and not any(item.strip() in features for item in chosen.listing.equipment if item.strip()):
+            log.warning("Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
+                        "equipment list unavailable", chosen.listing.source,
+                        chosen.listing.external_id, chosen.listing.source_url)
+            raise RuntimeError("Не удалось получить оснащение выбранного автомобиля; КП не создано")
         try:
             selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         except Exception as exc:

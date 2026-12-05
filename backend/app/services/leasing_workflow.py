@@ -193,7 +193,7 @@ def render_offer(
         price = rubles.replace(",", " ")
         if kopecks != "00":
             price += f",{kopecks}"
-        price_label = "Итоговая цена"
+        price_label = "Предварительная цена"
         price_note = ""
         brand_subtitle = ""
     else:

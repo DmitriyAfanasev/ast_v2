@@ -31,7 +31,7 @@ def test_offer_renders_exact_manual_price_without_seller_vat():
     )
     cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     assert "6 212 345,57 ₽" in cover
-    assert "итоговая цена" in cover.casefold()
+    assert "предварительная цена" in cover.casefold()
     assert "НДС" not in cover
 
 

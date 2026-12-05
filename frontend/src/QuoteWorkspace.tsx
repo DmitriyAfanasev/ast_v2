@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type SVGProps } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type SVGProps } from 'react';
 import { ApiError, request } from './api';
 import './workspace.css';
 
@@ -41,6 +41,29 @@ const isActive = (quote: Quote) => quote.status === 'queued' || quote.status ===
 const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
 const messageFor = (error: unknown) => error instanceof Error ? error.message : 'Не удалось выполнить запрос';
 
+function formatPriceInput(value: string): string {
+  const cleaned = value.replace(/\s/g, '').replace(/[^\d.,]/g, '');
+  const separatorIndex = cleaned.search(/[.,]/);
+  const integer = separatorIndex < 0 ? cleaned : cleaned.slice(0, separatorIndex);
+  const fraction = separatorIndex < 0 ? '' : cleaned.slice(separatorIndex + 1).replace(/[.,]/g, '');
+  const groupedInteger = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return separatorIndex < 0 ? groupedInteger : `${groupedInteger}${cleaned[separatorIndex]}${fraction}`;
+}
+
+function priceCaretPosition(formatted: string, digitsBeforeCaret: number, separatorBeforeCaret: boolean, fractionDigitsBeforeCaret: number): number {
+  if (separatorBeforeCaret) {
+    const separatorIndex = formatted.search(/[.,]/);
+    if (separatorIndex >= 0) return Math.min(separatorIndex + 1 + fractionDigitsBeforeCaret, formatted.length);
+  }
+  if (digitsBeforeCaret === 0) return 0;
+  let digits = 0;
+  for (let index = 0; index < formatted.length; index += 1) {
+    if (/\d/.test(formatted[index])) digits += 1;
+    if (digits === digitsBeforeCaret) return index + 1;
+  }
+  return formatted.length;
+}
+
 function vehicleFromUrl(quote: Quote): string | null {
   try {
     const url = new URL(quote.url);
@@ -65,6 +88,7 @@ function vehicleFromUrl(quote: Quote): string | null {
 export default function QuoteWorkspace() {
   const [url, setUrl] = useState('');
   const [manualPrice, setManualPrice] = useState('');
+  const priceInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Quote[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,6 +178,23 @@ export default function QuoteWorkspace() {
     } finally { setCreating(false); }
   }
 
+  function updateManualPrice(value: string, caret: number) {
+    const prefix = value.slice(0, caret).replace(/\s/g, '');
+    const separatorIndex = prefix.search(/[.,]/);
+    const digitsBeforeCaret = (separatorIndex < 0 ? prefix : prefix.slice(0, separatorIndex)).replace(/\D/g, '').length;
+    const separatorBeforeCaret = separatorIndex >= 0;
+    const fractionDigitsBeforeCaret = separatorBeforeCaret ? prefix.slice(separatorIndex + 1).replace(/\D/g, '').length : 0;
+    const formatted = formatPriceInput(value);
+    setManualPrice(formatted);
+    requestAnimationFrame(() => {
+      const input = priceInputRef.current;
+      if (input) {
+        const position = priceCaretPosition(formatted, digitsBeforeCaret, separatorBeforeCaret, fractionDigitsBeforeCaret);
+        input.setSelectionRange(position, position);
+      }
+    });
+  }
+
   async function retryQuote(id: string) {
     setRetrying(id);
     setHistoryError('');
@@ -187,12 +228,19 @@ export default function QuoteWorkspace() {
           <form onSubmit={createQuote}>
             <label htmlFor="quote-url">Ссылка на объявление</label>
             <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://auto.ru/..."/></div>
-            <label htmlFor="quote-price" className="workspace-price-label">Итоговая цена, ₽ <span>(необязательно)</span></label>
-            <div className="workspace-form-row">
-              <div className="workspace-input">
-                <input id="quote-price" inputMode="decimal" value={manualPrice} disabled={creating}
-                  onChange={event => setManualPrice(event.target.value)} placeholder="Автоматический расчёт"/>
+            <section className="workspace-price-section" aria-labelledby="quote-price-title">
+              <div className="workspace-price-heading">
+                <label htmlFor="quote-price" id="quote-price-title">Цена для клиента</label>
+                <span>Необязательно</span>
               </div>
+              <p className="workspace-price-help" id="quote-price-help">Эта сумма будет указана в предварительном КП. Если оставить поле пустым, рассчитаем её по объявлению.</p>
+              <div className="workspace-input workspace-price-input">
+                <input ref={priceInputRef} id="quote-price" inputMode="decimal" value={manualPrice} disabled={creating}
+                  onChange={event => updateManualPrice(event.target.value, event.target.selectionStart ?? event.target.value.length)} placeholder="Например, 4 200 000" aria-describedby="quote-price-help"/>
+                <span aria-hidden="true">₽</span>
+              </div>
+            </section>
+            <div className="workspace-form-row">
               <button className="workspace-submit" disabled={creating || loading || sessionExpired}><Icon name="plus"/>{creating ? 'Создаём…' : 'Создать КП'}</button>
             </div>
             {formError && <p className="workspace-form-error" role="alert">{formError}</p>}

@@ -7,7 +7,7 @@ from app.providers.drom import DromProvider
 
 def get_provider(name: str) -> Provider:
     name = {"auto.ru": "auto_ru", "autoru": "auto_ru"}.get(name, name)
-    providers = {"auto_ru": AutoRuProvider, "drom": DromProvider}
+    providers: dict[str, type[Provider]] = {"auto_ru": AutoRuProvider, "drom": DromProvider}
     try:
         return providers[name]()
     except KeyError as exc:

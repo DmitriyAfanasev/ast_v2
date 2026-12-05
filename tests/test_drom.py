@@ -1,6 +1,5 @@
 import json
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -47,7 +46,7 @@ SPECS = """<h1 data-ftid="page-title">Toyota Camry, 2025</h1>
 +7 (999) 123-45-67 test@example.org</span></div>
 <div data-ftid="bull-page_bull-gallery_thumbnails">
 <a href="https://s12.auto.drom.ru/photo/v2/example/gen1200.jpg">Фото</a></div>"""
-SEARCH_SPECS = f'''<div data-ftid="bulls-list_bull">
+SEARCH_SPECS = f'''<a href="/toyota/camry/">Camry</a><div data-ftid="bulls-list_bull">
 <a data-ftid="bull_title" href="{URL}">Toyota Camry, 2025</a>
 <div data-ftid="bull_subtitle">2.0 AT Black Edition</div>
 <div data-ftid="component_inline-bull-description">2.0 л (152 л.с.),
@@ -201,8 +200,8 @@ async def test_provider_filters_one_page_and_imports_known_id():
             limit=1,
         )
     )
-    assert len(cars) == 1 and len(calls) == 2
-    assert str(calls[0].url) == "https://auto.drom.ru/toyota/camry/?minyear=2020"
+    assert len(cars) == 1 and len(calls) == 3
+    assert str(calls[1].url) == "https://auto.drom.ru/toyota/camry/?minyear=2020"
     assert (await p.get_listing(cars[0].external_id)).color == "black"
     assert await p.search(CarSearchFilters(year_from=2026)) == []
     assert await p.search(CarSearchFilters(budget_rub=1)) == []
@@ -230,7 +229,7 @@ async def test_provider_searches_the_requested_year_page():
 
     provider = DromProvider(transport=httpx.MockTransport(reply))
     await provider.search(CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020))
-    assert calls[0] == "https://auto.drom.ru/toyota/camry/year-2020/"
+    assert calls[1] == "https://auto.drom.ru/toyota/camry/year-2020/"
 
 
 async def test_year_search_follows_only_advertised_pagination():
@@ -249,9 +248,57 @@ async def test_year_search_follows_only_advertised_pagination():
     provider = DromProvider(transport=httpx.MockTransport(reply))
     await provider.search(CarSearchFilters(brand="Toyota", model="Camry", year_from=2020,
                                            year_to=2020, limit=100))
-    assert calls[:2] == ["https://auto.drom.ru/toyota/camry/year-2020/",
+    assert calls[1:3] == ["https://auto.drom.ru/toyota/camry/year-2020/",
                           "https://auto.drom.ru/toyota/camry/year-2020/page2/"]
     assert not any("page3" in url for url in calls)
+
+
+async def test_ford_f150_uses_drom_model_path_and_matches_display_name():
+    calls = []
+    url = "https://auto.drom.ru/moscow/ford/f150/116283061.html"
+    record = vehicle(name="Ford F150", brand={"@type": "Brand", "name": "Ford"},
+                     model="F150", offers={"@type": "Offer", "url": url,
+                                            "price": 4000000, "priceCurrency": "RUB"})
+
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text=ld(record) + '<a href="/ford/f150/">F150</a>')
+
+    cars = await DromProvider(transport=httpx.MockTransport(reply)).search(
+        CarSearchFilters(brand="Ford", model="F-150")
+    )
+    assert calls[:2] == ["https://auto.drom.ru/ford/", "https://auto.drom.ru/ford/f150/"]
+    assert len(cars) == 1
+    assert cars[0].model == "F150"
+
+
+async def test_new_car_search_requests_price_sorting():
+    calls = []
+
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, headers={"Content-Type": "text/html"},
+                              text=ld(vehicle()) + SEARCH_SPECS)
+
+    await DromProvider(transport=httpx.MockTransport(reply)).search(
+        CarSearchFilters(brand="Toyota", model="Camry", vehicle_condition="new", sort_by_price=True)
+    )
+    assert calls[:2] == ["https://auto.drom.ru/toyota/", "https://auto.drom.ru/toyota/camry/new/?order=price"]
+
+
+async def test_new_car_and_exact_year_use_query_parameters():
+    calls = []
+
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, headers={"Content-Type": "text/html"},
+                              text=ld(vehicle()) + SEARCH_SPECS)
+
+    await DromProvider(transport=httpx.MockTransport(reply)).search(
+        CarSearchFilters(brand="Toyota", model="Camry", vehicle_condition="new",
+                         year_from=2025, year_to=2025, sort_by_price=True)
+    )
+    assert calls[1] == "https://auto.drom.ru/toyota/camry/new/?minyear=2025&maxyear=2025&order=price"
 
 
 @pytest.mark.parametrize("encoding", ["windows-1251", "utf-8"])

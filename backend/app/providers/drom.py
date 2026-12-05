@@ -1,6 +1,7 @@
 """Bounded public Drom access with HTTP and Selenium transports."""
 
 import asyncio
+import logging
 import re
 from datetime import UTC, datetime
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
@@ -20,7 +21,10 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
+from app.providers.model_routes import find_model_route
 from app.providers.selenium_pages import SeleniumPageLoader
+
+log = logging.getLogger(__name__)
 
 
 class DromProvider:
@@ -32,6 +36,7 @@ class DromProvider:
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
+        self._search_html = ""
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
         if self._transport is None and get_settings().marketplace_transport == "selenium":
@@ -90,12 +95,13 @@ class DromProvider:
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
         listings = parse_drom_html(html, page_url=url if detail else None)
         if not detail:
+            self._search_html = html
             parts = urlsplit(url)
             base_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
             match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url)
             if match:
                 next_path = f"{match[1]}page{int(match[2] or 1) + 1}/"
-                if any(urlsplit(urljoin(url, link.get("href", "")))._replace(query="", fragment="").geturl() == next_path for link in
+                if any(urlsplit(urljoin(url, str(link.get("href", ""))))._replace(query="", fragment="").geturl() == next_path for link in
                        BeautifulSoup(html, "html.parser").find_all("a", href=True)):
                     self._next_pages[url] = next_path + (f"?{parts.query}" if parts.query else "")
         for listing in listings:
@@ -113,32 +119,55 @@ class DromProvider:
         if filters.countries and "RU" not in filters.countries:
             return []
         path = "https://auto.drom.ru/"
-        # Slugs are path components only; unknown taxonomy is filtered locally.
+        # Resolve model routes from the manufacturer's own public links.
         brand = (filters.brand or "").casefold().replace(" ", "_")
-        model = (filters.model or "").casefold().replace(" ", "_")
-        if brand == "lexus" and model == "ct":
-            model = "ct200h"
         brand_path = path
+        brand_listings = None
         if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
             path += brand + "/"
             brand_path = path
-            if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", model):
-                path += model + "/"
-        if filters.year_from is not None and filters.year_from == filters.year_to:
+        if filters.model and brand_path != "https://auto.drom.ru/":
+            brand_listings = await self._fetch(brand_path)
+            route = find_model_route(self._search_html, brand=brand, model=filters.model,
+                                     provider="drom")
+            if route:
+                path = route
+            else:
+                log.warning("Drom model route not found: brand=%s model=%s; searching brand page",
+                            filters.brand, filters.model)
+        if filters.vehicle_condition:
+            path += filters.vehicle_condition + "/"
+            brand_path += filters.vehicle_condition + "/"
+        if (filters.year_from is not None and filters.year_from == filters.year_to
+                and not filters.vehicle_condition and not filters.search_colors
+                and filters.search_max_mileage_km is None):
             path += f"year-{filters.year_from}/"
             brand_path += f"year-{filters.year_from}/"
+            if filters.sort_by_price:
+                path += "?order=price"
+                brand_path += "?order=price"
         else:
-            params = {}
+            params: dict[str, int | str | list[str]] = {}
             if filters.year_from is not None:
                 params["minyear"] = filters.year_from
             if filters.year_to is not None:
                 params["maxyear"] = filters.year_to
+            if filters.search_max_mileage_km is not None:
+                params["maxprobeg"] = filters.search_max_mileage_km
+            if filters.sort_by_price:
+                params["order"] = "price"
+            color_ids = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
+            if filters.search_colors and all(color in color_ids for color in filters.search_colors):
+                params["colorid[]"] = list(dict.fromkeys(
+                    code for color in filters.search_colors for code in color_ids[color]
+                ))
             if params:
-                query = "?" + urlencode(params)
+                query = "?" + urlencode(params, doseq=True)
                 path += query
                 brand_path += query
         try:
-            listings = await self._fetch(path)
+            listings = (brand_listings if path == brand_path and brand_listings is not None
+                        else await self._fetch(path))
         except ProviderRequestRejected as exc:
             if exc.status_code != 404 or path == brand_path:
                 raise

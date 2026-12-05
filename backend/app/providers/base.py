@@ -1,3 +1,4 @@
+import re
 from typing import Protocol
 
 from app.domain.enums import CalculationMode
@@ -44,6 +45,11 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         actual = getattr(listing, field)
         if actual is None and allow_missing:
             continue
+        if field == "model" and wanted and actual:
+            if re.sub(r"[\s_-]+", "", str(wanted).casefold()) == re.sub(
+                r"[\s_-]+", "", str(actual).casefold()
+            ):
+                continue
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
     if filters.countries and listing.country not in filters.countries:

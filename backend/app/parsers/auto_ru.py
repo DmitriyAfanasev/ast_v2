@@ -2,7 +2,7 @@
 
 import re
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
@@ -305,7 +305,7 @@ def _seller_equipment(soup: Any) -> list[str]:
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
-    cards = soup.select('[class*="ListingItemUniversal-"]')
+    cards: list[Any] = list(soup.select('[class*="ListingItemUniversal-"]'))
     # A detail page has no listing wrapper; its address establishes the identity.
     if page_url:
         try:
@@ -373,7 +373,7 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                     car.extra["vehicle_condition"] = "new"
                 catalog_specs = _catalog_specs(card)
                 if catalog_specs:
-                    car.extra["catalog_specs"] = catalog_specs
+                    car.extra["catalog_specs"] = cast(JsonValue, catalog_specs)
             else:
                 attributes = {}
                 subtitle = card.select_one('[class*="ListingItemUniversalSpecs__subtitle-"]')
@@ -386,9 +386,9 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                 car.color = attributes["Цвет"]
             if attributes.get("Комплектация"):
                 car.extra["equipment_display"] = attributes["Комплектация"]
-            car.extra["attributes"] = attributes
+            car.extra["attributes"] = cast(JsonValue, attributes)
             if card is soup:
-                photo_urls = []
+                photo_urls: list[JsonValue] = []
                 for image in card.select(".ImageGalleryDesktop__image-container img"):
                     candidates = [part.strip().split()[0] for part in
                                   str(image.get("srcset", "")).split(",") if part.strip()]
@@ -444,7 +444,7 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     )
     for listing in listings:
         if listing is primary and (catalog_specs := _catalog_specs(locations)):
-            listing.extra["catalog_specs"] = catalog_specs
+            listing.extra["catalog_specs"] = cast(JsonValue, catalog_specs)
         listing.city = cities.get(listing.source_url or "")
         if listing is primary and primary_city:
             listing.city = parse_city(primary_city.get_text())

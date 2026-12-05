@@ -2,7 +2,6 @@ import json
 from decimal import Decimal
 
 import pytest
-
 from app.domain.schemas import CarListing
 from app.llm.listing_analysis import analyze_listing
 from app.services.leasing_selection import VatStatus
@@ -55,6 +54,18 @@ async def test_sourced_details_enrich_but_do_not_override_price_or_existing_fiel
     assert "price" not in enriched.extra["codex_listing_evidence"]
     assert enriched.extra["codex_listing_evidence"]["trim"]["quote"] == "Комплектация M Sport"
     assert vat == VatStatus.INCLUDED
+
+
+@pytest.mark.asyncio
+async def test_optional_or_absent_features_are_not_added():
+    response = result(
+        drive={"value": "полный", "quote": "Полный привод"},
+        equipment=[{"value": "панорамная крыша", "quote": "панорамная крыша"}],
+    )
+    listing = car("Полный привод отсутствует\nВозможна панорамная крыша")
+    enriched, _ = await analyze_listing(listing, FakeClient(response))
+    assert not enriched.extra["attributes"].get("Привод")
+    assert enriched.equipment == []
 
 
 @pytest.mark.asyncio

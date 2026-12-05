@@ -6,6 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import COLORS, color_alternatives
 
 
 class VatStatus(StrEnum):
@@ -21,7 +22,10 @@ _INCLUDED_PRICE = re.compile(
     r"|\bндс\s+включен\s+в\s+(?:цену|стоимость)\b",
     re.IGNORECASE,
 )
-_EXCLUDED_PRICE = re.compile(rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?без\s+ндс\b", re.IGNORECASE)
+_EXCLUDED_PRICE = re.compile(
+    rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?без\s+(?:учета\s+)?ндс\b"
+    r"|\bндс\s+не\s+входит\s+в\s+(?:цену|стоимость)\b", re.IGNORECASE
+)
 _QUALIFIED_VAT = re.compile(
     r"возмож|может|можно|при\s+услов|по\s+запрос|по\s+договоренност|"
     r"физ(?:ическ\w*|\.?)\s*лиц|юр(?:идическ\w*|\.?)\s*лиц|доплат|сверху|\+\s*\d|"
@@ -86,6 +90,13 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     return filters.model_copy(update={"max_mileage_km": 10_000})
 
 
+def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
+    if filters.vehicle_condition != "new":
+        return filters
+    maximum = min(filters.max_mileage_km, 100) if filters.max_mileage_km is not None else 100
+    return filters.model_copy(update={"max_mileage_km": maximum})
+
+
 def listing_vat(listing: CarListing) -> VatStatus:
     """Use explicit price wording or an uncontradicted marketplace VAT label."""
     text = f"{listing.title}\n{listing.description_original}"
@@ -134,13 +145,20 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     """Require usable facts and mandatory request constraints before scoring wishes."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
+    if filters.vehicle_condition == "new":
+        if listing.mileage_km is None and listing.extra.get("vehicle_condition") != "new":
+            return None
+        if listing.mileage_km is not None and listing.mileage_km > 100:
+            return None
+    elif filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
+        return None
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
         if wanted and getattr(listing, field).casefold() != wanted.casefold():
             requested = re.sub(r"[\s-]+", "", wanted.casefold())
             actual = re.sub(r"[\s-]+", "", listing.model.casefold())
-            badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
-            requested_full = requested + badge[1] if badge and re.fullmatch(r"[a-z]{2,}", requested) else requested
+            badge_match = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
+            requested_full = requested + badge_match[1] if badge_match and re.fullmatch(r"[a-z]{2,}", requested) else requested
             same_combined = field == "model" and requested_full == actual
             actual_family = (field == "model" and re.fullmatch(r"[a-z]{2,}\d{3}", requested_full)
                              and re.sub(r"\d{3}$", "", requested_full) == actual
@@ -151,6 +169,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         badge = re.escape(filters.modification.casefold())
         text = (f"{listing.title} {listing.model} {listing.description_original} "
                 f"{listing.extra.get('equipment_display', '')}").casefold()
+        text = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", text)
         structured = (f"{listing.title} {listing.model} "
                       f"{listing.extra.get('equipment_display', '')}").casefold()
         structured = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", structured)
@@ -178,10 +197,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
                 volume = int(Decimal(match[1].replace(",", ".")) * 1000)
         if volume is None or abs(volume - filters.engine_volume_cm3) > 100:
             return None
-    for field in ("fuel_type", "transmission", "color", "power_hp"):
+    for field in ("fuel_type", "transmission", "power_hp"):
         wanted = getattr(filters, field)
         if wanted and str(getattr(listing, field)).casefold() != str(wanted).casefold():
             return None
+    if filters.color and listing.color not in color_alternatives(filters.color):
+        return None
     if filters.drive:
         def normalize_drive(value: str) -> str:
             value = value.casefold().strip().replace("ё", "е")
@@ -196,10 +217,25 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         actual_drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
         if not actual_drive or normalize_drive(actual_drive) != normalize_drive(filters.drive):
             return None
-    if filters.max_mileage_km is not None and (
-        listing.mileage_km is None or listing.mileage_km > filters.max_mileage_km
-    ):
-        return None
+    attrs = listing.extra.get("attributes")
+    attrs = attrs if isinstance(attrs, dict) else {}
+    if filters.body_type:
+        actual = str(attrs.get("Кузов") or attrs.get("Тип кузова") or "").casefold().replace("ё", "е")
+        wanted = filters.body_type.casefold().replace("ё", "е")
+        if not actual or wanted not in actual:
+            return None
+    if filters.steering_wheel:
+        aliases = {"left": "лев", "левый": "лев", "right": "прав", "правый": "прав"}
+        wanted = aliases.get(filters.steering_wheel.casefold(), filters.steering_wheel.casefold())
+        actual = str(attrs.get("Руль", "")).casefold()
+        if not actual or wanted not in actual:
+            return None
+    if filters.max_mileage_km is not None:
+        if listing.mileage_km is None:
+            if filters.vehicle_condition != "new" or listing.extra.get("vehicle_condition") != "new":
+                return None
+        elif listing.mileage_km > filters.max_mileage_km:
+            return None
     score = Decimal(0)
     haystack = " ".join(
         [
@@ -209,8 +245,14 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             listing.color or "",
         ]
     ).casefold()
-    for word in re.findall(r"[\w-]{3,}", filters.preferences.casefold()):
-        if word in haystack:
+    words = re.findall(r"[\w-]{3,}", filters.preferences.casefold())
+    color_tokens = {variant.casefold() for variants in COLORS.values() for variant in variants}
+    requested_colors = {color for color, variants in COLORS.items()
+                        if any(variant.casefold() in words for variant in variants)}
+    if listing.color and listing.color.casefold() in requested_colors:
+        score += 1
+    for word in words:
+        if word not in color_tokens and word not in {"желательно", "предпочтительно", "цвет"} and word in haystack:
             score += 1
     return score
 
@@ -240,6 +282,22 @@ def select_candidate(
             -item.score,
             item.listing.source,
             item.listing.external_id,
+        ),
+        default=None,
+    )
+
+
+def select_best_candidate(
+    candidates: list[LeasingCandidate], *, vat_rate: Decimal, markup: Decimal
+) -> LeasingCandidate | None:
+    eligible = [
+        item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
+    ]
+    return min(
+        eligible,
+        key=lambda item: (
+            -item.score, final_price(item, vat_rate, markup),
+            item.listing.source, item.listing.external_id,
         ),
         default=None,
     )

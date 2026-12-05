@@ -1,9 +1,9 @@
 """PostgreSQL storage for accounts, sessions and roles."""
 
-import asyncio
 import secrets
 from datetime import timedelta
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -21,41 +21,37 @@ from app.infra.models import LoginAttempt, Permission, Role, RolePermission, Ses
 
 
 class AuthStore:
-    def __init__(self, pool, engine):
-        self.pool = pool
-        self.engine = engine
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
-    async def create_user(self, email: str, password: str):
-        password_hash = await asyncio.to_thread(hash_password, password)
-        async with AsyncSession(self.engine) as connection, connection.begin():
+    async def create_user(self, email: str, password: str) -> dict[str, Any]:
+        password_hash = hash_password(password)
+        async with self.session.begin():
             user_id = uuid4()
-            await connection.execute(
+            await self.session.execute(
                 insert(User).values(
                     id=user_id, email=normalize_email(email), password_hash=password_hash
                 )
             )
-            await connection.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
+            await self.session.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
             return {"id": user_id, "email": normalize_email(email)}
 
-    async def authenticate(self, email: str, password: str):
+    async def authenticate(self, email: str, password: str) -> dict[str, Any] | None:
         email = normalize_email(email)
-        async with AsyncSession(self.engine) as db, db.begin():
-            await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("auth:" + email))))
-            now = await db.scalar(select(func.now()))
-            await db.execute(
+        async with self.session.begin():
+            now = (await self.session.execute(select(func.now()))).scalar_one()
+            await self.session.execute(
                 delete(LoginAttempt).where(LoginAttempt.updated_at < now - timedelta(days=1))
             )
-            attempts = await db.get(LoginAttempt, email)
+            attempts = await self.session.get(LoginAttempt, email)
             if attempts and attempts.locked_until and attempts.locked_until > now:
                 return None
-            user = await db.scalar(select(User).where(User.email == email))
-            valid = await asyncio.to_thread(
-                verify_password, password, user.password_hash if user else DUMMY_HASH
-            )
+            user = await self.session.scalar(select(User).where(User.email == email))
+            valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
             if not user or not user.active or not valid:
                 if attempts is None:
                     attempts = LoginAttempt(email=email, failures=1, updated_at=now)
-                    db.add(attempts)
+                    self.session.add(attempts)
                 else:
                     recent = attempts.updated_at >= now - timedelta(minutes=15)
                     attempts.failures = attempts.failures + 1 if recent else 1
@@ -65,19 +61,19 @@ class AuthStore:
                     attempts.updated_at = now
                 return None
             if attempts:
-                await db.delete(attempts)
+                await self.session.delete(attempts)
             return {"id": user.id, "email": user.email}
 
-    async def create_session(self, user_id, old_session: str | None = None):
+    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
         session = secrets.token_urlsafe(32)
-        async with AsyncSession(self.engine) as db, db.begin():
-            now = await db.scalar(select(func.now()))
-            await db.execute(delete(Session).where(Session.expires_at <= now))
+        async with self.session.begin():
+            now = (await self.session.execute(select(func.now()))).scalar_one()
+            await self.session.execute(delete(Session).where(Session.expires_at <= now))
             if old_session:
-                await db.execute(
+                await self.session.execute(
                     delete(Session).where(Session.session_hash == session_hash(old_session))
                 )
-            db.add(
+            self.session.add(
                 Session(
                     session_hash=session_hash(session),
                     user_id=user_id,
@@ -86,13 +82,13 @@ class AuthStore:
             )
         return session
 
-    async def get_user(self, session: str):
+    async def get_user(self, session: str) -> dict[str, Any] | None:
         if len(session) > 256:
             return None
-        async with AsyncSession(self.engine) as connection:
+        async with self.session.begin():
             row = (
                 (
-                    await connection.execute(
+                    await self.session.execute(
                         select(User.id, User.email)
                         .join(Session, Session.user_id == User.id)
                         .where(
@@ -108,14 +104,14 @@ class AuthStore:
             if row is None:
                 return None
             roles = (
-                await connection.scalars(
+                await self.session.scalars(
                     select(UserRole.role_name)
                     .where(UserRole.user_id == row["id"])
                     .order_by(UserRole.role_name)
                 )
             ).all()
             permissions = (
-                await connection.scalars(
+                await self.session.scalars(
                     select(Permission.name)
                     .join(RolePermission, RolePermission.permission_name == Permission.name)
                     .join(UserRole, UserRole.role_name == RolePermission.role_name)
@@ -126,25 +122,25 @@ class AuthStore:
             ).all()
             return {**row, "roles": list(roles), "permissions": list(permissions)}
 
-    async def set_role(self, email: str, role: str, grant: bool):
-        async with AsyncSession(self.engine) as connection, connection.begin():
-            user_id = await connection.scalar(
+    async def set_role(self, email: str, role: str, grant: bool) -> None:
+        async with self.session.begin():
+            user_id = await self.session.scalar(
                 select(User.id).where(User.email == normalize_email(email))
             )
-            exists = await connection.scalar(select(Role.name).where(Role.name == role))
+            exists = await self.session.scalar(select(Role.name).where(Role.name == role))
             if user_id is None or exists is None:
                 raise ValueError("Пользователь или роль не найдены")
             if grant:
-                await connection.execute(
+                await self.session.execute(
                     insert(UserRole)
                     .values(user_id=user_id, role_name=role)
                     .on_conflict_do_nothing()
                 )
             else:
-                await connection.execute(
+                await self.session.execute(
                     delete(UserRole).where(UserRole.user_id == user_id, UserRole.role_name == role)
                 )
 
-    async def delete_session(self, session: str):
-        async with AsyncSession(self.engine) as db, db.begin():
-            await db.execute(delete(Session).where(Session.session_hash == session_hash(session)))
+    async def delete_session(self, session: str) -> None:
+        async with self.session.begin():
+            await self.session.execute(delete(Session).where(Session.session_hash == session_hash(session)))

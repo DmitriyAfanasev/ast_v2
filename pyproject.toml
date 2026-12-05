@@ -24,7 +24,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "pypdf>=5,<7", "ruff>=0.9,<1"]
+dev = [
+    "pytest>=8,<10",
+    "pytest-asyncio>=0.25,<2",
+    "pypdf>=5,<7",
+    "ruff>=0.9,<1",
+    "mypy>=1.15,<2",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["backend"]
@@ -34,3 +40,17 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "backend"
+files = ["backend/app"]
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies", "app.mail.store", "app.infra.runtime"]
+disallow_untyped_defs = true

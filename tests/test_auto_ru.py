@@ -64,7 +64,7 @@ def test_provider_single_fetch_filters_and_import():
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=DETAIL_HTML if "/sale/" in request.url.path else SEARCH_HTML,
+            text=DETAIL_HTML if "/sale/" in request.url.path else SEARCH_HTML + '<a href="/cars/bmw/x5/all/">X5</a>',
         )
 
     async def run():
@@ -81,8 +81,8 @@ def test_provider_single_fetch_filters_and_import():
                 currency="RUB",
             )
         )
-        assert len(cars) == 1 and len(requests) == 1
-        assert str(requests[0].url) == "https://auto.ru/cars/bmw/x5/all/"
+        assert len(cars) == 1 and len(requests) == 2
+        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/?year_from=2020"
         assert (await p.get_listing(cars[0].external_id)).year == 2020
         assert (await p.get_listing_by_url(URL)).mileage_km == 141000
         assert await p.search(CarSearchFilters(year_min=2021)) == []
@@ -92,17 +92,62 @@ def test_provider_single_fetch_filters_and_import():
 
 
 @pytest.mark.asyncio
+async def test_search_sends_year_range_to_auto_ru():
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=SEARCH_HTML + '<a href="/cars/bmw/x5/all/">X5</a>')
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="BMW", model="X5", year_from=2020, year_to=2022)
+    )
+    assert requests[-1] == "https://auto.ru/cars/bmw/x5/all/?year_from=2020&year_to=2022"
+
+
+@pytest.mark.asyncio
+async def test_search_uses_model_route_published_by_auto_ru() -> None:
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=SEARCH_HTML + '<a href="/samara/cars/ford/f_150/used/">F-150</a>')
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="Ford", model="F-150")
+    )
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/all/"]
+
+
+@pytest.mark.asyncio
+async def test_new_search_uses_new_section():
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text=SEARCH_HTML + '<a href="/cars/ford/f_150/used/">F-150</a>')
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="Ford", model="F-150", vehicle_condition="new", sort_by_price=True)
+    )
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/new/"]
+
+
+@pytest.mark.asyncio
 async def test_search_uses_model_path_for_simple_models() -> None:
     requests = []
 
     def handler(request):
         requests.append(str(request.url))
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML + '<a href="/cars/ford/ranger/all/">Ranger</a>')
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/ranger/all/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/"]
 
 
 @pytest.mark.asyncio
@@ -111,14 +156,14 @@ async def test_unknown_model_route_falls_back_only_on_404() -> None:
 
     def handler(request):
         requests.append(str(request.url))
-        if len(requests) == 1:
+        if len(requests) == 2:
             return httpx.Response(404)
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML + '<a href="/cars/ford/ranger/all/">Ranger</a>')
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/ranger/all/", "https://auto.ru/cars/ford/all/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/"]
 
 
 @pytest.mark.parametrize(

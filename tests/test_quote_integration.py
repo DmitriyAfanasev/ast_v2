@@ -10,6 +10,7 @@ import pytest
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import PreparedQuote, Status, VehicleInfo
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
@@ -34,7 +35,9 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
 
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
     pool = await asyncpg.create_pool(DB)
-    repo = PostgresQuotes(pool)
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    session = AsyncSession(engine, expire_on_commit=False)
+    repo = PostgresQuotes(session)
     async with pool.acquire() as c:
         await c.execute("TRUNCATE quote_vehicles, quote_owners, quote_outbox, quotes")
     redis = Redis.from_url(REDIS)
@@ -90,3 +93,5 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             await task
         await redis.aclose()
         await pool.close()
+        await session.close()
+        await engine.dispose()

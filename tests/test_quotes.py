@@ -12,13 +12,6 @@ from app.quotes.models import PreparedQuote, Quote, QuoteError, Status, VehicleI
 from app.quotes.service import QuoteService
 
 
-def injected(value):
-    async def dependency():
-        return value
-
-    return dependency
-
-
 class MemoryQuotes:
     def __init__(self):
         self.item = None
@@ -88,13 +81,12 @@ class Processor:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("manual_price", [None, "1250000.57"])
-async def test_create_process_download_and_duplicate(tmp_path, manual_price):
+async def test_create_process_download_and_duplicate(tmp_path, manual_price, dishka_overrides):
     from app.api.dependencies import current_user
-    from app.api.injection import get_files, get_repo
+    from app.infra.postgres import PostgresQuotes
 
     repo, processor, files = MemoryQuotes(), Processor(), LocalFiles(str(tmp_path))
-    app.dependency_overrides[get_repo] = injected(repo)
-    app.dependency_overrides[get_files] = injected(files)
+    dishka_overrides({PostgresQuotes: repo, LocalFiles: files})
     service = QuoteService(repo, processor, files)
     async def authenticated():
         return {"id": uuid4(), "email": "test@example.com"}
@@ -124,8 +116,6 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price):
             assert pdf.status_code == 200 and pdf.content == b"%PDF-test"
     finally:
         app.dependency_overrides.pop(current_user, None)
-        app.dependency_overrides.pop(get_repo, None)
-        app.dependency_overrides.pop(get_files, None)
 
 
 @pytest.mark.asyncio

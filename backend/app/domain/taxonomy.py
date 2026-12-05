@@ -32,6 +32,14 @@ TRANSMISSIONS = {
     "robot": ("robot", "робот", "dct", "dsg", "doppelkupplungsgetriebe"),
 }
 TABLES = {"color": COLORS, "fuel_type": FUELS, "transmission": TRANSMISSIONS}
+
+
+def color_alternatives(value: str | None) -> list[str]:
+    """Normalize a list of explicitly listed color alternatives."""
+    if not value:
+        return []
+    parts = re.split(r"\s*(?:,|;|/|\bили\b|\bлибо\b|\bor\b)\s*", value.casefold())
+    return list(dict.fromkeys(normalize_taxonomy("color", part) for part in parts if part))
 BRANDS = {
     "bmw": "BMW",
     "бмв": "BMW",

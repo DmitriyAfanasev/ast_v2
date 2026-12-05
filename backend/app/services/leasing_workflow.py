@@ -18,13 +18,15 @@ from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.listing_data import merge_listing_data
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import normalize_taxonomy
+from app.domain.taxonomy import color_alternatives, normalize_taxonomy
 from app.llm.leasing import extract_request, leasing_client, photo_client
+from app.llm.listing_analysis import analyze_listing
 from app.providers.base import Provider
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
+    apply_new_car_mileage_limit,
     final_price,
     listing_vat,
     score_listing,
@@ -65,13 +67,22 @@ def proposal_features(listing: CarListing) -> list[str]:
     attrs = listing.extra.get("attributes")
     drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
     result = ["Полный привод"] if drive.casefold().strip() in {"полный", "4wd", "awd"} else []
-    items = list(dict.fromkeys(item.strip() for item in listing.equipment if item.strip()))
+    technical = re.compile(r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
+                           r"\b\d+\s+мест(?:а)?\b|\bмест\s*:\s*\d+", re.IGNORECASE)
+    items = list(dict.fromkeys(item.strip() for item in listing.equipment
+                               if item.strip() and not technical.search(item)))
     preferences = (
-        r"панорам|sky\s*lounge", r"автодоводчик", r"камер[аы].*(?:360|кругов)",
-        r"подогрев.*сиден|обогрев.*сиден", r"m\s*sport", r"адаптивн.*круиз",
-        r"аудиосистем|harman", r"адаптивн.*фар", r"проекцион.*дисплей",
-        r"подогрев.*сиден", r"климат", r"камер[аы].*задн", r"парков", r"круиз",
-        r"курсовой устойчивости", r"светодиодн.*фар", r"carplay",
+        r"цифров\w*\s+(?:панел\w*|прибор\w*)|виртуальн\w*\s+(?:панел\w*|прибор\w*|cockpit)|virtual\s+cockpit",
+        r"мультимеди\w*.*(?:экран|диспле|систем)|(?:экран|диспле\w*).*(?:мультимеди|сенсор)|сенсорн\w*\s+(?:экран|диспле)",
+        r"многофункциональн\w*\s+рул|мультирул",
+        r"панорам|sky\s*lounge", r"камер\w*.*(?:360|кругов)|кругов\w*\s+обзор",
+        r"массаж.*сиден|сиден\w*.*массаж", r"вентиляц\w*.*сиден|сиден\w*.*вентиляц",
+        r"подогрев.*сиден|обогрев.*сиден|сиден\w*.*подогрев", r"автодоводчик|доводчик",
+        r"адаптивн.*круиз", r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
+        r"аудиосистем|harman|bang\s*\&\s*olufsen|bose|bowers",
+        r"адаптивн.*фар|матричн\w*\s+фар|светодиодн.*фар", r"климат", r"carplay|android\s+auto",
+        r"легкосплавн\w*\s+диск|лит\w*\s+диск", r"(?:кожан\w*|кож\w*|ч[её]рн\w*).*(?:обивк|сиден|салон)",
+        r"камер\w*.*задн|парков|круиз|курсовой устойчивости|m\s*sport",
     )
     for pattern in preferences:
         for item in items:
@@ -126,8 +137,8 @@ def render_offer(
     if images is None:
         raw = proposal_photos(listing.photos)
         images = [photo for photo in raw if photo is not None][:6]
-    # Keep an absent cover empty: a gallery photo is not necessarily a
-    # confirmed exterior three-quarter view.
+    if not images or not images[0]:
+        raise ValueError("Невозможно создать КП без основного фото автомобиля")
     cover = images[0] if images else None
     unique_images: list[bytes | None] = [cover]
     for photo in images[1:]:
@@ -136,7 +147,9 @@ def render_offer(
         if len(unique_images) == 6:
             break
     images = unique_images
-    drive = str(attributes.get("Привод") or "").strip()
+    raw_attributes = listing.extra.get("attributes")
+    attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
+    drive = attributes.get("Привод")
     is_new_without_mileage = listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
     fuel = {
         "petrol": "Бензин", "diesel": "Дизель", "hybrid": "Гибрид", "electric": "Электро",
@@ -205,6 +218,17 @@ def render_offer(
             else "Фото не предоставлено",
             "COMPANY_DETAILS": "",
             "CONTACT_LINE": "",
+            "WHY_1_TITLE": "Наличие",
+            "WHY_1_TEXT": listing.city or "Не подтверждено",
+            "WHY_2_TITLE": "НДС",
+            "WHY_2_TEXT": ("Включён в цену" if candidate.vat == VatStatus.INCLUDED
+                           else "Требует подтверждения" if candidate.vat == VatStatus.UNKNOWN
+                           else "Без НДС в объявлении"),
+            "WHY_3_TITLE": "Состояние",
+            "WHY_3_TEXT": ("Новый" if listing.extra.get("vehicle_condition") == "new"
+                           else str(attributes.get("Состояние") or "Не указано")),
+            "WHY_4_TITLE": "Условия",
+            "WHY_4_TEXT": "По согласованию",
         }
     )
     for index, key in enumerate(
@@ -311,7 +335,7 @@ def render_offer(
                 '<rect width="600" height="400" fill="#d5d9df"/>'
                 '<text x="300" y="205" text-anchor="middle" fill="#596273" '
                 'font-family="sans-serif" font-size="25">Фото недоступно</text></svg>'
-            ).encode("utf-8")
+            ).encode()
             return {"file_obj": io.BytesIO(placeholder), "mime_type": "image/svg+xml"}
         return default_url_fetcher(url, **kwargs)
 
@@ -364,11 +388,14 @@ async def prepare_offer(
     text: str, settings: Settings, vat: Decimal, markup: Decimal
 ) -> PreparedOffer | None:
     client = leasing_client(settings)
-    filters = await extract_request(text, client)
+    filters = apply_new_car_mileage_limit(await extract_request(text, client))
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
     # Provider-side strict filters would discard partial matches and use the old pricing engine.
     search_filters = CarSearchFilters(
-        brand=filters.brand, model=filters.model, countries=["RU"], limit=100
+        brand=filters.brand, model=filters.model, countries=["RU"], limit=100,
+        vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
+        sort_by_price=True, year_from=filters.year_from, year_to=filters.year_to,
+        search_colors=color_alternatives(filters.color),
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     names = list(dict.fromkeys(
@@ -389,7 +416,7 @@ async def prepare_offer(
             provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
         elif name == "auto_ru" and combined:
             provider_filters = provider_filters.model_copy(update={"model": combined[1]})
-        if name == "drom" and (filters.year_from is not None or filters.year_to is not None):
+        if name in {"drom", "auto_ru"} and (filters.year_from is not None or filters.year_to is not None):
             provider_filters = provider_filters.model_copy(update={
                 "year_from": filters.year_from, "year_to": filters.year_to,
             })
@@ -458,14 +485,46 @@ async def prepare_offer(
     details = await asyncio.gather(*(detailed(provider, listing) for provider, listing in pending))
     if pending and not any(listing is not None for listing in details):
         raise RuntimeError("Unable to load candidate listing details")
+    detail_count = sum(item is not None for item in details)
+    unique = {(listing.source, listing.external_id): listing for listing in details if listing is not None}
+
+    def analysis_priority(listing: CarListing) -> tuple:
+        complete = score_listing(listing, filters) is not None
+        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
+        return (not complete, final_price(candidate, vat, markup), listing.source,
+                listing.external_id)
+
+    shortlist = sorted(unique.values(), key=analysis_priority)[:5]
+    log.info("Leasing shortlist: candidates=%s selected=%s (max 5)", len(unique), len(shortlist))
+    analysis_limit = asyncio.Semaphore(3)
+
+    async def analyze_detail(listing: CarListing | None) -> CarListing | None:
+        if listing is None or not listing.description_original.strip():
+            return listing
+        try:
+            async with analysis_limit:
+                result, _ = await asyncio.wait_for(analyze_listing(listing, client), timeout=90)
+            evidence = result.extra.get("codex_listing_evidence")
+            log.info("Leasing description analysis source=%s id=%s evidence=%s equipment=%s",
+                     listing.source, listing.external_id,
+                     list(evidence) if isinstance(evidence, dict) else [],
+                     len(result.equipment))
+            return result
+        except Exception as exc:
+            log.warning("Leasing description analysis failed source=%s id=%s error=%s; "
+                        "using parsed listing", listing.source, listing.external_id, type(exc).__name__)
+            return listing
+
+    details = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
     candidates = []
     criteria = ("brand", "model", "modification", "city", "year_from", "year_to",
-                "engine_volume_cm3", "fuel_type", "transmission", "drive", "color", "power_hp",
+                "engine_volume_cm3", "fuel_type", "transmission", "drive", "body_type", "steering_wheel", "color", "power_hp", "vehicle_condition",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
-    for listing in details:
-        if listing is None:
+    for detail_listing in details:
+        if detail_listing is None:
             continue
+        listing = detail_listing
         score = score_listing(listing, filters)
         if score is None:
             reasons = []
@@ -482,6 +541,10 @@ async def prepare_offer(
                          listing.source, listing.external_id, listing.source_url, reasons)
                 continue
             for key in criteria:
+                if (key == "max_mileage_km" and listing.mileage_km is None
+                        and filters.vehicle_condition == "new"
+                        and listing.extra.get("vehicle_condition") == "new"):
+                    continue
                 if getattr(filters, key) is not None:
                     only = filters.model_copy(update={
                         name: (getattr(filters, name) if name == key else None)
@@ -500,15 +563,22 @@ async def prepare_offer(
                                 "engine_volume_cm3": actual,
                                 "engine_volume_display": listing.extra.get("engine_volume_display"),
                             }
-                        elif key == "drive":
+                        elif key == "vehicle_condition":
+                            actual = listing.extra.get("vehicle_condition")
+                        elif key in {"drive", "body_type", "steering_wheel"}:
                             attrs = listing.extra.get("attributes")
-                            actual = attrs.get("Привод") if isinstance(attrs, dict) else None
+                            label = {"drive": "Привод", "body_type": "Кузов", "steering_wheel": "Руль"}[key]
+                            actual = attrs.get(label) if isinstance(attrs, dict) else None
                         reasons.append(
                             f"{key}: requested={getattr(filters, key)!r}, actual={actual!r}"
                         )
             log.info("Leasing candidate source=%s id=%s url=%s rejected: %s",
                      listing.source, listing.external_id, listing.source_url, reasons)
             continue
+        if filters.vehicle_condition == "new" and listing.mileage_km is not None:
+            listing = listing.model_copy(update={"extra": {
+                **listing.extra, "considered_new_by_mileage": True,
+            }})
         item = LeasingCandidate(listing, listing_vat(listing), score)
         total = final_price(item, vat, markup)
         within_budget = filters.budget_rub is None or total <= filters.budget_rub
@@ -520,21 +590,31 @@ async def prepare_offer(
             candidates.append(item)
     log.info(
         "Leasing search: providers=%s listings=%s details=%s eligible=%s",
-        len(successes), len(pending), sum(item is not None for item in details), len(candidates),
+        len(successes), len(pending), detail_count, len(candidates),
     )
     log.info("Leasing rejection counts by criterion: %s", rejected)
     if not candidates and any(isinstance(result, BaseException) for result in results):
         raise RuntimeError("No eligible listings; at least one search provider failed")
-    chosen = select_candidate(candidates, vat_rate=vat, markup=markup)
-    if chosen is not None:
+    had_candidates = bool(candidates)
+    while candidates:
+        chosen = select_candidate(candidates, vat_rate=vat, markup=markup)
+        if chosen is None:
+            break
         log.info("Leasing selected source=%s id=%s score=%s final_price=%s",
                  chosen.listing.source, chosen.listing.external_id, chosen.score,
                  final_price(chosen, vat, markup))
-        selected = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
+        selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         log.info("Leasing proposal photos: source=%s available=%s of %s",
-                 chosen.listing.source, sum(photo is not None for photo in selected), len(selected))
+                 chosen.listing.source, sum(photo is not None for photo in selected_photos), len(selected_photos))
+        if not selected_photos or not selected_photos[0]:
+            log.warning("Leasing candidate source=%s id=%s rejected: no verified front photo",
+                        chosen.listing.source, chosen.listing.external_id)
+            candidates.remove(chosen)
+            continue
         pdf = await asyncio.to_thread(
-            render_offer, chosen, final_price(chosen, vat, markup), selected
+            render_offer, chosen, final_price(chosen, vat, markup), selected_photos
         )
         return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
+    if had_candidates:
+        raise RuntimeError("Не найдено подходящее объявление с проверенным основным фото")
     return None

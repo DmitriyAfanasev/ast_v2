@@ -9,6 +9,7 @@ from app.core.security import session_hash
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
 @pytest.mark.asyncio
@@ -18,9 +19,10 @@ async def test_auth_storage_and_quote_ownership():
         pytest.skip("Требуется отдельная тестовая база PostgreSQL")
     pool = await asyncpg.create_pool(url)
     engine = create_engine(url)
+    session = async_sessionmaker(engine, expire_on_commit=False)()
     try:
-        repo = PostgresQuotes(pool)
-        auth = AuthStore(pool, engine)
+        repo = PostgresQuotes(session)
+        auth = AuthStore(session)
         email = f"{uuid4()}@example.com"
         user = await auth.create_user(email.upper(), "correct-password")
         assert await auth.authenticate(email, "wrong") is None
@@ -48,5 +50,6 @@ async def test_auth_storage_and_quote_ownership():
             assert await auth.authenticate(email, "wrong") is None
         assert await auth.authenticate(email, "correct-password") is None
     finally:
+        await session.close()
         await engine.dispose()
         await pool.close()

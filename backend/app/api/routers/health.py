@@ -1,19 +1,14 @@
 """Проверка готовности сервиса."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends
+from dishka.integrations.fastapi import DishkaRoute, FromDishka
+from fastapi import APIRouter
 from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.injection import get_repo
-from app.infra.postgres import PostgresQuotes
-
-router = APIRouter(tags=["health"])
+router = APIRouter(tags=["health"], route_class=DishkaRoute)
 
 
 @router.get("/health")
-async def health(repo: Annotated[PostgresQuotes, Depends(get_repo)]):
-    async with AsyncSession(repo.engine) as db:
-        await db.execute(select(literal(1)))
+async def health(session: FromDishka[AsyncSession]):
+    await session.execute(select(literal(1)))
     return {"status": "ok"}

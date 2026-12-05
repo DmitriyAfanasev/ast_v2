@@ -82,7 +82,7 @@ def test_provider_single_fetch_filters_and_import():
             )
         )
         assert len(cars) == 1 and len(requests) == 2
-        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/?year_from=2020"
+        assert str(requests[1].url) == "https://auto.ru/cars/bmw/x5/all/?with_discount=false&year_from=2020"
         assert (await p.get_listing(cars[0].external_id)).year == 2020
         assert (await p.get_listing_by_url(URL)).mileage_km == 141000
         assert await p.search(CarSearchFilters(year_min=2021)) == []
@@ -103,7 +103,7 @@ async def test_search_sends_year_range_to_auto_ru():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="BMW", model="X5", year_from=2020, year_to=2022)
     )
-    assert requests[-1] == "https://auto.ru/cars/bmw/x5/all/?year_from=2020&year_to=2022"
+    assert requests[-1] == "https://auto.ru/cars/bmw/x5/all/?with_discount=false&year_from=2020&year_to=2022"
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_search_uses_model_route_published_by_auto_ru() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="F-150")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/all/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/all/?with_discount=false"]
 
 
 @pytest.mark.asyncio
@@ -133,7 +133,7 @@ async def test_new_search_uses_new_section():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="F-150", vehicle_condition="new", sort_by_price=True)
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/new/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/f_150/new/?with_discount=false"]
 
 
 @pytest.mark.asyncio
@@ -147,7 +147,7 @@ async def test_search_uses_model_path_for_simple_models() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/?with_discount=false"]
 
 
 @pytest.mark.asyncio
@@ -163,7 +163,7 @@ async def test_unknown_model_route_falls_back_only_on_404() -> None:
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
-    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/"]
+    assert requests == ["https://auto.ru/cars/ford/all/", "https://auto.ru/cars/ford/ranger/all/?with_discount=false", "https://auto.ru/cars/ford/all/?with_discount=false"]
 
 
 @pytest.mark.parametrize(
@@ -367,3 +367,29 @@ def test_public_equipment_list_keeps_options_not_category_counts():
         "<ul><li>Подогрев сидений</li><li>Круиз-контроль</li></ul></section>"
     )
     assert car.equipment == ["Подогрев сидений", "Круиз-контроль"]
+
+
+def test_undiscounted_visible_price_overrides_jsonld():
+    url = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
+    html = DETAIL_HTML + '''<div class="PriceUsedOfferNew-x">
+        <span>от 2 400 000 ₽</span><span>2 800 000 ₽ без скидок</span></div>'''
+    car = next(car for car in parse_auto_ru_html(html, page_url=url) if car.source_url == url)
+    assert car.price == 2_800_000
+
+
+@pytest.mark.asyncio
+async def test_auto_ru_search_uses_undiscounted_prices_and_recent_filter():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML)
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(search_recent_days=14, search_max_mileage_km=10_000, year_from=2026)
+    )
+    from urllib.parse import parse_qs
+    query = parse_qs(requests[-1].url.query.decode())
+    assert query == {"with_discount": ["false"], "top_days": ["14"],
+                     "km_age_to": ["10000"], "year_from": ["2026"]}
+    assert requests[-1].url.path == "/cars/all/"

@@ -90,10 +90,13 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     return filters.model_copy(update={"max_mileage_km": 10_000})
 
 
+NEW_CAR_MAX_MILEAGE_KM = 10_000
+
+
 def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
     if filters.vehicle_condition != "new":
         return filters
-    maximum = min(filters.max_mileage_km, 100) if filters.max_mileage_km is not None else 100
+    maximum = min(filters.max_mileage_km, NEW_CAR_MAX_MILEAGE_KM) if filters.max_mileage_km is not None else NEW_CAR_MAX_MILEAGE_KM
     return filters.model_copy(update={"max_mileage_km": maximum})
 
 
@@ -148,15 +151,15 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     if filters.vehicle_condition == "new":
         if listing.mileage_km is None and listing.extra.get("vehicle_condition") != "new":
             return None
-        if listing.mileage_km is not None and listing.mileage_km > 100:
+        if listing.mileage_km is not None and listing.mileage_km > NEW_CAR_MAX_MILEAGE_KM:
             return None
     elif filters.vehicle_condition and listing.extra.get("vehicle_condition") != filters.vehicle_condition:
         return None
     for field in ("brand", "model"):
         wanted = getattr(filters, field)
         if wanted and getattr(listing, field).casefold() != wanted.casefold():
-            requested = re.sub(r"[\s-]+", "", wanted.casefold())
-            actual = re.sub(r"[\s-]+", "", listing.model.casefold())
+            requested = re.sub(r"[\s_-]+", "", wanted.casefold())
+            actual = re.sub(r"[\s_-]+", "", listing.model.casefold())
             badge_match = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
             requested_full = requested + badge_match[1] if badge_match and re.fullmatch(r"[a-z]{2,}", requested) else requested
             same_combined = field == "model" and requested_full == actual

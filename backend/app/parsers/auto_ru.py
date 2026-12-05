@@ -1,6 +1,7 @@
 """Public Auto.ru vehicle facts; missing facts remain unknown seller claims."""
 
 import re
+from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -442,7 +443,26 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     primary_city = locations.select_one(
         ".CardSellerNamePlace2__address .MetroListPlace__regionName"
     )
+    visible_prices: dict[str, int | None] = {}
+    for listing_card in locations.select('[class*="ListingItemUniversal-"]'):
+        link = listing_card.select_one("a.ListingItemTitle__link[href]")
+        price_node = listing_card.select_one('[class*="ListingItemUniversalPrice-"]')
+        if link and price_node:
+            try:
+                visible_prices[validate_listing_url(str(link["href"]))] = _visible_price(price_node)
+            except ValueError:
+                continue
+    if primary is not None:
+        price_node = locations.select_one('[class*="PriceUsedOfferNew-"]')
+        if price_node is not None and primary.source_url:
+            visible_prices[primary.source_url] = _visible_price(price_node)
+    # Visible prices override JSON-LD, which can contain a conditional discounted price.
+    listings = [item for item in listings if item.source_url not in visible_prices
+                or visible_prices[item.source_url] is not None]
     for listing in listings:
+        visible_price = visible_prices.get(listing.source_url or "")
+        if visible_price is not None:
+            listing.price = Decimal(visible_price)
         if listing is primary and (catalog_specs := _catalog_specs(locations)):
             listing.extra["catalog_specs"] = cast(JsonValue, catalog_specs)
         listing.city = cities.get(listing.source_url or "")

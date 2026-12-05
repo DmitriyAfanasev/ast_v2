@@ -93,6 +93,9 @@ class CarSearchFilters(Schema):
     color: str | None = None
     search_colors: list[str] = Field(default_factory=list, exclude=True)
     search_max_mileage_km: int | None = Field(default=None, ge=0, exclude=True)
+    search_recent_days: int | None = Field(default=None, gt=0, exclude=True)
+    search_no_damage: bool = Field(default=False, exclude=True)
+    search_in_stock: bool = Field(default=False, exclude=True)
     preferences: str = Field(
         default="", validation_alias=AliasChoices("preferences", "additional_wishes")
     )

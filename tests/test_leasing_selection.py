@@ -267,3 +267,10 @@ def test_vat_for_full_vat_price_in_both_offer_workflows():
     assert listing_vat(listing.model_copy(update={
         'description_original': 'Цена указана с полным НДС, цена без НДС по запросу.'
     })) == VatStatus.UNKNOWN
+
+
+def test_auto_ru_model_slug_matches_requested_model():
+    listing = CarListing(source="auto_ru", external_id="1", brand="Mazda", model="cx_5",
+                         price=2_800_000, currency="RUB", country="RU")
+    assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-5")) is not None
+    assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-50")) is None

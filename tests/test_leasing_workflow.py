@@ -165,7 +165,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
                     currency="RUB",
                     country="RU",
                     color="black",
-                    year=2024,
+                    year=datetime.now().year,
                     engine_volume_cm3=2000,
                     power_hp=200,
                     fuel_type="petrol",
@@ -238,11 +238,11 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
             self.source = source
 
         async def search(self, filters):
-            assert filters.vehicle_condition is None and filters.search_max_mileage_km is None and filters.sort_by_price
+            assert filters.vehicle_condition is None and filters.search_max_mileage_km == 10_000 and filters.sort_by_price
             # Interleave prices so both sources appear among the five cheapest.
             base = 100 if self.source == "auto_ru" else 101
             return [CarListing(source=self.source, external_id=str(i), brand="Audi", model="A8",
-                               price=base + i * 2,
+                               year=now.year, price=base + i * 2,
                                currency="RUB", country="RU", description_original="Авто",
                                # The most expensive Drom listing is the newest.
                                published_at=now - timedelta(days=1 if self.source == "drom" and i == 5 else 30),
@@ -251,7 +251,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
                     for i in range(6)]
 
         async def get_listing(self, listing_id):
-            return (await self.search(CarSearchFilters(sort_by_price=True)))[int(listing_id)]
+            return (await self.search(CarSearchFilters(sort_by_price=True, search_max_mileage_km=10_000)))[int(listing_id)]
 
     async def analyze(listing, client):
         analyzed.append((listing.source, listing.external_id))
@@ -278,7 +278,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
     ("new", None, 15, True),
     ("new", None, 16, True),
     ("new", None, 100, True),
-    ("new", None, 101, False),
+    ("new", None, 10_001, False),
     ("new", None, None, True),
     ("new", 100, 16, True),
     ("new", 10, 11, False),
@@ -290,7 +290,7 @@ async def test_new_car_mileage_limit(monkeypatch, condition, requested, mileage,
                                 max_mileage_km=requested)
 
     listing = CarListing(source="auto_ru", external_id="1", brand="Audi", model="A8",
-                         price=100, currency="RUB", country="RU", mileage_km=mileage,
+                         price=100, currency="RUB", country="RU", year=datetime.now().year, mileage_km=mileage,
                          photos=["https://example.com/a.jpg"], extra={"vehicle_condition": condition})
 
     class Provider:
@@ -443,9 +443,9 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
         async def search(self, filters: CarSearchFilters) -> list[CarListing]:
             return [
                 CarListing(source="test", external_id="wrong-color", brand="Audi", model="A8",
-                           price=50, currency="RUB", country="RU", color="white"),
+                           price=50, currency="RUB", country="RU", year=datetime.now().year, color="white"),
                 CarListing(source="test", external_id="over-budget", brand="Audi", model="A8",
-                           price=200, currency="RUB", country="RU", color="black"),
+                           price=200, currency="RUB", country="RU", year=datetime.now().year, color="black"),
             ]
 
         async def get_listing(self, listing_id: str) -> CarListing:
@@ -492,3 +492,26 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
     assert result is None
     assert calls == ["auto_ru", "drom"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("year_from,year_to", [(None, None), (2021, None), (None, 2022)])
+async def test_default_year_applies_only_when_no_year_requested(monkeypatch, year_from, year_to):
+    seen = []
+
+    async def extract(text, client):
+        return CarSearchFilters(brand="Audi", model="A8", year_from=year_from, year_to=year_to)
+
+    class Provider:
+        async def search(self, filters):
+            seen.append(filters)
+            return []
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    await prepare_offer("текст", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0))
+    assert seen[0].year_from == (datetime.now().year if year_from is None and year_to is None else year_from)
+    assert seen[0].year_to == year_to
+    assert seen[0].search_recent_days == 14
+    assert seen[0].search_no_damage is True
+    assert seen[0].search_in_stock is True

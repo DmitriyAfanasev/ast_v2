@@ -140,7 +140,8 @@ class DromProvider:
             brand_path += filters.vehicle_condition + "/"
         if (filters.year_from is not None and filters.year_from == filters.year_to
                 and not filters.vehicle_condition and not filters.search_colors
-                and filters.search_max_mileage_km is None):
+                and filters.search_max_mileage_km is None and not filters.search_no_damage
+                and not filters.search_in_stock):
             path += f"year-{filters.year_from}/"
             brand_path += f"year-{filters.year_from}/"
             if filters.sort_by_price:
@@ -148,6 +149,10 @@ class DromProvider:
                 brand_path += "?order=price"
         else:
             params: dict[str, int | str | list[str]] = {}
+            if filters.search_in_stock:
+                params["whereabouts[]"] = ["0"]
+            if filters.search_no_damage:
+                params["damaged"] = "2"
             if filters.year_from is not None:
                 params["minyear"] = filters.year_from
             if filters.year_to is not None:

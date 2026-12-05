@@ -389,6 +389,8 @@ async def prepare_offer(
 ) -> PreparedOffer | None:
     client = leasing_client(settings)
     filters = apply_new_car_mileage_limit(await extract_request(text, client))
+    if filters.year_from is None and filters.year_to is None:
+        filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
     # Provider-side strict filters would discard partial matches and use the old pricing engine.
     search_filters = CarSearchFilters(
@@ -396,6 +398,8 @@ async def prepare_offer(
         vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
         sort_by_price=True, year_from=filters.year_from, year_to=filters.year_to,
         search_colors=color_alternatives(filters.color),
+        search_max_mileage_km=filters.max_mileage_km if filters.vehicle_condition == "new" else None,
+        search_recent_days=14, search_no_damage=True, search_in_stock=True,
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     names = list(dict.fromkeys(

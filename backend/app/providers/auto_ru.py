@@ -147,7 +147,13 @@ class AutoRuProvider:
                 log.warning("Auto.ru model route not found: brand=%s model=%s; searching brand page",
                             filters.brand, filters.model)
         section = "new" if filters.vehicle_condition == "new" else "used" if filters.vehicle_condition == "used" else "all"
-        year_params = {}
+        year_params: dict = {"with_discount": "false"}
+        if filters.search_in_stock:
+            year_params["in_stock"] = "IN_STOCK"
+        if filters.search_no_damage:
+            year_params["resolution_filter"] = "is_accidents_ok"
+        if filters.search_recent_days is not None:
+            year_params["top_days"] = filters.search_recent_days
         if filters.year_from is not None:
             year_params["year_from"] = filters.year_from
         if filters.year_to is not None:

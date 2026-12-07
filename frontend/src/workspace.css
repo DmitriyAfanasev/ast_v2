@@ -24,3 +24,36 @@
 @media(min-width:851px){.history-columns,.history-row{grid-template-columns:minmax(0,1.8fr) minmax(120px,1.1fr) minmax(95px,.75fr) minmax(90px,.8fr) minmax(120px,.9fr);gap:18px}}
 @media(min-width:651px) and (max-width:850px){.history-columns,.history-row{grid-template-columns:minmax(0,1.4fr) minmax(90px,1fr) minmax(85px,.8fr) minmax(85px,.8fr) minmax(100px,.9fr);gap:10px}}
 @media(max-width:650px){.history-vehicle{grid-column:1/-1}.history-vehicle strong{font-size:14px}}
+.history-pagination{display:flex;align-items:center;justify-content:center;gap:12px;color:#63707e;font-size:13px}.history-pagination button:disabled{color:#89929c;cursor:default}
+.quote-progress{display:grid;gap:3px;margin-top:6px;color:#63707e;font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}.quote-progress strong{color:#4f5c69}
+
+/* Small usability refinements for the quote workspace. */
+.workspace-kicker,.workspace-overline{font-size:12px}
+.workspace-heading>div>p:last-child,.create-description,.history-heading p:last-child{color:#5d6875}
+.create-main form label{font-size:14px}
+.workspace-input{border:1px solid #d5d9de;background:#fff}
+.workspace-input:focus-within{box-shadow:0 0 0 3px #ee702c22;border-color:#e66a27}
+.workspace-input input::placeholder{color:#77818c}
+.workspace-price-section{padding:0;overflow:hidden}
+.workspace-price-heading{min-height:48px;padding:0 14px;cursor:pointer;list-style:none}
+.workspace-price-heading::-webkit-details-marker{display:none}
+.price-summary-title{display:inline-flex;align-items:center;gap:9px;color:#28323e;font-size:14px;font-weight:800}
+.workspace-price-heading .price-summary-title{padding:0;background:none;color:#28323e}
+.price-summary-title svg{width:17px;height:17px;color:#e96826;transition:transform .15s}
+.workspace-price-section[open] .price-summary-title svg{transform:rotate(45deg)}
+.workspace-price-fields{padding:0 14px 14px}
+.workspace-price-fields .workspace-price-heading{min-height:auto;padding:0;cursor:default}
+.workspace-price-help{font-size:13px;color:#5f6b78}
+.workspace-price-input{border-color:#d5d9de}
+.workspace-platforms{font-size:13px;color:#687482}
+.workspace-platforms strong{padding:4px 9px;border-radius:20px;background:#f2f1ee;color:#4f5b67}
+.history-columns{font-size:11px;color:#697582}
+.source-text a,.history-date small,.history-vehicle small,.history-footnote{color:#697582}
+.action-muted{font-size:13px;color:#687482}
+.history-empty p{font-size:14px;color:#687482}
+.workspace-history-link{padding:9px 12px;border:1px solid #d8dce0;border-radius:7px;background:#fff}
+.workspace-history-link:hover{border-color:#e96826}
+.workspace-spinner{width:16px;height:16px;border:2px solid #ffffff70;border-top-color:#fff;border-radius:50%;animation:workspace-spin .7s linear infinite}
+@keyframes workspace-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.workspace-spinner{animation:none}}
+@media(max-width:650px){.workspace-history-link{align-self:flex-start}.workspace-price-heading{padding:0 12px}.workspace-price-fields{padding:0 12px 12px}}

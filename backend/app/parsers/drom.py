@@ -170,6 +170,10 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
         record["extra"]["equipment_display"] = attributes["Комплектация"]
     record["extra"]["attributes"] = attributes
     description = soup.select_one('[data-ftid="bulletin-description"] [data-ftid="value"]')
+    if description is None or not _text(description):
+        # Drom has changed the inner description markup over time. Keep the
+        # whole visible description block when the dedicated value node is absent.
+        description = soup.select_one('[data-ftid="bulletin-description"]')
     text = description.get_text("\n", strip=True) if description else ""
     record["description_original"] = mask_contacts(text)
     record["equipment"] = extract_seller_equipment(text.splitlines())

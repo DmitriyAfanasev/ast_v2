@@ -12,6 +12,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
+from app.domain.urls import validate_public_url
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing, listing_source_text
 from app.parsers.auto_ru import validate_listing_url as auto_url
@@ -24,7 +25,8 @@ from app.providers.base import (
 )
 from app.providers.drom import DromProvider
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
-from app.quotes.models import PreparedQuote, QuoteError, VehicleInfo
+from app.quotes.models import PreparedQuote, QuoteError, QuoteStage, VehicleInfo
+from app.quotes.ports import ReportStage
 from app.services.leasing_selection import LeasingCandidate, explicit_price_vat, final_price
 from app.services.leasing_workflow import render_offer
 from app.services.photo_review import prepare_reviewed_photos
@@ -33,15 +35,23 @@ log = logging.getLogger(__name__)
 
 
 def resolve_link(url: str) -> tuple[str, str]:
-    host = urlsplit(url).hostname or ""
     try:
-        if host.lower() == "auto.ru":
-            return "auto_ru", auto_url(url)
-        if host.lower() == "auto.drom.ru" or host.lower().endswith(".drom.ru"):
-            return "drom", drom_url(url)
-    except (InvalidListing, ValueError) as exc:
-        raise ValueError("Нужна прямая ссылка на объявление автомобиля") from exc
-    raise ValueError("Площадка или тип ссылки не поддерживаются")
+        host = urlsplit(validate_public_url(url)).hostname or ""
+    except InvalidListing as exc:
+        raise ValueError("Укажите корректную HTTPS-ссылку на объявление Auto.ru или Дрома.") from exc
+    if host == "auto.ru":
+        platform, name, validate = "auto_ru", "Auto.ru", auto_url
+    elif host == "drom.ru" or host.endswith(".drom.ru"):
+        platform, name, validate = "drom", "Дром", drom_url
+    else:
+        raise ValueError("Поддерживаются объявления Auto.ru и Дрома.")
+    try:
+        return platform, validate(url)
+    except InvalidListing as exc:
+        raise ValueError(
+            f"Откройте объявление конкретного автомобиля на площадке «{name}» "
+            "и скопируйте ссылку из адресной строки."
+        ) from exc
 
 
 class PinnedTransport(httpx.AsyncBaseTransport):
@@ -69,7 +79,8 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
 class DirectListingProcessor:
     async def prepare(
-        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
+        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None,
+        report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         actual_platform, canonical = resolve_link(url)
         if actual_platform != platform:
@@ -109,12 +120,16 @@ class DirectListingProcessor:
             raise QuoteError("В объявлении недостаточно данных об автомобиле")
         if manual_price_rub is None and (listing.price <= 0 or listing.currency != "RUB"):
             raise QuoteError("В объявлении недостаточно данных для расчёта КП")
+        if report_stage is not None:
+            await report_stage(QuoteStage.ANALYZING_LISTING)
         try:
             listing, vat = await analyze_listing(listing, leasing_client(get_settings()))
         except Exception:
             log.warning("Codex listing analysis failed for %s; using parsed details", platform,
                         exc_info=True)
             vat, _ = explicit_price_vat(listing_source_text(listing))
+        if report_stage is not None:
+            await report_stage(QuoteStage.PREPARING_PHOTOS)
         candidate = LeasingCandidate(listing, vat, Decimal(0))
         price = manual_price_rub
         if price is None:
@@ -124,6 +139,8 @@ class DirectListingProcessor:
                 Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
             )
         photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
+        if report_stage is not None:
+            await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(
             render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None
         )

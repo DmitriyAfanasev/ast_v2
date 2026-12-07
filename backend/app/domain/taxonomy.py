@@ -29,9 +29,24 @@ TRANSMISSIONS = {
     ),
     "manual": ("manual", "manual_gear", "schaltgetriebe", "механика", "мкпп", "수동"),
     "cvt": ("cvt", "вариатор", "무단변속기"),
-    "robot": ("robot", "робот", "dct", "dsg", "doppelkupplungsgetriebe"),
+    "robot": (
+        "robot", "робот", "роботизированный", "роботизированная", "роботизированное",
+        "роботизированной", "роботизированную", "роботизированным", "роботизированного",
+        "роботизированная коробка", "роботизированная коробка передач", "роботизированная кпп",
+        "dct", "dsg", "doppelkupplungsgetriebe",
+    ),
 }
-TABLES = {"color": COLORS, "fuel_type": FUELS, "transmission": TRANSMISSIONS}
+DRIVES = {
+    "full": ("full", "полный", "полный привод", "4wd", "awd", "4x4"),
+    "front": ("front", "передний", "передний привод", "fwd"),
+    "rear": ("rear", "задний", "задний привод", "rwd"),
+}
+TABLES = {
+    "color": COLORS,
+    "fuel_type": FUELS,
+    "transmission": TRANSMISSIONS,
+    "drive": DRIVES,
+}
 
 
 def color_alternatives(value: str | None) -> list[str]:

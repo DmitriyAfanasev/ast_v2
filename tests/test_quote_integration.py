@@ -8,16 +8,14 @@ from decimal import Decimal
 import asyncpg
 import pytest
 from app.infra.postgres import PostgresQuotes
-from app.quotes.models import PreparedQuote, Status, VehicleInfo
+from app.quotes.models import PreparedQuote, QuoteStage, Status, VehicleInfo
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
-pytestmark = pytest.mark.skipif(not DB or not REDIS, reason="Нужны выделенные PostgreSQL и Redis")
-
-
 @pytest.mark.asyncio
+@pytest.mark.skipif(not DB or not REDIS, reason="Нужны выделенные PostgreSQL и Redis")
 async def test_outbox_and_recovery(monkeypatch, tmp_path):
     monkeypatch.setenv("QUOTE_DATABASE_URL", DB)
     monkeypatch.setenv("QUOTE_QUEUE_REDIS_URL", REDIS)
@@ -29,8 +27,9 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     class Processor:
         prices = []
 
-        async def prepare(self, url, platform, *, manual_price_rub=None):
+        async def prepare(self, url, platform, *, manual_price_rub=None, report_stage=None):
             Processor.prices.append((url, manual_price_rub))
+            await report_stage(QuoteStage.PREPARING_PHOTOS)
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
     monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
@@ -63,7 +62,10 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     await broker.start()
     await StreamQueue(broker, "test:queue:quotes").publish(quote.id, 1)
     await redis.xreadgroup("ast-quote-workers", "dead", {"test:queue:quotes": ">"}, count=1)
-    await repo.begin(quote.id, 1)
+    started = await repo.begin(quote.id, 1)
+    assert started.processing_stage == QuoteStage.LOADING_LISTING
+    await repo.set_stage(quote.id, 2, QuoteStage.ANALYZING_LISTING)
+    assert (await repo.get(quote.id)).processing_stage == QuoteStage.LOADING_LISTING
     # The pending entry is the only delivery for this quote.
     async with pool.acquire() as c:
         await c.execute("UPDATE quote_outbox SET published_at=now() WHERE quote_id=$1", quote.id)
@@ -79,6 +81,12 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
                 break
         result = await repo.get(quote.id)
         assert result.status == Status.READY
+        assert result.processing_stage == QuoteStage.SAVING_PDF
+        assert result.processing_started_at == started.processing_started_at
+        assert result.processing_started_at <= result.search_finished_at <= result.processing_finished_at
+        search_finished_at = result.search_finished_at
+        await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
+        assert (await repo.get(quote.id)).search_finished_at == search_finished_at
         assert (result.vehicle_make, result.vehicle_model, result.vehicle_year) == (
             "Toyota", "Camry", 2021
         )
@@ -94,4 +102,53 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         await redis.aclose()
         await pool.close()
         await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL")
+async def test_quote_progress_and_timing_follow_current_attempt():
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            repo = PostgresQuotes(session)
+            quote = await repo.create("https://auto.drom.ru/toyota/camry/12345680.html", "drom")
+            started = await repo.begin(quote.id, 1)
+            assert started.processing_stage == QuoteStage.LOADING_LISTING
+            await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
+            found = await repo.get(quote.id)
+            assert found.processing_started_at == started.processing_started_at
+            assert started.processing_started_at <= found.search_finished_at
+            assert found.processing_finished_at is None
+
+            await repo.fail(quote.id, 1, "Ошибка PDF", retry=False)
+            failed = await repo.get(quote.id)
+            assert failed.search_finished_at == found.search_finished_at
+            assert failed.search_finished_at <= failed.processing_finished_at
+
+            queued = await repo.retry(quote.id)
+            assert queued.attempt == 2
+            assert queued.processing_stage is None
+            assert queued.processing_started_at is None
+            assert queued.search_finished_at is None
+            assert queued.processing_finished_at is None
+            await repo.begin(quote.id, 2)
+            await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
+            restarted = await repo.get(quote.id)
+            assert failed.processing_finished_at <= restarted.processing_started_at
+            assert restarted.processing_stage == QuoteStage.LOADING_LISTING
+            assert restarted.search_finished_at is None
+
+            await repo.fail(quote.id, 2, "Площадка недоступна", retry=True)
+            queued = await repo.get(quote.id)
+            assert queued.attempt == 3
+            assert queued.processing_started_at is None
+            assert queued.search_finished_at is None
+            assert queued.processing_finished_at is None
+            await repo.begin(quote.id, 3)
+            await repo.fail(quote.id, 3, "Площадка недоступна", retry=False)
+            failed = await repo.get(quote.id)
+            assert failed.processing_started_at <= failed.search_finished_at
+            assert failed.search_finished_at == failed.processing_finished_at
+    finally:
         await engine.dispose()

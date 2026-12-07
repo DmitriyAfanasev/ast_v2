@@ -136,8 +136,7 @@ class DromProvider:
             if route:
                 path = route
             else:
-                log.warning("Drom model route not found: brand=%s model=%s; searching brand page",
-                            filters.brand, filters.model)
+                log.warning("Drom model route not found; searching brand page")
         fuel_paths = {"petrol": "benzin", "diesel": "dizel", "hybrid": "hybrid", "electric": "electro"}
         if filters.fuel_type in fuel_paths:
             path += fuel_paths[filters.fuel_type] + "/"

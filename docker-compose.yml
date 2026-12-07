@@ -1,6 +1,12 @@
 name: ast-leasing
+x-log-rotation: &log-rotation
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
 services:
   leasing:
+    logging: *log-rotation
     build: .
     init: true
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]
@@ -17,6 +23,7 @@ services:
     restart: on-failure
 
   postgres:
+    logging: *log-rotation
     image: postgres:16-bookworm
     environment:
       POSTGRES_USER: ast
@@ -32,6 +39,7 @@ services:
     restart: unless-stopped
 
   redis:
+    logging: *log-rotation
     image: redis:7-bookworm
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
     volumes:
@@ -44,12 +52,13 @@ services:
     restart: unless-stopped
   
   api:
+    logging: *log-rotation
     build: .
     env_file: .env
     environment:
       QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
       QUOTE_FILES_PATH: /data/quotes
-    command: ["uv", "run", "--no-sync", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api"]
     volumes:
       - quote_pdf_data:/data/quotes
     depends_on:
@@ -62,6 +71,7 @@ services:
     restart: unless-stopped
 
   quote_worker:
+    logging: *log-rotation
     build: .
     init: true
     env_file: .env
@@ -80,11 +90,21 @@ services:
     restart: unless-stopped
 
   frontend:
+    logging: *log-rotation
     build: ./frontend
     ports:
       - "127.0.0.1:${QUOTE_WEB_PORT:-8080}:80"
     depends_on:
       api: {condition: service_healthy}
+    restart: unless-stopped
+
+  dozzle:
+    image: amir20/dozzle:v11.4.1
+    logging: *log-rotation
+    ports:
+      - "127.0.0.1:${DOZZLE_PORT:-8081}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
 
 volumes:

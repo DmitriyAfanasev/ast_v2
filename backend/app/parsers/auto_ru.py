@@ -299,10 +299,20 @@ def _catalog_specs(soup: Any) -> dict[str, str]:
 
 def _seller_equipment(soup: Any) -> list[str]:
     """Use only the seller's explicitly delimited equipment list, not advertising text."""
-    description = soup.select_one('[class*="CardDescriptionHTML-"]')
-    if not description:
+    text = _seller_description(soup)
+    if not text:
         return []
-    return extract_seller_equipment(description.get_text("\n", strip=True).splitlines())
+    return extract_seller_equipment(text.splitlines())
+
+
+def _seller_description(soup: Any) -> str:
+    """Read the complete visible seller description across known Auto.ru markup variants."""
+    description = (
+        soup.select_one('[class*="CardDescriptionHTML-"]')
+        or soup.select_one('[class*="CardDescription-"]')
+        or soup.select_one('[data-testid*="description"]')
+    )
+    return mask_contacts(description.get_text("\n", strip=True)) if description else ""
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
@@ -482,7 +492,7 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         elif listing is primary:
             attributes = {key: value for key, value in facts.attributes.items()}
             text = " ".join(facts.rows + facts.heading)
-            listing.description_original = "\n".join(facts.description)
+            listing.description_original = "\n".join(facts.description) or _seller_description(locations)
             listing.equipment = list(dict.fromkeys(facts.equipment + _seller_equipment(locations)))
             status = locations.select_one(".CardHead__infoItem.CardHead__year")
             if status and status.get_text(" ", strip=True).casefold() == "новый":

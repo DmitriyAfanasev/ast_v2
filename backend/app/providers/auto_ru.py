@@ -103,7 +103,7 @@ class AutoRuProvider:
                         html,
                         re.IGNORECASE,
                     ):
-                        raise ProviderUnavailable("Auto.ru запросил CAPTCHA; обход не выполняется")
+                        raise ProviderAccessRestricted("Auto.ru запросил CAPTCHA; обход не выполняется")
                     return self._parse_listings(html, page_url=url)
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError) as exc:
             raise ProviderUnavailable(
@@ -152,8 +152,7 @@ class AutoRuProvider:
             if route:
                 path = route.replace("https://auto.ru/cars/", base_path, 1)
             else:
-                log.warning("Auto.ru model route not found: brand=%s model=%s; searching brand page",
-                            filters.brand, filters.model)
+                log.warning("Auto.ru model route not found; searching brand page")
         section = "new" if filters.vehicle_condition == "new" else "used" if filters.vehicle_condition == "used" else "all"
         year_params: dict = {"with_discount": "false"}
         if filters.sort_by_price:
@@ -164,15 +163,37 @@ class AutoRuProvider:
         if filters.power_hp is not None:
             year_params["power_from"] = str(filters.power_hp)
             year_params["power_to"] = str(filters.power_hp)
-        engine = {"petrol": "GASOLINE", "diesel": "DIESEL", "electric": "ELECTRO", "hybrid": "HYBRID"}.get(filters.fuel_type or "")
-        transmission = {"automatic": "AUTOMATIC", "manual": "MECHANICAL", "robot": "ROBOT", "cvt": "VARIATOR"}.get(filters.transmission or "")
+        # Auto.ru's current UI represents common categorical filters as path
+        # segments (for example /engine-benzin/transmission-robot/).
+        engine_path = {
+            "petrol": "engine-benzin",
+            "diesel": "engine-dizel",
+            "electric": "engine-electro",
+        }.get(filters.fuel_type or "")
+        transmission_path = {
+            "automatic": "transmission-automatic",
+            "manual": "transmission-manual",
+            "robot": "transmission-robot",
+            "cvt": "transmission-variator",
+        }.get(filters.transmission or "")
+        body_path = None
+        if (filters.body_type or "").casefold().replace("ё", "е") in {
+            "suv", "внедорожник", "внедорожник 5 дв.", "внедорожник 5 дв",
+        }:
+            body_path = "body-allroad_5_doors"
+        search_segments = [segment for segment in (engine_path, transmission_path, body_path) if segment]
+        engine = {"hybrid": "HYBRID"}.get(filters.fuel_type or "")
         drive = {"front": "FORWARD_CONTROL", "full": "ALL_WHEEL_DRIVE", "rear": "REAR_DRIVE"}.get(filters.drive or "")
         if engine:
             year_params["engine_group"] = engine
-        if transmission:
-            year_params["transmission"] = transmission
         if drive:
             year_params["gear_type"] = drive
+        steering = {
+            "left": "LEFT", "левый": "LEFT", "лев": "LEFT",
+            "right": "RIGHT", "правый": "RIGHT", "прав": "RIGHT",
+        }.get((filters.steering_wheel or "").casefold())
+        if steering:
+            year_params["steering_wheel"] = steering
         if filters.search_in_stock:
             year_params["in_stock"] = "IN_STOCK"
         if filters.search_no_damage:
@@ -189,14 +210,17 @@ class AutoRuProvider:
         if filters.search_colors and all(color in colors for color in filters.search_colors):
             year_params["color"] = [colors[color] for color in filters.search_colors]
         query = "?" + urlencode(year_params, doseq=True) if year_params else ""
+        suffix = "/".join(search_segments) + "/" if search_segments else ""
+        search_path = path + section + "/" + suffix
+        brand_search_path = brand_path + section + "/" + suffix
         try:
             listings = (brand_listings if path == brand_path and brand_listings is not None and section == "all" and not query
-                        else await self.fetch_listings(path + section + "/" + query))
+                        else await self.fetch_listings(search_path + query))
         except ProviderRequestRejected as exc:
             if exc.status_code != 404 or path == brand_path:
                 raise
             listings = (brand_listings if brand_listings is not None and section == "all" and not query
-                        else await self.fetch_listings(brand_path + section + "/" + query))
+                        else await self.fetch_listings(brand_search_path + query))
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})

@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
@@ -21,11 +22,16 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives, normalize_taxonomy
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
-from app.providers.base import Provider, ProviderAccessRestricted, ProviderRequestRejected, ProviderUnavailable
+from app.providers.base import (
+    Provider,
+    ProviderAccessRestricted,
+    ProviderRequestRejected,
+    ProviderUnavailable,
+)
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
-    LeasingCandidate,
     POPULAR_COLOR_PREMIUM_RUB,
+    LeasingCandidate,
     VatStatus,
     color_priority,
     final_price,
@@ -34,6 +40,7 @@ from app.services.leasing_selection import (
     select_candidate,
     use_default_color_priority,
 )
+from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 
 log = logging.getLogger(__name__)
@@ -51,6 +58,10 @@ COLOR_LABELS = {
 class PreparedOffer:
     pdf: bytes
     listing_url: str | None
+
+
+class OfferPreparationError(RuntimeError):
+    """A preparation failure with a reason safe to show in mail history."""
 
 
 def proposal_photos(urls: list[str]) -> list[bytes | None]:
@@ -82,10 +93,16 @@ def proposal_features(listing: CarListing) -> list[str]:
         r"цифров\w*\s+(?:панел\w*|прибор\w*)|виртуальн\w*\s+(?:панел\w*|прибор\w*|cockpit)|virtual\s+cockpit",
         r"мультимеди\w*.*(?:экран|диспле|систем)|(?:экран|диспле\w*).*(?:мультимеди|сенсор)|сенсорн\w*\s+(?:экран|диспле)",
         r"многофункциональн\w*\s+рул|мультирул",
-        r"панорам|sky\s*lounge", r"камер\w*.*(?:360|кругов)|кругов\w*\s+обзор",
+        r"панорам|sky\s*lounge",
+        r"подвеск\w*.*(?:пневмо|адаптив|активн|регулируем)|(?:пневмо|адаптив|активн)\w*\s+подвеск",
+        r"камер\w*.*(?:360|кругов)|кругов\w*\s+обзор",
         r"массаж.*сиден|сиден\w*.*массаж", r"вентиляц\w*.*сиден|сиден\w*.*вентиляц",
         r"подогрев.*сиден|обогрев.*сиден|сиден\w*.*подогрев", r"автодоводчик|доводчик",
-        r"адаптивн.*круиз", r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
+        r"адаптивн.*круиз",
+        r"слеп\w*\s+зон|blind\s*spot|смен\w*\s+полос|удержани\w*\s+полос|помощ\w*.*полос",
+        r"памят\w*.*(?:сиден|сидень|настроек)|(?:сиден\w*|сидень\w*).*памят",
+        r"бесключев\w*|комфортн\w*\s+доступ|ключ\w*.*(?:доступ|запуск)",
+        r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
         r"аудиосистем|harman|bang\s*\&\s*olufsen|bose|bowers",
         r"адаптивн.*фар|матричн\w*\s+фар|светодиодн.*фар", r"климат", r"carplay|android\s+auto",
         r"легкосплавн\w*\s+диск|лит\w*\s+диск", r"(?:кожан\w*|кож\w*|ч[её]рн\w*).*(?:обивк|сиден|салон)",
@@ -441,15 +458,24 @@ def render_offer(
 
 
 async def prepare_offer(
-    text: str, settings: Settings, vat: Decimal, markup: Decimal
+    text: str, settings: Settings, vat: Decimal, markup: Decimal,
+    *, report_progress: ReportProgress | None = None,
 ) -> PreparedOffer | None:
-    client = leasing_client(settings)
-    filters = await extract_request(text, client)
+    async def report_stage(stage: OfferStage) -> None:
+        if report_progress is not None:
+            await report_progress(stage, None)
+
+    await report_stage(OfferStage.EXTRACTING_REQUEST)
+    try:
+        client = leasing_client(settings)
+        filters = await extract_request(text, client)
+    except Exception as exc:
+        raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     if filters.max_mileage_km is None:
         filters = filters.model_copy(update={"max_mileage_km": 10_000})
     if filters.year_from is None and filters.year_to is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
-    log.info("Leasing request filters: %s", filters.model_dump(exclude_none=True))
+    log.info("Leasing request parsed")
     # Provider-side strict filters would discard partial matches and use the old pricing engine.
     search_filters = CarSearchFilters(
         brand=filters.brand, model=filters.model, countries=["RU"], limit=100,
@@ -459,6 +485,7 @@ async def prepare_offer(
         search_max_mileage_km=filters.max_mileage_km,
         engine_volume_cm3=filters.engine_volume_cm3, power_hp=filters.power_hp,
         fuel_type=filters.fuel_type, transmission=filters.transmission, drive=filters.drive,
+        body_type=filters.body_type, steering_wheel=filters.steering_wheel, trim=filters.trim,
         search_recent_days=14, search_no_damage=True, search_in_stock=True,
     )
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
@@ -467,7 +494,7 @@ async def prepare_offer(
         if (canonical := PROVIDER_ALIASES.get(name, name)) in RUSSIAN_PROVIDERS
     ))
     if not names:
-        raise RuntimeError("No Russian leasing search providers are enabled")
+        raise OfferPreparationError("Поиск недоступен. Ни одна площадка объявлений не настроена.")
     log.info("Leasing Russian providers: %s", names)
     log.info("Leasing marketplace filters: auto_ru_recent_days=%s no_damage=%s in_stock=%s; "
              "listings filtered by the marketplace are not individually visible",
@@ -487,7 +514,15 @@ async def prepare_offer(
             provider_filters = provider_filters.model_copy(update={
                 "year_from": filters.year_from, "year_to": filters.year_to,
             })
-        found = await asyncio.wait_for(provider.search(provider_filters), timeout=130)
+        for attempt in range(2):
+            try:
+                found = await asyncio.wait_for(provider.search(provider_filters), timeout=130)
+                break
+            except (ProviderUnavailable, TimeoutError) as exc:
+                if attempt or isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
+                    raise
+                log.warning("Leasing provider %s failed temporarily; retrying search once", name)
+                await asyncio.sleep(1)
         if name == "drom" and provider_filters.model != search_filters.model:
             alternate = provider_filters.model_copy(update={"model": search_filters.model})
             try:
@@ -497,18 +532,59 @@ async def prepare_offer(
             except Exception:
                 if not found:
                     raise
-                log.warning("Additional model search failed for %s", name, exc_info=True)
+                log.warning("Additional model search failed for %s", name)
         return provider, found
 
-    results = await asyncio.gather(*(search(name) for name in names), return_exceptions=True)
+    states = dict.fromkeys(names, ProviderSearchStatus.SEARCHING)
+    progress_lock = asyncio.Lock()
+    if report_progress is not None:
+        await report_progress(OfferStage.SEARCHING, states.copy())
+
+    async def search_with_progress(name: str) -> tuple[Provider, list[CarListing]] | Exception:
+        try:
+            result: tuple[Provider, list[CarListing]] | Exception = await search(name)
+        except Exception as exc:
+            result = exc
+        if report_progress is not None:
+            # The search tasks share the progress reporter's database session.
+            async with progress_lock:
+                states[name] = (
+                    ProviderSearchStatus.FAILED if isinstance(result, Exception)
+                    else ProviderSearchStatus.DONE
+                )
+                await report_progress(OfferStage.SEARCHING, states.copy())
+        return result
+
+    search_tasks = [asyncio.create_task(search_with_progress(name)) for name in names]
+    await asyncio.gather(*search_tasks, return_exceptions=True)
+    results = [task.result() for task in search_tasks]
+    failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
-            log.warning("Leasing provider %s failed: %s", name, result)
+            log.warning("Leasing provider %s failed: %s", name, type(result).__name__)
+            source = "Auto.ru" if name == "auto_ru" else "Дром"
+            if isinstance(result, ProviderAccessRestricted):
+                reason = "площадка ограничила доступ или запросила CAPTCHA"
+            elif isinstance(result, (TimeoutError, httpx.TimeoutException)) or isinstance(
+                result.__cause__, (TimeoutError, httpx.TimeoutException)
+            ):
+                reason = "площадка не ответила вовремя"
+            elif isinstance(result, ProviderRequestRejected):
+                reason = "площадка отклонила запрос"
+            elif isinstance(result, ProviderUnavailable):
+                reason = "площадка недоступна или её страницу не удалось прочитать"
+            else:
+                reason = "ошибка поиска на площадке"
+            failed_sources.append(f"{source} — {reason}")
         else:
             log.info("Leasing provider %s returned %s listings", name, len(result[1]))
     successes = [result for result in results if isinstance(result, tuple)]
-    if len(successes) != len(names):
-        raise RuntimeError("Не удалось проверить все площадки; сравнение цен невозможно")
+    if failed_sources:
+        raise OfferPreparationError(
+            f"Не удалось выполнить поиск объявлений ({', '.join(failed_sources)}). "
+            "Сравнить цены и подготовить КП не получилось."
+        )
+    await report_stage(OfferStage.LOADING_LISTINGS)
     pending = []
     for provider, listings in successes:
         selected = 0
@@ -547,9 +623,9 @@ async def prepare_offer(
                     if attempt:
                         raise
                     log.warning("Leasing candidate source=%s id=%s url=%s detail fetch failed: "
-                                "error=%s reason=%s; retrying once",
+                                "error=%s; retrying once",
                                 listing.source, listing.external_id, listing.source_url,
-                                type(exc).__name__, str(exc))
+                                type(exc).__name__)
                     await asyncio.sleep(1)
             if (detail.source, detail.external_id) != (listing.source, listing.external_id):
                 log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail identity mismatch "
@@ -560,13 +636,16 @@ async def prepare_offer(
                 merge_listing_data(listing.model_dump(mode="json"), detail.model_dump(mode="json"))
             )
         except Exception as exc:
-            log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s reason=%s",
-                        listing.source, listing.external_id, listing.source_url, type(exc).__name__, str(exc))
+            log.warning("Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s",
+                        listing.source, listing.external_id, listing.source_url, type(exc).__name__)
             return None
 
     details = await asyncio.gather(*(detailed(provider, listing) for provider, listing in pending))
     if pending and not any(listing is not None for listing in details):
-        raise RuntimeError("Unable to load candidate listing details")
+        raise OfferPreparationError(
+            "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
+        )
+    await report_stage(OfferStage.ANALYZING_LISTINGS)
     detail_count = sum(item is not None for item in details)
     unique = {(listing.source, listing.external_id): listing for listing in details if listing is not None}
 
@@ -611,7 +690,7 @@ async def prepare_offer(
             evidence = result.extra.get("codex_listing_evidence")
             log.info("Leasing description analysis source=%s id=%s evidence=%s equipment=%s",
                      listing.source, listing.external_id,
-                     list(evidence) if isinstance(evidence, dict) else [],
+                     len(evidence) if isinstance(evidence, dict) else 0,
                      len(result.equipment))
             return result
         except Exception as exc:
@@ -621,7 +700,7 @@ async def prepare_offer(
 
     details = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
     candidates = []
-    criteria = ("brand", "model", "modification", "city", "year_from", "year_to",
+    criteria = ("brand", "model", "modification", "trim", "city", "year_from", "year_to",
                 "engine_volume_cm3", "fuel_type", "transmission", "drive", "body_type", "steering_wheel", "color", "power_hp", "vehicle_condition",
                 "max_mileage_km")
     rejected = {key: 0 for key in criteria}
@@ -656,26 +735,7 @@ async def prepare_offer(
                     })
                     if score_listing(listing, only) is None:
                         rejected[key] += 1
-                        listing_key = {"year_from": "year", "year_to": "year",
-                                       "max_mileage_km": "mileage_km"}.get(key, key)
-                        actual = getattr(listing, listing_key, None)
-                        if key == "modification":
-                            actual = {"title": listing.title, "model": listing.model,
-                                      "equipment_display": listing.extra.get("equipment_display")}
-                        elif key == "engine_volume_cm3":
-                            actual = {
-                                "engine_volume_cm3": actual,
-                                "engine_volume_display": listing.extra.get("engine_volume_display"),
-                            }
-                        elif key == "vehicle_condition":
-                            actual = listing.extra.get("vehicle_condition")
-                        elif key in {"drive", "body_type", "steering_wheel"}:
-                            attrs = listing.extra.get("attributes")
-                            label = {"drive": "Привод", "body_type": "Кузов", "steering_wheel": "Руль"}[key]
-                            actual = attrs.get(label) if isinstance(attrs, dict) else None
-                        reasons.append(
-                            f"{key}: requested={getattr(filters, key)!r}, actual={actual!r}"
-                        )
+                        reasons.append(key)
             log.info("Leasing candidate source=%s id=%s url=%s rejected: %s",
                      listing.source, listing.external_id, listing.source_url, reasons)
             continue
@@ -687,22 +747,19 @@ async def prepare_offer(
         total = final_price(item, vat, markup)
         within_budget = filters.budget_rub is None or total <= filters.budget_rub
         log.info("Leasing candidate source=%s id=%s url=%s score=%s price=%s "
-                 "vat=%s final_price=%s budget=%s eligible=%s",
+                 "vat=%s final_price=%s eligible=%s",
                  listing.source, listing.external_id, listing.source_url, score, listing.price,
-                 item.vat, total, filters.budget_rub, within_budget)
+                 item.vat, total, within_budget)
         if within_budget:
             candidates.append(item)
         else:
             log.info("Leasing candidate source=%s id=%s url=%s rejected: "
-                     "final_price=%s exceeds budget=%s", listing.source, listing.external_id,
-                     listing.source_url, total, filters.budget_rub)
+                     "final price exceeds budget", listing.source, listing.external_id, listing.source_url)
     log.info(
         "Leasing search: providers=%s listings=%s details=%s eligible=%s",
         len(successes), len(pending), detail_count, len(candidates),
     )
     log.info("Leasing rejection counts by criterion: %s", rejected)
-    if not candidates and any(isinstance(result, BaseException) for result in results):
-        raise RuntimeError("No eligible listings; at least one search provider failed")
     had_candidates = bool(candidates)
     refreshed: set[tuple[str, str]] = set()
     providers_by_source = {name: result[0] for name, result in zip(names, results, strict=True)
@@ -740,14 +797,15 @@ async def prepare_offer(
             log.warning("Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
                         "equipment list unavailable", chosen.listing.source,
                         chosen.listing.external_id, chosen.listing.source_url)
-            raise RuntimeError("Не удалось получить оснащение выбранного автомобиля; КП не создано")
+            raise OfferPreparationError("Не удалось получить сведения об оснащении автомобиля.")
+        await report_stage(OfferStage.PREPARING_PHOTOS)
         try:
             selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
         except Exception as exc:
             log.warning("Leasing candidate source=%s id=%s url=%s photo processing failed error=%s",
                         chosen.listing.source, chosen.listing.external_id,
                         chosen.listing.source_url, type(exc).__name__)
-            raise
+            raise OfferPreparationError("Не удалось обработать фотографии автомобиля.") from exc
         log.info("Leasing proposal photos: source=%s available=%s of %s",
                  chosen.listing.source, sum(photo is not None for photo in selected_photos), len(selected_photos))
         if not selected_photos or not selected_photos[0]:
@@ -757,11 +815,17 @@ async def prepare_offer(
                         chosen.listing.source, chosen.listing.external_id,
                         chosen.listing.source_url, diagnostics)
             candidates.remove(chosen)
+            if candidates:
+                await report_stage(OfferStage.ANALYZING_LISTINGS)
             continue
-        pdf = await asyncio.to_thread(
-            render_offer, chosen, final_price(chosen, vat, markup), selected_photos
-        )
+        await report_stage(OfferStage.CREATING_PDF)
+        try:
+            pdf = await asyncio.to_thread(
+                render_offer, chosen, final_price(chosen, vat, markup), selected_photos
+            )
+        except Exception as exc:
+            raise OfferPreparationError("Не удалось сформировать PDF коммерческого предложения.") from exc
         return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
     if had_candidates:
-        raise RuntimeError("Не найдено подходящее объявление с проверенным основным фото")
+        raise OfferPreparationError("Не найдено подходящее объявление с проверенным основным фото.")
     return None

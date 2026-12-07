@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.quotes.models import Status
+from app.quotes.models import QuoteStage, Status
 
 
 class CreateQuote(BaseModel):
@@ -31,6 +31,10 @@ class QuoteResponse(BaseModel):
     vehicle_model: str | None = None
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
+    processing_stage: QuoteStage | None = None
+    processing_started_at: datetime | None = None
+    search_finished_at: datetime | None = None
+    processing_finished_at: datetime | None = None
 
 
 class QuoteHistoryResponse(BaseModel):

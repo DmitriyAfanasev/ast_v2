@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     mail_smtp_port: int = 465
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
+    mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
     
     company_contact: str = "AST Auto · demo@example.test"
     search_cache_ttl: int = 300

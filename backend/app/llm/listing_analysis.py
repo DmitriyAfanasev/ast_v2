@@ -46,10 +46,28 @@ class ListingAnalysis(BaseModel):
 
 
 def listing_source_text(listing: CarListing) -> str:
+    sections = [f"Заголовок объявления:\n{listing.title}"]
     attrs = listing.extra.get("attributes")
-    facts = "\n".join(f"{key}: {value}" for key, value in attrs.items()) if isinstance(attrs, dict) else ""
-    # Price is the parsed listing price, not an independently verified seller statement.
-    return (f"{listing.title}\n{facts}\n{listing.description_original}")[:30000]
+    if isinstance(attrs, dict):
+        sections.append("Характеристики объявления:\n" + "\n".join(
+            f"{key}: {value}" for key, value in attrs.items()
+            if isinstance(key, str) and isinstance(value, str) and value.strip()
+        ))
+    catalog_specs = listing.extra.get("catalog_specs")
+    if isinstance(catalog_specs, dict):
+        sections.append("Характеристики каталога площадки:\n" + "\n".join(
+            f"{key}: {value}" for key, value in catalog_specs.items()
+            if isinstance(key, str) and isinstance(value, str) and value.strip()
+        ))
+    public_specs = listing.originals.get("public_vehicle_specs")
+    if isinstance(public_specs, str) and public_specs.strip():
+        sections.append(f"Видимые характеристики автомобиля:\n{public_specs}")
+    if listing.equipment:
+        sections.append("Распознанные пункты оснащения:\n" + "\n".join(listing.equipment))
+    if listing.description_original.strip():
+        sections.append(f"Полное описание продавца:\n{listing.description_original}")
+    # Keep the entire parsed listing text so a feature near the end is not lost.
+    return "\n\n".join(sections)
 
 
 def _unqualified_quote(source: str, quote: str) -> bool:

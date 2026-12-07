@@ -1,5 +1,6 @@
 """Создание и получение коммерческих предложений."""
 
+import logging
 from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
@@ -14,6 +15,7 @@ from app.infra.listings import resolve_link
 from app.infra.postgres import PostgresQuotes
 from app.quotes.models import Status
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/quotes", tags=["quotes"], route_class=DishkaRoute)
 
 
@@ -60,11 +62,11 @@ async def create_quote(
 ):
     try:
         platform, url = resolve_link(body.url)
-    except (ValueError, UnicodeError) as exc:
-        raise HTTPException(422, "Площадка или тип ссылки не поддерживаются") from exc
-    return asdict(
-        await repo.create(url, platform, user["id"], manual_price_rub=body.manual_price_rub)
-    )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    quote = await repo.create(url, platform, user["id"], manual_price_rub=body.manual_price_rub)
+    log.info("Quote queued", extra={"event_fields": {"quote_id": str(quote.id)}})
+    return asdict(quote)
 
 
 @router.get("/{quote_id}", response_model=QuoteResponse)

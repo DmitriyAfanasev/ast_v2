@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.infra.models import QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
-from app.quotes.models import Quote, Status, VehicleInfo
+from app.quotes.models import Quote, QuoteStage, Status, VehicleInfo
 
 
 class PostgresQuotes:
@@ -32,6 +32,10 @@ class PostgresQuotes:
             vehicle_model=vehicle.model if vehicle else None,
             vehicle_year=vehicle.year if vehicle else None,
             manual_price_rub=record.manual_price_rub,
+            processing_stage=QuoteStage(record.processing_stage) if record.processing_stage else None,
+            processing_started_at=record.processing_started_at,
+            search_finished_at=record.search_finished_at,
+            processing_finished_at=record.processing_finished_at,
         )
 
     async def create(
@@ -119,6 +123,10 @@ class PostgresQuotes:
                     status="queued",
                     attempt=QuoteRecord.attempt + 1,
                     error=None,
+                    processing_stage=None,
+                    processing_started_at=None,
+                    search_finished_at=None,
+                    processing_finished_at=None,
                     updated_at=func.now(),
                 )
                 .returning(QuoteRecord)
@@ -137,10 +145,33 @@ class PostgresQuotes:
                     QuoteRecord.attempt == attempt,
                     QuoteRecord.status.in_(["queued", "processing"]),
                 )
-                .values(status="processing", updated_at=func.now())
+                .values(
+                    status="processing",
+                    processing_stage=QuoteStage.LOADING_LISTING,
+                    processing_started_at=func.coalesce(QuoteRecord.processing_started_at, func.now()),
+                    search_finished_at=None,
+                    updated_at=func.now(),
+                )
                 .returning(QuoteRecord)
             )
             return self.to_quote(record) if record else None
+
+    async def set_stage(self, quote_id: UUID, attempt: int, stage: QuoteStage) -> None:
+        async with self.session.begin():
+            statement = (
+                update(QuoteRecord)
+                .where(
+                    QuoteRecord.id == quote_id,
+                    QuoteRecord.attempt == attempt,
+                    QuoteRecord.status == "processing",
+                )
+                .values(processing_stage=stage, updated_at=func.now())
+            )
+            if stage == QuoteStage.PREPARING_PHOTOS:
+                statement = statement.values(
+                    search_finished_at=func.coalesce(QuoteRecord.search_finished_at, func.now())
+                )
+            await self.session.execute(statement)
 
     async def complete(
         self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
@@ -153,7 +184,14 @@ class PostgresQuotes:
                     QuoteRecord.attempt == attempt,
                     QuoteRecord.status == "processing",
                 )
-                .values(status="ready", result_key=key, error=None, updated_at=func.now())
+                .values(
+                    status="ready",
+                    result_key=key,
+                    error=None,
+                    search_finished_at=func.coalesce(QuoteRecord.search_finished_at, func.now()),
+                    processing_finished_at=func.now(),
+                    updated_at=func.now(),
+                )
                 .returning(QuoteRecord.id)
             )
             if changed and vehicle is not None:
@@ -184,6 +222,12 @@ class PostgresQuotes:
                     status="queued" if retry else "failed",
                     attempt=QuoteRecord.attempt + int(retry),
                     error=message,
+                    processing_stage=None if retry else QuoteRecord.processing_stage,
+                    processing_started_at=None if retry else QuoteRecord.processing_started_at,
+                    search_finished_at=(
+                        None if retry else func.coalesce(QuoteRecord.search_finished_at, func.now())
+                    ),
+                    processing_finished_at=None if retry else func.now(),
                     updated_at=func.now(),
                 )
                 .returning(QuoteRecord)

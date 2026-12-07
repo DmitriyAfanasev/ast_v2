@@ -14,6 +14,14 @@ class Status(StrEnum):
     FAILED = "failed"
 
 
+class QuoteStage(StrEnum):
+    LOADING_LISTING = "loading_listing"
+    ANALYZING_LISTING = "analyzing_listing"
+    PREPARING_PHOTOS = "preparing_photos"
+    CREATING_PDF = "creating_pdf"
+    SAVING_PDF = "saving_pdf"
+
+
 @dataclass(frozen=True)
 class Quote:
     id: UUID
@@ -29,6 +37,10 @@ class Quote:
     vehicle_model: str | None = None
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
+    processing_stage: QuoteStage | None = None
+    processing_started_at: datetime | None = None
+    search_finished_at: datetime | None = None
+    processing_finished_at: datetime | None = None
 
 
 @dataclass(frozen=True)

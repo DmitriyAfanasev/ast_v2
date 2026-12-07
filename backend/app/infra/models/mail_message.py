@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
@@ -8,9 +9,11 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     Text,
+    Uuid,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.models.base import Base
@@ -22,12 +25,27 @@ class MailMessage(Base):
         CheckConstraint("category IS NULL OR category IN ('request', 'other', 'uncertain')"),
         CheckConstraint("received_at_source IS NULL OR received_at_source IN ('imap', 'observed')"),
         Index("mail_messages_history", "mailbox", text("received_at DESC"), text("uid DESC")),
+        Index(
+            "mail_messages_pending_processing", "mailbox", "validity", "uid",
+            postgresql_where=text("status = 'pending_processing'"),
+        ),
     )
     mailbox: Mapped[str] = mapped_column(Text, primary_key=True)
     message_id: Mapped[str] = mapped_column(Text, primary_key=True)
     uid: Mapped[int] = mapped_column(BigInteger)
     validity: Mapped[int | None] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(Text)
+    processing_error: Mapped[str | None] = mapped_column(Text)
+    processing_stage: Mapped[str | None] = mapped_column(Text)
+    search_providers: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processing_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    search_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    search_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processing_claim: Mapped[UUID | None] = mapped_column(Uuid)
+    incoming_references: Mapped[str | None] = mapped_column(Text)
+    incoming_automated: Mapped[bool | None] = mapped_column(Boolean)
+    incoming_parse_error: Mapped[bool | None] = mapped_column(Boolean)
     category: Mapped[str | None] = mapped_column(Text)
     sender: Mapped[str | None] = mapped_column(Text)
     subject: Mapped[str | None] = mapped_column(Text)

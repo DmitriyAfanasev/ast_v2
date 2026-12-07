@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
+import HistoryPagination from './HistoryPagination';
+import { elapsed, useHistoryClock } from './historyTiming';
 import './workspace.css';
 import './mail.css';
 
+type MailStage = 'classifying' | 'extracting_request' | 'searching' | 'loading_listings'
+  | 'analyzing_listings' | 'preparing_photos' | 'creating_pdf' | 'preparing_reply';
+type ProviderState = 'searching' | 'done' | 'failed';
 type MailItem = {
   message_id: string; uid: number; status: string; category: string | null;
   sender: string | null; subject: string | null; request_text: string | null;
   response_text: string | null; response_has_pdf: boolean | null;
   listing_url: string | null;
+  processing_error: string | null;
+  processing_stage: MailStage | null;
+  search_providers: Record<string, ProviderState> | null;
+  processing_started_at: string | null;
+  processing_finished_at: string | null;
+  search_started_at: string | null;
+  search_finished_at: string | null;
   received_at: string | null; received_at_source: string | null; sent_at: string | null;
   outgoing_state: string | null;
 };
@@ -19,14 +31,66 @@ const initialDate = () => {
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const statuses: Record<string, string> = {
-  processing: 'В обработке', queued: 'Ожидает отправки', sending: 'Отправляется',
+  pending_processing: 'Ожидает обработки', processing: 'В обработке', queued: 'Ожидает отправки', sending: 'Отправляется',
   sent: 'Ответ отправлен', failed_or_delivery_unknown: 'Нужна проверка',
   classification_uncertain: 'Тип не определён', invalid_message: 'Ошибка чтения', ignored_other: 'Не заявка',
 };
+const stageLabels: Record<MailStage, string> = {
+  classifying: 'Определяем тип обращения',
+  extracting_request: 'Извлекаем параметры автомобиля',
+  searching: 'Ищем объявления',
+  loading_listings: 'Загружаем карточки объявлений',
+  analyzing_listings: 'Сравниваем объявления',
+  preparing_photos: 'Подготавливаем фото',
+  creating_pdf: 'Создаём PDF',
+  preparing_reply: 'Готовим ответ',
+};
+const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром' };
+const providerStates: Record<ProviderState, string> = {
+  searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
+};
+function mailHistoryUrl(day: string, before?: string | null) {
+  const params = new URLSearchParams({ tz: timeZone, limit: '20' });
+  if (day) params.set('day', day);
+  if (before) params.set('before', before);
+  return `/api/mail/requests?${params}`;
+}
+
+function providerProgress(item: MailItem) {
+  return Object.entries(item.search_providers ?? {}).map(
+    ([provider, state]) => `${providerLabels[provider] ?? provider} — ${providerStates[state]}`,
+  ).join(' · ');
+}
+
+function MailProgress({ item, now }: { item: MailItem; now: number }) {
+  const active = item.status === 'processing';
+  const preparing = item.processing_started_at && (active || item.processing_finished_at);
+  const searching = item.search_started_at && (active || item.search_finished_at);
+  const providers = active ? providerProgress(item) : '';
+  if (!preparing && !searching && !(active && item.processing_stage)) return null;
+
+  return <div className="mail-progress">
+    {active && item.processing_stage && <strong>{stageLabels[item.processing_stage]}</strong>}
+    {providers && <span>{providers}</span>}
+    <span className="mail-timing">
+      {searching && item.search_started_at && <span>Поиск: {elapsed(item.search_started_at, item.search_finished_at, now)}</span>}
+      {preparing && item.processing_started_at && <span>Подготовка: {elapsed(item.processing_started_at, item.processing_finished_at, now)}</span>}
+    </span>
+  </div>;
+}
+
 function statusFor(item: MailItem) {
   if (item.outgoing_state === 'unknown') return 'failed_or_delivery_unknown';
   if (item.outgoing_state === 'sending') return 'sending';
   return item.status;
+}
+function attentionReason(item: MailItem) {
+  if (item.processing_error) return item.processing_error;
+  if (item.outgoing_state === 'unknown') return 'Почтовый сервер не подтвердил отправку ответа.';
+  if (['failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(item.status)) {
+    return 'Причина для этой записи не сохранена.';
+  }
+  return null;
 }
 function displayDate(item: MailItem) {
   if (!item.received_at) return 'Дата не сохранена';
@@ -42,28 +106,32 @@ export default function MailWorkspace() {
   const [day, setDay] = useState(initialDate);
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<MailPage | null>(null);
+  const [pageCursors, setPageCursors] = useState<(string | null)[]>([null]);
   const [loading, setLoading] = useState(true);
-  const [more, setMore] = useState(false);
+  const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState('');
+  const [pollError, setPollError] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const activeDay = useRef(day);
+  const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState('');
+  const historyRequest = useRef<AbortController | null>(null);
 
-  function url(before?: string) {
-    const params = new URLSearchParams({ tz: timeZone, limit: '20' });
-    if (day) params.set('day', day);
-    if (before) params.set('before', before);
-    return `/api/mail/requests?${params}`;
+  function changeDay(value: string) {
+    if (value === day) return;
+    historyRequest.current?.abort();
+    setDay(value);
   }
-  function changeDay(value: string) { activeDay.current = value; setDay(value); }
   function handleError(value: unknown) {
     if (value instanceof ApiError && value.status === 401) setSessionExpired(true);
     else setError(value instanceof Error ? value.message : 'Не удалось загрузить почтовую историю');
   }
   useEffect(() => {
     const controller = new AbortController();
-    activeDay.current = day;
-    setLoading(true); setError(''); setPage(null);
-    request<MailPage>(url(), { signal: controller.signal }).then(value => {
+    historyRequest.current = controller;
+    setLoading(true); setError(''); setPollError(false); setPage(null);
+    setPageCursors([null]);
+    setNavigating(false);
+    request<MailPage>(mailHistoryUrl(day), { signal: controller.signal }).then(value => {
       if (!controller.signal.aborted) setPage(value);
     }).catch(value => {
       if (!controller.signal.aborted) handleError(value);
@@ -71,31 +139,133 @@ export default function MailWorkspace() {
     return () => controller.abort();
   }, [day, revision]);
 
-  async function loadMore() {
-    if (!page?.next_cursor) return;
-    const requestedDay = day;
-    setMore(true); setError('');
+  const activeHistory = page?.items.some(item => ['pending_processing', 'processing', 'queued', 'sending'].includes(statusFor(item)));
+  const currentCursor = pageCursors[pageCursors.length - 1];
+  const now = useHistoryClock(Boolean(page?.items.some(item => item.status === 'processing' && item.processing_started_at)));
+  useEffect(() => {
+    if (!activeHistory || loading || navigating || sessionExpired) return;
+    const historySignal = historyRequest.current?.signal;
+    const controller = new AbortController();
+    let inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const next = await request<MailPage>(mailHistoryUrl(day, currentCursor), { signal: controller.signal });
+        if (!controller.signal.aborted && !historySignal?.aborted) {
+          setPage(next);
+          setPollError(false);
+        }
+      } catch (value) {
+        if (!controller.signal.aborted && !historySignal?.aborted) {
+          if (value instanceof ApiError && value.status === 401) setSessionExpired(true);
+          else setPollError(true);
+        }
+      } finally {
+        inFlight = false;
+      }
+    }, 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [activeHistory, currentCursor, day, loading, navigating, sessionExpired]);
+
+  async function loadPage(cursors: (string | null)[]) {
+    const signal = historyRequest.current?.signal;
+    if (!signal || signal.aborted) return;
+    setNavigating(true); setError('');
     try {
-      const next = await request<MailPage>(url(page.next_cursor));
-      if (activeDay.current !== requestedDay) return;
-      setPage(current => current ? { ...next, items: [...current.items, ...next.items.filter(item => !current.items.some(existing => existing.message_id === item.message_id))] } : next);
-    } catch (value) { if (activeDay.current === requestedDay) handleError(value); }
-    finally { setMore(false); }
+      const next = await request<MailPage>(mailHistoryUrl(day, cursors[cursors.length - 1]), { signal });
+      if (!signal.aborted) {
+        setPage(next);
+        setPageCursors(cursors);
+        setPollError(false);
+      }
+    } catch (value) { if (!signal.aborted) handleError(value); }
+    finally { if (!signal.aborted) setNavigating(false); }
+  }
+
+  async function retryRequest(item: MailItem) {
+    setRetryingMessageId(item.message_id);
+    setRetryError('');
+    try {
+      await request<{ status: string }>('/api/mail/requests/retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message_id: item.message_id }),
+      });
+      setRevision(value => value + 1);
+    } catch (value) {
+      if (value instanceof ApiError && value.status === 401) setSessionExpired(true);
+      else setRetryError(value instanceof Error ? value.message : 'Не удалось повторить поиск');
+    } finally {
+      setRetryingMessageId(null);
+    }
   }
 
   return <main className="workspace"><div className="container workspace-inner">
     <div className="workspace-heading"><div><p className="workspace-kicker"><span/> ДОСТУП АДМИНИСТРАТОРА</p><h1>Почтовые <span>заявки.</span></h1><p>Входящие запросы, ответы и результаты обработки в одном месте.</p></div><a className="workspace-history-link" href="/quote">Мои КП</a></div>
     {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>.</div>}
-    <section className="mail-toolbar" aria-label="Период истории"><div><label htmlFor="mail-day">День получения</label><div className="mail-date-controls"><input id="mail-day" type="date" value={day} onChange={event => changeDay(event.target.value)}/><button className={!day ? 'active' : ''} onClick={() => changeDay('')}>Все даты</button><button onClick={() => changeDay(initialDate())}>Сегодня</button></div><p>Часовой пояс: {timeZone}</p></div><button className="history-refresh" disabled={loading || more || sessionExpired} onClick={() => setRevision(value => value + 1)}>↻ Обновить</button></section>
+    <section className="mail-toolbar" aria-label="Период истории"><div><label htmlFor="mail-day">День получения</label><div className="mail-date-controls"><input id="mail-day" type="date" value={day} onChange={event => changeDay(event.target.value)}/><button className={!day ? 'active' : ''} onClick={() => changeDay('')}>Все даты</button><button onClick={() => changeDay(initialDate())}>Сегодня</button></div><p>Часовой пояс: {timeZone}</p></div><button className="history-refresh" disabled={loading || navigating || sessionExpired} onClick={() => setRevision(value => value + 1)}>↻ Обновить</button></section>
     <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>ТРЕБУЮТ ПРОВЕРКИ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
     <section className="mail-history" aria-labelledby="mail-history-title"><div className="history-heading"><div><p className="workspace-overline">ПОЧТА</p><h2 id="mail-history-title">История обращений</h2><p>{day ? 'Письма, полученные за выбранный день.' : 'Все записи, включая перенесённые без даты.'}</p></div></div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
-      <div className="history-card">
-        {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <><div className="mail-list">{page.items.map(item => {
+      {retryError && <div className="workspace-notice workspace-notice-error" role="alert">{retryError}</div>}
+      {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}
+      <div className="history-card" aria-busy={loading || navigating}>
+        {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <div className="mail-list">{page.items.map(item => {
           const status = statusFor(item);
-          const statusClass = status === 'sent' ? 'ready' : status === 'failed_or_delivery_unknown' || status === 'invalid_message' ? 'failed' : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
-          return <details className="mail-entry" key={item.message_id}><summary><div className="mail-entry-main"><span className="mail-avatar" aria-hidden="true">✉</span><div><strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong><p>{item.sender || 'Отправитель не сохранён'}</p></div></div><div className="mail-entry-meta"><span>{displayDate(item)}</span><span className={`status-badge status-${statusClass}`}><span/>{statuses[status] ?? status}</span><span className="mail-chevron" aria-hidden="true">⌄</span></div></summary><div className="mail-entry-content"><div><h3>Текст обращения</h3><p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p></div><div><h3>{status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3><p className="mail-message">{item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>{item.response_has_pdf && <p className="mail-attachment"><a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">{status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}</a></p>}{listingLink(item.listing_url) && <p className="mail-attachment"><a href={listingLink(item.listing_url)!} target="_blank" rel="noopener noreferrer">Открыть объявление</a></p>}{item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}</div></div></details>;
-        })}</div>{page.next_cursor && <div className="history-more"><button disabled={more} onClick={() => void loadMore()}>{more ? 'Загружаем…' : 'Показать ещё'}</button></div>}</> : <div className="history-empty"><div className="empty-icon" aria-hidden="true">✉</div><h3>{error ? 'Не удалось загрузить историю' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
+          const reason = attentionReason(item);
+          const statusLabel = item.outgoing_state === 'unknown' ? 'Доставка не подтверждена'
+            : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
+            : statuses[status] ?? status;
+          const statusClass = status === 'sent' ? 'ready' : status === 'failed_or_delivery_unknown' || status === 'invalid_message' || status === 'classification_uncertain' ? 'failed' : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
+          const listing = listingLink(item.listing_url);
+          const providers = item.status !== 'processing' ? providerProgress(item) : '';
+          return (
+            <details className="mail-entry" key={item.message_id}>
+              <summary>
+                <div className="mail-entry-main">
+                  <span className="mail-avatar" aria-hidden="true">✉</span>
+                  <div>
+                    <strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong>
+                    <p>{item.sender || 'Отправитель не сохранён'}</p>
+                    <MailProgress item={item} now={now}/>
+                  </div>
+                </div>
+                <div className="mail-entry-meta">
+                  <span>{displayDate(item)}</span>
+                  <span className={`status-badge status-${statusClass}`}><span/>{statusLabel}</span>
+                  <span className="mail-chevron" aria-hidden="true">⌄</span>
+                </div>
+              </summary>
+              <div className="mail-entry-content">
+                <div>
+                  {reason && <div className="workspace-notice workspace-notice-error"><strong>Причина</strong><div>{reason}</div>
+                    {status === 'failed_or_delivery_unknown' && item.category === 'request' && !item.outgoing_state && <button className="mail-retry" onClick={() => void retryRequest(item)} disabled={retryingMessageId !== null || loading || navigating || sessionExpired}>
+                      {retryingMessageId === item.message_id ? 'Повторяем поиск…' : '↻ Повторить поиск'}
+                    </button>}
+                  </div>}
+                  {providers && <p className="mail-provider-result">{providers}</p>}
+                  <h3>Текст обращения</h3>
+                  <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>
+                </div>
+                <div>
+                  <h3>{status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3>
+                  <p className="mail-message">{item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>
+                  {item.response_has_pdf && (
+                    <p className="mail-attachment">
+                      <a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">
+                        {status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}
+                      </a>
+                    </p>
+                  )}
+                  {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer">Открыть объявление</a></p>}
+                  {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
+                </div>
+              </div>
+            </details>
+          );
+        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true">✉</div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
+        <HistoryPagination page={pageCursors.length} hasNext={Boolean(page?.next_cursor)} disabled={loading || navigating || sessionExpired} onPrevious={() => void loadPage(pageCursors.slice(0, -1))} onNext={() => { if (page?.next_cursor) void loadPage([...pageCursors, page.next_cursor]); }}/>
       </div>
       <p className="history-footnote">Старые записи без даты и классификации не учитываются в количестве заявок за день.</p>
     </section>

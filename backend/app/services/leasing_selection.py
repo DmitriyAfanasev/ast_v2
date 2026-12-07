@@ -181,6 +181,16 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             listing, filters.modification
         ):
             return None
+    if filters.trim:
+        attributes = listing.extra.get("attributes")
+        actual_trim = str(attributes.get("Комплектация", "")) if isinstance(attributes, dict) else ""
+        actual_trim = actual_trim or str(listing.extra.get("equipment_display", ""))
+        requested_trim = re.sub(r"[^\w]+", "", filters.trim.casefold().replace("ё", "е"))
+        actual_trim = re.sub(r"[^\w]+", "", actual_trim.casefold().replace("ё", "е"))
+        requested_trim = requested_trim.removeprefix("комплектация")
+        actual_trim = actual_trim.removeprefix("комплектация")
+        if not requested_trim or not actual_trim or requested_trim not in actual_trim:
+            return None
     if filters.city and (not listing.city or listing.city.casefold() != filters.city.casefold()):
         return None
     if filters.year_from is not None and (listing.year is None or listing.year < filters.year_from):

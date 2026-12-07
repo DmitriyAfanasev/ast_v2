@@ -13,3 +13,5 @@ artifacts/
 
 frontend/node_modules/
 frontend/dist/
+
+/dozzle-users.yml

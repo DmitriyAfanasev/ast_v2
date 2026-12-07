@@ -27,7 +27,7 @@ from app.domain.urls import validate_public_url
 
 
 class Schema(BaseModel):
-    @field_validator("brand", "model", "fuel_type", "transmission", "color", check_fields=False)
+    @field_validator("brand", "model", "fuel_type", "transmission", "drive", "color", check_fields=False)
     @classmethod
     def normalize_taxonomy_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
 
@@ -71,6 +71,7 @@ class CarSearchFilters(Schema):
     model: str | None = None
     city: str | None = Field(default=None, max_length=200)
     modification: str | None = Field(default=None, max_length=100)
+    trim: str | None = Field(default=None, max_length=100)
     countries: list[str] = Field(default_factory=list)
     year_from: int | None = Field(
         default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_from", "year_min")

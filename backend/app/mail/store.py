@@ -1,13 +1,16 @@
 """Транзакционное состояние почтового процесса в PostgreSQL."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.infra.models import (
@@ -18,6 +21,32 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.services.mailbox import IncomingMail
+from app.services.offer_progress import OfferStage, ProviderProgress
+
+DELIVERY_UNKNOWN = (
+    "Почтовый сервер не подтвердил отправку ответа. Проверьте доставку перед повторной отправкой."
+)
+
+
+def search_end() -> ColumnElement[datetime | None]:
+    return case((
+        MailMessage.search_started_at.is_not(None),
+        func.coalesce(MailMessage.search_finished_at, func.now()),
+    ))
+
+
+def finish_timing() -> dict[str, object]:
+    return {
+        "processing_finished_at": case((MailMessage.processing_started_at.is_not(None), func.now())),
+        "search_finished_at": search_end(),
+    }
+
+
+@dataclass(frozen=True)
+class ClaimedMail:
+    message: IncomingMail
+    validity: int
+    token: UUID
 
 
 class MailStore:
@@ -53,102 +82,249 @@ class MailStore:
                 .values(validity=validity, uid=uid)
             )
 
-    async def advance_cursor(self, uid: int) -> None:
+    async def ingest(self, validity: int, messages: Sequence[IncomingMail]) -> None:
+        if not messages:
+            return
         async with self.session.begin():
-            await self.session.execute(
+            incoming = [
+                {
+                    "mailbox": self.mailbox,
+                    "message_id": message.message_id,
+                    "uid": message.uid,
+                    "validity": validity,
+                    "status": "pending_processing",
+                    "sender": message.sender,
+                    "subject": message.subject,
+                    "request_text": message.text,
+                    "incoming_references": message.references,
+                    "incoming_automated": message.automated,
+                    "incoming_parse_error": message.parse_error,
+                    "received_at": message.received_at or datetime.now(UTC),
+                    "received_at_source": "imap" if message.received_at else "observed",
+                }
+                for message in messages
+                if message.sender.strip().casefold() != self.mailbox
+            ]
+            if incoming:
+                await self.session.execute(
+                    insert(MailMessage).values(incoming).on_conflict_do_nothing()
+                )
+            cursor = await self.session.scalar(
                 update(MailCursor)
-                .where(MailCursor.mailbox == self.mailbox)
-                .values(uid=func.greatest(MailCursor.uid, uid))
+                .where(MailCursor.mailbox == self.mailbox, MailCursor.validity == validity)
+                .values(uid=func.greatest(MailCursor.uid, max(message.uid for message in messages)))
+                .returning(MailCursor.uid)
             )
+            if cursor is None:
+                raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
 
-    async def get_status(self, message_id: str) -> str | None:
+    async def recover_processing(self, validity: int) -> None:
         async with self.session.begin():
-            return await self.session.scalar(
-                select(MailMessage.status).where(*self.message_filter(MailMessage, message_id))
+            interrupted = (
+                MailMessage.mailbox == self.mailbox,
+                MailMessage.status == "processing",
             )
-
-    async def start_message(self, message: IncomingMail, validity: int) -> bool:
-        async with self.session.begin():
-            stmt = insert(MailMessage).values(
-                mailbox=self.mailbox,
-                message_id=message.message_id,
-                uid=message.uid,
-                validity=validity,
-                status="processing",
-                sender=message.sender,
-                subject=message.subject,
-                request_text=message.text,
-                received_at=message.received_at or datetime.now(UTC),
-                received_at_source="imap" if message.received_at else "observed",
-            )
-            return bool(
-                await self.session.scalar(stmt.on_conflict_do_nothing().returning(MailMessage.message_id))
-            )
-
-    async def set_category(self, message_id: str, category: str) -> None:
-        async with self.session.begin():
-            values: dict[str, object] = {"category": category, "updated_at": func.now()}
-            if category == "other":
-                values.update(sender=None, subject=None, request_text=None)
             await self.session.execute(
                 update(MailMessage)
-                .where(*self.message_filter(MailMessage, message_id))
-                .values(**values)
+                .where(
+                    *interrupted,
+                    MailMessage.validity == validity,
+                    MailMessage.incoming_references.is_not(None),
+                )
+                .values(
+                    status="pending_processing",
+                    processing_claim=None,
+                    processing_stage=None,
+                    search_providers=None,
+                    processing_started_at=None,
+                    processing_finished_at=None,
+                    search_started_at=None,
+                    search_finished_at=None,
+                    updated_at=func.now(),
+                )
             )
+            await self.session.execute(
+                update(MailMessage)
+                .where(*interrupted)
+                .values(
+                    status="failed_or_delivery_unknown",
+                    processing_claim=None,
+                    processing_error="Обработка письма прервана. Требуется ручная проверка.",
+                    updated_at=func.now(),
+                    **finish_timing(),
+                )
+            )
+
+    async def retry_failed_request(self, message_id: str) -> str:
+        """Requeue a failed request only when its reply was never queued."""
+        async with self.session.begin():
+            cursor = await self.session.get(MailCursor, self.mailbox)
+            if cursor is None or cursor.validity is None:
+                return "mailbox_unavailable"
+
+            has_outgoing = (
+                select(MailPendingOutgoing.message_id)
+                .where(
+                    MailPendingOutgoing.mailbox == self.mailbox,
+                    MailPendingOutgoing.message_id == MailMessage.message_id,
+                )
+                .exists()
+            )
+            result = await self.session.execute(
+                update(MailMessage)
+                .where(
+                    MailMessage.mailbox == self.mailbox,
+                    MailMessage.message_id == message_id,
+                    MailMessage.validity == cursor.validity,
+                    MailMessage.category == "request",
+                    MailMessage.status == "failed_or_delivery_unknown",
+                    MailMessage.request_text.is_not(None),
+                    MailMessage.request_text != "",
+                    ~has_outgoing,
+                )
+                .values(
+                    status="pending_processing",
+                    processing_error=None,
+                    processing_claim=None,
+                    processing_stage=None,
+                    search_providers=None,
+                    processing_started_at=None,
+                    processing_finished_at=None,
+                    search_started_at=None,
+                    search_finished_at=None,
+                    updated_at=func.now(),
+                )
+            )
+            if result.rowcount:
+                return "queued"
+
+            existing = await self.session.get(MailMessage, (self.mailbox, message_id))
+            if existing is None:
+                return "not_found"
+            if existing.validity != cursor.validity:
+                return "mailbox_changed"
+            return "not_retryable"
+
+    async def claim_message(self, validity: int) -> ClaimedMail | None:
+        async with self.session.begin():
+            row = await self.session.scalar(
+                select(MailMessage)
+                .where(
+                    MailMessage.mailbox == self.mailbox,
+                    MailMessage.validity == validity,
+                    MailMessage.status == "pending_processing",
+                )
+                .order_by(MailMessage.uid, MailMessage.message_id)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            if row is None:
+                return None
+            token = uuid4()
+            row.status = "processing"
+            row.processing_claim = token
+            row.processing_stage = OfferStage.CLASSIFYING
+            row.processing_started_at = func.now()
+            row.updated_at = func.now()
+            message = IncomingMail(
+                uid=row.uid,
+                sender=row.sender or "",
+                subject=row.subject or "",
+                message_id=row.message_id,
+                text=row.request_text or "",
+                automated=bool(row.incoming_automated),
+                parse_error=bool(row.incoming_parse_error),
+                references=row.incoming_references or "",
+                received_at=row.received_at,
+            )
+            return ClaimedMail(message, validity, token)
+
+    def processing_update(self, claim: ClaimedMail) -> Update:
+        return update(MailMessage).where(
+            *self.message_filter(MailMessage, claim.message.message_id),
+            MailMessage.status == "processing",
+            MailMessage.processing_claim == claim.token,
+        )
+
+    async def set_category(self, claim: ClaimedMail, category: str) -> None:
+        async with self.session.begin():
+            await self.session.execute(
+                self.processing_update(claim).values(category=category, updated_at=func.now())
+            )
+
+    async def set_progress(
+        self, claim: ClaimedMail, stage: OfferStage, providers: ProviderProgress | None = None,
+    ) -> None:
+        values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
+        if providers is not None:
+            values["search_providers"] = providers
+        if stage == OfferStage.SEARCHING:
+            values["search_started_at"] = func.coalesce(MailMessage.search_started_at, func.now())
+        if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.PREPARING_REPLY):
+            values["search_finished_at"] = search_end()
+        async with self.session.begin():
+            await self.session.execute(self.processing_update(claim).values(**values))
 
     async def finish_message(
-        self, message_id: str, uid: int, status: str, *, read: tuple[int, int] | None = None
+        self, claim: ClaimedMail, status: str, *, processing_error: str | None = None,
     ) -> None:
         async with self.session.begin():
-            await self.session.execute(
-                update(MailMessage)
-                .where(*self.message_filter(MailMessage, message_id))
-                .values(status=status, updated_at=func.now())
+            values: dict[str, object] = {
+                "status": status,
+                "processing_error": processing_error,
+                "processing_claim": None,
+                "incoming_references": None,
+                "incoming_automated": None,
+                "incoming_parse_error": None,
+                "updated_at": func.now(),
+                **finish_timing(),
+            }
+            if status == "ignored_other":
+                values.update(sender=None, subject=None, request_text=None)
+            message_id = await self.session.scalar(
+                self.processing_update(claim).values(**values).returning(MailMessage.message_id)
             )
-            await self.session.execute(
-                update(MailCursor)
-                .where(MailCursor.mailbox == self.mailbox)
-                .values(uid=func.greatest(MailCursor.uid, uid))
-            )
-            if read:
+            if message_id is not None and status == "ignored_other":
                 await self.session.execute(
                     insert(MailPendingReadFlag)
-                    .values(mailbox=self.mailbox, validity=read[0], uid=read[1])
+                    .values(mailbox=self.mailbox, validity=claim.validity, uid=claim.message.uid)
                     .on_conflict_do_nothing()
                 )
 
     async def queue_reply(
-        self, message: IncomingMail, validity: int, raw: bytes, text: str, pdf: bytes | None,
+        self, claim: ClaimedMail, raw: bytes, text: str, pdf: bytes | None,
         *, listing_url: str | None = None,
     ) -> None:
         async with self.session.begin():
-            self.session.add(
-                MailPendingOutgoing(
-                    mailbox=self.mailbox,
-                    message_id=message.message_id,
-                    uid=message.uid,
-                    validity=validity,
-                    message=raw,
-                    state="queued",
-                )
-            )
-            await self.session.execute(
-                update(MailMessage)
-                .where(*self.message_filter(MailMessage, message.message_id))
+            message_id = await self.session.scalar(
+                self.processing_update(claim)
                 .values(
                     status="queued",
+                    processing_error=None,
+                    processing_claim=None,
+                    incoming_references=None,
+                    incoming_automated=None,
+                    incoming_parse_error=None,
                     response_text=text,
                     response_has_pdf=pdf is not None,
                     response_pdf=pdf,
                     listing_url=listing_url,
                     updated_at=func.now(),
+                    **finish_timing(),
                 )
+                .returning(MailMessage.message_id)
             )
-            await self.session.execute(
-                update(MailCursor)
-                .where(MailCursor.mailbox == self.mailbox)
-                .values(uid=func.greatest(MailCursor.uid, message.uid))
-            )
+            if message_id is not None:
+                self.session.add(
+                    MailPendingOutgoing(
+                        mailbox=self.mailbox,
+                        message_id=message_id,
+                        uid=claim.message.uid,
+                        validity=claim.validity,
+                        message=raw,
+                        state="queued",
+                    )
+                )
 
     async def due_outgoing(self) -> Sequence[RowMapping]:
         async with self.session.begin():
@@ -224,7 +400,11 @@ class MailStore:
             await self.session.execute(
                 update(MailMessage)
                 .where(*self.message_filter(MailMessage, message_id))
-                .values(status="failed_or_delivery_unknown", updated_at=func.now())
+                .values(
+                    status="failed_or_delivery_unknown",
+                    processing_error=DELIVERY_UNKNOWN,
+                    updated_at=func.now(),
+                )
             )
 
     async def sent_outgoing(
@@ -275,7 +455,11 @@ class MailStore:
                 await self.session.execute(
                     update(MailMessage)
                     .where(MailMessage.mailbox == self.mailbox, MailMessage.message_id.in_(ids))
-                    .values(status="failed_or_delivery_unknown", updated_at=func.now())
+                    .values(
+                        status="failed_or_delivery_unknown",
+                        processing_error=DELIVERY_UNKNOWN,
+                        updated_at=func.now(),
+                    )
                 )
 
     async def pending_flags(self, validity: int) -> Sequence[RowMapping]:

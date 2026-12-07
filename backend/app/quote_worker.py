@@ -17,6 +17,7 @@ from redis.exceptions import ResponseError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import configure_logging, log_context
 from app.infra.container import ApplicationProvider
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
@@ -26,8 +27,11 @@ from app.infra.redis_adapters import StreamQueue
 from app.infra.runtime import queue_url, stream_name
 from app.quotes.service import QuoteService
 
-log = logging.getLogger(__name__)
-broker = RedisBroker(queue_url())
+if __name__ == "__main__":
+    configure_logging("quote_worker")
+
+log = logging.getLogger("app.quote_worker")
+broker = RedisBroker(queue_url(), logger=logging.getLogger("faststream.ast.redis"))
 state: dict[str, Any] = {}
 concurrency = max(1, min(4, int(os.getenv("QUOTE_WORKER_CONCURRENCY", "1"))))
 processing_limit = asyncio.Semaphore(concurrency)
@@ -55,7 +59,7 @@ async def publish_outbox():
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            log.error("Ошибка отправки outbox; повтор через 5 секунд")
+            log.exception("Ошибка отправки outbox; повтор через 5 секунд")
             await asyncio.sleep(5)
 
 
@@ -88,7 +92,7 @@ async def lifespan():
         await container.close()
 
 
-app = FastStream(broker, lifespan=lifespan)
+app = FastStream(broker, lifespan=lifespan, logger=log)
 
 
 # FastStream использует отдельные читатели для новых и зависших сообщений.
@@ -112,19 +116,27 @@ consumer = f"{socket.gethostname()}-{uuid4().hex}"
 )
 async def handle_quote(body: dict, message: RedisMessage):
     quote_id, attempt = UUID(body["quote_id"]), int(body["attempt"])
-    # Блокировка сеанса сохраняется при commit и снимается при гибели воркера.
-    async with processing_limit, state["container"]() as lock_scope:
-        lock_session = await lock_scope.get(AsyncSession)
-        lock = str(quote_id)
-        await lock_session.execute(select(func.pg_advisory_lock(func.hashtextextended(lock, 0))))
-        try:
-            async with state["container"]() as work_scope:
-                repo = await work_scope.get(PostgresQuotes)
-                service = QuoteService(repo, state["processor"], state["files"])
-                await service.process(quote_id, attempt)
-            await message.ack(state["redis"], "ast-quote-workers")  # type: ignore[call-arg]
-        finally:
-            await lock_session.execute(select(func.pg_advisory_unlock(func.hashtextextended(lock, 0))))
+    with log_context(quote_id=str(quote_id), attempt=attempt):
+        # Блокировка сеанса сохраняется при commit и снимается при гибели воркера.
+        async with processing_limit, state["container"]() as lock_scope:
+            lock_session = await lock_scope.get(AsyncSession)
+            lock = str(quote_id)
+            acquired = await lock_session.scalar(
+                select(func.pg_try_advisory_lock(func.hashtextextended(lock, 0)))
+            )
+            if not acquired:
+                # Keep the delivery pending: the current owner may still crash before ACK.
+                # A later recovery pass can safely try again without occupying a worker slot.
+                log.info("Заявка %s уже обрабатывается; повторим восстановление позже", quote_id)
+                return
+            try:
+                async with state["container"]() as work_scope:
+                    repo = await work_scope.get(PostgresQuotes)
+                    service = QuoteService(repo, state["processor"], state["files"])
+                    await service.process(quote_id, attempt)
+                await message.ack(state["redis"], "ast-quote-workers")  # type: ignore[call-arg]
+            finally:
+                await lock_session.execute(select(func.pg_advisory_unlock(func.hashtextextended(lock, 0))))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type SVGProps } from 'react';
 import { ApiError, request } from './api';
+import HistoryPagination from './HistoryPagination';
+import { elapsed, useHistoryClock } from './historyTiming';
 import './workspace.css';
 
 type QuoteStatus = 'queued' | 'processing' | 'ready' | 'failed';
+type QuoteStage = 'loading_listing' | 'analyzing_listing' | 'preparing_photos' | 'creating_pdf' | 'saving_pdf';
 type Quote = {
   id: string;
   url: string;
@@ -14,6 +17,10 @@ type Quote = {
   vehicle_make: string | null;
   vehicle_model: string | null;
   vehicle_year: number | null;
+  processing_stage: QuoteStage | null;
+  processing_started_at: string | null;
+  search_finished_at: string | null;
+  processing_finished_at: string | null;
 };
 type HistoryPage = { items: Quote[]; next_cursor: string | null };
 
@@ -34,12 +41,31 @@ function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) 
 const statusLabels: Record<QuoteStatus, string> = {
   queued: 'В очереди', processing: 'В работе', ready: 'Готово', failed: 'Ошибка',
 };
+const stageLabels: Record<QuoteStage, string> = {
+  loading_listing: 'Загрузка объявления',
+  analyzing_listing: 'Анализ объявления',
+  preparing_photos: 'Подготовка фото',
+  creating_pdf: 'Создание PDF',
+  saving_pdf: 'Сохранение PDF',
+};
 const platformLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром' };
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
 const timeFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const isActive = (quote: Quote) => quote.status === 'queued' || quote.status === 'processing';
 const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
 const messageFor = (error: unknown) => error instanceof Error ? error.message : 'Не удалось выполнить запрос';
+
+function QuoteProgress({ quote, now }: { quote: Quote; now: number }) {
+  const start = quote.processing_started_at;
+  if (!start) return null;
+
+  const active = quote.status === 'processing';
+  return <div className="quote-progress">
+    {active && quote.processing_stage && <strong>{stageLabels[quote.processing_stage]}</strong>}
+    {(active || quote.search_finished_at) && <span>Поиск: {elapsed(start, quote.search_finished_at, now)}</span>}
+    {(active || quote.processing_finished_at) && <span>Обработка: {elapsed(start, quote.processing_finished_at, now)}</span>}
+  </div>;
+}
 
 function formatPriceInput(value: string): string {
   const cleaned = value.replace(/\s/g, '').replace(/[^\d.,]/g, '');
@@ -91,8 +117,8 @@ export default function QuoteWorkspace() {
   const priceInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Quote[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [pageCursors, setPageCursors] = useState<(string | null)[]>([null]);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [creating, setCreating] = useState(false);
   const [retrying, setRetrying] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
@@ -101,25 +127,27 @@ export default function QuoteWorkspace() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
-  async function loadHistory(before?: string) {
-    const more = Boolean(before);
-    if (more) setLoadingMore(true); else setLoading(true);
+  async function loadHistory(cursors: (string | null)[] = [null]) {
+    const before = cursors[cursors.length - 1];
+    setLoading(true);
     setHistoryError('');
     try {
       const page = await request<HistoryPage>(`/api/quotes?limit=20${before ? `&before=${encodeURIComponent(before)}` : ''}`);
-      setItems(current => more
-        ? [...current, ...page.items.filter(item => !current.some(existing => existing.id === item.id))]
-        : page.items);
+      setItems(page.items);
       setNextCursor(page.next_cursor);
+      setPageCursors(cursors);
+      setPollError(false);
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setHistoryError(messageFor(error));
     } finally {
-      if (more) setLoadingMore(false); else setLoading(false);
+      setLoading(false);
     }
   }
 
   useEffect(() => { void loadHistory(); }, []);
+
+  const now = useHistoryClock(items.some(item => item.status === 'processing' && item.processing_started_at));
 
   const pendingIds = items.filter(isActive).map(item => item.id).join(',');
   useEffect(() => {
@@ -163,15 +191,15 @@ export default function QuoteWorkspace() {
     }
     setCreating(true);
     try {
-      const quote = await request<Quote>('/api/quotes', {
+      await request<Quote>('/api/quotes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: url.trim(), manual_price_rub: price || null }),
       });
-      setItems(current => [quote, ...current.filter(item => item.id !== quote.id)]);
       setUrl('');
       setManualPrice('');
       setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
+      await loadHistory();
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setFormError(messageFor(error));
@@ -228,10 +256,11 @@ export default function QuoteWorkspace() {
           <form onSubmit={createQuote}>
             <label htmlFor="quote-url">Ссылка на объявление</label>
             <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://auto.ru/..."/></div>
-            <section className="workspace-price-section" aria-labelledby="quote-price-title">
+            <details className="workspace-price-section">
+              <summary className="workspace-price-heading"><span className="price-summary-title"><Icon name="plus"/> Указать цену вручную</span><span>Необязательно</span></summary>
+              <div className="workspace-price-fields">
               <div className="workspace-price-heading">
                 <label htmlFor="quote-price" id="quote-price-title">Цена для клиента</label>
-                <span>Необязательно</span>
               </div>
               <p className="workspace-price-help" id="quote-price-help">Эта сумма будет указана в предварительном КП. Если оставить поле пустым, рассчитаем её по объявлению.</p>
               <div className="workspace-input workspace-price-input">
@@ -239,9 +268,10 @@ export default function QuoteWorkspace() {
                   onChange={event => updateManualPrice(event.target.value, event.target.selectionStart ?? event.target.value.length)} placeholder="Например, 4 200 000" aria-describedby="quote-price-help"/>
                 <span aria-hidden="true">₽</span>
               </div>
-            </section>
+              </div>
+            </details>
             <div className="workspace-form-row">
-              <button className="workspace-submit" disabled={creating || loading || sessionExpired}><Icon name="plus"/>{creating ? 'Создаём…' : 'Создать КП'}</button>
+              <button className={`workspace-submit${creating ? ' is-loading' : ''}`} disabled={creating || loading || retrying !== null || sessionExpired} aria-live="polite">{creating ? <><span className="workspace-spinner" aria-hidden="true"/>Готовим КП…</> : <><Icon name="plus"/>Создать КП</>}</button>
             </div>
             {formError && <p className="workspace-form-error" role="alert">{formError}</p>}
             <p className="workspace-platforms">Поддерживаемые площадки <strong>Авто.ру</strong><span>·</span><strong>Дром</strong></p>
@@ -251,13 +281,13 @@ export default function QuoteWorkspace() {
       </section>
 
       <section id="history" className="history-section" aria-labelledby="history-title">
-        <div className="history-heading"><div><p className="workspace-overline">ВАША РАБОТА</p><h2 id="history-title">История запросов</h2><p>Все ваши предложения, ссылки и статусы в одном месте.</p></div><button className="history-refresh" onClick={() => void loadHistory()} disabled={loading || loadingMore || creating || sessionExpired}><Icon name="refresh"/> Обновить</button></div>
+        <div className="history-heading"><div><p className="workspace-overline">ВАША РАБОТА</p><h2 id="history-title">История запросов</h2><p>Все ваши предложения, ссылки и статусы в одном месте.</p></div><button className="history-refresh" onClick={() => void loadHistory()} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/> Обновить</button></div>
         {announcement && <p className="workspace-announcement" role="status">{announcement}</p>}
         {historyError && <div className="workspace-notice workspace-notice-error" role="alert">{historyError}</div>}
         {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}
-        <div className="history-card">
+        <div className="history-card" aria-busy={loading}>
           {loading && items.length === 0 ? <div className="history-empty"><div className="empty-icon"><Icon name="clock"/></div><h3>Загружаем историю</h3><p>Это займёт немного времени.</p></div>
-          : !loading && items.length === 0 && !historyError && !sessionExpired ? <div className="history-empty"><div className="empty-icon"><Icon name="document"/></div><h3>Здесь появятся ваши запросы</h3><p>Создайте первое КП по ссылке на объявление — его можно будет найти здесь в любое время.</p><a href="#quote-url" className="empty-link">Создать предложение</a></div>
+          : items.length === 0 && !historyError && !sessionExpired && pageCursors.length === 1 ? <div className="history-empty"><div className="empty-icon"><Icon name="document"/></div><h3>Здесь появятся ваши запросы</h3><p>Создайте первое КП по ссылке на объявление — его можно будет найти здесь в любое время.</p><a href="#quote-url" className="empty-link">Создать предложение</a></div>
           : items.length > 0 ? <><div className="history-columns" aria-hidden="true"><span>ОБЪЯВЛЕНИЕ</span><span>АВТО</span><span>СОЗДАНО</span><span>СТАТУС</span><span>ДОКУМЕНТ</span></div><ul className="history-list">{items.map(item => {
             const date = new Date(item.created_at);
             const parsedVehicle = item.vehicle_make && item.vehicle_model ? `${item.vehicle_make} ${item.vehicle_model}` : null;
@@ -266,10 +296,11 @@ export default function QuoteWorkspace() {
               <div className="history-source"><div className="source-icon"><Icon name="link"/></div><div className="source-text"><strong>{platformLabels[item.platform] ?? item.platform}</strong><a href={item.url} target="_blank" rel="noopener noreferrer" title={item.url}>{item.url}<Icon name="external"/></a></div></div>
               <div className="history-vehicle"><span className="row-label">Авто</span><strong>{parsedVehicle ?? fromUrl ?? 'Не определено'}</strong><small>{parsedVehicle ? (item.vehicle_year ? `${item.vehicle_year} г.` : 'Из объявления') : fromUrl ? 'По ссылке' : 'Ожидает данных'}</small></div>
               <div className="history-date"><span className="row-label">Создано</span><time dateTime={item.created_at}><strong>{dateFormatter.format(date)}</strong><small>{timeFormatter.format(date)}</small></time></div>
-              <div className="history-status"><span className="row-label">Статус</span><span className={`status-badge status-${item.status}`}><span/>{statusLabels[item.status]}</span>{item.error && <p className="row-error">{item.error}</p>}</div>
-              <div className="history-action"><span className="row-label">Документ</span>{item.status === 'ready' && item.result_key ? <a className="pdf-link" href={`/api/quotes/${item.id}/pdf`} target="_blank" rel="noopener noreferrer"><Icon name="document"/> Открыть PDF <Icon name="external"/></a> : item.status === 'failed' ? <button className="retry-link" onClick={() => void retryQuote(item.id)} disabled={retrying !== null || sessionExpired}><Icon name="refresh"/>{retrying === item.id ? 'Повторяем…' : 'Повторить'}</button> : <span className="action-muted">{item.status === 'ready' ? 'Недоступен' : 'Ещё не готов'}</span>}</div>
+              <div className="history-status"><span className="row-label">Статус</span><span className={`status-badge status-${item.status}`}><span/>{statusLabels[item.status]}</span><QuoteProgress quote={item} now={now}/>{item.error && <p className="row-error">{item.error}</p>}</div>
+              <div className="history-action"><span className="row-label">Документ</span>{item.status === 'ready' && item.result_key ? <a className="pdf-link" href={`/api/quotes/${item.id}/pdf`} target="_blank" rel="noopener noreferrer"><Icon name="document"/> Открыть PDF <Icon name="external"/></a> : item.status === 'failed' ? <button className="retry-link" onClick={() => void retryQuote(item.id)} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/>{retrying === item.id ? 'Повторяем…' : 'Повторить'}</button> : <span className="action-muted">{item.status === 'ready' ? 'Недоступен' : 'Ещё не готов'}</span>}</div>
             </li>;
-          })}</ul>{nextCursor && <div className="history-more"><button onClick={() => void loadHistory(nextCursor)} disabled={loadingMore || loading || sessionExpired}>{loadingMore ? 'Загружаем…' : 'Показать ещё'}</button></div>}</> : <div className="history-empty"><p>Не удалось загрузить историю. Попробуйте обновить список.</p></div>}
+          })}</ul></> : <div className="history-empty"><p>{historyError || sessionExpired ? 'Не удалось загрузить историю. Попробуйте обновить список.' : 'На этой странице нет записей.'}</p></div>}
+          <HistoryPagination page={pageCursors.length} hasNext={nextCursor !== null} disabled={loading || creating || retrying !== null || sessionExpired} onPrevious={() => void loadHistory(pageCursors.slice(0, -1))} onNext={() => { if (nextCursor) void loadHistory([...pageCursors, nextCursor]); }}/>
         </div>
         <p className="history-footnote"><Icon name="clock"/> Время показано в часовом поясе вашего устройства. Статусы обновляются автоматически.</p>
       </section>

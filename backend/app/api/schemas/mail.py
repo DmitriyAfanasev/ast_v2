@@ -2,13 +2,30 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.services.offer_progress import OfferStage, ProviderProgress
+
+
+class MailRetryRequest(BaseModel):
+    message_id: str = Field(min_length=1, max_length=1000)
+
+
+class MailRetryResponse(BaseModel):
+    status: str
 
 
 class MailHistoryItem(BaseModel):
     message_id: str
     uid: int
     status: str
+    processing_error: str | None = None
+    processing_stage: OfferStage | None = None
+    search_providers: ProviderProgress | None = None
+    processing_started_at: datetime | None = None
+    processing_finished_at: datetime | None = None
+    search_started_at: datetime | None = None
+    search_finished_at: datetime | None = None
     category: str | None
     sender: str | None
     subject: str | None

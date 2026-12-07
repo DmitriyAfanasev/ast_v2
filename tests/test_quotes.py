@@ -8,7 +8,7 @@ import pytest
 from app.api.main import app
 from app.infra.files import LocalFiles
 from app.infra.listings import resolve_link
-from app.quotes.models import PreparedQuote, Quote, QuoteError, Status, VehicleInfo
+from app.quotes.models import PreparedQuote, Quote, QuoteError, QuoteStage, Status, VehicleInfo
 from app.quotes.service import QuoteService
 
 
@@ -35,7 +35,9 @@ class MemoryQuotes:
     async def retry(self, quote_id):
         if self.item and self.item.id == quote_id and self.item.status == Status.FAILED:
             self.item = replace(
-                self.item, status=Status.QUEUED, attempt=self.item.attempt + 1, error=None
+                self.item, status=Status.QUEUED, attempt=self.item.attempt + 1, error=None,
+                processing_stage=None, processing_started_at=None, search_finished_at=None,
+                processing_finished_at=None,
             )
             self.outbox.append(self.item.attempt)
             return self.item
@@ -43,12 +45,27 @@ class MemoryQuotes:
     async def begin(self, quote_id, attempt):
         q = await self.get(quote_id)
         if q and q.attempt == attempt and q.status in (Status.QUEUED, Status.PROCESSING):
-            self.item = replace(q, status=Status.PROCESSING)
+            self.item = replace(
+                q, status=Status.PROCESSING, processing_stage=QuoteStage.LOADING_LISTING,
+                processing_started_at=q.processing_started_at or datetime.now(UTC),
+            )
             return self.item
+
+    async def set_stage(self, quote_id, attempt, stage):
+        q = await self.get(quote_id)
+        if q and q.attempt == attempt and q.status == Status.PROCESSING:
+            self.item = replace(
+                q, processing_stage=stage,
+                search_finished_at=(
+                    datetime.now(UTC) if stage == QuoteStage.PREPARING_PHOTOS
+                    else q.search_finished_at
+                ),
+            )
 
     async def complete(self, quote_id, attempt, key, vehicle=None):
         self.item = replace(
             self.item, status=Status.READY, result_key=key,
+            processing_finished_at=datetime.now(UTC),
             vehicle_make=vehicle.make if vehicle else None,
             vehicle_model=vehicle.model if vehicle else None,
             vehicle_year=vehicle.year if vehicle else None,
@@ -60,6 +77,10 @@ class MemoryQuotes:
             status=Status.QUEUED if retry else Status.FAILED,
             attempt=attempt + int(retry),
             error=message,
+            processing_stage=None if retry else self.item.processing_stage,
+            processing_started_at=None if retry else self.item.processing_started_at,
+            search_finished_at=None if retry else self.item.search_finished_at or datetime.now(UTC),
+            processing_finished_at=None if retry else datetime.now(UTC),
         )
         if retry:
             self.outbox.append(self.item.attempt)
@@ -71,11 +92,14 @@ class Processor:
         self.error = None
         self.prices = []
 
-    async def prepare(self, url, platform, *, manual_price_rub=None):
+    async def prepare(self, url, platform, *, manual_price_rub=None, report_stage=None):
         self.calls += 1
         self.prices.append(manual_price_rub)
         if self.error:
             raise self.error
+        await report_stage(QuoteStage.ANALYZING_LISTING)
+        await report_stage(QuoteStage.PREPARING_PHOTOS)
+        await report_stage(QuoteStage.CREATING_PDF)
         return PreparedQuote(b"%PDF-test", VehicleInfo("Toyota", "Camry", 2021))
 
 
@@ -102,6 +126,7 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
             response = await client.post("/api/quotes", json=payload)
             assert response.status_code == 202
             assert response.json()["manual_price_rub"] == manual_price
+            assert response.json()["processing_started_at"] is None
             quote = repo.item
             assert (await client.get(f"/api/quotes/{quote.id}")).json()["status"] == "queued"
             await service.process(quote.id, 1)
@@ -109,6 +134,12 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
             assert processor.calls == 1
             assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
             data = (await client.get(f"/api/quotes/{quote.id}")).json()
+            assert data["processing_stage"] == QuoteStage.SAVING_PDF
+            assert (
+                data["processing_started_at"]
+                <= data["search_finished_at"]
+                <= data["processing_finished_at"]
+            )
             assert (data["vehicle_make"], data["vehicle_model"], data["vehicle_year"]) == (
                 "Toyota", "Camry", 2021
             )
@@ -127,10 +158,17 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
     processor.error = QuoteError("Площадка временно недоступна", temporary=True)
     await service.process(quote.id, 1)
     assert repo.item.status == Status.QUEUED and repo.outbox == [1, 2]
+    assert repo.item.processing_started_at is None
     await service.process(quote.id, 2)
     assert repo.item.status == Status.FAILED and repo.item.error
+    assert repo.item.processing_stage == QuoteStage.LOADING_LISTING
+    assert repo.item.processing_started_at <= repo.item.search_finished_at
+    assert repo.item.search_finished_at <= repo.item.processing_finished_at
     processor.error = None
     await repo.retry(quote.id)
+    assert repo.item.processing_started_at is None
+    assert repo.item.search_finished_at is None
+    assert repo.item.processing_finished_at is None
     await service.process(quote.id, 3)
     assert repo.item.status == Status.READY
     assert processor.prices == [price, price, price]
@@ -157,6 +195,19 @@ def test_invalid_manual_price_is_rejected(price):
 )
 def test_unsupported_links(url):
     with pytest.raises(ValueError):
+        resolve_link(url)
+
+
+@pytest.mark.parametrize(
+    ("url", "marketplace"),
+    [
+        ("https://auto.ru/cars/", "Auto.ru"),
+        ("https://auto.drom.ru/search/", "Дром"),
+        ("https://drom.ru/", "Дром"),
+    ],
+)
+def test_non_listing_links_explain_how_to_get_the_right_url(url, marketplace):
+    with pytest.raises(ValueError, match=rf"объявление конкретного автомобиля.*{marketplace}"):
         resolve_link(url)
 
 
@@ -207,6 +258,10 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
     listing = CarListing(source="drom", external_id="12345678", brand="BMW", model="X5",
                          price=1000000, currency="RUB", country="RU")
     captured = {}
+    stages = []
+
+    async def report_stage(stage):
+        stages.append(stage)
 
     class Provider:
         def __init__(self, **kwargs):
@@ -216,14 +271,17 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
             return listing
 
     async def analyze(car, client):
+        assert stages == [QuoteStage.ANALYZING_LISTING]
         if analysis_fails:
             raise TimeoutError("temporary")
         return car.model_copy(update={"equipment": ["Панорамная крыша"]}), VatStatus.INCLUDED
 
     async def photos(*args):
+        assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return []
 
     def render(candidate, price, images, *, fixed_price):
+        assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
         return b"pdf"
@@ -237,11 +295,14 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
     monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
     assert (await DirectListingProcessor().prepare(
-        "https://auto.drom.ru/toyota/camry/12345678.html", "drom"
+        "https://auto.drom.ru/toyota/camry/12345678.html", "drom", report_stage=report_stage
     )).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
     assert captured["price"] == Decimal(1000000)
     assert captured["equipment"] == ([] if analysis_fails else ["Панорамная крыша"])
+    assert stages == [
+        QuoteStage.ANALYZING_LISTING, QuoteStage.PREPARING_PHOTOS, QuoteStage.CREATING_PDF
+    ]
 
 
 @pytest.mark.asyncio

@@ -68,7 +68,9 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
         raise ValueError("Message must have one sender and a Message-ID")
-    if any("\x00" in str(value) for value in (addresses[0][1], message["Message-ID"], message.get("Subject", ""))):
+    references = " ".join(str(header) for header in message.get_all("References", []))[:4000]
+    headers = (addresses[0][1], message["Message-ID"], message.get("Subject", ""), references)
+    if any("\x00" in str(value) for value in headers):
         raise ValueError("Message headers contain a null character")
     body = message.get_body(preferencelist=("plain", "html"))
     if body is None:
@@ -91,7 +93,7 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
             str(message.get("Auto-Submitted", "no")).strip().lower() != "no"
             or str(message.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
         ),
-        references=" ".join(str(header) for header in message.get_all("References", []))[:4000],
+        references=references,
     )
 
 

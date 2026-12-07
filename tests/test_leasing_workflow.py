@@ -7,8 +7,10 @@ import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
+from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
+    OfferPreparationError,
     prepare_offer,
     prioritize_search_results,
     proposal_features,
@@ -18,6 +20,30 @@ from app.services.leasing_workflow import (
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (TimeoutError("internal detail"), "не ответила вовремя"),
+        (ProviderAccessRestricted("internal detail"), "CAPTCHA"),
+        (ProviderUnavailable("internal detail"), "площадка недоступна"),
+    ],
+)
+async def test_provider_search_failure_has_safe_reason(monkeypatch, failure, reason):
+    async def extract(text, client):
+        return CarSearchFilters(brand="Porsche", model="Panamera")
+
+    class Provider:
+        async def search(self, filters):
+            raise failure
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: Provider())
+    with pytest.raises(OfferPreparationError, match=rf"Auto.ru.*{reason}") as error:
+        await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0))
+    assert "internal detail" not in str(error.value)
 
 
 def test_offer_renders_exact_manual_price_without_seller_vat():
@@ -74,10 +100,10 @@ async def test_transient_poll_failure_retries_then_resets(monkeypatch: pytest.Mo
             raise OSError("TLS interrupted")
 
     monkeypatch.setattr("app.mail.worker.poll", fake_poll)
-    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 60) == (1, 30)
-    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 1, 60) == (2, 60)
-    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 2, 60) == (0, 60)
-    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 45) == (0, 45)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 60, None, 1) == (1, 30)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 1, 60, None, 1) == (2, 60)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 2, 60, None, 1) == (0, 60)
+    assert await poll_with_retry_delay(None, None, Decimal(".22"), Decimal(0), 0, 45, None, 1) == (0, 45)
 
 
 def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -457,10 +483,11 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
         )
     assert result is None
     assert "id=wrong-color" in caplog.text
-    assert "color: requested='black', actual='white'" in caplog.text
+    assert "rejected: ['color']" in caplog.text
     assert "id=over-budget" in caplog.text
     assert "score=0" in caplog.text
-    assert "final_price=200.00 budget=100 eligible=False" in caplog.text
+    assert "final_price=200.00 eligible=False" in caplog.text
+    assert "budget=100" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -609,8 +636,6 @@ async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch)
     ("restricted", 2, False),
 ])
 async def test_listing_detail_retries_transient_failure(monkeypatch, error, expected_calls, success, failure_call):
-    from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
-
     listing = CarListing(source="drom", external_id="1", brand="Mazda", model="CX-5",
                          price=100, currency="RUB", country="RU", year=datetime.now().year, mileage_km=5,
                          photos=["https://example.com/photo.jpg"], equipment=["Климат-контроль"])
@@ -646,7 +671,7 @@ async def test_listing_detail_retries_transient_failure(monkeypatch, error, expe
         offer = await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
         assert offer is not None
     elif failure_call == 1:
-        with pytest.raises(RuntimeError, match="Unable to load candidate listing details"):
+        with pytest.raises(RuntimeError, match="не удалось загрузить их карточки"):
             await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
     else:
         with pytest.raises(RuntimeError):

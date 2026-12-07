@@ -43,6 +43,7 @@ class Quote:
     vehicle_model: str | None = None
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
+    equipment: list[str] | None = None
     processing_stage: QuoteStage | None = None
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None

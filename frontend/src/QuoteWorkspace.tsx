@@ -114,6 +114,7 @@ function vehicleFromUrl(quote: Quote): string | null {
 export default function QuoteWorkspace() {
   const [url, setUrl] = useState('');
   const [manualPrice, setManualPrice] = useState('');
+  const [equipment, setEquipment] = useState('');
   const priceInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Quote[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -194,10 +195,11 @@ export default function QuoteWorkspace() {
       await request<Quote>('/api/quotes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url.trim(), manual_price_rub: price || null }),
+        body: JSON.stringify({ url: url.trim(), manual_price_rub: price || null, equipment: equipment.split(/\r?\n/).map(item => item.trim()).filter(Boolean) }),
       });
       setUrl('');
       setManualPrice('');
+      setEquipment('');
       setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
       await loadHistory();
     } catch (error) {
@@ -268,6 +270,14 @@ export default function QuoteWorkspace() {
                   onChange={event => updateManualPrice(event.target.value, event.target.selectionStart ?? event.target.value.length)} placeholder="Например, 4 200 000" aria-describedby="quote-price-help"/>
                 <span aria-hidden="true">₽</span>
               </div>
+              </div>
+            </details>
+            <details className="workspace-price-section">
+              <summary className="workspace-price-heading"><span className="price-summary-title"><Icon name="plus"/> Добавить оснащение</span><span>Необязательно</span></summary>
+              <div className="workspace-price-fields">
+                <label htmlFor="quote-equipment">Опции автомобиля</label>
+                <p className="workspace-price-help" id="quote-equipment-help">Укажите каждую опцию с новой строки. Мы постараемся исправить опечатки и объединить повторы перед добавлением в PDF.</p>
+                <textarea id="quote-equipment" value={equipment} disabled={creating} onChange={event => setEquipment(event.target.value)} rows={5} placeholder={"Панорамная крыша\nКамера кругового обзора"} aria-describedby="quote-equipment-help"/>
               </div>
             </details>
             <div className="workspace-form-row">

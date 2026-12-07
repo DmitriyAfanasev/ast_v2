@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     Integer,
@@ -35,6 +36,7 @@ class QuoteRecord(Base):
     error: Mapped[str | None] = mapped_column(Text)
     result_key: Mapped[str | None] = mapped_column(Text)
     manual_price_rub: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    equipment: Mapped[list[str] | None] = mapped_column(JSON)
     processing_stage: Mapped[str | None] = mapped_column(Text)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

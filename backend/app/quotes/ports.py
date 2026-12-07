@@ -19,6 +19,7 @@ class Quotes(Protocol):
         platform: str,
         *,
         manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
     ) -> Quote:
         """Создаёт заявку и запись outbox в одной транзакции."""
         ...
@@ -84,6 +85,7 @@ class ListingProcessor(Protocol):
         platform: str,
         *,
         manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         """Возвращает содержимое КП и данные автомобиля для заявки."""

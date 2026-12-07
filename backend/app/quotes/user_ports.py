@@ -17,6 +17,7 @@ class UserQuotes(Protocol):
         user_id: UUID,
         *,
         manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
     ) -> Quote:
         """Создаёт заявку пользователя и публикует задание через outbox."""
         ...

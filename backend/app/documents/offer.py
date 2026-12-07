@@ -50,13 +50,22 @@ def proposal_photos(
     return images
 
 
+def _is_drive_type(
+    item: str,
+) -> bool:
+    """Определяет отдельное указание типа привода, не затрагивая другие опции."""
+    return bool(re.fullmatch(
+        r"\s*(?:(?:полный|передний|задний)\s+привод|привод\s*[:—-]?\s*(?:полный|передний|задний|4wd|awd|fwd|rwd)|4wd|awd|fwd|rwd)\s*",
+        item,
+        re.IGNORECASE,
+    ))
+
+
 def proposal_features(
     listing: CarListing,
 ) -> list[str]:
     """Выбирает подтверждённое оснащение для первой страницы КП."""
-    attrs = listing.extra.get("attributes")
-    drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
-    result = ["Полный привод"] if drive.casefold().strip() in {"полный", "4wd", "awd"} else []
+    result: list[str] = []
     technical = re.compile(
         r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
         r"\b\d+\s+мест(?:а)?\b|\bмест\s*:\s*\d+",
@@ -73,6 +82,7 @@ def proposal_features(
             item.strip()
             for item in listing.equipment
             if item.strip()
+            and not _is_drive_type(item)
             and not technical.search(item)
             and not re.fullmatch(r"\d+\s+опци(?:я|и|й)", item.strip(), re.IGNORECASE)
         )
@@ -80,7 +90,8 @@ def proposal_features(
     items.extend(
         f"{item} (по каталогу)"
         for item in catalog_items
-        if not technical.search(item)
+        if not _is_drive_type(item)
+        and not technical.search(item)
         and item.casefold() not in {value.casefold() for value in items}
     )
     preferences = (
@@ -131,9 +142,17 @@ def display_model(
 ) -> str:
     """Преобразует код модели площадки в название для печати."""
     value = value.strip().replace("_", "-")
-    if value.islower() and re.fullmatch(r"[a-z]+-?\d+[a-z0-9-]*", value):
+    if value.islower() and (re.fullmatch(r"[a-z]+-?\d+[a-z0-9-]*", value) or re.fullmatch(r"[a-z]{2}", value)):
         return value.upper()
     return value
+
+
+def hero_trim(
+    model: str,
+    trim: str,
+) -> str:
+    """Убирает из строки комплектации повтор названия модели на обложке."""
+    return re.sub(r"^" + re.escape(model) + r"(?=$|[\s,])\s*", "", trim, count=1, flags=re.IGNORECASE).strip(" ,")
 
 
 def display_color(
@@ -217,7 +236,10 @@ def _cover_fields(
     if isinstance(images, ReviewedPhotos):
         body_color = display_color(listing.color, images.body_color)
         interior_color = display_color(interior_color, images.interior_color)
-    drive = attributes.get("Привод")
+    drive = str(attributes.get("Привод") or "").strip()
+    drive = drive[:1].upper() + drive[1:]
+    model = display_model(listing.model)
+    trim = display_trim(listing.extra.get("equipment_display"))
     is_new_without_mileage = (
         listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
     )
@@ -234,7 +256,7 @@ def _cover_fields(
             "MAKE": (listing.brand.upper() if len(listing.brand) <= 3 else listing.brand.title())
             if listing.brand.islower()
             else listing.brand,
-            "MODEL_MAIN": display_model(listing.model),
+            "MODEL_MAIN": model,
             "MODEL_SUFFIX": "",
             "YEAR": str(listing.year or "—"),
             "MILEAGE": (
@@ -253,7 +275,8 @@ def _cover_fields(
             "CLIENT_PRICE": price + " ₽",
             "PRICE_LABEL": "Предварительная цена",
             "PRICE_INCLUDES": price_note,
-            "TRIM": display_trim(listing.extra.get("equipment_display")),
+            "TRIM": trim,
+            "HERO_TRIM": hero_trim(model, trim),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
             "BODY_TYPE": str(attributes.get("Кузов") or "").strip(),
             "INTERIOR_COLOR": interior_color,
@@ -341,7 +364,7 @@ def _cover_template() -> str:
     source = source.replace('<div class="t">Срок поставки</div>', "")
     source = source.replace(
         '<div class="trim">{{TRIM}}</div>',
-        '{% if TRIM %}<div class="trim">{{TRIM}}</div>{% endif %}',
+        '{% if HERO_TRIM %}<div class="trim">{{HERO_TRIM}}</div>{% endif %}',
     )
     source = source.replace(
         "<dt>Комплектация</dt><dd>{{TRIM}}</dd>",
@@ -534,7 +557,7 @@ def _append_equipment(
         for item in items:
             value = " ".join(item.split())
             key = value.casefold()
-            if value and key not in shown:
+            if value and not _is_drive_type(value) and key not in shown:
                 shown.add(key)
                 result.append(value)
         return result

@@ -11,6 +11,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.documents.offer import render_offer
+from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing, listing_source_text
 from app.providers.auto_ru import AutoRuProvider
@@ -65,6 +66,7 @@ class DirectListingProcessor:
         platform: str,
         *,
         manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         """Загружает объявление, анализирует его и формирует PDF."""
@@ -118,6 +120,15 @@ class DirectListingProcessor:
                 exc_info=True,
             )
             vat, _ = explicit_price_vat(listing_source_text(listing))
+        if equipment:
+            combined = clean_equipment([*equipment, *listing.equipment])
+            try:
+                combined = clean_equipment(
+                    await normalize_equipment(combined, leasing_client(get_settings()))
+                )
+            except Exception:
+                log.warning("Equipment normalization failed for %s; using original options", platform, exc_info=True)
+            listing = listing.model_copy(update={"equipment": combined})
         if report_stage is not None:
             await report_stage(QuoteStage.PREPARING_PHOTOS)
         candidate = LeasingCandidate(listing, vat, Decimal(0))

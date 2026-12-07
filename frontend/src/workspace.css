@@ -57,3 +57,5 @@
 @keyframes workspace-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.workspace-spinner{animation:none}}
 @media(max-width:650px){.workspace-history-link{align-self:flex-start}.workspace-price-heading{padding:0 12px}.workspace-price-fields{padding:0 12px 12px}}
+
+#quote-equipment{width:100%;resize:vertical;border:1px solid #dad5cd;border-radius:4px;padding:12px;font:inherit;color:#172131;background:#fff}

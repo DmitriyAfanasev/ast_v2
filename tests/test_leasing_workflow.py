@@ -6,7 +6,13 @@ from io import BytesIO
 import pytest
 from app.core.config import Settings
 from app.documents import offer
-from app.documents.offer import display_model, proposal_features, proposal_photos, render_offer
+from app.documents.offer import (
+    display_model,
+    hero_trim,
+    proposal_features,
+    proposal_photos,
+    render_offer,
+)
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -449,7 +455,7 @@ def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
     cover = pages[0].extract_text()
     appendix = pages[1].extract_text()
     assert "Premium M Sport" in cover and "внедорожник" in cover
-    assert "Привод полный" in " ".join(cover.split())
+    assert "Привод Полный" in " ".join(cover.split())
     assert "Руль" not in cover and "левый" not in cover
     assert "Колёсная база" in appendix and "2975 мм" in appendix and "Клиренс" in appendix
     assert "каталога площадки" in appendix
@@ -469,8 +475,7 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
         equipment=["Диски R20", "Панорамная крыша", "Камера кругового обзора 360°"],
         extra={"vehicle_condition": "new", "attributes": {"Привод": "полный"}},
     )
-    assert proposal_features(listing)[:3] == [
-        "Полный привод",
+    assert proposal_features(listing)[:2] == [
         "Панорамная крыша",
         "Камера кругового обзора 360°",
     ]
@@ -482,7 +487,7 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
     cover = pages[0].extract_text()
-    assert "Самара" in cover and "Новый" in cover and "Полный привод" in cover
+    assert "Самара" in cover and "Новый" in cover and "Привод Полный" in " ".join(cover.split())
     assert "Диски R20" in cover and "Панорамная крыша" in cover
     assert "Автомобиль по данным объявления" not in " ".join(cover.split())
 
@@ -935,3 +940,22 @@ async def test_listing_detail_retries_transient_failure(
         with pytest.raises(RuntimeError):
             await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
     assert len(calls) == (1 if error == "restricted" and failure_call == 1 else expected_calls)
+
+
+def test_bmw_xm_model_and_trim_are_not_repeated_in_hero() -> None:
+    """Показывает модель XM один раз на обложке и привод с заглавной буквы."""
+    listing = CarListing(
+        source="test", external_id="xm", brand="BMW", model="xm", price=100,
+        currency="RUB", country="RU",
+        extra={"equipment_display": "XM 50e", "attributes": {"Привод": "полный"}},
+    )
+    pdf = render_offer(
+        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [sample_photo()],
+    )
+    text = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
+    assert display_model(listing.model) == "XM"
+    assert hero_trim("XM", "XM 50e") == "50e"
+    assert hero_trim("XM", "XMax") == "XMax"
+    assert "BMW xm" not in text
+    assert "Привод Полный" in text
+    assert "Комплектация XM 50e" in text

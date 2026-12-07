@@ -2,9 +2,10 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.quotes.models import QuoteStage, Status
 
@@ -21,6 +22,8 @@ class CreateQuote(BaseModel):
         allow_inf_nan=False,
         description="Итоговая цена в рублях без автоматического расчёта",
     )
+
+    equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(default_factory=list, max_length=100)
 
 
 class QuoteResponse(BaseModel):

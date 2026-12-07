@@ -4,6 +4,7 @@ from io import BytesIO
 import pytest
 from app.documents.offer import proposal_features, render_offer
 from app.domain.schemas import CarListing
+from app.llm.equipment import clean_equipment
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from PIL import Image
 from pypdf import PdfReader
@@ -44,8 +45,7 @@ def test_highlights_use_seller_options_and_prioritize_cabin_features():
         ]
     )
     features = proposal_features(car)
-    assert features[:4] == [
-        "Полный привод",
+    assert features[:3] == [
         "Цифровая приборная панель",
         "Мультимедийный экран",
         "Многофункциональный руль",
@@ -62,11 +62,9 @@ def test_catalog_technical_specs_are_not_presented_as_equipment():
             "Топливный бак 85 л",
         ]
     )
-    assert proposal_features(car) == ["Полный привод", "Легкосплавные диски R21"]
-    assert proposal_features(listing()) == ["Полный привод"]
-    assert proposal_features(listing(extra={"attributes": {"Привод": "полный"}})) == [
-        "Полный привод"
-    ]
+    assert proposal_features(car) == ["Легкосплавные диски R21"]
+    assert proposal_features(listing()) == []
+    assert proposal_features(listing(extra={"attributes": {"Привод": "полный"}})) == []
 
 
 def test_generated_offer_shows_seller_features_and_catalog_appendix():
@@ -169,3 +167,43 @@ async def test_offer_is_not_created_without_actual_equipment(monkeypatch):
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
     with pytest.raises(RuntimeError, match="Не удалось получить оснащение"):
         await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0))
+
+
+def test_manual_equipment_is_not_duplicated_across_pdf_pages():
+    """Проверяет PDF после резервной очистки кодов и повторов из заявки."""
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
+    options = clean_equipment([
+        "3FU Панорамная крыша", "Панорамная крыша", "4A4 Подогрев сидений",
+        "Подогрев сидений (передних и задних)",
+        *[f"Опция {i:02}" for i in range(15)],
+    ])
+    pdf = render_offer(
+        LeasingCandidate(listing(equipment=options), VatStatus.UNKNOWN, Decimal(0)),
+        Decimal(100),
+        [image.getvalue()],
+    )
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf)).pages)
+    assert text.count("Панорамная крыша") == 1
+    assert text.count("Подогрев сидений") == 1
+    assert "3FU" not in text and "4A4" not in text
+    assert "передних и задних" in text
+
+
+def test_drive_is_only_in_vehicle_details_not_equipment():
+    """Исключает тип привода из оснащения, сохраняя электропривод крышки багажника."""
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
+    car = listing(
+        equipment=["Полный привод", "Электропривод крышки багажника", *[f"Опция {i}" for i in range(15)], "4WD"],
+        extra={"attributes": {"Привод": "полный"}, "catalog_equipment": ["Привод: полный"]},
+    )
+    assert "Полный привод" not in proposal_features(car)
+    pages = PdfReader(BytesIO(render_offer(
+        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()],
+    ))).pages
+    cover = " ".join(pages[0].extract_text().split())
+    text = " ".join(" ".join(page.extract_text().split()) for page in pages)
+    assert "Привод Полный" in cover
+    assert "Полный привод" not in text and "4WD" not in text and "Привод: полный" not in text
+    assert "Электропривод крышки багажника" in text

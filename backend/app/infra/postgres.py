@@ -36,6 +36,7 @@ class PostgresQuotes:
             vehicle_model=vehicle.model if vehicle else None,
             vehicle_year=vehicle.year if vehicle else None,
             manual_price_rub=record.manual_price_rub,
+            equipment=record.equipment,
             processing_stage=QuoteStage(record.processing_stage)
             if record.processing_stage
             else None,
@@ -51,6 +52,7 @@ class PostgresQuotes:
         user_id: UUID | None = None,
         *,
         manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
     ) -> Quote:
         """Создаёт заявку, владельца и outbox в одной транзакции."""
         async with self.session.begin():
@@ -61,6 +63,7 @@ class PostgresQuotes:
                 status="queued",
                 attempt=1,
                 manual_price_rub=manual_price_rub,
+                equipment=equipment,
             )
             self.session.add(record)
             await self.session.flush()

@@ -18,7 +18,7 @@ class MemoryQuotes:
         self.item = None
         self.outbox = []
 
-    async def create(self, url, platform, user_id=None, *, manual_price_rub=None):
+    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None):
         now = datetime.now(UTC)
         self.item = Quote(
             uuid4(),
@@ -29,6 +29,7 @@ class MemoryQuotes:
             now,
             now,
             manual_price_rub=manual_price_rub,
+            equipment=equipment,
         )
         self.outbox.append(1)
         return self.item
@@ -109,10 +110,12 @@ class Processor:
         self.calls = 0
         self.error = None
         self.prices = []
+        self.equipment = []
 
-    async def prepare(self, url, platform, *, manual_price_rub=None, report_stage=None):
+    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, report_stage=None):
         self.calls += 1
         self.prices.append(manual_price_rub)
+        self.equipment.append(equipment)
         if self.error:
             raise self.error
         await report_stage(QuoteStage.ANALYZING_LISTING)
@@ -139,7 +142,7 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            payload = {"url": "https://auto.drom.ru/toyota/camry/12345678.html"}
+            payload = {"url": "https://auto.drom.ru/toyota/camry/12345678.html", "equipment": [" Камера ", "Подогрев сидений"]}
             if manual_price is not None:
                 payload["manual_price_rub"] = manual_price
             response = await client.post("/api/quotes", json=payload)
@@ -150,6 +153,7 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
             assert (await client.get(f"/api/quotes/{quote.id}")).json()["status"] == "queued"
             await service.process(quote.id, 1)
             await service.process(quote.id, 1)
+            assert processor.equipment == [["Камера", "Подогрев сидений"]]
             assert processor.calls == 1
             assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
             data = (await client.get(f"/api/quotes/{quote.id}")).json()
@@ -306,6 +310,10 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
             raise TimeoutError("temporary")
         return car.model_copy(update={"equipment": ["Панорамная крыша"]}), VatStatus.INCLUDED
 
+    async def normalize(items, client):
+        assert items[0] == "Камера"
+        return ["Камера кругового обзора", *items[1:]]
+
     async def photos(*args):
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return []
@@ -318,6 +326,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
 
     monkeypatch.setattr("app.infra.listings.DromProvider", Provider)
     monkeypatch.setattr("app.infra.listings.analyze_listing", analyze)
+    monkeypatch.setattr("app.infra.listings.normalize_equipment", normalize)
     monkeypatch.setattr("app.infra.listings.prepare_reviewed_photos", photos)
     monkeypatch.setattr("app.infra.listings.render_offer", render)
     monkeypatch.setattr("app.infra.listings.leasing_client", lambda settings: None)
@@ -326,12 +335,13 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
     assert (
         await DirectListingProcessor().prepare(
-            "https://auto.drom.ru/toyota/camry/12345678.html", "drom", report_stage=report_stage
+            "https://auto.drom.ru/toyota/camry/12345678.html", "drom",
+            equipment=["Камера"], report_stage=report_stage
         )
     ).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
     assert captured["price"] == Decimal(1000000)
-    assert captured["equipment"] == ([] if analysis_fails else ["Панорамная крыша"])
+    assert captured["equipment"] == (["Камера кругового обзора"] if analysis_fails else ["Камера кругового обзора", "Панорамная крыша"])
     assert stages == [
         QuoteStage.ANALYZING_LISTING,
         QuoteStage.PREPARING_PHOTOS,

@@ -181,7 +181,9 @@ class AutoRuProvider:
             "suv", "внедорожник", "внедорожник 5 дв.", "внедорожник 5 дв",
         }:
             body_path = "body-allroad_5_doors"
-        search_segments = [segment for segment in (engine_path, transmission_path, body_path) if segment]
+        # Auto.ru accepts these SEO filters in a specific order. In particular,
+        # engine-benzin/transmission-robot returns 404 while the reverse works.
+        search_segments = [segment for segment in (transmission_path, engine_path, body_path) if segment]
         engine = {"hybrid": "HYBRID"}.get(filters.fuel_type or "")
         drive = {"front": "FORWARD_CONTROL", "full": "ALL_WHEEL_DRIVE", "rear": "REAR_DRIVE"}.get(filters.drive or "")
         if engine:

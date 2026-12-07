@@ -680,13 +680,19 @@ async def prepare_offer(
                  "description analysis limit=5 per source", listing.source, listing.external_id, listing.source_url)
     log.info("Leasing shortlist: candidates=%s selected=%s (max 5 per source)", len(unique), len(shortlist))
     analysis_limit = asyncio.Semaphore(3)
+    analysis_client = leasing_client(settings.model_copy(update={
+        "codex_timeout_seconds": max(settings.codex_timeout_seconds, 90),
+    }))
 
     async def analyze_detail(listing: CarListing | None) -> CarListing | None:
         if listing is None or not listing.description_original.strip():
             return listing
         try:
             async with analysis_limit:
-                result, _ = await asyncio.wait_for(analyze_listing(listing, client), timeout=90)
+                result, _ = await asyncio.wait_for(
+                    analyze_listing(listing, analysis_client),
+                    timeout=max(settings.codex_timeout_seconds, 90) + 5,
+                )
             evidence = result.extra.get("codex_listing_evidence")
             log.info("Leasing description analysis source=%s id=%s evidence=%s equipment=%s",
                      listing.source, listing.external_id,
@@ -761,6 +767,7 @@ async def prepare_offer(
     )
     log.info("Leasing rejection counts by criterion: %s", rejected)
     had_candidates = bool(candidates)
+    missing_equipment = False
     refreshed: set[tuple[str, str]] = set()
     providers_by_source = {name: result[0] for name, result in zip(names, results, strict=True)
                            if isinstance(result, tuple)}
@@ -797,7 +804,9 @@ async def prepare_offer(
             log.warning("Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
                         "equipment list unavailable", chosen.listing.source,
                         chosen.listing.external_id, chosen.listing.source_url)
-            raise OfferPreparationError("Не удалось получить сведения об оснащении автомобиля.")
+            missing_equipment = True
+            candidates.remove(chosen)
+            continue
         await report_stage(OfferStage.PREPARING_PHOTOS)
         try:
             selected_photos = await prepare_reviewed_photos(chosen.listing.photos, photo_client(settings))
@@ -827,5 +836,7 @@ async def prepare_offer(
             raise OfferPreparationError("Не удалось сформировать PDF коммерческого предложения.") from exc
         return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
     if had_candidates:
+        if missing_equipment:
+            raise OfferPreparationError("Не удалось получить сведения об оснащении подходящих автомобилей.")
         raise OfferPreparationError("Не найдено подходящее объявление с проверенным основным фото.")
     return None

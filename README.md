@@ -35,8 +35,8 @@ docker compose logs -f leasing
 Проверьте `.env`: `MAIL_ADDRESS`, `MAIL_APP_PASSWORD`, `LEASING_MARKUP_RUB`,
 `LEASING_VAT_RATE` и `BROWSER_EXECUTABLE_PATH`. Файл содержит секреты; не
 публикуйте его. Пример настроек находится в `.env.example`. На новой установке без
-указанных выше внешних томов создайте их самостоятельно или измените настройки
-volumes в `docker-compose.yml`. При новом пустом состоянии первый запуск пропускает
+указанных выше внешних томов создайте их самостоятельно или укажите их имена в
+`AST_DOCUMENTS_VOLUME` и `AST_CODEX_AUTH_VOLUME`. При новом пустом состоянии первый запуск пропускает
 существующие письма. Статус `failed_or_delivery_unknown` автоматически не повторяется;
 перед повторной обработкой проверьте отправленную почту.
 
@@ -89,11 +89,23 @@ docker compose run --rm --no-deps leasing codex login --device-auth
 
 ## Веб-заявки по ссылке
 
-Добавлены отдельные API и воркер. Для локального запуска скопируйте `.env.example` в
-`.env`, задайте `QUOTE_POSTGRES_PASSWORD`, а также `LEASING_MARKUP_RUB` и
-`LEASING_VAT_RATE`. Убедитесь, что существует внешний том `ast-auto_codex_auth` и
-Codex авторизован для анализа фотографий. Запуск только веб-сценария не запускает
-почтовый процесс:
+Для локального запуска скопируйте `.env.example` в `.env`. Задайте
+`LEASING_MARKUP_RUB`, `LEASING_VAT_RATE` и обязательный для Compose
+`QUOTE_POSTGRES_PASSWORD`. Для новой базы сгенерируйте пароль командой
+`openssl rand -hex 32`. Для существующего тома PostgreSQL укажите текущие пароль,
+имя пользователя и базы. Переменные `QUOTE_POSTGRES_*` задают реквизиты при
+инициализации пустого тома и адрес подключения приложения.
+
+Записывайте пароли со знаками `$` и `#` в одинарных кавычках в файле Compose.
+Приложения и Alembic кодируют реквизиты при сборке PostgreSQL URL. Если нужен
+отдельный сервер, задайте `QUOTE_DATABASE_URL` с уже URL-кодированным паролем.
+Этот адрес имеет приоритет для клиентов, а встроенный PostgreSQL использует
+`QUOTE_POSTGRES_PASSWORD`. Compose берёт значения из окружения оболочки и файла
+`.env` либо файла, переданного через `--env-file`. Окружение имеет приоритет.
+
+Убедитесь, что существует внешний том `ast-auto_codex_auth` и Codex авторизован
+для анализа фотографий. Примените миграции по инструкции ниже. Для запуска только
+веб-сценария выполните:
 
 ```sh
 docker compose up -d --build frontend quote_worker
@@ -233,8 +245,9 @@ docker compose run --rm --no-deps --build api uv run --no-sync alembic upgrade h
 docker compose up -d
 ```
 
-Ревизии находятся в `backend/alembic/versions`. Локально задайте `QUOTE_DATABASE_URL`
-в окружении и выполните `uv run alembic upgrade head`. Для изменений моделей можно
+Ревизии находятся в `backend/alembic/versions`. Для запуска Alembic вне Compose
+передайте URL доступной базы через `QUOTE_DATABASE_URL` в окружении и выполните
+`uv run alembic upgrade head`. Для изменений моделей можно
 создать заготовку командой `uv run alembic revision --autogenerate -m "описание"`;
 обязательно проверьте её перед применением. Модели PostgreSQL описывают таблицы авторизации,
 заявок и почты. Первая ревизия рассчитана на чистую базу: старые ревизии удалены,

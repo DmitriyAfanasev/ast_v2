@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 DB = os.getenv("TEST_QUOTE_DATABASE_URL")
 REDIS = os.getenv("TEST_QUOTE_REDIS_URL")
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(not DB or not REDIS, reason="Нужны выделенные PostgreSQL и Redis")
 async def test_outbox_and_recovery(monkeypatch, tmp_path):
@@ -83,12 +85,18 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         assert result.status == Status.READY
         assert result.processing_stage == QuoteStage.SAVING_PDF
         assert result.processing_started_at == started.processing_started_at
-        assert result.processing_started_at <= result.search_finished_at <= result.processing_finished_at
+        assert (
+            result.processing_started_at
+            <= result.search_finished_at
+            <= result.processing_finished_at
+        )
         search_finished_at = result.search_finished_at
         await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
         assert (await repo.get(quote.id)).search_finished_at == search_finished_at
         assert (result.vehicle_make, result.vehicle_model, result.vehicle_year) == (
-            "Toyota", "Camry", 2021
+            "Toyota",
+            "Camry",
+            2021,
         )
         assert (tmp_path / result.result_key).read_bytes() == b"%PDF-integration"
         await asyncio.sleep(0.5)

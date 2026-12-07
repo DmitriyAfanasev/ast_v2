@@ -16,7 +16,8 @@ depends_on = None
 def upgrade() -> None:
     op.add_column("quotes", sa.Column("manual_price_rub", sa.Numeric(12, 2), nullable=True))
     op.create_check_constraint(
-        "ck_quotes_manual_price_rub", "quotes",
+        "ck_quotes_manual_price_rub",
+        "quotes",
         "manual_price_rub > 0 AND manual_price_rub <= 9999999999.99",
     )
 

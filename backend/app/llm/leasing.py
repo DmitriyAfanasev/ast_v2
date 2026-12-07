@@ -10,23 +10,35 @@ from app.llm.codex_cli import CodexClient, CompletionClient
 
 
 class MailKind(StrEnum):
+    """Классифицирует входящее письмо."""
+
     REQUEST = "request"
     OTHER = "other"
     UNCERTAIN = "uncertain"
 
 
-
 def leasing_client(settings: Settings) -> CodexClient:
-    return CodexClient(settings.codex_executable, settings.codex_timeout_seconds,
-                       model=settings.codex_text_model, reasoning_effort=settings.codex_text_reasoning_effort)
+    """Создаёт клиент модели для запросов подбора автомобиля."""
+    return CodexClient(
+        settings.codex_executable,
+        settings.codex_timeout_seconds,
+        model=settings.codex_text_model,
+        reasoning_effort=settings.codex_text_reasoning_effort,
+    )
 
 
 def photo_client(settings: Settings) -> CodexClient:
-    return CodexClient(settings.codex_executable, settings.codex_photo_timeout_seconds,
-                       model=settings.codex_photo_model, reasoning_effort=settings.codex_photo_reasoning_effort)
+    """Создаёт клиент модели для проверки фотографий."""
+    return CodexClient(
+        settings.codex_executable,
+        settings.codex_photo_timeout_seconds,
+        model=settings.codex_photo_model,
+        reasoning_effort=settings.codex_photo_reasoning_effort,
+    )
 
 
 async def classify_mail(subject: str, text: str, client: CompletionClient) -> MailKind:
+    """Определяет, является ли письмо заявкой на подбор."""
     if not text.strip() or len(text) > 30000 or len(subject) > 1000:
         return MailKind.UNCERTAIN
     response = await client.complete(
@@ -59,7 +71,7 @@ async def classify_mail(subject: str, text: str, client: CompletionClient) -> Ma
 
 
 async def select_photos(images: list[bytes], client: CodexClient) -> list[bytes | None]:
-    """Return hero and gallery slots, without guessing absent views or duplicating photos."""
+    """Выбирает главное фото и слоты галереи, не угадывая отсутствующие ракурсы и не дублируя снимки."""
     if not images:
         return []
     response = await client.run(
@@ -95,6 +107,7 @@ async def select_photos(images: list[bytes], client: CodexClient) -> list[bytes 
 
 
 async def extract_request(text: str, client: CompletionClient) -> CarSearchFilters:
+    """Извлекает параметры автомобиля из текста запроса."""
     if not text.strip() or len(text) > 30000:
         raise ValueError("Invalid message length")
     result = await client.complete(
@@ -138,9 +151,11 @@ async def extract_request(text: str, client: CompletionClient) -> CarSearchFilte
     if not isinstance(value, dict):
         raise ValueError("Model response must be a JSON object")
     # Correct the common case where a price wish is mistakenly applied to the car condition.
-    required_new = re.search(r"(?<!\w)нов(?:ый|ая|ое|ую)\s+(?:автомобиль|машин\w*|авто)\b", text, re.I)
+    required_new = re.search(
+        r"(?<!\w)нов(?:ый|ая|ое|ую)\s+(?:автомобиль|машин\w*|авто)\b", text, re.I
+    )
     if required_new:
-        prefix = text[max(0, required_new.start() - 24):required_new.start()].casefold()
+        prefix = text[max(0, required_new.start() - 24) : required_new.start()].casefold()
         if not re.search(r"(?:желательно|предпочтительно|возможно|не)\s*$", prefix):
             value["vehicle_condition"] = "new"
     # LLMs sometimes include the BMW engine badge in the model despite the instruction.
@@ -166,7 +181,7 @@ async def extract_request(text: str, client: CompletionClient) -> CarSearchFilte
             for line in text.splitlines()
         )
     )
-    if optional_color:
+    if isinstance(color, str) and optional_color:
         existing = value.get("preferences")
         value["preferences"] = "; ".join(
             part for part in (existing if isinstance(existing, str) else "", color.strip()) if part

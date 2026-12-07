@@ -1,6 +1,7 @@
-"""Log request outcomes with route templates and a server-generated identifier."""
+"""Пишет итог запроса с шаблоном маршрута и идентификатором, созданным сервером."""
 
 import logging
+from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
@@ -12,23 +13,34 @@ from app.core.logging import log_context
 log = logging.getLogger(__name__)
 
 
+@dataclass
+class _ResponseState:
+    """Хранит статус ответа, записанный ASGI-сообщением."""
+
+    status: int = 500
+
+
 class RequestLoggingMiddleware:
+    """Добавляет идентификатор запроса и пишет итог обращения."""
+
     def __init__(self, app: ASGIApp) -> None:
+        """Запоминает следующее ASGI-приложение."""
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Обрабатывает запрос и записывает результат после ответа."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
         request_id = uuid4().hex
         started = perf_counter()
-        status = 500
+        response_state = _ResponseState()
 
         async def send_with_request_id(message: Message) -> None:
-            nonlocal status
+            """Добавляет идентификатор запроса к заголовкам ответа и запоминает статус."""
             if message["type"] == "http.response.start":
-                status = message["status"]
+                response_state.status = message["status"]
                 MutableHeaders(scope=message)["x-request-id"] = request_id
             await send(message)
 
@@ -39,15 +51,15 @@ class RequestLoggingMiddleware:
                 log.exception("HTTP request failed")
                 raise
             finally:
-                if scope["path"] != "/health" or status >= 400:
+                if scope["path"] != "/health" or response_state.status >= 400:
                     log.log(
-                        logging.ERROR if status >= 500 else logging.INFO,
+                        logging.ERROR if response_state.status >= 500 else logging.INFO,
                         "HTTP request completed",
                         extra={
                             "event_fields": {
                                 "method": scope["method"],
                                 "route": getattr(scope.get("route"), "path", None),
-                                "status": status,
+                                "status": response_state.status,
                                 "duration_ms": round((perf_counter() - started) * 1000, 1),
                             }
                         },

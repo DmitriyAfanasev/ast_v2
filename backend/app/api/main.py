@@ -1,6 +1,7 @@
 """Создание HTTP-приложения и подключение маршрутов."""
 
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from dishka import make_async_container
@@ -17,6 +18,7 @@ class HealthAccessFilter(logging.Filter):
     """Исключает проверки готовности из access-лога Uvicorn, сохраняя остальные записи."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        """Пропускает запись, если это не успешная проверка готовности."""
         args = record.args
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
             return args[2].partition("?")[0] != "/health"
@@ -27,7 +29,8 @@ logging.getLogger("uvicorn.access").addFilter(HealthAccessFilter())
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Проверяет подключение к БД при старте и закрывает контейнер при остановке."""
     try:
         engine = await app.state.dishka_container.get(AsyncEngine)
         async with engine.connect() as connection:

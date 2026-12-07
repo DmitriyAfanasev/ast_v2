@@ -17,6 +17,8 @@ from app.infra.models.base import Base
 
 
 class QuoteOutbox(Base):
+    """Фиксирует задание заявки до публикации в очередь."""
+
     __tablename__ = "quote_outbox"
     __table_args__ = (
         UniqueConstraint("quote_id", "attempt"),

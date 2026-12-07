@@ -4,19 +4,54 @@ x-log-rotation: &log-rotation
   options:
     max-size: "10m"
     max-file: "5"
+x-database-environment: &database-environment
+  QUOTE_DATABASE_URL: ${QUOTE_DATABASE_URL:-}
+  QUOTE_POSTGRES_PASSWORD: ${QUOTE_POSTGRES_PASSWORD:?Укажите непустой QUOTE_POSTGRES_PASSWORD}
+  QUOTE_POSTGRES_USER: ${QUOTE_POSTGRES_USER:-ast}
+  QUOTE_POSTGRES_DB: ${QUOTE_POSTGRES_DB:-ast}
+  QUOTE_POSTGRES_HOST: ${QUOTE_POSTGRES_HOST:-postgres}
+  QUOTE_POSTGRES_PORT: ${QUOTE_POSTGRES_PORT:-5432}
+x-worker-environment: &worker-environment
+  CODEX_HOME: /home/ast/.codex
+  CODEX_EXECUTABLE:
+  CODEX_TEXT_MODEL:
+  CODEX_TEXT_REASONING_EFFORT:
+  CODEX_PHOTO_MODEL:
+  CODEX_PHOTO_REASONING_EFFORT:
+  CODEX_TIMEOUT_SECONDS:
+  CODEX_PHOTO_TIMEOUT_SECONDS:
+  MARKETPLACE_TRANSPORT:
+  AUTO_RU_TRANSPORT:
+  BROWSER_HEADLESS:
+  BROWSER_EXECUTABLE_PATH:
+  LEASING_MARKUP_RUB:
+  LEASING_VAT_RATE:
+  HTTP_PROXY:
+  HTTPS_PROXY:
+  ALL_PROXY:
+  NO_PROXY:
 services:
   leasing:
     logging: *log-rotation
     build: .
     init: true
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]
-    env_file: .env
     environment:
-      PYTHONPATH: /app/backend
-      CODEX_HOME: /home/ast/.codex
-      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
+      <<: [*database-environment, *worker-environment]
+      MAIL_ADDRESS:
+      MAIL_APP_PASSWORD:
+      MAIL_IMAP_HOST:
+      MAIL_IMAP_PORT:
+      MAIL_SMTP_HOST:
+      MAIL_SMTP_PORT:
+      MAIL_SENT_FOLDER:
+      MAIL_POLL_INTERVAL_SECONDS:
+      MAIL_PROCESSING_CONCURRENCY:
+      ENABLED_PROVIDERS:
+      PRICING_POLICY_JSON:
+      STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
     volumes:
-      - documents:/data/documents
+      - documents:${STORAGE_PATH:-/data/documents}
       - codex_auth:/home/ast/.codex
     depends_on:
       postgres: {condition: service_healthy}
@@ -26,13 +61,13 @@ services:
     logging: *log-rotation
     image: postgres:16-bookworm
     environment:
-      POSTGRES_USER: ast
-      POSTGRES_PASSWORD: ${QUOTE_POSTGRES_PASSWORD:-ast}
-      POSTGRES_DB: ast
+      POSTGRES_USER: ${QUOTE_POSTGRES_USER:-ast}
+      POSTGRES_PASSWORD: ${QUOTE_POSTGRES_PASSWORD:?Укажите непустой QUOTE_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${QUOTE_POSTGRES_DB:-ast}
     volumes:
       - quote_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ast -d ast"]
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
       timeout: 3s
       retries: 20
@@ -50,17 +85,18 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
-  
+
   api:
     logging: *log-rotation
     build: .
-    env_file: .env
     environment:
-      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
-      QUOTE_FILES_PATH: /data/quotes
+      <<: *database-environment
+      AUTH_COOKIE_SECURE:
+      MAIL_ADDRESS:
+      QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
     command: ["uv", "run", "--no-sync", "python", "-m", "app.api"]
     volumes:
-      - quote_pdf_data:/data/quotes
+      - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
@@ -74,15 +110,16 @@ services:
     logging: *log-rotation
     build: .
     init: true
-    env_file: .env
     environment:
-      QUOTE_DATABASE_URL: postgresql://ast:${QUOTE_POSTGRES_PASSWORD:-ast}@postgres:5432/ast
-      QUOTE_QUEUE_REDIS_URL: redis://redis:6379/0
-      QUOTE_FILES_PATH: /data/quotes
-      CODEX_HOME: /home/ast/.codex
+      <<: [*database-environment, *worker-environment]
+      QUOTE_QUEUE_REDIS_URL: ${QUOTE_QUEUE_REDIS_URL:-redis://redis:6379/0}
+      QUOTE_QUEUE_STREAM:
+      QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
+      QUOTE_WORKER_CONCURRENCY:
+      QUOTE_PENDING_IDLE_MS:
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
     volumes:
-      - quote_pdf_data:/data/quotes
+      - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
       - codex_auth:/home/ast/.codex
     depends_on:
       postgres: {condition: service_healthy}
@@ -110,10 +147,10 @@ services:
 volumes:
   documents:
     external: true
-    name: ast-auto_documents
+    name: ${AST_DOCUMENTS_VOLUME:-ast-auto_documents}
   codex_auth:
     external: true
-    name: ast-auto_codex_auth
+    name: ${AST_CODEX_AUTH_VOLUME:-ast-auto_codex_auth}
   quote_postgres_data:
   quote_redis_data:
   quote_pdf_data:

@@ -8,30 +8,44 @@ from app.pricing.engine import PricingEngine
 
 
 class ProviderUnavailable(RuntimeError):
-    """Access is unavailable; never interpret this as an empty successful search."""
+    """Сообщает о недоступности площадки, не выдавая это за пустой результат."""
 
 
 class ProviderRequestRejected(ProviderUnavailable):
-    """The same request cannot succeed unchanged; do not automatically retry it."""
+    """Сообщает, что тот же запрос не сможет успешно повториться без изменений."""
 
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        """Сохраняет сообщение и необязательный HTTP-код."""
         super().__init__(message)
         self.status_code = status_code
 
 
 class ProviderAccessRestricted(ProviderUnavailable):
-    """A source challenge must stop automatic retries until access is restored."""
+    """Останавливает автоматические повторы до восстановления доступа."""
 
 
 class Provider(Protocol):
+    """Описывает поиск и импорт объявлений площадки."""
+
     name: str
 
-    async def search(self, filters: CarSearchFilters) -> list[CarListing]: ...
+    async def search(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Возвращает объявления по параметрам запроса."""
+        ...
 
-    async def get_listing(self, listing_id: str) -> CarListing: ...
+    async def get_listing(
+        self,
+        listing_id: str,
+    ) -> CarListing:
+        """Возвращает подробности объявления по идентификатору."""
+        ...
 
 
 def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
+    """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
     for field in (
         "make",
         "model",

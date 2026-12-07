@@ -49,7 +49,7 @@ KW_TO_HP = Decimal("1.3596216173")
 
 
 def parse_decimal(value: Any) -> Decimal:
-    """Strict decimal parser; ambiguous separators require explicit localized context."""
+    """Строго разбирает десятичное число; неоднозначные разделители требуют явного locale."""
     if isinstance(value, bool):
         raise InvalidListing("boolean is not a monetary amount")
     try:
@@ -62,11 +62,13 @@ def parse_decimal(value: Any) -> Decimal:
 
 
 def normalize_currency(value: str) -> str:
+    """Приводит обозначение валюты к трёхбуквенному коду."""
     token = value.strip().casefold()
     return CURRENCIES.get(token, token.upper())
 
 
 def parse_number(value: Any, country: str = "", *, integer: bool = False) -> Decimal:
+    """Извлекает число из текста с учётом страны и целочисленности."""
     if not isinstance(value, str):
         return parse_decimal(value)
     token = re.sub(r"[\s\u00a0\u202f']", "", value)
@@ -85,6 +87,7 @@ def parse_number(value: Any, country: str = "", *, integer: bool = False) -> Dec
 def parse_price(
     value: Any, currency: str | None = None, *, country: str = ""
 ) -> tuple[Decimal, str]:
+    """Выделяет цену и валюту из текста или структуры."""
     explicit = normalize_currency(currency) if currency else None
     detected = None
     multiplier = Decimal(1)
@@ -110,6 +113,7 @@ def parse_price(
 
 
 def parse_mileage(value: Any, *, country: str = "") -> int:
+    """Преобразует пробег в километры."""
     multiplier = Decimal(1)
     if isinstance(value, str):
         token = value.casefold().strip()
@@ -133,6 +137,7 @@ def parse_mileage(value: Any, *, country: str = "") -> int:
 def normalize_listing(
     payload: dict[str, Any], *, source: str, country: str | None = None
 ) -> CarListing:
+    """Собирает и проверяет карточку объявления из нормализованных полей."""
     raw, data = deepcopy(payload), deepcopy(payload)
     aliases = {
         "id": "external_id",

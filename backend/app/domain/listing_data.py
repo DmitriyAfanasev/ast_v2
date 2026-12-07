@@ -1,23 +1,32 @@
-from typing import Any
+"""Слияние JSON-представлений карточки объявления без потери деталей."""
+
+from pydantic import JsonValue
+
+type ListingData = dict[str, JsonValue]
 
 
-def merge_listing_data(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    """A search summary must not erase previously fetched detail characteristics."""
-    result = dict(existing)
+def _mapping(value: JsonValue) -> dict[str, JsonValue]:
+    """Возвращает значение как словарь или пустой словарь для остальных типов."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def merge_listing_data(existing: ListingData, incoming: ListingData) -> ListingData:
+    """Сливает данные объявления, не теряя ранее загруженные характеристики детальной карточки."""
+    result: ListingData = dict(existing)
     for key, value in incoming.items():
         if key in {"extra", "provenance", "originals"}:
-            previous = dict(existing.get(key) or {})
-            previous.update(value or {})
+            previous = _mapping(existing.get(key))
+            previous.update(_mapping(value))
             if key == "extra":
-                attrs = dict((existing.get("extra") or {}).get("attributes") or {})
-                attrs.update((value or {}).get("attributes") or {})
+                attrs = _mapping(_mapping(existing.get("extra")).get("attributes"))
+                attrs.update(_mapping(_mapping(value).get("attributes")))
                 if attrs:
                     previous["attributes"] = attrs
             result[key] = previous
         elif (
             key == "photos"
-            and (existing.get("extra") or {}).get("details_fetched_at")
-            and not (incoming.get("extra") or {}).get("details_fetched_at")
+            and _mapping(existing.get("extra")).get("details_fetched_at")
+            and not _mapping(incoming.get("extra")).get("details_fetched_at")
         ):
             result[key] = existing.get("photos") or value
         elif value is not None and value != "" and value != []:

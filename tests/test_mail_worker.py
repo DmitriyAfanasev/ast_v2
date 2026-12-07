@@ -5,7 +5,6 @@ import os
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from decimal import Decimal
 from email.message import EmailMessage
 from uuid import uuid4
 
@@ -55,8 +54,8 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     peak = 0
 
     @asynccontextmanager
-    async def session_factory():
-        yield object()
+    async def open_store():
+        yield Store(object(), None)
 
     class Store:
         mailbox = "inbox@example.org"
@@ -65,9 +64,11 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
             self.session = session
 
         async def claim_message(self, validity):
-            return ClaimedMail(incoming(remaining.popleft()), validity, uuid4()) if remaining else None
+            return (
+                ClaimedMail(incoming(remaining.popleft()), validity, uuid4()) if remaining else None
+            )
 
-    async def process_message(store, _mailbox, claim, _vat, _markup):
+    async def process_message(store, _mailbox, claim, _processing):
         nonlocal peak
         assert store.session not in active_sessions
         active_sessions.add(store.session)
@@ -79,12 +80,9 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     async def send_queued_replies(*args):
         assert not active_sessions
 
-    monkeypatch.setattr(worker, "MailStore", Store)
     monkeypatch.setattr(worker, "process_message", process_message)
     monkeypatch.setattr(worker, "send_queued_replies", send_queued_replies)
-    await worker.process_pending(
-        Store(None, None), None, VALIDITY, Decimal(0), Decimal(0), session_factory, 2
-    )
+    await worker.process_pending(Store(None, None), None, VALIDITY, None, open_store, 2)
     assert peak == 2
     assert sorted(seen) == list(range(1, 6))
 
@@ -114,7 +112,11 @@ async def test_mail_ingest_recovery_and_smtp_are_durable():
             current = incoming(11)
             await store.ingest(
                 VALIDITY,
-                [current, incoming(12, message_id=current.message_id), incoming(13, sender=address)],
+                [
+                    current,
+                    incoming(12, message_id=current.message_id),
+                    incoming(13, sender=address),
+                ],
             )
             assert await store.cursor() == (VALIDITY, 13)
             with pytest.raises(RuntimeError, match="UIDVALIDITY"):
@@ -182,6 +184,12 @@ async def test_mail_ingest_recovery_and_smtp_are_durable():
         assert await claim_message() is None
     finally:
         async with engine.begin() as conn:
-            for model in (MailPendingOutgoing, MailPendingReadFlag, MailPendingSentCopy, MailMessage, MailCursor):
+            for model in (
+                MailPendingOutgoing,
+                MailPendingReadFlag,
+                MailPendingSentCopy,
+                MailMessage,
+                MailCursor,
+            ):
                 await conn.execute(delete(model).where(model.mailbox == address))
         await engine.dispose()

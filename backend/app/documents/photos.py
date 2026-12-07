@@ -12,6 +12,7 @@ from app.domain.urls import validate_public_url
 
 
 def download_photo(url: str, deadline: float) -> bytes:
+    """Загружает фотографию с ограничением срока и размера."""
     remote = httpx.URL(validate_public_url(url))
     addresses = socket.getaddrinfo(remote.host, 443, type=socket.SOCK_STREAM)
     ips = [ipaddress.ip_address(str(entry[4][0])) for entry in addresses]
@@ -39,6 +40,7 @@ def download_photo(url: str, deadline: float) -> bytes:
 
 
 def proposal_photo(urls: list[str]) -> bytes | None:
+    """Возвращает первую пригодную фотографию объявления."""
     deadline = monotonic() + 8
     for url in urls[:3]:
         if monotonic() >= deadline:

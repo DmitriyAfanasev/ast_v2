@@ -14,7 +14,10 @@ branch_labels = None
 depends_on = None
 
 TIMESTAMPS = (
-    "processing_started_at", "processing_finished_at", "search_started_at", "search_finished_at"
+    "processing_started_at",
+    "processing_finished_at",
+    "search_started_at",
+    "search_finished_at",
 )
 
 

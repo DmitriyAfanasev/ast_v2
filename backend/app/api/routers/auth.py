@@ -6,24 +6,32 @@ from typing import Annotated
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
+from app.accounts.models import SessionUser
+from app.accounts.ports import SessionAccounts
 from app.api.dependencies import current_user, same_origin
-from app.api.schemas.auth import LoginBody
+from app.api.schemas.auth import LoginBody, LoginResponse, LogoutResponse, SessionUserResponse
 from app.core.security import COOKIE_NAME, SESSION_SECONDS
-from app.infra.auth import AuthStore
 
 router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=DishkaRoute)
 
 
-@router.post("/login", dependencies=[Depends(same_origin)])
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    dependencies=[Depends(same_origin)],
+)
 async def login(
     body: LoginBody,
     request: Request,
     response: Response,
-    auth: FromDishka[AuthStore],
-):
+    auth: FromDishka[SessionAccounts],
+) -> LoginResponse:
+    """Проверяет учётные данные и устанавливает cookie новой сессии."""
     user = await auth.authenticate(body.email, body.password)
     if not user:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль, либо вход временно ограничен")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль, либо вход временно ограничен"
+        )
     session = await auth.create_session(user["id"], request.cookies.get(COOKIE_NAME))
     response.set_cookie(
         COOKIE_NAME,
@@ -35,19 +43,30 @@ async def login(
         path="/",
     )
     response.headers["Cache-Control"] = "no-store"
-    return user
+    return LoginResponse(**user)
 
 
-@router.get("/me")
-async def me(response: Response, user: Annotated[dict, Depends(current_user)]):
+@router.get("/me", response_model=SessionUserResponse)
+async def me(
+    response: Response,
+    user: Annotated[SessionUser, Depends(current_user)],
+) -> SessionUserResponse:
+    """Возвращает профиль и разрешения пользователя сессии."""
     response.headers["Cache-Control"] = "no-store"
-    return user
+    return SessionUserResponse(**user)
 
 
-@router.post("/logout", dependencies=[Depends(same_origin)])
+@router.post(
+    "/logout",
+    response_model=LogoutResponse,
+    dependencies=[Depends(same_origin)],
+)
 async def logout(
-    request: Request, response: Response, auth: FromDishka[AuthStore],
-):
+    request: Request,
+    response: Response,
+    auth: FromDishka[SessionAccounts],
+) -> LogoutResponse:
+    """Аннулирует сессию при наличии cookie и удаляет cookie из браузера."""
     session = request.cookies.get(COOKIE_NAME)
     if session:
         await auth.delete_session(session)
@@ -59,4 +78,4 @@ async def logout(
         secure=os.getenv("AUTH_COOKIE_SECURE", "false").lower() in ("1", "true", "yes"),
     )
     response.headers["Cache-Control"] = "no-store"
-    return {"ok": True}
+    return LogoutResponse(ok=True)

@@ -1,9 +1,10 @@
-"""Read an explicitly displayed locality without geocoding or guessing URL slugs."""
+"""Читает явно показанный населённый пункт без геокодирования и угадывания URL."""
 
 import re
 
 
 def parse_city(value: object) -> str | None:
+    """Возвращает название населённого пункта или ``None``, если строка на него не похожа."""
     if not isinstance(value, str):
         return None
     for part in value.split(","):

@@ -14,6 +14,8 @@ from app.infra.models.base import Base
 
 
 class Session(Base):
+    """Хранит хеш сессии, пользователя и срок действия."""
+
     __tablename__ = "auth_sessions"
     __table_args__ = (Index("auth_sessions_expiry", "expires_at"),)
     session_hash: Mapped[str] = mapped_column(Text, primary_key=True)

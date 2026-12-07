@@ -18,12 +18,19 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 @pytest.mark.parametrize("present", [True, False])
 async def test_all_options_control_extracts_trim_catalog(present):
     control = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
-    options = SimpleNamespace(first=SimpleNamespace(wait_for=AsyncMock()),
-                              all_text_contents=AsyncMock(return_value=["Подогрев сидений", "Климат-контроль"]))
+    options = SimpleNamespace(
+        first=SimpleNamespace(wait_for=AsyncMock()),
+        all_text_contents=AsyncMock(return_value=["Подогрев сидений", "Климат-контроль"]),
+    )
     closer = SimpleNamespace(click=AsyncMock())
     panel = SimpleNamespace(locator=lambda selector: options, get_by_test_id=lambda key: closer)
-    page = SimpleNamespace(url="https://auto.ru/test", locator=lambda selector: panel,
-                           get_by_role=lambda *args, **kwargs: SimpleNamespace(count=AsyncMock(return_value=int(present)), first=control))
+    page = SimpleNamespace(
+        url="https://auto.ru/test",
+        locator=lambda selector: panel,
+        get_by_role=lambda *args, **kwargs: SimpleNamespace(
+            count=AsyncMock(return_value=int(present)), first=control
+        ),
+    )
     result = await open_equipment_options(page)
     assert result == (["Подогрев сидений", "Климат-контроль"] if present else [])
     assert control.click.await_count == int(present)
@@ -36,10 +43,12 @@ def make_page():
     closer = SimpleNamespace(count=AsyncMock(return_value=0))
     option = SimpleNamespace(wait_for=AsyncMock())
     options = SimpleNamespace(first=option, count=AsyncMock(return_value=47))
-    page = SimpleNamespace(url="https://auto.ru/cars/new/group/lexus/rx/1/2/12345678-abcdef12/",
-                           get_by_role=lambda *args, **kwargs: button_locator,
-                           get_by_test_id=lambda *args: closer,
-                           locator=lambda *args: options)
+    page = SimpleNamespace(
+        url="https://auto.ru/cars/new/group/lexus/rx/1/2/12345678-abcdef12/",
+        get_by_role=lambda *args, **kwargs: button_locator,
+        get_by_test_id=lambda *args: closer,
+        locator=lambda *args: options,
+    )
     return page, button, option
 
 
@@ -55,9 +64,14 @@ async def test_catalog_panel_logs_success(caplog):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("where,stage", [("button", "ожидание кнопки"),
-                                        ("click", "нажатие кнопки"),
-                                        ("options", "загрузка характеристик")])
+@pytest.mark.parametrize(
+    "where,stage",
+    [
+        ("button", "ожидание кнопки"),
+        ("click", "нажатие кнопки"),
+        ("options", "загрузка характеристик"),
+    ],
+)
 async def test_catalog_panel_logs_failing_step(caplog, where, stage):
     page, button, option = make_page()
     task = {"button": button.wait_for, "click": button.click, "options": option.wait_for}[where]
@@ -70,36 +84,62 @@ async def test_catalog_panel_logs_failing_step(caplog, where, stage):
 
 def test_catalog_panel_specs_are_parsed_from_detail():
     url = "https://auto.ru/cars/new/group/lexus/rx/24079465/24079474/1160982230-6443dfcb/"
-    html = '''<h1 class="CardHead__title">Lexus RX, 2025</h1>
+    html = """<h1 class="CardHead__title">Lexus RX, 2025</h1>
       <div class="PriceUsedOfferNew-x">6 500 000 ₽</div>
       <div role="dialog" aria-modal="true"><ul>
       <li class="ModificationInfo__option-hNkzE"><span class="ModificationInfo__optionName-TpyDe">Колёсная база</span>
-      <span class="ModificationInfo__optionValue-KNxX3">2850 мм</span></li></ul></div>'''
-    listing, = parse_auto_ru_html(html, page_url=url)
+      <span class="ModificationInfo__optionValue-KNxX3">2850 мм</span></li></ul></div>"""
+    (listing,) = parse_auto_ru_html(html, page_url=url)
     assert listing.extra["catalog_specs"]["Колёсная база"] == "2850 мм"
 
 
 def test_catalog_response_is_recorded_as_catalog_specs_for_exact_listing():
     url = "https://auto.ru/cars/new/group/lexus/rx/24079465/24079474/1160982230-6443dfcb/"
-    payload = {"data": {"tech_info_group": [{"entity": [
-        {"id": "power", "name": "Мощность", "value": "248", "units": "л.с."},
-        {"id": "wheel_base", "name": "Колёсная база", "value": "2850", "units": "мм"},
-        {"id": "bad", "name": "Пробег", "value": None},
-    ]}]}}
+    payload = {
+        "data": {
+            "tech_info_group": [
+                {
+                    "entity": [
+                        {"id": "power", "name": "Мощность", "value": "248", "units": "л.с."},
+                        {
+                            "id": "wheel_base",
+                            "name": "Колёсная база",
+                            "value": "2850",
+                            "units": "мм",
+                        },
+                        {"id": "bad", "name": "Пробег", "value": None},
+                    ]
+                }
+            ]
+        }
+    }
     specs = parse_catalog_specs(payload)
     assert specs == {"Мощность": "248 л.с.", "Колёсная база": "2850 мм"}
-    html = '''<h1 class="CardHead__title">Lexus RX, 2025</h1>
-      <div class="PriceUsedOfferNew-x">6 500 000 ₽</div>'''
-    listing, = AutoRuProvider()._parse_listings(html, page_url=url, catalog_specs=specs)
+    html = """<h1 class="CardHead__title">Lexus RX, 2025</h1>
+      <div class="PriceUsedOfferNew-x">6 500 000 ₽</div>"""
+    (listing,) = AutoRuProvider()._parse_listings(html, page_url=url, catalog_specs=specs)
     assert listing.extra["catalog_specs"] == specs
     assert listing.mileage_km is None
 
 
 def test_malformed_catalog_response_is_ignored():
     assert parse_catalog_specs({"data": {"tech_info_group": "invalid"}}) == {}
-    assert parse_catalog_specs({"data": {"tech_info_group": [{"entity": [
-        {"name": "A", "value": {"nested": "invalid"}},
-    ]}]}}) == {}
+    assert (
+        parse_catalog_specs(
+            {
+                "data": {
+                    "tech_info_group": [
+                        {
+                            "entity": [
+                                {"name": "A", "value": {"nested": "invalid"}},
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+        == {}
+    )
 
 
 def test_catalog_response_must_match_expected_modification():
@@ -107,5 +147,7 @@ def test_catalog_response_must_match_expected_modification():
     assert matches_catalog_request(url, "POST", 200, '{"tech_param_id":"23762631"}', "23762631")
     assert not matches_catalog_request(url, "POST", 200, '{"tech_param_id":"42"}', "23762631")
     assert not matches_catalog_request(url, "POST", 200, "invalid", "23762631")
-    assert not matches_catalog_request(url.replace("auto.ru", "example.com"), "POST", 200, '{}', "23762631")
+    assert not matches_catalog_request(
+        url.replace("auto.ru", "example.com"), "POST", 200, "{}", "23762631"
+    )
     assert not matches_catalog_request(url, "GET", 200, '{"tech_param_id":"23762631"}', "23762631")

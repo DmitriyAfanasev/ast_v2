@@ -16,8 +16,14 @@ class Client:
 async def test_new_car_required_even_if_agent_groups_it_with_price_wish():
     result = await extract_request(
         "Нужен новый автомобиль Lexus RX 300, желательно подешевле",
-        Client({"brand": "Lexus", "model": "RX", "modification": "300",
-                "preferences": "Новый автомобиль, желательно подешевле"}),
+        Client(
+            {
+                "brand": "Lexus",
+                "model": "RX",
+                "modification": "300",
+                "preferences": "Новый автомобиль, желательно подешевле",
+            }
+        ),
     )
     assert result.vehicle_condition == "new"
 
@@ -40,7 +46,8 @@ async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() ->
             return await super().complete(messages)
 
     result = await extract_request(
-        "Lexus RX 300, 2025 год", YearClient({"brand": "Lexus", "model": "RX300", "year_from": 2025})
+        "Lexus RX 300, 2025 год",
+        YearClient({"brand": "Lexus", "model": "RX300", "year_from": 2025}),
     )
     assert result.year_from == 2025 and result.year_to is None
 

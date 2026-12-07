@@ -1,19 +1,20 @@
+"""Типизированные параметры приложения и инфраструктуры."""
+
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import quote
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Настройки поиска, обработки почты и подготовки предложений."""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-    database_url: str = "postgresql+asyncpg://ast:ast@postgres:5432/ast"
-    redis_url: str = "redis://redis:6379/0"
     api_key: str = ""
 
-    enabled_providers: str = (
-        "auto_ru,drom"
-    )
+    enabled_providers: str = "auto_ru,drom"
     browser_headless: bool = True
     browser_executable_path: str | None = None
 
@@ -29,9 +30,13 @@ class Settings(BaseSettings):
 
     codex_executable: str = "codex"
     codex_text_model: str = "gpt-5.6-luna"
-    codex_text_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = "medium"
+    codex_text_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = (
+        "medium"
+    )
     codex_photo_model: str = "gpt-6.1-terra"
-    codex_photo_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = "medium"
+    codex_photo_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = (
+        "medium"
+    )
     codex_timeout_seconds: int = Field(default=180, gt=0)
     codex_photo_timeout_seconds: int = Field(default=120, gt=0)
 
@@ -44,11 +49,58 @@ class Settings(BaseSettings):
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
-    
+
     company_contact: str = "AST Auto · demo@example.test"
     search_cache_ttl: int = 300
 
 
+class RuntimeSettings(BaseSettings):
+    """Параметры подключения из окружения процесса."""
+
+    quote_database_url: SecretStr = SecretStr("")
+    quote_postgres_password: SecretStr = SecretStr("")
+    quote_postgres_user: str = "ast"
+    quote_postgres_db: str = "ast"
+    quote_postgres_host: str = "postgres"
+    quote_postgres_port: int = Field(default=5432, gt=0, le=65535)
+    quote_queue_redis_url: SecretStr = SecretStr("redis://redis:6379/0")
+    quote_queue_stream: str = "ast:queue:quotes"
+
+    @property
+    def database_url(self) -> str:
+        """Возвращает DSN из окружения или собирает его из параметров PostgreSQL.
+
+        Явный ``QUOTE_DATABASE_URL`` имеет приоритет. Без него требуется пароль,
+        а компоненты адреса кодируются для использования в URL.
+        """
+        url = self.quote_database_url.get_secret_value()
+        if url:
+            return url
+        password = self.quote_postgres_password.get_secret_value()
+        if not password:
+            raise RuntimeError("Укажите QUOTE_DATABASE_URL или QUOTE_POSTGRES_PASSWORD")
+        user = quote(self.quote_postgres_user, safe="")
+        database = quote(self.quote_postgres_db, safe="")
+        host = self.quote_postgres_host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        encoded_password = quote(password, safe="")
+        return (
+            f"postgresql://{user}:{encoded_password}@{host}:{self.quote_postgres_port}/{database}"
+        )
+
+    @property
+    def queue_url(self) -> str:
+        """Возвращает URL Redis для очереди заявок."""
+        return self.quote_queue_redis_url.get_secret_value()
+
+    @property
+    def queue_stream(self) -> str:
+        """Возвращает имя потока заявок Redis."""
+        return self.quote_queue_stream
+
+
 @lru_cache
 def get_settings() -> Settings:
+    """Возвращает настройки приложения с приоритетом окружения над файлом .env."""
     return Settings()

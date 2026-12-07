@@ -21,6 +21,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     for column in (
-        "processing_finished_at", "search_finished_at", "processing_started_at", "processing_stage"
+        "processing_finished_at",
+        "search_finished_at",
+        "processing_started_at",
+        "processing_stage",
     ):
         op.drop_column("quotes", column)

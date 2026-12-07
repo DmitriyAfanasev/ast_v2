@@ -1,4 +1,4 @@
-"""Publication dates and a 30-day priority, independent of fetch/update timestamps."""
+"""Даты публикации и приоритет 30 дней, не зависящие от времени загрузки и обновления."""
 
 import re
 from datetime import UTC, datetime, timedelta
@@ -23,7 +23,11 @@ MONTHS = {
 def parse_publication_date(
     value: str | datetime | None, *, now: datetime | None = None
 ) -> datetime | None:
-    """Date-only source labels use UTC midnight with day precision, not a known posting time."""
+    """Разбирает указанную источником дату публикации, сохраняя известную точность.
+
+    Дата без времени получает полночь UTC; нераспознанное или противоречивое
+    значение даёт ``None``, а не подставленное текущее время.
+    """
     if isinstance(value, datetime):
         return value.astimezone(UTC) if value.tzinfo is not None else None
     if not isinstance(value, str) or not value.strip():
@@ -70,11 +74,13 @@ def parse_publication_date(
 def publication_date_iso(
     value: str | datetime | None, *, now: datetime | None = None
 ) -> str | None:
+    """Возвращает дату публикации в ISO 8601 или ``None``, если её не удалось разобрать."""
     published = parse_publication_date(value, now=now)
     return published.isoformat() if published is not None else None
 
 
 def publication_bucket(value: str | datetime | None, *, now: datetime | None = None) -> str:
+    """Относит публикацию к ``recent`` (не старше 30 дней), ``older`` или ``unknown``."""
     now = now or datetime.now(UTC)
     published = parse_publication_date(value, now=now)
     if published is None or published > now:
@@ -85,6 +91,7 @@ def publication_bucket(value: str | datetime | None, *, now: datetime | None = N
 def publication_sort_key(
     value: str | datetime | None, *, now: datetime | None = None
 ) -> tuple[int, float]:
+    """Строит ключ сортировки: свежие раньше старых, неизвестные в конце."""
     now = now or datetime.now(UTC)
     published = parse_publication_date(value, now=now)
     bucket = publication_bucket(published, now=now)

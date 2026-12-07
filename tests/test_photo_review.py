@@ -22,17 +22,30 @@ def photo(color: str) -> bytes:
 @pytest.mark.asyncio
 async def test_first_suitable_cover_and_redacted_gallery(monkeypatch: pytest.MonkeyPatch) -> None:
     photos = [photo("red"), photo("green"), photo("blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         calls = 0
 
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
             self.calls += 1
-            return json.dumps({"photos": [{
-                "index": i, "cover": i == 1, "text_overlay": "none", "cover_certain": True, "uncertain": False,
-                "regions": [[400, 430, 600, 570]] if self.calls == 1 and i == 1 else [],
-            } for i in range(len(images))]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": i == 1,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [[400, 430, 600, 570]] if self.calls == 1 and i == 1 else [],
+                        }
+                        for i in range(len(images))
+                    ]
+                }
+            )
 
     reviewer = Reviewer()
     result = await prepare_reviewed_photos(["0", "1", "2"], reviewer)
@@ -44,14 +57,31 @@ async def test_first_suitable_cover_and_redacted_gallery(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_first_listing_image_has_priority_when_suitable(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_first_listing_image_has_priority_when_suitable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     photos = [photo("red"), photo("blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps({"photos": [{"index": i, "cover": True, "text_overlay": "none", "cover_certain": True, "uncertain": False,
-                                            "regions": []} for i in range(len(images))]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": True,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i in range(len(images))
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos(["0", "1"], Reviewer()) == photos
 
@@ -61,13 +91,27 @@ async def test_uncertain_cover_is_not_used_when_later_photo_is_suitable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     photos = [photo("red"), photo("blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps({"photos": [{"index": i, "cover": True,
-                "text_overlay": "none", "cover_certain": i != 0, "uncertain": False, "regions": []}
-                for i in range(len(images))]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": True,
+                            "text_overlay": "none",
+                            "cover_certain": i != 0,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i in range(len(images))
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos(["0", "1"], Reviewer()) == [photos[1], photos[0]]
 
@@ -88,8 +132,20 @@ async def test_review_failure_does_not_use_unchecked_photo(monkeypatch: pytest.M
 async def test_review_rejects_bad_coordinates() -> None:
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps({"photos": [{"index": 0, "cover": True, "text_overlay": "none", "cover_certain": True, "uncertain": False,
-                                            "regions": [[0, 0, 1001, 200]]}]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [[0, 0, 1001, 200]],
+                        }
+                    ]
+                }
+            )
 
     with pytest.raises(ValueError):
         await review_images([photo("red")], Reviewer())
@@ -100,8 +156,20 @@ async def test_review_ignores_overly_large_plate_region() -> None:
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
             assert "Never mask the car manufacturer's emblem" in messages[0]["content"]
-            return json.dumps({"photos": [{"index": 0, "cover": True, "text_overlay": "none", "cover_certain": True,
-                "uncertain": False, "regions": [[100, 300, 900, 600]]}]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [[100, 300, 900, 600]],
+                        }
+                    ]
+                }
+            )
 
     (result,) = await review_images([photo("red")], Reviewer())
     assert result.cover and result.uncertain and result.regions == []
@@ -114,9 +182,21 @@ async def test_photo_batches_are_bounded_and_fail_independently() -> None:
             assert len(images) <= 3
             if images[0] == b"0":
                 raise TimeoutError
-            return json.dumps({"photos": [{"index": i, "cover": i == 0,
-                "text_overlay": "none", "cover_certain": True, "uncertain": False, "regions": []}
-                for i in range(len(images))]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": i == 0,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i in range(len(images))
+                    ]
+                }
+            )
 
     result = await review_in_batches([b"0", b"1", b"2", b"3"], Reviewer())
     assert len(result) == 4
@@ -137,9 +217,21 @@ async def test_stops_downloading_after_finding_cover_and_five_gallery_photos(
 
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps({"photos": [{"index": i, "cover": True,
-                "text_overlay": "none", "cover_certain": True, "uncertain": False, "regions": []}
-                for i in range(len(images))]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": True,
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i in range(len(images))
+                    ]
+                }
+            )
 
     monkeypatch.setattr("app.services.photo_review.proposal_photo", download)
     result = await prepare_reviewed_photos([str(i) for i in range(16)], Reviewer())
@@ -201,7 +293,8 @@ async def test_selection_finds_required_views_beyond_first_six(
                     {
                         "index": i,
                         "cover": index == 0,
-                        "text_overlay": "none", "cover_certain": True,
+                        "text_overlay": "none",
+                        "cover_certain": True,
                         "view": labels[index],
                         "view_certain": True,
                         "uncertain": False,
@@ -228,7 +321,8 @@ async def test_missing_views_use_available_photos_once(monkeypatch: pytest.Monke
                         {
                             "index": i,
                             "cover": True,
-                            "text_overlay": "none", "cover_certain": True,
+                            "text_overlay": "none",
+                            "cover_certain": True,
                             "view": "front",
                             "view_certain": True,
                             "uncertain": False,
@@ -246,14 +340,29 @@ async def test_missing_views_use_available_photos_once(monkeypatch: pytest.Monke
 @pytest.mark.asyncio
 async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
     photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({"photos": [{"index": i, "cover": image == photos[0],
-                "text_overlay": "none", "cover_certain": True, "view": "front" if image == photos[0] else "other",
-                "view_certain": True, "uncertain": False, "regions": []}
-                for i, image in enumerate(images)]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": image == photos[0],
+                            "text_overlay": "none",
+                            "cover_certain": True,
+                            "view": "front" if image == photos[0] else "other",
+                            "view_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos([str(i) for i in range(6)], Reviewer()) == photos
 
@@ -261,14 +370,27 @@ async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
 @pytest.mark.asyncio
 async def test_gallery_uses_photos_with_residual_text_when_clean_photos_are_missing(monkeypatch):
     photos = [photo(c) for c in ("red", "green", "blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({"photos": [{
-                "index": i, "cover": image == photos[0], "cover_certain": True,
-                "uncertain": False, "regions": [], "text_unsafe": image != photos[0],
-            } for i, image in enumerate(images)]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": image == photos[0],
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                            "text_unsafe": image != photos[0],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos(["0", "1", "2"], Reviewer()) == photos
 
@@ -276,16 +398,28 @@ async def test_gallery_uses_photos_with_residual_text_when_clean_photos_are_miss
 @pytest.mark.asyncio
 async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypatch):
     photos = [photo("red"), photo("green"), photo("blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
             result = []
             for i, image in enumerate(images):
                 index = photos.index(image)
-                result.append({"index": i, "cover": index == 0, "text_overlay": "none", "cover_certain": True,
-                    "view": "front" if index == 0 else "dashboard", "view_certain": True,
-                    "view_quality": [5, 2, 5][index], "uncertain": False, "regions": []})
+                result.append(
+                    {
+                        "index": i,
+                        "cover": index == 0,
+                        "text_overlay": "none",
+                        "cover_certain": True,
+                        "view": "front" if index == 0 else "dashboard",
+                        "view_certain": True,
+                        "view_quality": [5, 2, 5][index],
+                        "uncertain": False,
+                        "regions": [],
+                    }
+                )
             return json.dumps({"photos": result})
 
     result = await prepare_reviewed_photos(["0", "1", "2"], Reviewer())
@@ -294,22 +428,31 @@ async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypa
 
 @pytest.mark.asyncio
 async def test_keeps_photos_with_unrelated_text_outside_plates(monkeypatch):
-    photos = [photo('red'), photo('blue'), photo('green')]
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: photos[int(urls[0])])
+    photos = [photo("red"), photo("blue"), photo("green")]
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
-            assert 'Leave unrelated dates, native car markings' in messages[0]['content']
-            return json.dumps({'photos': [{
-                'index': i,
-                'cover': image in (photos[0], photos[1]),
-                'cover_certain': True,
-                'uncertain': False,
-                'text_overlay': 'prominent' if image == photos[0] else 'none',
-                'regions': [],
-            } for i, image in enumerate(images)]})
+            assert "Leave unrelated dates, native car markings" in messages[0]["content"]
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": image in (photos[0], photos[1]),
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "text_overlay": "prominent" if image == photos[0] else "none",
+                            "regions": [],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
-    result = await prepare_reviewed_photos(['0', '1', '2'], Reviewer())
+    result = await prepare_reviewed_photos(["0", "1", "2"], Reviewer())
     assert result == photos
 
 
@@ -341,10 +484,21 @@ async def test_retouches_showroom_sign_and_checks_photo_again(monkeypatch):
                 with Image.open(BytesIO(images[0])) as edited:
                     assert edited.getpixel((36, 76)) == pytest.approx(wall, abs=10)
                     assert edited.getpixel((100, 130)) == pytest.approx(car, abs=5)
-            return json.dumps({"photos": [{
-                "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
-                "regions": [], "text_regions": text, "text_unsafe": False,
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                            "text_regions": text,
+                            "text_unsafe": False,
+                        }
+                    ]
+                }
+            )
 
     reviewer = Reviewer()
     (result,) = await prepare_reviewed_photos(["0"], reviewer)
@@ -371,11 +525,17 @@ async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, t
             entries = []
             for i, image in enumerate(images):
                 has_text = image == photos[0] or (final and image not in photos)
-                entries.append({
-                    "index": i, "cover": image in (photos[0], photos[6]), "cover_certain": True,
-                    "uncertain": False, "regions": [], "text_unsafe": text_unsafe and has_text,
-                    "text_regions": text if has_text and not text_unsafe else [],
-                })
+                entries.append(
+                    {
+                        "index": i,
+                        "cover": image in (photos[0], photos[6]),
+                        "cover_certain": True,
+                        "uncertain": False,
+                        "regions": [],
+                        "text_unsafe": text_unsafe and has_text,
+                        "text_regions": text if has_text and not text_unsafe else [],
+                    }
+                )
             return json.dumps({"photos": entries})
 
     result = await prepare_reviewed_photos([str(i) for i in range(len(photos))], Reviewer())
@@ -385,55 +545,84 @@ async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, t
 
 @pytest.mark.asyncio
 async def test_missing_overlay_classification_does_not_discard_photo(monkeypatch):
-    original = photo('red')
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({'photos': [{
-                'index': 0, 'cover': True, 'cover_certain': True,
-                'uncertain': False, 'regions': [],
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                    ]
+                }
+            )
 
-    assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
+    assert await prepare_reviewed_photos(["0"], Reviewer()) == [original]
 
 
 @pytest.mark.asyncio
 async def test_final_plate_uncertainty_rejects_previously_selected_photo(monkeypatch):
-    original = photo('red')
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
 
     class Reviewer:
         calls = 0
 
         async def run(self, messages, images):
             self.calls += 1
-            return json.dumps({'photos': [{
-                'index': 0, 'cover': True, 'cover_certain': True,
-                'uncertain': self.calls > 1,
-                'regions': [],
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": self.calls > 1,
+                            "regions": [],
+                        }
+                    ]
+                }
+            )
 
-    assert await prepare_reviewed_photos(['0'], Reviewer()) == [None]
+    assert await prepare_reviewed_photos(["0"], Reviewer()) == [None]
 
 
 @pytest.mark.asyncio
 async def test_searches_beyond_first_batch_when_plate_checks_are_uncertain(monkeypatch):
-    photos = [photo(color) for color in ('red', 'green', 'blue', 'yellow', 'white', 'black', 'purple')]
+    photos = [
+        photo(color) for color in ("red", "green", "blue", "yellow", "white", "black", "purple")
+    ]
     seen = []
 
     def download(urls):
         seen.append(urls[0])
         return photos[int(urls[0])]
 
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', download)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", download)
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({'photos': [{
-                'index': index, 'cover': True, 'cover_certain': True,
-                'uncertain': image != photos[6], 'regions': [],
-            } for index, image in enumerate(images)]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": index,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": image != photos[6],
+                            "regions": [],
+                        }
+                        for index, image in enumerate(images)
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos([str(i) for i in range(7)], Reviewer()) == [photos[6]]
     assert seen == [str(i) for i in range(7)]
@@ -441,8 +630,8 @@ async def test_searches_beyond_first_batch_when_plate_checks_are_uncertain(monke
 
 @pytest.mark.asyncio
 async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypatch):
-    original = photo('red')
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
 
     class Reviewer:
         calls = 0
@@ -450,61 +639,106 @@ async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypat
         async def run(self, messages, images):
             self.calls += 1
             if self.calls > 1:
-                raise TimeoutError('review unavailable')
-            return json.dumps({'photos': [{
-                'index': 0, 'cover': True, 'cover_certain': True,
-                'uncertain': False, 'text_overlay': 'none', 'regions': [],
-            }]})
+                raise TimeoutError("review unavailable")
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "text_overlay": "none",
+                            "regions": [],
+                        }
+                    ]
+                }
+            )
 
-    assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
+    assert await prepare_reviewed_photos(["0"], Reviewer()) == [original]
 
 
 @pytest.mark.asyncio
 async def test_front_view_can_be_used_as_cover_when_cover_flag_is_false(monkeypatch):
-    original = photo('red')
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({'photos': [{
-                'index': 0, 'cover': False, 'cover_certain': True,
-                'view': 'front', 'view_certain': True, 'uncertain': False, 'regions': [],
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": False,
+                            "cover_certain": True,
+                            "view": "front",
+                            "view_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                    ]
+                }
+            )
 
-    assert await prepare_reviewed_photos(['0'], Reviewer()) == [original]
+    assert await prepare_reviewed_photos(["0"], Reviewer()) == [original]
 
 
 @pytest.mark.asyncio
 async def test_second_front_photo_replaces_cover_rejected_in_final_check(monkeypatch):
-    photos = [photo('red'), photo('blue')]
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: photos[int(urls[0])])
+    photos = [photo("red"), photo("blue")]
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
-            final = 'This is the final check.' in messages[1]['content']
-            return json.dumps({'photos': [{
-                'index': i, 'cover': True, 'cover_certain': True,
-                'view': 'front', 'view_certain': True,
-                'uncertain': final and image == photos[0], 'regions': [],
-            } for i, image in enumerate(images)]})
+            final = "This is the final check." in messages[1]["content"]
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": True,
+                            "cover_certain": True,
+                            "view": "front",
+                            "view_certain": True,
+                            "uncertain": final and image == photos[0],
+                            "regions": [],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
-    result = await prepare_reviewed_photos(['0', '1'], Reviewer())
+    result = await prepare_reviewed_photos(["0", "1"], Reviewer())
     assert result[0] == photos[1]
 
 
 @pytest.mark.asyncio
 async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
-    original = photo('red')
-    monkeypatch.setattr('app.services.photo_review.proposal_photo', lambda urls: original)
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({'photos': [{
-                'index': 0, 'cover': False, 'cover_certain': True,
-                'view': 'dashboard', 'view_certain': True, 'uncertain': False, 'regions': [],
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": False,
+                            "cover_certain": True,
+                            "view": "dashboard",
+                            "view_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                    ]
+                }
+            )
 
-    result = await prepare_reviewed_photos(['0'], Reviewer())
+    result = await prepare_reviewed_photos(["0"], Reviewer())
     assert result[0] is None
     assert [image for image in result if image is not None] == [original]
 
@@ -512,21 +746,37 @@ async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("third_body, expected", [("чёрный", "black"), (None, None)])
 async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
-    monkeypatch, third_body, expected,
+    monkeypatch,
+    third_body,
+    expected,
 ):
     photos = [photo(color) for color in ("black", "green", "white")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
     observations = [("black", None), ("grey", "бежевый"), (third_body, ["unsupported"])]
 
     class Reviewer:
         async def run(self, messages, images):
             final = "final check" in messages[1]["content"]
-            return json.dumps({"photos": [{
-                "index": i, "cover": image == photos[0], "cover_certain": True,
-                "uncertain": False, "regions": [],
-                "body_color": "red" if final else observations[photos.index(image)][0],
-                "interior_color": "red" if final else observations[photos.index(image)][1],
-            } for i, image in enumerate(images)]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": image == photos[0],
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                            "body_color": "red" if final else observations[photos.index(image)][0],
+                            "interior_color": "red"
+                            if final
+                            else observations[photos.index(image)][1],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
     result = await prepare_reviewed_photos(["0", "1", "2"], Reviewer())
     assert result == photos
@@ -537,15 +787,28 @@ async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
 @pytest.mark.asyncio
 async def test_exterior_becomes_cover_when_no_front_three_quarter_photo_is_available(monkeypatch):
     photos = [photo("blue"), photo("green")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
 
     class Reviewer:
         async def run(self, messages, images):
-            return json.dumps({"photos": [{
-                "index": i, "cover": False, "cover_certain": True,
-                "view": "exterior" if image == photos[1] else "dashboard", "view_certain": True,
-                "uncertain": False, "regions": [],
-            } for i, image in enumerate(images)]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": i,
+                            "cover": False,
+                            "cover_certain": True,
+                            "view": "exterior" if image == photos[1] else "dashboard",
+                            "view_certain": True,
+                            "uncertain": False,
+                            "regions": [],
+                        }
+                        for i, image in enumerate(images)
+                    ]
+                }
+            )
 
     assert await prepare_reviewed_photos(["0", "1"], Reviewer()) == [photos[1], None, photos[0]]
 
@@ -558,11 +821,21 @@ async def test_drom_watermark_cannot_leave_cover_empty_after_plate_check(monkeyp
     class Reviewer:
         async def run(self, messages, images):
             final = "final check" in messages[1]["content"]
-            return json.dumps({"photos": [{
-                "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
-                "regions": [] if final else [[450, 480, 550, 520]],
-                "text_unsafe": True, "drom_watermark_only": True,
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": True,
+                            "cover_certain": True,
+                            "uncertain": False,
+                            "regions": [] if final else [[450, 480, 550, 520]],
+                            "text_unsafe": True,
+                            "drom_watermark_only": True,
+                        }
+                    ]
+                }
+            )
 
     (cover,) = await prepare_reviewed_photos(["0"], Reviewer())
     with Image.open(BytesIO(cover or b"")) as image:

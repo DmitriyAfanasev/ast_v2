@@ -1,7 +1,7 @@
-"""Shared declarative base for database mappings."""
+"""Общая декларативная база для отображений базы данных."""
 
 from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
-    pass
+    """Служит общей метаданной для ORM-моделей и ревизий Alembic."""

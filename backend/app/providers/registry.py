@@ -6,6 +6,7 @@ from app.providers.drom import DromProvider
 
 
 def get_provider(name: str) -> Provider:
+    """Возвращает провайдера по каноническому имени площадки."""
     name = {"auto.ru": "auto_ru", "autoru": "auto_ru"}.get(name, name)
     providers: dict[str, type[Provider]] = {"auto_ru": AutoRuProvider, "drom": DromProvider}
     try:

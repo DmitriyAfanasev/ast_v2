@@ -11,29 +11,37 @@ log = logging.getLogger(__name__)
 
 
 class QuoteService:
+    """Ведёт заявку от начала попытки до готового PDF или ошибки."""
+
     def __init__(
-        self, quotes: Quotes, processor: ListingProcessor, files: Files, max_attempts: int = 3
-    ):
+        self, quotes: Quotes, processor: ListingProcessor, files: Files, max_attempts: int = 3,
+    ) -> None:
+        """Принимает хранилище, обработчик объявления и файловое хранилище."""
         self.quotes, self.processor, self.files = quotes, processor, files
         self.max_attempts = max_attempts
 
     async def create(
-        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
+        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None,
     ) -> Quote:
+        """Создаёт заявку без запуска обработки."""
         return await self.quotes.create(url, platform, manual_price_rub=manual_price_rub)
 
     async def process(self, quote_id: UUID, attempt: int) -> None:
+        """Выполняет одну попытку и фиксирует её результат."""
         quote = await self.quotes.begin(quote_id, attempt)
         if quote is None:
             return
         log.info("Начата обработка заявки")
 
         async def report_stage(stage: QuoteStage) -> None:
+            """Сохраняет текущий этап обработки заявки."""
             await self.quotes.set_stage(quote_id, attempt, stage)
 
         try:
             prepared = await self.processor.prepare(
-                quote.url, quote.platform, manual_price_rub=quote.manual_price_rub,
+                quote.url,
+                quote.platform,
+                manual_price_rub=quote.manual_price_rub,
                 report_stage=report_stage,
             )
             if not prepared.content.startswith(b"%PDF-"):

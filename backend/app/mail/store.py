@@ -20,6 +20,7 @@ from app.infra.models import (
     MailPendingReadFlag,
     MailPendingSentCopy,
 )
+from app.mail.models import MailRetryResult
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
@@ -29,28 +30,39 @@ DELIVERY_UNKNOWN = (
 
 
 def search_end() -> ColumnElement[datetime | None]:
-    return case((
-        MailMessage.search_started_at.is_not(None),
-        func.coalesce(MailMessage.search_finished_at, func.now()),
-    ))
+    """Возвращает момент завершения поиска для текущей заявки."""
+    return case(
+        (
+            MailMessage.search_started_at.is_not(None),
+            func.coalesce(MailMessage.search_finished_at, func.now()),
+        )
+    )
 
 
 def finish_timing() -> dict[str, object]:
+    """Возвращает общие поля времени завершения обработки и поиска."""
     return {
-        "processing_finished_at": case((MailMessage.processing_started_at.is_not(None), func.now())),
+        "processing_finished_at": case(
+            (MailMessage.processing_started_at.is_not(None), func.now())
+        ),
         "search_finished_at": search_end(),
     }
 
 
 @dataclass(frozen=True)
 class ClaimedMail:
+    """Содержит захваченное письмо, поколение ящика и токен владельца."""
+
     message: IncomingMail
     validity: int
     token: UUID
 
 
 class MailStore:
+    """Хранит курсор, письма и отложенные действия почтового ящика."""
+
     def __init__(self, session: AsyncSession, mailbox: str) -> None:
+        """Принимает сессию БД и нормализованный адрес ящика."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
         if not self.mailbox:
@@ -59,15 +71,18 @@ class MailStore:
     def message_filter(
         self, model: Any, message_id: str
     ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+        """Возвращает условия выборки строки ящика по идентификатору письма."""
         return (model.mailbox == self.mailbox, model.message_id == message_id)
 
     async def ensure_cursor(self) -> None:
+        """Создаёт отсутствующий курсор ящика без изменения существующего."""
         async with self.session.begin():
             await self.session.execute(
                 insert(MailCursor).values(mailbox=self.mailbox).on_conflict_do_nothing()
             )
 
     async def cursor(self) -> tuple[int | None, int | None]:
+        """Возвращает UIDVALIDITY и последний обработанный UID."""
         async with self.session.begin():
             row = await self.session.get(MailCursor, self.mailbox)
             if row is None:
@@ -75,6 +90,7 @@ class MailStore:
             return row.validity, row.uid
 
     async def initialize_cursor(self, validity: int, uid: int) -> None:
+        """Запоминает начальное поколение и UID пустого ящика."""
         async with self.session.begin():
             await self.session.execute(
                 update(MailCursor)
@@ -83,6 +99,7 @@ class MailStore:
             )
 
     async def ingest(self, validity: int, messages: Sequence[IncomingMail]) -> None:
+        """Сохраняет новые письма и сдвигает курсор в одной транзакции."""
         if not messages:
             return
         async with self.session.begin():
@@ -119,6 +136,7 @@ class MailStore:
                 raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
 
     async def recover_processing(self, validity: int) -> None:
+        """Возвращает прерванные заявки в очередь или помечает требующими проверки."""
         async with self.session.begin():
             interrupted = (
                 MailMessage.mailbox == self.mailbox,
@@ -155,12 +173,15 @@ class MailStore:
                 )
             )
 
-    async def retry_failed_request(self, message_id: str) -> str:
-        """Requeue a failed request only when its reply was never queued."""
+    async def retry_failed_request(
+        self,
+        message_id: str,
+    ) -> MailRetryResult:
+        """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
         async with self.session.begin():
             cursor = await self.session.get(MailCursor, self.mailbox)
             if cursor is None or cursor.validity is None:
-                return "mailbox_unavailable"
+                return MailRetryResult.MAILBOX_UNAVAILABLE
 
             has_outgoing = (
                 select(MailPendingOutgoing.message_id)
@@ -170,7 +191,7 @@ class MailStore:
                 )
                 .exists()
             )
-            result = await self.session.execute(
+            updated_id = await self.session.scalar(
                 update(MailMessage)
                 .where(
                     MailMessage.mailbox == self.mailbox,
@@ -194,18 +215,20 @@ class MailStore:
                     search_finished_at=None,
                     updated_at=func.now(),
                 )
+                .returning(MailMessage.message_id)
             )
-            if result.rowcount:
-                return "queued"
+            if updated_id is not None:
+                return MailRetryResult.QUEUED
 
             existing = await self.session.get(MailMessage, (self.mailbox, message_id))
             if existing is None:
-                return "not_found"
+                return MailRetryResult.NOT_FOUND
             if existing.validity != cursor.validity:
-                return "mailbox_changed"
-            return "not_retryable"
+                return MailRetryResult.MAILBOX_CHANGED
+            return MailRetryResult.NOT_RETRYABLE
 
     async def claim_message(self, validity: int) -> ClaimedMail | None:
+        """Захватывает одно ожидающее письмо с пропуском занятых строк."""
         async with self.session.begin():
             row = await self.session.scalar(
                 select(MailMessage)
@@ -240,6 +263,7 @@ class MailStore:
             return ClaimedMail(message, validity, token)
 
     def processing_update(self, claim: ClaimedMail) -> Update:
+        """Строит обновление только для действующего захвата письма."""
         return update(MailMessage).where(
             *self.message_filter(MailMessage, claim.message.message_id),
             MailMessage.status == "processing",
@@ -247,14 +271,19 @@ class MailStore:
         )
 
     async def set_category(self, claim: ClaimedMail, category: str) -> None:
+        """Сохраняет категорию обращения действующего захвата."""
         async with self.session.begin():
             await self.session.execute(
                 self.processing_update(claim).values(category=category, updated_at=func.now())
             )
 
     async def set_progress(
-        self, claim: ClaimedMail, stage: OfferStage, providers: ProviderProgress | None = None,
+        self,
+        claim: ClaimedMail,
+        stage: OfferStage,
+        providers: ProviderProgress | None = None,
     ) -> None:
+        """Сохраняет этап обработки и статусы площадок."""
         values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
         if providers is not None:
             values["search_providers"] = providers
@@ -266,8 +295,13 @@ class MailStore:
             await self.session.execute(self.processing_update(claim).values(**values))
 
     async def finish_message(
-        self, claim: ClaimedMail, status: str, *, processing_error: str | None = None,
+        self,
+        claim: ClaimedMail,
+        status: str,
+        *,
+        processing_error: str | None = None,
     ) -> None:
+        """Завершает обработку письма и при необходимости ставит флаг прочтения."""
         async with self.session.begin():
             values: dict[str, object] = {
                 "status": status,
@@ -292,9 +326,15 @@ class MailStore:
                 )
 
     async def queue_reply(
-        self, claim: ClaimedMail, raw: bytes, text: str, pdf: bytes | None,
-        *, listing_url: str | None = None,
+        self,
+        claim: ClaimedMail,
+        raw: bytes,
+        text: str,
+        pdf: bytes | None,
+        *,
+        listing_url: str | None = None,
     ) -> None:
+        """Атомарно сохраняет ответ и исходящее письмо для отправки."""
         async with self.session.begin():
             message_id = await self.session.scalar(
                 self.processing_update(claim)
@@ -327,6 +367,7 @@ class MailStore:
                 )
 
     async def due_outgoing(self) -> Sequence[RowMapping]:
+        """Возвращает готовые к отправке письма в порядке очереди."""
         async with self.session.begin():
             return (
                 (
@@ -350,6 +391,7 @@ class MailStore:
             )
 
     async def claim_outgoing(self, message_id: str) -> RowMapping | None:
+        """Захватывает исходящее письмо перед попыткой SMTP."""
         async with self.session.begin():
             stmt = update(MailPendingOutgoing).where(
                 *self.message_filter(MailPendingOutgoing, message_id),
@@ -373,6 +415,7 @@ class MailStore:
             )
 
     async def retry_outgoing(self, message_id: str, attempts: int, delay: int) -> None:
+        """Возвращает письмо в очередь после отказа до отправки."""
         async with self.session.begin():
             await self.session.execute(
                 update(MailPendingOutgoing)
@@ -388,6 +431,7 @@ class MailStore:
             )
 
     async def unknown_outgoing(self, message_id: str) -> None:
+        """Помечает неизвестный результат SMTP и требует ручной проверки."""
         async with self.session.begin():
             await self.session.execute(
                 update(MailPendingOutgoing)
@@ -410,6 +454,7 @@ class MailStore:
     async def sent_outgoing(
         self, message_id: str, uid: int, validity: int, outgoing_id: str, raw: bytes
     ) -> None:
+        """Фиксирует отправку и ставит отложенные архив и флаг прочтения."""
         async with self.session.begin():
             pending = await self.session.scalar(
                 select(MailPendingOutgoing)
@@ -439,6 +484,7 @@ class MailStore:
             await self.session.delete(pending)
 
     async def recover_sending(self) -> None:
+        """Помечает прерванные отправки как результаты с неизвестным статусом."""
         async with self.session.begin():
             ids = (
                 await self.session.scalars(
@@ -463,6 +509,7 @@ class MailStore:
                 )
 
     async def pending_flags(self, validity: int) -> Sequence[RowMapping]:
+        """Возвращает UID писем, ожидающих установки флага прочтения."""
         async with self.session.begin():
             return (
                 (
@@ -481,6 +528,7 @@ class MailStore:
             )
 
     async def delete_flag(self, validity: int, uid: int) -> None:
+        """Удаляет отложенный флаг после успешной установки."""
         async with self.session.begin():
             await self.session.execute(
                 delete(MailPendingReadFlag).where(
@@ -491,6 +539,7 @@ class MailStore:
             )
 
     async def pending_copies(self) -> Sequence[RowMapping]:
+        """Возвращает копии отправленных писем, ожидающие архивации."""
         async with self.session.begin():
             return (
                 (
@@ -506,6 +555,7 @@ class MailStore:
             )
 
     async def delete_copy(self, message_id: str) -> None:
+        """Удаляет отложенную копию после сохранения в папке отправленных."""
         async with self.session.begin():
             await self.session.execute(
                 delete(MailPendingSentCopy).where(

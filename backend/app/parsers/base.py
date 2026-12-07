@@ -10,22 +10,28 @@ from pydantic import JsonValue
 
 
 class JsonLdParser(HTMLParser):
+    """Собирает JSON-LD блоки из HTML."""
+
     def __init__(self) -> None:
+        """Начинает сбор блоков без активного script."""
         super().__init__()
         self.active = False
         self.parts: list[str] = []
         self.documents: list[JsonValue] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Запоминает начало блока application/ld+json."""
         if tag == "script":
             self.active = (dict(attrs).get("type") or "").lower() == "application/ld+json"
             self.parts = []
 
     def handle_data(self, data: str) -> None:
+        """Накапливает содержимое JSON-LD блока."""
         if self.active:
             self.parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        """Завершает сбор JSON-LD блока."""
         if tag == "script" and self.active:
             self.active = False
             try:
@@ -35,6 +41,7 @@ class JsonLdParser(HTMLParser):
 
 
 def walk_json_objects(value: JsonValue) -> Iterator[dict[str, Any]]:
+    """Обходит вложенные JSON-объекты."""
     if isinstance(value, dict):
         yield value
         for child in value.values():
@@ -45,11 +52,13 @@ def walk_json_objects(value: JsonValue) -> Iterator[dict[str, Any]]:
 
 
 def mask_contacts(text: str) -> str:
+    """Скрывает телефоны и адреса электронной почты в тексте."""
     text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email скрыт]", text)
     return re.sub(r"(?<!\w)(?:\+?\d[\s().-]*){10,15}(?!\w)", "[телефон скрыт]", text)
 
 
 def extract_vehicle_facts(text: str) -> dict[str, int | str]:
+    """Извлекает годы, пробег и мощность из видимого текста."""
     facts: dict[str, int | str] = {}
     year = re.search(r",\s*((?:19|20)\d{2}),", text) or re.search(
         r"Год выпуска\s+((?:19|20)\d{2})", text

@@ -1,11 +1,16 @@
-"""Desktop environment for local Chrome probes."""
+"""Окружение рабочего стола для локальных проверок Chrome."""
 
 import os
 from pathlib import Path
 
 
 def chrome_environment() -> dict[str, str]:
-    """System Chrome must not load GTK schemas bundled with a Snap editor."""
+    """Возвращает окружение без схем GTK, поставляемых Snap-редактором.
+
+    Системный Chrome не должен загружать такие схемы, поэтому связанные пути
+    ``GSETTINGS_SCHEMA_DIR``, ``GTK_PATH`` и элементы ``XDG_DATA_DIRS``
+    отфильтровываются.
+    """
     env = dict(os.environ)
     for key in ("GSETTINGS_SCHEMA_DIR", "GTK_PATH"):
         if "snap" in Path(env.get(key, "")).parts:

@@ -7,6 +7,8 @@ from app.infra.models.base import Base
 
 
 class UserRole(Base):
+    """Связывает пользователя с назначенной ролью."""
+
     __tablename__ = "auth_user_roles"
     user_id: Mapped[UUID] = mapped_column(
         ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True

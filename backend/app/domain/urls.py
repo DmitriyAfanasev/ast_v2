@@ -1,5 +1,6 @@
-"""URL syntax guard. This does not authorize fetching or prevent DNS rebinding.
-Network adapters must additionally pin their destination and disable redirects.
+"""Проверка синтаксиса URL. Она не разрешает загрузку и не защищает от DNS rebinding.
+
+Сетевые адаптеры дополнительно закрепляют адрес назначения и отключают редиректы.
 """
 
 import ipaddress
@@ -10,6 +11,12 @@ from app.domain.errors import InvalidListing
 
 
 def validate_public_url(value: str, allowed_hosts: set[str] | None = None) -> str:
+    """Проверяет, что ссылка ведёт на публичный HTTPS-адрес, и возвращает её канонический вид.
+
+    Отклоняет учётные данные в URL, нестандартные порты, локальные имена и
+    непубличные IP. Проверка относится только к синтаксису и не заменяет
+    закрепление адреса при сетевом запросе.
+    """
     if not isinstance(value, str) or len(value) > 4096:
         raise InvalidListing("invalid URL")
     if re.search(r"[\s\\\x00-\x1f\x7f]", value):

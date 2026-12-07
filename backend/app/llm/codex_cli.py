@@ -9,25 +9,45 @@ from typing import Protocol
 
 
 class CompletionClient(Protocol):
-    async def complete(self, messages: list[dict[str, str]]) -> str: ...
+    """Описывает текстовый клиент модели."""
+
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+    ) -> str:
+        """Возвращает текст ответа на сообщения."""
+        ...
 
 
 class CodexClient:
-    def __init__(self, executable: str = "codex", timeout: int = 180, *,
-                 model: str = "", reasoning_effort: str = "") -> None:
+    """Вызывает Codex CLI для текста, структуры и изображений."""
+
+    def __init__(
+        self,
+        executable: str = "codex",
+        timeout: int = 180,
+        *,
+        model: str = "",
+        reasoning_effort: str = "",
+    ) -> None:
+        """Запоминает исполняемый файл, таймаут и параметры окружения."""
         self.executable = executable
         self.timeout = timeout
         self.model = model
         self.reasoning_effort = reasoning_effort
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
+        """Возвращает текстовый ответ модели."""
         return await self.run(messages, [])
 
     async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
+        """Возвращает структурированный JSON-ответ модели."""
         return await self.run(messages, [], schema=schema)
 
-    async def run(self, messages: list[dict[str, str]], images: list[bytes], *,
-                  schema: dict | None = None) -> str:
+    async def run(
+        self, messages: list[dict[str, str]], images: list[bytes], *, schema: dict | None = None,
+    ) -> str:
+        """Передаёт изображения и инструкцию модели и возвращает ответ."""
         if len(images) > 16 or any(len(image) > 6_000_000 for image in images):
             raise ValueError("Invalid image input")
         with tempfile.TemporaryDirectory(prefix="ast-codex-") as directory:
@@ -49,7 +69,9 @@ class CodexClient:
             if self.model:
                 args.extend(["--model", self.model])
             if self.reasoning_effort:
-                args.extend(["--config", f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"])
+                args.extend(
+                    ["--config", f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"]
+                )
             if schema is not None:
                 schema_path = root / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")

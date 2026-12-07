@@ -25,13 +25,90 @@ from app.providers.model_routes import find_model_route
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+BASE_URL = "https://auto.drom.ru/"
+FUEL_PATHS = {"petrol": "benzin", "diesel": "dizel", "hybrid": "hybrid", "electric": "electro"}
+TRANSMISSION_IDS = {"automatic": ["2", "5"], "manual": ["1"], "robot": ["4"], "cvt": ["3"]}
+DRIVE_IDS = {"front": "1", "rear": "2", "full": "3"}
+COLOR_IDS = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
+
+
+def build_brand_path(filters: CarSearchFilters) -> tuple[str, str]:
+    """Возвращает начальный путь марки и её нормализованное имя."""
+    brand = (filters.brand or "").casefold().replace(" ", "_")
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
+        return BASE_URL + brand + "/", brand
+    return BASE_URL, brand
+
+
+def append_search_filters(
+    filters: CarSearchFilters,
+    path: str,
+    brand_path: str,
+) -> tuple[str, str]:
+    """Добавляет категориальные фильтры и сортировку к пути модели и марки."""
+    if filters.fuel_type in FUEL_PATHS:
+        path += FUEL_PATHS[filters.fuel_type] + "/"
+    if filters.vehicle_condition:
+        path += filters.vehicle_condition + "/"
+        brand_path += filters.vehicle_condition + "/"
+    if (
+        filters.year_from is not None
+        and filters.year_from == filters.year_to
+        and not filters.vehicle_condition
+        and not filters.search_colors
+        and filters.search_max_mileage_km is None
+        and not filters.search_no_damage
+        and not filters.search_in_stock
+    ):
+        path += f"year-{filters.year_from}/"
+        brand_path += f"year-{filters.year_from}/"
+        if filters.sort_by_price:
+            path += "?order=price"
+            brand_path += "?order=price"
+        return path, brand_path
+    params: dict[str, int | str | list[str]] = {}
+    if filters.engine_volume_cm3:
+        params["mv"] = str(max(0, filters.engine_volume_cm3 - 100) / 1000)
+        params["xv"] = str((filters.engine_volume_cm3 + 100) / 1000)
+    if filters.power_hp is not None:
+        params["minpower"] = str(filters.power_hp)
+        params["maxpower"] = str(filters.power_hp)
+    if filters.transmission in TRANSMISSION_IDS:
+        params["transmission[]"] = TRANSMISSION_IDS[filters.transmission]
+    drive = DRIVE_IDS.get(filters.drive or "")
+    if drive:
+        params["privod"] = drive
+    if filters.search_in_stock:
+        params["whereabouts[]"] = ["0"]
+    if filters.search_no_damage:
+        params["damaged"] = "2"
+    if filters.year_from is not None:
+        params["minyear"] = filters.year_from
+    if filters.year_to is not None:
+        params["maxyear"] = filters.year_to
+    if filters.search_max_mileage_km is not None:
+        params["maxprobeg"] = filters.search_max_mileage_km
+    if filters.sort_by_price:
+        params["order"] = "price"
+    if filters.search_colors and all(color in COLOR_IDS for color in filters.search_colors):
+        params["colorid[]"] = list(
+            dict.fromkeys(code for color in filters.search_colors for code in COLOR_IDS[color])
+        )
+    if params:
+        query = "?" + urlencode(params, doseq=True)
+        path += query
+        brand_path += query
+    return path, brand_path
 
 
 class DromProvider:
+    """Ищет и импортирует объявления Drom через доступный транспорт."""
+
     name = "drom"
     search_timeout_seconds = 120
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        """Создаёт загрузчик и индексы ссылок и следующей страницы."""
         self._transport = transport
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
@@ -39,6 +116,7 @@ class DromProvider:
         self._search_html = ""
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
+        """Загружает страницу выдачи или объявления и разбирает её."""
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
                 html = await self._browser.load(url)
@@ -88,24 +166,36 @@ class DromProvider:
                     raise ProviderAccessRestricted("Drom запросил проверку безопасности")
                 return self._parse_listings(html, url, detail=detail)
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError) as exc:
-            log.warning("Drom fetch failed url=%s detail=%s error=%s", url, detail,
-                        type(exc).__name__, exc_info=True)
+            log.warning(
+                "Drom fetch failed url=%s detail=%s error=%s",
+                url,
+                detail,
+                type(exc).__name__,
+                exc_info=True,
+            )
             raise ProviderUnavailable(
-                f"Не удалось загрузить или разобрать публичный HTML Drom "
-                f"({type(exc).__name__})"
+                f"Не удалось загрузить или разобрать публичный HTML Drom ({type(exc).__name__})"
             ) from exc
 
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
+        """Разбирает HTML и запоминает ссылки и пагинацию."""
         listings = parse_drom_html(html, page_url=url if detail else None)
         if not detail:
             self._search_html = html
             parts = urlsplit(url)
             base_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-            match = re.fullmatch(r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url)
+            match = re.fullmatch(
+                r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url
+            )
             if match:
                 next_path = f"{match[1]}page{int(match[2] or 1) + 1}/"
-                if any(urlsplit(urljoin(url, str(link.get("href", ""))))._replace(query="", fragment="").geturl() == next_path for link in
-                       BeautifulSoup(html, "html.parser").find_all("a", href=True)):
+                if any(
+                    urlsplit(urljoin(url, str(link.get("href", ""))))
+                    ._replace(query="", fragment="")
+                    .geturl()
+                    == next_path
+                    for link in BeautifulSoup(html, "html.parser").find_all("a", href=True)
+                ):
                     self._next_pages[url] = next_path + (f"?{parts.query}" if parts.query else "")
         for listing in listings:
             if listing.source_url:
@@ -115,81 +205,33 @@ class DromProvider:
         return listings
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+        """Строит маршрут поиска, читает страницы и фильтрует карточки."""
         if (
             filters.price_min is not None or filters.price_max is not None
         ) and not filters.currency:
             raise InvalidProviderFilters("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        path = "https://auto.drom.ru/"
+        path, brand = build_brand_path(filters)
         # Resolve model routes from the manufacturer's own public links.
-        brand = (filters.brand or "").casefold().replace(" ", "_")
         brand_path = path
         brand_listings = None
-        if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
-            path += brand + "/"
-            brand_path = path
-        if filters.model and brand_path != "https://auto.drom.ru/":
+        if filters.model and brand_path != BASE_URL:
             brand_listings = await self._fetch(brand_path)
-            route = find_model_route(self._search_html, brand=brand, model=filters.model,
-                                     provider="drom")
+            route = find_model_route(
+                self._search_html, brand=brand, model=filters.model, provider="drom"
+            )
             if route:
                 path = route
             else:
                 log.warning("Drom model route not found; searching brand page")
-        fuel_paths = {"petrol": "benzin", "diesel": "dizel", "hybrid": "hybrid", "electric": "electro"}
-        if filters.fuel_type in fuel_paths:
-            path += fuel_paths[filters.fuel_type] + "/"
-        if filters.vehicle_condition:
-            path += filters.vehicle_condition + "/"
-            brand_path += filters.vehicle_condition + "/"
-        if (filters.year_from is not None and filters.year_from == filters.year_to
-                and not filters.vehicle_condition and not filters.search_colors
-                and filters.search_max_mileage_km is None and not filters.search_no_damage
-                and not filters.search_in_stock):
-            path += f"year-{filters.year_from}/"
-            brand_path += f"year-{filters.year_from}/"
-            if filters.sort_by_price:
-                path += "?order=price"
-                brand_path += "?order=price"
-        else:
-            params: dict[str, int | str | list[str]] = {}
-            if filters.engine_volume_cm3:
-                params["mv"] = str(max(0, filters.engine_volume_cm3 - 100) / 1000)
-                params["xv"] = str((filters.engine_volume_cm3 + 100) / 1000)
-            if filters.power_hp is not None:
-                params["minpower"] = str(filters.power_hp)
-                params["maxpower"] = str(filters.power_hp)
-            transmissions = {"automatic": ["2", "5"], "manual": ["1"], "robot": ["4"], "cvt": ["3"]}
-            if filters.transmission in transmissions:
-                params["transmission[]"] = transmissions[filters.transmission]
-            drive = {"front": "1", "rear": "2", "full": "3"}.get(filters.drive or "")
-            if drive:
-                params["privod"] = drive
-            if filters.search_in_stock:
-                params["whereabouts[]"] = ["0"]
-            if filters.search_no_damage:
-                params["damaged"] = "2"
-            if filters.year_from is not None:
-                params["minyear"] = filters.year_from
-            if filters.year_to is not None:
-                params["maxyear"] = filters.year_to
-            if filters.search_max_mileage_km is not None:
-                params["maxprobeg"] = filters.search_max_mileage_km
-            if filters.sort_by_price:
-                params["order"] = "price"
-            color_ids = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
-            if filters.search_colors and all(color in color_ids for color in filters.search_colors):
-                params["colorid[]"] = list(dict.fromkeys(
-                    code for color in filters.search_colors for code in color_ids[color]
-                ))
-            if params:
-                query = "?" + urlencode(params, doseq=True)
-                path += query
-                brand_path += query
+        path, brand_path = append_search_filters(filters, path, brand_path)
         try:
-            listings = (brand_listings if path == brand_path and brand_listings is not None
-                        else await self._fetch(path))
+            listings = (
+                brand_listings
+                if path == brand_path and brand_listings is not None
+                else await self._fetch(path)
+            )
         except ProviderRequestRejected as exc:
             if exc.status_code != 404 or path == brand_path:
                 raise
@@ -212,13 +254,20 @@ class DromProvider:
                     # The site has already supplied price-ordered results. A later
                     # page must not erase a usable shortlist from previous pages.
                     local = filters.model_copy(update={"engine_volume_cm3": None})
-                    available = [item for item in listings if item.price > 0
-                                 and matches(item, local, allow_missing=True)]
+                    available = [
+                        item
+                        for item in listings
+                        if item.price > 0 and matches(item, local, allow_missing=True)
+                    ]
                     if not filters.sort_by_price or len(available) < 5:
                         raise
-                    log.warning("Drom pagination incomplete url=%s; retaining %s candidates "
-                                "from earlier pages, comparison may be incomplete", path,
-                                len(available), exc_info=True)
+                    log.warning(
+                        "Drom pagination incomplete url=%s; retaining %s candidates "
+                        "from earlier pages, comparison may be incomplete",
+                        path,
+                        len(available),
+                        exc_info=True,
+                    )
                     break
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
         candidates = [
@@ -229,6 +278,7 @@ class DromProvider:
         restricted = asyncio.Event()
 
         async def read_detail(listing: CarListing) -> CarListing:
+            """Догружает карточку объявления, сохраняя сводку при временном отказе."""
             if not listing.source_url:
                 return listing
             async with semaphore:
@@ -255,13 +305,19 @@ class DromProvider:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        candidates = [listing for listing in candidates if matches(listing, local_filters, allow_missing=True)]
+        candidates = [
+            listing for listing in candidates if matches(listing, local_filters, allow_missing=True)
+        ]
         now = datetime.now(UTC)
-        candidates.sort(key=(lambda listing: listing.price) if filters.sort_by_price else
-                        (lambda listing: publication_sort_key(listing.published_at, now=now)))
+        candidates.sort(
+            key=(lambda listing: listing.price)
+            if filters.sort_by_price
+            else (lambda listing: publication_sort_key(listing.published_at, now=now))
+        )
         return candidates[: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:
+        """Проверяет ссылку и импортирует конкретное объявление."""
         url = validate_listing_url(url)
         for listing in await self._fetch(url, detail=True):
             if listing.source_url == url:
@@ -269,6 +325,7 @@ class DromProvider:
         raise ProviderUnavailable("Drom не вернул объявление по указанной ссылке")
 
     async def get_listing(self, listing_id: str) -> CarListing:
+        """Импортирует ранее найденное объявление по идентификатору."""
         if not re.fullmatch(r"[0-9]{6,12}", listing_id):
             raise InvalidListing("Некорректный идентификатор Drom")
         url = self._urls.get(listing_id)

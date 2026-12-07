@@ -13,11 +13,15 @@ from app.quotes.models import Quote, QuoteStage, Status, VehicleInfo
 
 
 class PostgresQuotes:
+    """Реализует хранение и переходы состояний заявок в PostgreSQL."""
+
     def __init__(self, session: AsyncSession) -> None:
+        """Принимает сессию БД, транзакциями которой управляет сам."""
         self.session = session
 
     @staticmethod
     def to_quote(record: QuoteRecord, vehicle: QuoteVehicle | None = None) -> Quote:
+        """Собирает доменную заявку из строки БД и необязательных данных автомобиля."""
         return Quote(
             id=record.id,
             url=record.url,
@@ -32,19 +36,30 @@ class PostgresQuotes:
             vehicle_model=vehicle.model if vehicle else None,
             vehicle_year=vehicle.year if vehicle else None,
             manual_price_rub=record.manual_price_rub,
-            processing_stage=QuoteStage(record.processing_stage) if record.processing_stage else None,
+            processing_stage=QuoteStage(record.processing_stage)
+            if record.processing_stage
+            else None,
             processing_started_at=record.processing_started_at,
             search_finished_at=record.search_finished_at,
             processing_finished_at=record.processing_finished_at,
         )
 
     async def create(
-        self, url: str, platform: str, user_id: UUID | None = None, *,
+        self,
+        url: str,
+        platform: str,
+        user_id: UUID | None = None,
+        *,
         manual_price_rub: Decimal | None = None,
     ) -> Quote:
+        """Создаёт заявку, владельца и outbox в одной транзакции."""
         async with self.session.begin():
             record = QuoteRecord(
-                id=uuid4(), url=url, platform=platform, status="queued", attempt=1,
+                id=uuid4(),
+                url=url,
+                platform=platform,
+                status="queued",
+                attempt=1,
                 manual_price_rub=manual_price_rub,
             )
             self.session.add(record)
@@ -55,6 +70,7 @@ class PostgresQuotes:
             return self.to_quote(record)
 
     async def owned_by(self, quote_id: UUID, user_id: UUID) -> bool:
+        """Проверяет принадлежность заявки аккаунту."""
         async with self.session.begin():
             return bool(
                 await self.session.scalar(
@@ -67,6 +83,7 @@ class PostgresQuotes:
     async def list_for_user(
         self, user_id: UUID, limit: int, before: UUID | None = None
     ) -> list[Quote]:
+        """Возвращает страницу заявок пользователя по курсору времени и UUID."""
         query = (
             select(QuoteRecord, QuoteVehicle)
             .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
@@ -91,6 +108,7 @@ class PostgresQuotes:
             ]
 
     async def get_many_for_user(self, user_id: UUID, quote_ids: list[UUID]) -> list[Quote]:
+        """Возвращает только заявки пользователя из запрошенного набора."""
         query = (
             select(QuoteRecord, QuoteVehicle)
             .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
@@ -104,6 +122,7 @@ class PostgresQuotes:
             ]
 
     async def get(self, quote_id: UUID) -> Quote | None:
+        """Читает заявку и сведения об автомобиле."""
         async with self.session.begin():
             row = (
                 await self.session.execute(
@@ -115,6 +134,7 @@ class PostgresQuotes:
             return self.to_quote(*row) if row else None
 
     async def retry(self, quote_id: UUID) -> Quote | None:
+        """Переводит упавшую заявку в очередь и создаёт задание outbox."""
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -137,6 +157,7 @@ class PostgresQuotes:
             return None
 
     async def begin(self, quote_id: UUID, attempt: int) -> Quote | None:
+        """Начинает совпадающую попытку и сбрасывает прежнее завершение поиска."""
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -148,7 +169,9 @@ class PostgresQuotes:
                 .values(
                     status="processing",
                     processing_stage=QuoteStage.LOADING_LISTING,
-                    processing_started_at=func.coalesce(QuoteRecord.processing_started_at, func.now()),
+                    processing_started_at=func.coalesce(
+                        QuoteRecord.processing_started_at, func.now()
+                    ),
                     search_finished_at=None,
                     updated_at=func.now(),
                 )
@@ -157,6 +180,7 @@ class PostgresQuotes:
             return self.to_quote(record) if record else None
 
     async def set_stage(self, quote_id: UUID, attempt: int, stage: QuoteStage) -> None:
+        """Сохраняет этап и время завершения поиска для текущей попытки."""
         async with self.session.begin():
             statement = (
                 update(QuoteRecord)
@@ -176,6 +200,7 @@ class PostgresQuotes:
     async def complete(
         self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
     ) -> None:
+        """Фиксирует готовый PDF и заменяет сведения об автомобиле."""
         async with self.session.begin():
             changed = await self.session.scalar(
                 update(QuoteRecord)
@@ -210,6 +235,7 @@ class PostgresQuotes:
                 )
 
     async def fail(self, quote_id: UUID, attempt: int, message: str, retry: bool) -> None:
+        """Завершает попытку ошибкой и при повторе создаёт задание outbox."""
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)

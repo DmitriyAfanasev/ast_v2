@@ -19,7 +19,9 @@ def upgrade() -> None:
     op.add_column("mail_messages", sa.Column("incoming_automated", sa.Boolean(), nullable=True))
     op.add_column("mail_messages", sa.Column("incoming_parse_error", sa.Boolean(), nullable=True))
     op.create_index(
-        "mail_messages_pending_processing", "mail_messages", ["mailbox", "validity", "uid"],
+        "mail_messages_pending_processing",
+        "mail_messages",
+        ["mailbox", "validity", "uid"],
         postgresql_where=sa.text("status = 'pending_processing'"),
     )
 

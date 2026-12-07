@@ -1,4 +1,4 @@
-"""ORM models registered on the shared metadata for Alembic."""
+"""ORM-модели, зарегистрированные в общих метаданных для Alembic."""
 
 from app.infra.models.base import Base
 from app.infra.models.login_attempt import LoginAttempt

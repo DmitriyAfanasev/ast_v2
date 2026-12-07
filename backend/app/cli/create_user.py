@@ -7,22 +7,27 @@ import getpass
 from dishka import make_async_container
 from sqlalchemy.exc import IntegrityError
 
+from app.accounts.ports import AccountAdministration
 from app.core.security import normalize_email
-from app.infra.auth import AuthStore
 from app.infra.container import ApplicationProvider
 
 
-async def create(email: str, password: str):
+async def create(
+    email: str,
+    password: str,
+) -> None:
+    """Создаёт пользователя через адаптер текущей сессии БД."""
     container = make_async_container(ApplicationProvider())
     try:
         async with container() as scope:
-            auth = await scope.get(AuthStore)
+            auth = await scope.get(AccountAdministration)
             await auth.create_user(email, password)
     finally:
         await container.close()
 
 
-def main():
+def main() -> None:
+    """Проверяет аргументы и создаёт учётную запись."""
     parser = argparse.ArgumentParser(description="Создать пользователя приложения")
     parser.add_argument("email")
     args = parser.parse_args()

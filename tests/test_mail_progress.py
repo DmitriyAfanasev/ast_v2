@@ -50,7 +50,10 @@ async def test_parallel_provider_search_reports_each_completion(monkeypatch):
     with pytest.raises(OfferPreparationError, match="Дром.*не ответила вовремя"):
         await asyncio.wait_for(
             prepare_offer(
-                "Текст", Settings(enabled_providers="auto_ru,drom"), Decimal(0), Decimal(0),
+                "Текст",
+                Settings(enabled_providers="auto_ru,drom"),
+                Decimal(0),
+                Decimal(0),
                 report_progress=report,
             ),
             timeout=3,
@@ -70,7 +73,11 @@ async def test_mail_history_keeps_claim_scoped_preparation_and_search_timing():
     make_session = async_sessionmaker(engine, expire_on_commit=False)
     address = f"test-progress-{uuid4()}@example.org"
     message = IncomingMail(
-        1, "client@example.org", "КП", "<progress@example.org>", "Текст",
+        1,
+        "client@example.org",
+        "КП",
+        "<progress@example.org>",
+        "Текст",
         references="<earlier@example.org>",
     )
 
@@ -86,24 +93,36 @@ async def test_mail_history_keeps_claim_scoped_preparation_and_search_timing():
             await store.initialize_cursor(7, 0)
             await store.ingest(7, [message])
             stale = await store.claim_message(7)
-            await store.set_progress(stale, OfferStage.SEARCHING, {"auto_ru": ProviderSearchStatus.SEARCHING})
+            await store.set_progress(
+                stale, OfferStage.SEARCHING, {"auto_ru": ProviderSearchStatus.SEARCHING}
+            )
             await store.recover_processing(7)
             claim = await store.claim_message(7)
-            await store.set_progress(stale, OfferStage.SEARCHING, {"drom": ProviderSearchStatus.SEARCHING})
+            await store.set_progress(
+                stale, OfferStage.SEARCHING, {"drom": ProviderSearchStatus.SEARCHING}
+            )
             current = await view(session)
             assert current.processing_stage == OfferStage.CLASSIFYING
             assert current.search_providers is None
             assert current.search_started_at is None
 
             await store.set_category(claim, "request")
-            await store.set_progress(claim, OfferStage.SEARCHING, {"drom": ProviderSearchStatus.DONE})
+            await store.set_progress(
+                claim, OfferStage.SEARCHING, {"drom": ProviderSearchStatus.DONE}
+            )
             await store.set_progress(claim, OfferStage.PREPARING_PHOTOS)
             selected = await view(session)
             assert selected.search_providers == {"drom": ProviderSearchStatus.DONE}
-            assert selected.processing_started_at <= selected.search_started_at <= selected.search_finished_at
+            assert (
+                selected.processing_started_at
+                <= selected.search_started_at
+                <= selected.search_finished_at
+            )
             assert selected.processing_finished_at is None
 
-            await store.finish_message(claim, "failed_or_delivery_unknown", processing_error="Ошибка PDF")
+            await store.finish_message(
+                claim, "failed_or_delivery_unknown", processing_error="Ошибка PDF"
+            )
             finished = await view(session)
             assert finished.search_finished_at == selected.search_finished_at
             assert finished.search_finished_at <= finished.processing_finished_at

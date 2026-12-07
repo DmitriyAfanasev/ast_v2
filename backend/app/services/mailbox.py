@@ -18,6 +18,8 @@ from app.core.config import Settings
 
 @dataclass(frozen=True)
 class MailSettings:
+    """Содержит параметры подключения к почтовому ящику."""
+
     address: str
     password: str = field(repr=False)
     imap_host: str = "imap.yandex.ru"
@@ -31,6 +33,8 @@ class MailSettings:
 
 @dataclass(frozen=True)
 class IncomingMail:
+    """Содержит разобранное входящее письмо."""
+
     uid: int
     sender: str
     subject: str
@@ -43,7 +47,7 @@ class IncomingMail:
 
 
 def internal_date(parts: list) -> datetime | None:
-    """Use the server's receipt time, not the sender-controlled Date header."""
+    """Берёт время получения сервером, а не управляемый отправителем заголовок Date."""
     for part in parts:
         metadata = part[0] if isinstance(part, tuple) and part else part
         if not isinstance(metadata, bytes):
@@ -52,7 +56,7 @@ def internal_date(parts: list) -> datetime | None:
         if not match:
             continue
         try:
-            value = parsedate_to_datetime(match.group(1).decode('ascii'))
+            value = parsedate_to_datetime(match.group(1).decode("ascii"))
             return value.astimezone(UTC) if value.tzinfo else None
         except (ValueError, TypeError, UnicodeError, OverflowError):
             return None
@@ -60,10 +64,11 @@ def internal_date(parts: list) -> datetime | None:
 
 
 class RetryableSendError(Exception):
-    """The SMTP message was definitely not submitted; retry is safe."""
+    """SMTP-сообщение точно не отправлено, поэтому повтор безопасен."""
 
 
 def parse_message(uid: int, data: bytes) -> IncomingMail:
+    """Разбирает письмо, текст запроса и служебные заголовки."""
     message = BytesParser(policy=policy.default).parsebytes(data)
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
@@ -98,13 +103,17 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
 
 
 class Mailbox:
+    """Выполняет операции IMAP и SMTP для одного ящика."""
+
     def __init__(self, settings: MailSettings) -> None:
+        """Принимает параметры почтового сервера."""
         if not settings.address or not settings.password:
             raise ValueError("Mail address and application password are required")
         self.settings = settings
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Mailbox":
+        """Создаёт клиент ящика из настроек приложения."""
         return cls(
             MailSettings(
                 address=settings.mail_address,
@@ -118,7 +127,7 @@ class Mailbox:
         )
 
     def read_after(self, last_uid: int, *, limit: int = 50) -> tuple[int, list[IncomingMail]]:
-        """Read without modifying mailbox; caller must persist UIDVALIDITY and progress."""
+        """Читает новые письма, не меняя ящик; вызывающий сохраняет UIDVALIDITY и прогресс."""
         if last_uid < 0 or not 1 <= limit <= 500:
             raise ValueError("Invalid cursor or limit")
         s = self.settings
@@ -145,7 +154,9 @@ class Mailbox:
                 if raw is None:
                     raise RuntimeError("IMAP message missing")
                 try:
-                    messages.append(replace(parse_message(uid, raw), received_at=internal_date(parts)))
+                    messages.append(
+                        replace(parse_message(uid, raw), received_at=internal_date(parts))
+                    )
                 except (ValueError, LookupError, TypeError, UnicodeError):
                     messages.append(
                         IncomingMail(
@@ -161,7 +172,7 @@ class Mailbox:
             return int(validity[0]), messages
 
     def latest_uid(self) -> tuple[int, int]:
-        """Snapshot the mailbox for a first run that ignores existing messages."""
+        """Снимает срез ящика для первого запуска, пропускающего уже имеющиеся письма."""
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -179,7 +190,7 @@ class Mailbox:
             )
 
     def mark_read(self, uid: int, expected_validity: int) -> None:
-        """Mark one processed message as read, guarding against UID reuse."""
+        """Отмечает одно обработанное письмо прочитанным, защищаясь от переиспользования UID."""
         if uid < 1:
             raise ValueError("Invalid UID")
         s = self.settings
@@ -199,7 +210,10 @@ class Mailbox:
             if status != "OK":
                 raise RuntimeError("Unable to mark mail as read")
 
-    def build_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
+    def build_reply(
+        self, original: IncomingMail, text: str, pdf: bytes | None = None
+    ) -> EmailMessage:
+        """Собирает ответ с исходной перепиской и необязательным PDF."""
         s = self.settings
         message = EmailMessage()
         message["From"] = s.address
@@ -221,6 +235,7 @@ class Mailbox:
         return message
 
     def send_prepared(self, message: EmailMessage) -> None:
+        """Отправляет уже собранное письмо и различает отказ до передачи."""
         s = self.settings
         try:
             client = smtplib.SMTP_SSL(
@@ -249,7 +264,10 @@ class Mailbox:
             except Exception:
                 pass
 
-    def send_reply(self, original: IncomingMail, text: str, pdf: bytes | None = None) -> EmailMessage:
+    def send_reply(
+        self, original: IncomingMail, text: str, pdf: bytes | None = None
+    ) -> EmailMessage:
+        """Собирает и отправляет ответ, возвращая отправленное письмо."""
         message = self.build_reply(original, text, pdf)
         self.send_prepared(message)
         return message
@@ -271,9 +289,11 @@ class Mailbox:
         except (AttributeError, TypeError, ValueError) as exc:
             raise RuntimeError("Invalid UID list in Sent folder") from exc
         for offset in range(0, len(uids), 100):
-            batch = uids[offset:offset + 100]
+            batch = uids[offset : offset + 100]
             sequence = b",".join(batch).decode("ascii")
-            status, parts = client.uid("fetch", sequence, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            status, parts = client.uid(
+                "fetch", sequence, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
+            )
             if status != "OK" or parts is None:
                 raise RuntimeError("Unable to read Sent message headers")
             seen = set()
@@ -281,7 +301,11 @@ class Mailbox:
             for part in parts:
                 if not isinstance(part, tuple):
                     continue
-                if len(part) != 2 or not isinstance(part[0], bytes) or not isinstance(part[1], bytes):
+                if (
+                    len(part) != 2
+                    or not isinstance(part[0], bytes)
+                    or not isinstance(part[1], bytes)
+                ):
                     raise RuntimeError("Invalid Sent message header response")
                 match = re.search(rb"\bUID\s+(\d+)\b", part[0], re.IGNORECASE)
                 if not match or match[1] not in batch or match[1] in seen:
@@ -296,7 +320,7 @@ class Mailbox:
         return False
 
     def archive_sent(self, message: EmailMessage) -> None:
-        """Store the already-sent message in the server's Sent folder once."""
+        """Сохраняет уже отправленное письмо в папке Sent сервера ровно один раз."""
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -330,6 +354,8 @@ class Mailbox:
                     return
             elif self._find_sent_by_headers(client, message_id):
                 return
-            status, _ = client.append(folder, r"(\Seen)", None, message.as_bytes(policy=policy.SMTP))
+            status, _ = client.append(
+                folder, r"(\Seen)", None, message.as_bytes(policy=policy.SMTP)
+            )
             if status != "OK":
                 raise RuntimeError("Unable to append reply to Sent folder")

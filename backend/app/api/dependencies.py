@@ -1,17 +1,18 @@
 """Общие зависимости и проверки HTTP-запросов."""
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import Depends, HTTPException, Request, status
 
+from app.accounts.models import SessionUser
+from app.accounts.ports import SessionAccounts
 from app.core.security import COOKIE_NAME
 from app.domain.permissions import MAIL_HISTORY_READ
-from app.infra.auth import AuthStore
-from app.infra.postgres import PostgresQuotes
+from app.quotes.user_ports import UserQuotes
 
 
 async def same_origin(request: Request) -> None:
@@ -29,7 +30,11 @@ async def same_origin(request: Request) -> None:
 
 
 @inject
-async def current_user(request: Request, auth: FromDishka[AuthStore]) -> dict[str, Any]:
+async def current_user(
+    request: Request,
+    auth: FromDishka[SessionAccounts],
+) -> SessionUser:
+    """Возвращает пользователя по cookie или отклоняет запрос без активной сессии."""
     session = request.cookies.get(COOKIE_NAME)
     user = await auth.get_user(session) if session else None
     if not user:
@@ -37,9 +42,12 @@ async def current_user(request: Request, auth: FromDishka[AuthStore]) -> dict[st
     return user
 
 
-def require_permission(permission: str) -> Callable[..., Awaitable[dict[str, Any]]]:
-    async def dependency(user: Annotated[dict[str, Any], Depends(current_user)]) -> dict[str, Any]:
-        if permission not in user.get("permissions", ()):
+def require_permission(permission: str) -> Callable[[SessionUser], Awaitable[SessionUser]]:
+    """Создаёт проверку конкретного разрешения текущего пользователя."""
+
+    async def dependency(user: Annotated[SessionUser, Depends(current_user)]) -> SessionUser:
+        """Возвращает пользователя или отклоняет запрос без нужного разрешения."""
+        if permission not in user["permissions"]:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав")
         return user
 
@@ -52,8 +60,9 @@ require_mail_history = require_permission(MAIL_HISTORY_READ)
 @inject
 async def require_quote_owner(
     quote_id: UUID,
-    user: Annotated[dict[str, Any], Depends(current_user)],
-    repo: FromDishka[PostgresQuotes],
+    user: Annotated[SessionUser, Depends(current_user)],
+    repo: FromDishka[UserQuotes],
 ) -> None:
+    """Отклоняет запрос, если заявка недоступна текущему пользователю."""
     if not await repo.owned_by(quote_id, user["id"]):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")

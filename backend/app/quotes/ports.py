@@ -11,35 +11,132 @@ ReportStage = Callable[[QuoteStage], Awaitable[None]]
 
 
 class Quotes(Protocol):
+    """Описывает транзакционные операции хранилища заявок."""
+
     async def create(
-        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None
-    ) -> Quote: ...
-    async def get(self, quote_id: UUID) -> Quote | None: ...
-    async def retry(self, quote_id: UUID) -> Quote | None: ...
-    async def begin(self, quote_id: UUID, attempt: int) -> Quote | None: ...
-    async def set_stage(self, quote_id: UUID, attempt: int, stage: QuoteStage) -> None: ...
+        self,
+        url: str,
+        platform: str,
+        *,
+        manual_price_rub: Decimal | None = None,
+    ) -> Quote:
+        """Создаёт заявку и запись outbox в одной транзакции."""
+        ...
+
+    async def get(
+        self,
+        quote_id: UUID,
+    ) -> Quote | None:
+        """Возвращает заявку по идентификатору или None."""
+        ...
+
+    async def retry(
+        self,
+        quote_id: UUID,
+    ) -> Quote | None:
+        """Возвращает упавшую заявку в очередь с новой попыткой."""
+        ...
+
+    async def begin(
+        self,
+        quote_id: UUID,
+        attempt: int,
+    ) -> Quote | None:
+        """Начинает обработку совпадающей попытки и сообщает её исходное состояние."""
+        ...
+
+    async def set_stage(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        stage: QuoteStage,
+    ) -> None:
+        """Сохраняет этап текущей попытки, не меняя чужие попытки."""
+        ...
+
     async def complete(
-        self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
-    ) -> None: ...
-    async def fail(self, quote_id: UUID, attempt: int, message: str, retry: bool) -> None: ...
+        self,
+        quote_id: UUID,
+        attempt: int,
+        key: str,
+        vehicle: VehicleInfo | None = None,
+    ) -> None:
+        """Фиксирует готовый результат и сведения об автомобиле."""
+        ...
+
+    async def fail(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        message: str,
+        retry: bool,
+    ) -> None:
+        """Завершает попытку ошибкой и при повторе ставит новое задание."""
+        ...
 
 
 class ListingProcessor(Protocol):
+    """Получает объявление, проверяет его и готовит PDF."""
+
     async def prepare(
-        self, url: str, platform: str, *, manual_price_rub: Decimal | None = None,
+        self,
+        url: str,
+        platform: str,
+        *,
+        manual_price_rub: Decimal | None = None,
         report_stage: ReportStage | None = None,
-    ) -> PreparedQuote: ...
+    ) -> PreparedQuote:
+        """Возвращает содержимое КП и данные автомобиля для заявки."""
+        ...
 
 
 class Files(Protocol):
-    async def save(self, quote_id: UUID, attempt: int, content: bytes) -> str: ...
-    async def read(self, key: str) -> bytes: ...
+    """Хранит и читает готовые PDF по ключу."""
+
+    async def save(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        content: bytes,
+    ) -> str:
+        """Атомарно сохраняет PDF попытки и возвращает ключ."""
+        ...
+
+    async def read(
+        self,
+        key: str,
+    ) -> bytes:
+        """Читает PDF по проверенному ключу."""
+        ...
 
 
 class Queue(Protocol):
-    async def publish(self, quote_id: UUID, attempt: int) -> None: ...
+    """Публикует задания обработки заявок."""
+
+    async def publish(
+        self,
+        quote_id: UUID,
+        attempt: int,
+    ) -> None:
+        """Отправляет идентификатор заявки и номер попытки."""
+        ...
 
 
 class Cache(Protocol):
-    async def get(self, key: str) -> bytes | None: ...
-    async def set(self, key: str, value: bytes, ttl: int) -> None: ...
+    """Необязательный кеш с устойчивостью к недоступности Redis."""
+
+    async def get(
+        self,
+        key: str,
+    ) -> bytes | None:
+        """Читает значение и возвращает None при сбое Redis."""
+        ...
+
+    async def set(
+        self,
+        key: str,
+        value: bytes,
+        ttl: int,
+    ) -> None:
+        """Сохраняет значение с TTL, игнорируя сбой Redis."""
+        ...

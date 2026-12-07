@@ -33,11 +33,12 @@ NEW_PATH = re.compile(
 
 
 def listing_path(path: str) -> re.Match[str] | None:
+    """Возвращает разобранный путь объявления Auto.ru."""
     return SALE_PATH.fullmatch(path) or NEW_PATH.fullmatch(path)
 
 
 def validate_listing_url(url: str) -> str:
-
+    """Проверяет HTTPS-ссылку на объявление и удаляет трекеры."""
     validate_public_url(url, {"auto.ru"})
     parts = urlsplit(url)
     if (
@@ -55,6 +56,7 @@ def validate_listing_url(url: str) -> str:
 def sanitize_vehicle_data(value: JsonValue) -> JsonValue:
     # Retain source vehicle values, omit seller identity/contact and free text
     # (which can contain phone numbers). No full-page/session state is retained.
+    """Удаляет контакты и служебные поля из структурированных данных."""
     if isinstance(value, dict):
         return {
             k: sanitize_vehicle_data(v)
@@ -77,7 +79,7 @@ def sanitize_vehicle_data(value: JsonValue) -> JsonValue:
 
 
 def extract_photo_urls(value: JsonValue) -> list[str]:
-
+    """Извлекает уникальные ссылки на фотографии в исходном порядке."""
     result: dict[str | tuple[str, str], tuple[int, str]] = {}
     for item in value if isinstance(value, list) else [value]:
         url = item.get("contentUrl") if isinstance(item, dict) else item
@@ -99,6 +101,7 @@ def extract_photo_urls(value: JsonValue) -> list[str]:
 
 
 def parse_jsonld_listings(html: str) -> list[CarListing]:
+    """Разбирает JSON-LD и возвращает найденные карточки."""
     parser = JsonLdParser()
     parser.feed(html)
     listings: dict[str, CarListing] = {}
@@ -167,9 +170,10 @@ def parse_jsonld_listings(html: str) -> list[CarListing]:
 
 
 class VehicleFactsParser(HTMLParser):
-    """Read explicit vehicle DOM containers, never whole-page text/state."""
+    """Читает только явные DOM-контейнеры автомобиля, не весь текст страницы и state."""
 
     def __init__(self) -> None:
+        """Начинает разбор с пустым состоянием."""
         super().__init__()
         self.stack: list[dict[str, Any]] = []
         self.cards: dict[str, tuple[str, dict[str, str]]] = {}
@@ -180,6 +184,7 @@ class VehicleFactsParser(HTMLParser):
         self.heading: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Обновляет состояние при открытии тега."""
         attributes = dict(attrs)
         classes = (attributes.get("class") or "").split()
         prefixes = (
@@ -222,10 +227,12 @@ class VehicleFactsParser(HTMLParser):
                     break
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Обрабатывает самозакрывающийся тег."""
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
 
     def handle_data(self, text: str) -> None:
+        """Добавляет видимый текст к текущему полю."""
         if any(frame["blocked"] for frame in self.stack):
             return
         for frame in self.stack:
@@ -233,6 +240,7 @@ class VehicleFactsParser(HTMLParser):
                 frame["text"].append(text)
 
     def handle_endtag(self, tag: str) -> None:
+        """Завершает текущее поле при закрытии тега."""
         index = next(
             (i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i]["tag"] == tag), None
         )
@@ -270,6 +278,7 @@ class VehicleFactsParser(HTMLParser):
 
 
 def _visible_price(container: Any) -> int | None:
+    """Извлекает видимую цену из карточки."""
     if container is None:
         return None
     # Conditional "от" prices require discounts; use the explicit undiscounted price.
@@ -277,14 +286,16 @@ def _visible_price(container: Any) -> int | None:
     full_price = re.search(r"(\d[\d\s]*)\s*₽\s*без скидок", text, re.IGNORECASE)
     if full_price:
         return int(re.sub(r"\s", "", full_price[1]))
-    title = (container.select_one('[class*="Price__title-"]')
-             or container.select_one(".OfferPriceCaption__price"))
+    title = container.select_one('[class*="Price__title-"]') or container.select_one(
+        ".OfferPriceCaption__price"
+    )
     candidate = " ".join(title.get_text(" ", strip=True).split()) if title else text
     match = re.fullmatch(r"\s*(\d[\d\s]*)\s*₽\s*", candidate)
     return int(re.sub(r"\s", "", match[1])) if match else None
 
 
 def _catalog_specs(soup: Any) -> dict[str, str]:
+    """Собирает характеристики каталога со страницы."""
     result = {}
     for row in soup.select('[class*="ModificationInfo__option-"]'):
         name = row.select_one('[class*="ModificationInfo__optionName-"]')
@@ -298,7 +309,7 @@ def _catalog_specs(soup: Any) -> dict[str, str]:
 
 
 def _seller_equipment(soup: Any) -> list[str]:
-    """Use only the seller's explicitly delimited equipment list, not advertising text."""
+    """Берёт только явно выделенный продавцом список оснащения, не рекламный текст."""
     text = _seller_description(soup)
     if not text:
         return []
@@ -306,7 +317,7 @@ def _seller_equipment(soup: Any) -> list[str]:
 
 
 def _seller_description(soup: Any) -> str:
-    """Read the complete visible seller description across known Auto.ru markup variants."""
+    """Читает полное видимое описание продавца по известным вариантам разметки Auto.ru."""
     description = (
         soup.select_one('[class*="CardDescriptionHTML-"]')
         or soup.select_one('[class*="CardDescription-"]')
@@ -316,6 +327,7 @@ def _seller_description(soup: Any) -> str:
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
+    """Разбирает видимые карточки выдачи."""
     cards: list[Any] = list(soup.select('[class*="ListingItemUniversal-"]'))
     # A detail page has no listing wrapper; its address establishes the identity.
     if page_url:
@@ -347,8 +359,9 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                 continue
             brand, model, external_id = match.groups()
             if card is soup:
-                rows = card.select('[class*="CardInfoSummarySimpleRow-"], '
-                                   '[class*="CardInfoSummaryComplexRow-"]')
+                rows = card.select(
+                    '[class*="CardInfoSummarySimpleRow-"], [class*="CardInfoSummaryComplexRow-"]'
+                )
                 text = " ".join(row.get_text(" ", strip=True) for row in rows)
             else:
                 text = specs.get_text(" ", strip=True)
@@ -357,13 +370,24 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
             year = re.search(r"\b((?:19|20)\d{2})\b", title)
             if not year and card is not soup:
                 condition = card.select_one('[class*="ListingItemUniversalCondition-"]')
-                year = re.search(r"\b((?:19|20)\d{2})\b", condition.get_text(" ") if condition else "")
+                year = re.search(
+                    r"\b((?:19|20)\d{2})\b", condition.get_text(" ") if condition else ""
+                )
             record: dict[str, Any] = {
-                "external_id": external_id, "url": url, "make": brand, "model": model,
-                "title": title, "price": price, "currency": "RUB", "country": "RU",
+                "external_id": external_id,
+                "url": url,
+                "make": brand,
+                "model": model,
+                "title": title,
+                "price": price,
+                "currency": "RUB",
+                "country": "RU",
                 "year": int(year[1]) if year else facts.get("year"),
-                "provenance": {"provider": "auto_ru", "method": "visible_html",
-                               "verification": "seller_claims_unverified"},
+                "provenance": {
+                    "provider": "auto_ru",
+                    "method": "visible_html",
+                    "verification": "seller_claims_unverified",
+                },
             }
             record.update({k: v for k, v in facts.items() if k != "year"})
             car = normalize_listing(record, source="auto_ru")
@@ -390,7 +414,9 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                 subtitle = card.select_one('[class*="ListingItemUniversalSpecs__subtitle-"]')
                 if subtitle and "•" in subtitle.get_text(" "):
                     attributes["Цвет"] = subtitle.get_text(" ").rsplit("•", 1)[-1].strip()
-                equipment = card.select_one('[class*="ListingItemUniversalSpecs__complectationValue-"]')
+                equipment = card.select_one(
+                    '[class*="ListingItemUniversalSpecs__complectationValue-"]'
+                )
                 if equipment:
                     attributes["Комплектация"] = equipment.get_text(" ", strip=True)
             if attributes.get("Цвет"):
@@ -401,12 +427,16 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
             if card is soup:
                 photo_urls: list[JsonValue] = []
                 for image in card.select(".ImageGalleryDesktop__image-container img"):
-                    candidates = [part.strip().split()[0] for part in
-                                  str(image.get("srcset", "")).split(",") if part.strip()]
+                    candidates = [
+                        part.strip().split()[0]
+                        for part in str(image.get("srcset", "")).split(",")
+                        if part.strip()
+                    ]
                     if not candidates and image.get("src"):
                         candidates = [str(image["src"])]
-                    photo_urls.extend("https:" + url if url.startswith("//") else url
-                                      for url in candidates)
+                    photo_urls.extend(
+                        "https:" + url if url.startswith("//") else url for url in candidates
+                    )
                 car.photos = extract_photo_urls(photo_urls)[:30]
             result[external_id] = car
         except (ValueError, TypeError, KeyError):
@@ -417,6 +447,7 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
 
 
 def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarListing]:
+    """Разбирает страницу Auto.ru по приоритету JSON-LD и HTML."""
     try:
         listings = parse_jsonld_listings(html)
     except InvalidListing:
@@ -467,8 +498,11 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         if price_node is not None and primary.source_url:
             visible_prices[primary.source_url] = _visible_price(price_node)
     # Visible prices override JSON-LD, which can contain a conditional discounted price.
-    listings = [item for item in listings if item.source_url not in visible_prices
-                or visible_prices[item.source_url] is not None]
+    listings = [
+        item
+        for item in listings
+        if item.source_url not in visible_prices or visible_prices[item.source_url] is not None
+    ]
     for listing in listings:
         visible_price = visible_prices.get(listing.source_url or "")
         if visible_price is not None:
@@ -492,7 +526,9 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         elif listing is primary:
             attributes = {key: value for key, value in facts.attributes.items()}
             text = " ".join(facts.rows + facts.heading)
-            listing.description_original = "\n".join(facts.description) or _seller_description(locations)
+            listing.description_original = "\n".join(facts.description) or _seller_description(
+                locations
+            )
             listing.equipment = list(dict.fromkeys(facts.equipment + _seller_equipment(locations)))
             status = locations.select_one(".CardHead__infoItem.CardHead__year")
             if status and status.get_text(" ", strip=True).casefold() == "новый":

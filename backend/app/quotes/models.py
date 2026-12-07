@@ -8,6 +8,8 @@ from uuid import UUID
 
 
 class Status(StrEnum):
+    """Описывает состояние заявки."""
+
     QUEUED = "queued"
     PROCESSING = "processing"
     READY = "ready"
@@ -15,6 +17,8 @@ class Status(StrEnum):
 
 
 class QuoteStage(StrEnum):
+    """Описывает этап обработки заявки."""
+
     LOADING_LISTING = "loading_listing"
     ANALYZING_LISTING = "analyzing_listing"
     PREPARING_PHOTOS = "preparing_photos"
@@ -24,6 +28,8 @@ class QuoteStage(StrEnum):
 
 @dataclass(frozen=True)
 class Quote:
+    """Содержит независимое от транспорта состояние заявки."""
+
     id: UUID
     url: str
     platform: str
@@ -45,6 +51,8 @@ class Quote:
 
 @dataclass(frozen=True)
 class VehicleInfo:
+    """Содержит марку, модель и год выбранного автомобиля."""
+
     make: str
     model: str
     year: int | None = None
@@ -52,6 +60,8 @@ class VehicleInfo:
 
 @dataclass(frozen=True)
 class PreparedQuote:
+    """Содержит PDF предложения и сведения об автомобиле."""
+
     content: bytes
     vehicle: VehicleInfo | None = None
 
@@ -59,6 +69,7 @@ class PreparedQuote:
 class QuoteError(Exception):
     """Безопасное для пользователя описание ожидаемой ошибки обработки."""
 
-    def __init__(self, message: str, *, temporary: bool = False):
+    def __init__(self, message: str, *, temporary: bool = False) -> None:
+        """Сохраняет безопасное сообщение и признак временной ошибки."""
         super().__init__(message)
         self.temporary = temporary

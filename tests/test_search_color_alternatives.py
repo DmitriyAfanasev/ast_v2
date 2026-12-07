@@ -12,8 +12,15 @@ from app.services.leasing_selection import score_listing
 
 def test_required_colors_match_independently():
     filters = CarSearchFilters(color="чёрный или серый")
-    listing = CarListing(source="test", external_id="1", brand="Lexus", model="RX", price=1,
-                         currency="RUB", country="RU")
+    listing = CarListing(
+        source="test",
+        external_id="1",
+        brand="Lexus",
+        model="RX",
+        price=1,
+        currency="RUB",
+        country="RU",
+    )
     assert color_alternatives(filters.color) == ["black", "grey"]
     for color in ("black", "grey"):
         assert score_listing(listing.model_copy(update={"color": color}), filters) is not None
@@ -35,16 +42,21 @@ async def test_optional_colors_remain_preferences():
         async def complete(self, messages):
             return '{"brand":"Ford","model":"F-150","color":"синий или чёрный"}'
 
-    corrected = await extract_request("Ford F-150\nЦвет желательно синий или чёрный", MisclassifiedClient())
+    corrected = await extract_request(
+        "Ford F-150\nЦвет желательно синий или чёрный", MisclassifiedClient()
+    )
     assert corrected.color is None
     assert "синий" in corrected.preferences and "чёрный" in corrected.preferences
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider, expected", [
-    (AutoRuProvider, {"color": ["040001", "97948F"]}),
-    (DromProvider, {"colorid[]": ["1", "4", "16"]}),
-])
+@pytest.mark.parametrize(
+    "provider, expected",
+    [
+        (AutoRuProvider, {"color": ["040001", "97948F"]}),
+        (DromProvider, {"colorid[]": ["1", "4", "16"]}),
+    ],
+)
 async def test_provider_sends_multiple_colors(provider, expected, monkeypatch):
     requests = []
 

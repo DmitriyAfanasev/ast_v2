@@ -18,31 +18,55 @@ class FakeClient:
 
 
 def result(**changes):
-    return {"trim": None, "body": None, "year": None, "mileage": None, "city": None,
-            "drive": None, "engine_volume": None, "power": None,
-            "fuel": None, "transmission": None, "color": None, "interior_color": None, "price": None,
-            "equipment": [], "vat": {"status": "unknown", "quote": ""}} | changes
+    return {
+        "trim": None,
+        "body": None,
+        "year": None,
+        "mileage": None,
+        "city": None,
+        "drive": None,
+        "engine_volume": None,
+        "power": None,
+        "fuel": None,
+        "transmission": None,
+        "color": None,
+        "interior_color": None,
+        "price": None,
+        "equipment": [],
+        "vat": {"status": "unknown", "quote": ""},
+    } | changes
 
 
 def car(description):
-    return CarListing(source="drom", external_id="123", brand="BMW", model="X5",
-                      price=10000000, currency="RUB", country="RU",
-                      description_original=description)
+    return CarListing(
+        source="drom",
+        external_id="123",
+        brand="BMW",
+        model="X5",
+        price=10000000,
+        currency="RUB",
+        country="RU",
+        description_original=description,
+    )
 
 
 @pytest.mark.asyncio
 async def test_sourced_details_enrich_but_do_not_override_price_or_existing_fields():
-    listing = car("Кузов: внедорожник. Комплектация M Sport. Панорамная крыша. "
-                  "Цвет салона: бежевый. Мощность 381 л.с. Цена включает НДС.")
+    listing = car(
+        "Кузов: внедорожник. Комплектация M Sport. Панорамная крыша. "
+        "Цвет салона: бежевый. Мощность 381 л.с. Цена включает НДС."
+    )
     response = result(
         trim={"value": "M Sport", "quote": "Комплектация M Sport"},
         body={"value": "внедорожник", "quote": "Кузов: внедорожник"},
         interior_color={"value": "бежевый", "quote": "Цвет салона: бежевый"},
         power={"value": "381", "quote": "Мощность 381 л.с."},
         price={"value": "1", "quote": "Мощность 381 л.с."},
-        equipment=[{"value": "Панорамная крыша", "quote": "Панорамная крыша"},
-                   {"value": "крыша", "quote": "Панорамная крыша"},
-                   {"value": "Массаж сидений", "quote": "Массаж сидений"}],
+        equipment=[
+            {"value": "Панорамная крыша", "quote": "Панорамная крыша"},
+            {"value": "крыша", "quote": "Панорамная крыша"},
+            {"value": "Массаж сидений", "quote": "Массаж сидений"},
+        ],
         vat={"status": "included", "quote": "Цена включает НДС"},
     )
     enriched, vat = await analyze_listing(listing, FakeClient(response))
@@ -69,14 +93,17 @@ async def test_optional_or_absent_features_are_not_added():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text,vat", [
-    ("Возможна продажа с НДС", {"status": "included", "quote": "Возможна продажа с НДС"}),
-    ("Для юрлиц цена с НДС +22%", {"status": "included", "quote": "Для юрлиц цена с НДС +22%"}),
-    ("НДС не указан", {"status": "included", "quote": "Цена включает НДС"}),
-    ("Цена без НДС", {"status": "excluded", "quote": "Цена без НДС"}),
-    ("Цены с НДС", {"status": "included", "quote": "Цены с НДС"}),
-    ("Возможна цена с НДС", {"status": "included", "quote": "Возможна цена с НДС"}),
-])
+@pytest.mark.parametrize(
+    "text,vat",
+    [
+        ("Возможна продажа с НДС", {"status": "included", "quote": "Возможна продажа с НДС"}),
+        ("Для юрлиц цена с НДС +22%", {"status": "included", "quote": "Для юрлиц цена с НДС +22%"}),
+        ("НДС не указан", {"status": "included", "quote": "Цена включает НДС"}),
+        ("Цена без НДС", {"status": "excluded", "quote": "Цена без НДС"}),
+        ("Цены с НДС", {"status": "included", "quote": "Цены с НДС"}),
+        ("Возможна цена с НДС", {"status": "included", "quote": "Возможна цена с НДС"}),
+    ],
+)
 async def test_vat_requires_verified_unambiguous_price_statement(text, vat):
     _, status = await analyze_listing(car(text), FakeClient(result(vat=vat)))
     expected = {"Цена без НДС": VatStatus.EXCLUDED, "Цены с НДС": VatStatus.INCLUDED}
@@ -89,21 +116,24 @@ async def test_reject_invalid_schema_response():
         await analyze_listing(car("Описание"), FakeClient({"equipment": []}))
 
 
-@pytest.mark.parametrize('text,expected', [
-    ('ЦЕНА УКАЗАНА С ПОЛНЫМ НДС', VatStatus.INCLUDED),
-    ('Цена указана с НДС', VatStatus.INCLUDED),
-    ('Цена с полным НДС', VatStatus.INCLUDED),
-    ('Цена включает НДС', VatStatus.INCLUDED),
-    ('Цена без НДС', VatStatus.EXCLUDED),
-    ('Возможна цена с полным НДС', VatStatus.UNKNOWN),
-    ('Для юрлиц цена указана с полным НДС', VatStatus.UNKNOWN),
-    ('Цена указана с полным НДС + 22%', VatStatus.UNKNOWN),
-    ('Цена указана с полным НДС, цена без НДС по запросу', VatStatus.UNKNOWN),
-    ('Цена с НДС, для юридических лиц', VatStatus.UNKNOWN),
-    ('Цена с НДС. НДС не включён в цену', VatStatus.UNKNOWN),
-    ('Цена с НДС, доплата НДС 22 процента', VatStatus.UNKNOWN),
-    ('НДС по договоренности', VatStatus.UNKNOWN),
-])
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("ЦЕНА УКАЗАНА С ПОЛНЫМ НДС", VatStatus.INCLUDED),
+        ("Цена указана с НДС", VatStatus.INCLUDED),
+        ("Цена с полным НДС", VatStatus.INCLUDED),
+        ("Цена включает НДС", VatStatus.INCLUDED),
+        ("Цена без НДС", VatStatus.EXCLUDED),
+        ("Возможна цена с полным НДС", VatStatus.UNKNOWN),
+        ("Для юрлиц цена указана с полным НДС", VatStatus.UNKNOWN),
+        ("Цена указана с полным НДС + 22%", VatStatus.UNKNOWN),
+        ("Цена указана с полным НДС, цена без НДС по запросу", VatStatus.UNKNOWN),
+        ("Цена с НДС, для юридических лиц", VatStatus.UNKNOWN),
+        ("Цена с НДС. НДС не включён в цену", VatStatus.UNKNOWN),
+        ("Цена с НДС, доплата НДС 22 процента", VatStatus.UNKNOWN),
+        ("НДС по договоренности", VatStatus.UNKNOWN),
+    ],
+)
 def test_explicit_vat_from_actual_listing_wording(text, expected):
     from app.llm.listing_analysis import explicit_price_vat
 
@@ -114,9 +144,10 @@ def test_explicit_vat_from_actual_listing_wording(text, expected):
 
 @pytest.mark.asyncio
 async def test_vat_detected_from_listing_even_when_model_reports_unknown():
-    listing = car('Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, привезу под заказ.')
+    listing = car("Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, привезу под заказ.")
     enriched, vat = await analyze_listing(listing, FakeClient(result()))
     assert vat == VatStatus.INCLUDED
-    assert enriched.extra['vat_source_evidence'] == {
-        'status': VatStatus.INCLUDED, 'quote': 'ЦЕНА УКАЗАНА С ПОЛНЫМ НДС',
+    assert enriched.extra["vat_source_evidence"] == {
+        "status": VatStatus.INCLUDED,
+        "quote": "ЦЕНА УКАЗАНА С ПОЛНЫМ НДС",
     }

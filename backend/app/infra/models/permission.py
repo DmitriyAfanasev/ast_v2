@@ -5,5 +5,7 @@ from app.infra.models.base import Base
 
 
 class Permission(Base):
+    """Называет разрешение, которое можно выдать роли."""
+
     __tablename__ = "auth_permissions"
     name: Mapped[str] = mapped_column(Text, primary_key=True)

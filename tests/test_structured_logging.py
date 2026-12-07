@@ -68,7 +68,11 @@ async def test_request_logs_template_and_returns_generated_id():
     assert success["request_id"] == response.headers["X-Request-ID"]
     assert len(success["request_id"]) == 32
     assert error["exception"] == "ValueError"
-    assert error["request_id"] == failed_request["request_id"] == failure_response.headers["X-Request-ID"]
+    assert (
+        error["request_id"]
+        == failed_request["request_id"]
+        == failure_response.headers["X-Request-ID"]
+    )
     assert failed_request["status"] == 500
     assert "private-path" not in output
     assert "query-secret" not in output

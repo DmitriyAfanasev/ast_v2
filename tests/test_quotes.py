@@ -9,6 +9,7 @@ from app.api.main import app
 from app.infra.files import LocalFiles
 from app.infra.listings import resolve_link
 from app.quotes.models import PreparedQuote, Quote, QuoteError, QuoteStage, Status, VehicleInfo
+from app.quotes.ports import Files
 from app.quotes.service import QuoteService
 
 
@@ -20,7 +21,13 @@ class MemoryQuotes:
     async def create(self, url, platform, user_id=None, *, manual_price_rub=None):
         now = datetime.now(UTC)
         self.item = Quote(
-            uuid4(), url, platform, Status.QUEUED, 1, now, now,
+            uuid4(),
+            url,
+            platform,
+            Status.QUEUED,
+            1,
+            now,
+            now,
             manual_price_rub=manual_price_rub,
         )
         self.outbox.append(1)
@@ -35,8 +42,13 @@ class MemoryQuotes:
     async def retry(self, quote_id):
         if self.item and self.item.id == quote_id and self.item.status == Status.FAILED:
             self.item = replace(
-                self.item, status=Status.QUEUED, attempt=self.item.attempt + 1, error=None,
-                processing_stage=None, processing_started_at=None, search_finished_at=None,
+                self.item,
+                status=Status.QUEUED,
+                attempt=self.item.attempt + 1,
+                error=None,
+                processing_stage=None,
+                processing_started_at=None,
+                search_finished_at=None,
                 processing_finished_at=None,
             )
             self.outbox.append(self.item.attempt)
@@ -46,7 +58,9 @@ class MemoryQuotes:
         q = await self.get(quote_id)
         if q and q.attempt == attempt and q.status in (Status.QUEUED, Status.PROCESSING):
             self.item = replace(
-                q, status=Status.PROCESSING, processing_stage=QuoteStage.LOADING_LISTING,
+                q,
+                status=Status.PROCESSING,
+                processing_stage=QuoteStage.LOADING_LISTING,
                 processing_started_at=q.processing_started_at or datetime.now(UTC),
             )
             return self.item
@@ -55,16 +69,20 @@ class MemoryQuotes:
         q = await self.get(quote_id)
         if q and q.attempt == attempt and q.status == Status.PROCESSING:
             self.item = replace(
-                q, processing_stage=stage,
+                q,
+                processing_stage=stage,
                 search_finished_at=(
-                    datetime.now(UTC) if stage == QuoteStage.PREPARING_PHOTOS
+                    datetime.now(UTC)
+                    if stage == QuoteStage.PREPARING_PHOTOS
                     else q.search_finished_at
                 ),
             )
 
     async def complete(self, quote_id, attempt, key, vehicle=None):
         self.item = replace(
-            self.item, status=Status.READY, result_key=key,
+            self.item,
+            status=Status.READY,
+            result_key=key,
             processing_finished_at=datetime.now(UTC),
             vehicle_make=vehicle.make if vehicle else None,
             vehicle_model=vehicle.model if vehicle else None,
@@ -107,13 +125,14 @@ class Processor:
 @pytest.mark.parametrize("manual_price", [None, "1250000.57"])
 async def test_create_process_download_and_duplicate(tmp_path, manual_price, dishka_overrides):
     from app.api.dependencies import current_user
-    from app.infra.postgres import PostgresQuotes
+    from app.quotes.user_ports import UserQuotes
 
     repo, processor, files = MemoryQuotes(), Processor(), LocalFiles(str(tmp_path))
-    dishka_overrides({PostgresQuotes: repo, LocalFiles: files})
+    dishka_overrides({UserQuotes: repo, Files: files})
     service = QuoteService(repo, processor, files)
+
     async def authenticated():
-        return {"id": uuid4(), "email": "test@example.com"}
+        return {"id": uuid4(), "email": "test@example.com", "roles": [], "permissions": []}
 
     app.dependency_overrides[current_user] = authenticated
     try:
@@ -141,7 +160,9 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
                 <= data["processing_finished_at"]
             )
             assert (data["vehicle_make"], data["vehicle_model"], data["vehicle_year"]) == (
-                "Toyota", "Camry", 2021
+                "Toyota",
+                "Camry",
+                2021,
             )
             pdf = await client.get(f"/api/quotes/{quote.id}/pdf")
             assert pdf.status_code == 200 and pdf.content == b"%PDF-test"
@@ -250,13 +271,22 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("analysis_fails", [False, True])
-async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monkeypatch, analysis_fails):
+async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
+    monkeypatch, analysis_fails
+):
     from app.domain.schemas import CarListing
     from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
 
-    listing = CarListing(source="drom", external_id="12345678", brand="BMW", model="X5",
-                         price=1000000, currency="RUB", country="RU")
+    listing = CarListing(
+        source="drom",
+        external_id="12345678",
+        brand="BMW",
+        model="X5",
+        price=1000000,
+        currency="RUB",
+        country="RU",
+    )
     captured = {}
     stages = []
 
@@ -294,14 +324,18 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(monke
     monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
     monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
-    assert (await DirectListingProcessor().prepare(
-        "https://auto.drom.ru/toyota/camry/12345678.html", "drom", report_stage=report_stage
-    )).content == b"pdf"
+    assert (
+        await DirectListingProcessor().prepare(
+            "https://auto.drom.ru/toyota/camry/12345678.html", "drom", report_stage=report_stage
+        )
+    ).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
     assert captured["price"] == Decimal(1000000)
     assert captured["equipment"] == ([] if analysis_fails else ["Панорамная крыша"])
     assert stages == [
-        QuoteStage.ANALYZING_LISTING, QuoteStage.PREPARING_PHOTOS, QuoteStage.CREATING_PDF
+        QuoteStage.ANALYZING_LISTING,
+        QuoteStage.PREPARING_PHOTOS,
+        QuoteStage.CREATING_PDF,
     ]
 
 
@@ -374,7 +408,9 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
     [
         (
             "Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, автомобиль для европейского рынка.",
-            None, "included", "5900000.00",
+            None,
+            "included",
+            "5900000.00",
         ),
         ("Цена без НДС.", None, "excluded", "7176000.00"),
         ("Возможна цена с полным НДС.", None, "unknown", "5900000.00"),
@@ -389,8 +425,13 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     from app.services.leasing_selection import VatStatus
 
     listing = CarListing(
-        source='drom', external_id='610298140', brand='Mitsubishi', model='L200',
-        price=5_800_000, currency='RUB', country='RU',
+        source="drom",
+        external_id="610298140",
+        brand="Mitsubishi",
+        model="L200",
+        price=5_800_000,
+        currency="RUB",
+        country="RU",
         description_original=description,
     )
     captured = {}
@@ -403,7 +444,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
             return listing
 
     async def unavailable(*args):
-        raise TimeoutError('temporary')
+        raise TimeoutError("temporary")
 
     async def photos(*args):
         return []
@@ -411,18 +452,21 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     def render(candidate, price, images, *, fixed_price):
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
-        return b'pdf'
+        return b"pdf"
 
-    monkeypatch.setattr('app.infra.listings.DromProvider', Provider)
-    monkeypatch.setattr('app.infra.listings.analyze_listing', unavailable)
-    monkeypatch.setattr('app.infra.listings.prepare_reviewed_photos', photos)
-    monkeypatch.setattr('app.infra.listings.render_offer', render)
-    monkeypatch.setattr('app.infra.listings.leasing_client', lambda settings: None)
-    monkeypatch.setattr('app.infra.listings.photo_client', lambda settings: None)
-    monkeypatch.setenv('LEASING_VAT_RATE', '0.22')
-    monkeypatch.setenv('LEASING_MARKUP_RUB', '100000')
-    assert (await DirectListingProcessor().prepare(
-        'https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html', 'drom',
-        manual_price_rub=manual_price,
-    )).content == b'pdf'
-    assert captured == {'vat': VatStatus(expected_vat), 'price': Decimal(expected_price)}
+    monkeypatch.setattr("app.infra.listings.DromProvider", Provider)
+    monkeypatch.setattr("app.infra.listings.analyze_listing", unavailable)
+    monkeypatch.setattr("app.infra.listings.prepare_reviewed_photos", photos)
+    monkeypatch.setattr("app.infra.listings.render_offer", render)
+    monkeypatch.setattr("app.infra.listings.leasing_client", lambda settings: None)
+    monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
+    monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
+    monkeypatch.setenv("LEASING_MARKUP_RUB", "100000")
+    assert (
+        await DirectListingProcessor().prepare(
+            "https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html",
+            "drom",
+            manual_price_rub=manual_price,
+        )
+    ).content == b"pdf"
+    assert captured == {"vat": VatStatus(expected_vat), "price": Decimal(expected_price)}

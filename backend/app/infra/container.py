@@ -3,20 +3,34 @@
 import os
 from collections.abc import AsyncIterator
 
-from dishka import Provider, Scope, provide
+from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.accounts.ports import AccountAdministration, SessionAccounts
 from app.core.config import Settings, get_settings
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
 from app.infra.postgres import PostgresQuotes
+from app.mail.history import PostgresMailHistory
+from app.mail.ports import MailHistory, MailRetries
 from app.mail.store import MailStore
+from app.quotes.ports import Files
+from app.quotes.user_ports import UserQuotes
 
 
 class ApplicationProvider(Provider):
+    """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов."""
+
+    session_accounts = alias(source=AuthStore, provides=SessionAccounts)
+    account_administration = alias(source=AuthStore, provides=AccountAdministration)
+    user_quotes = alias(source=PostgresQuotes, provides=UserQuotes)
+    quote_files = alias(source=LocalFiles, provides=Files)
+    mail_retries = alias(source=MailStore, provides=MailRetries)
+
     @provide(scope=Scope.APP)
     async def engine(self) -> AsyncIterator[AsyncEngine]:
+        """Создаёт движок БД и закрывает его при остановке приложения."""
         engine = create_engine()
         try:
             yield engine
@@ -25,31 +39,50 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.APP)
     def session_factory(self, engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+        """Создаёт фабрику сессий с отключённым истечением после commit."""
         return async_sessionmaker(bind=engine, expire_on_commit=False)
 
     @provide(scope=Scope.REQUEST)
     async def session(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> AsyncIterator[AsyncSession]:
+        """Выдаёт сессию БД на время запроса или задания."""
         async with session_factory() as session:
             yield session
 
     @provide(scope=Scope.REQUEST)
     def quotes(self, session: AsyncSession) -> PostgresQuotes:
+        """Создаёт хранилище заявок в текущей сессии."""
         return PostgresQuotes(session=session)
 
     @provide(scope=Scope.REQUEST)
-    def auth(self, session: AsyncSession) -> AuthStore:
+    def auth(
+        self,
+        session: AsyncSession,
+    ) -> AuthStore:
+        """Создаёт адаптер учётных записей для текущей сессии БД."""
         return AuthStore(session=session)
 
     @provide(scope=Scope.REQUEST)
     def mail(self, session: AsyncSession, settings: Settings) -> MailStore:
+        """Создаёт хранилище настроенного почтового ящика."""
         return MailStore(session=session, mailbox=settings.mail_address)
+
+    @provide(scope=Scope.REQUEST)
+    def mail_history(
+        self,
+        session: AsyncSession,
+        settings: Settings,
+    ) -> MailHistory:
+        """Создаёт адаптер чтения истории настроенного почтового ящика."""
+        return PostgresMailHistory(session, settings.mail_address)
 
     @provide(scope=Scope.APP)
     def settings(self) -> Settings:
+        """Возвращает общие настройки приложения."""
         return get_settings()
 
     @provide(scope=Scope.APP)
     def files(self) -> LocalFiles:
+        """Создаёт файловое хранилище PDF по настроенному пути."""
         return LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes"))

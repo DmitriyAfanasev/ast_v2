@@ -7,6 +7,8 @@ from app.infra.models.base import Base
 
 
 class QuoteVehicle(Base):
+    """Содержит марку, модель и год автомобиля из готового КП."""
+
     __tablename__ = "quote_vehicles"
     quote_id: Mapped[UUID] = mapped_column(
         ForeignKey("quotes.id", ondelete="CASCADE"), primary_key=True

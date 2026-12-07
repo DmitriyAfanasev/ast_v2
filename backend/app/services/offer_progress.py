@@ -1,8 +1,12 @@
+"""Этапы обработки письма и статусы поиска по площадкам."""
+
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
 
 class OfferStage(StrEnum):
+    """Перечисляет этапы подготовки коммерческого предложения."""
+
     CLASSIFYING = "classifying"
     EXTRACTING_REQUEST = "extracting_request"
     SEARCHING = "searching"
@@ -14,6 +18,8 @@ class OfferStage(StrEnum):
 
 
 class ProviderSearchStatus(StrEnum):
+    """Описывает состояние поиска по одной площадке."""
+
     SEARCHING = "searching"
     DONE = "done"
     FAILED = "failed"

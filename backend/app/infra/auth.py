@@ -1,14 +1,14 @@
-"""PostgreSQL storage for accounts, sessions and roles."""
+"""Хранение учётных записей, сессий и ролей в PostgreSQL."""
 
 import secrets
 from datetime import timedelta
-from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts.models import AccountIdentity, SessionUser
 from app.core.security import (
     DUMMY_HASH,
     SESSION_SECONDS,
@@ -21,10 +21,21 @@ from app.infra.models import LoginAttempt, Permission, Role, RolePermission, Ses
 
 
 class AuthStore:
-    def __init__(self, session: AsyncSession) -> None:
+    """Реализует операции над аккаунтами в сессии PostgreSQL."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+    ) -> None:
+        """Принимает сессию БД, которой управляет вызывающая сторона."""
         self.session = session
 
-    async def create_user(self, email: str, password: str) -> dict[str, Any]:
+    async def create_user(
+        self,
+        email: str,
+        password: str,
+    ) -> AccountIdentity:
+        """Создаёт аккаунт с ролью пользователя в одной транзакции."""
         password_hash = hash_password(password)
         async with self.session.begin():
             user_id = uuid4()
@@ -36,7 +47,12 @@ class AuthStore:
             await self.session.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
             return {"id": user_id, "email": normalize_email(email)}
 
-    async def authenticate(self, email: str, password: str) -> dict[str, Any] | None:
+    async def authenticate(
+        self,
+        email: str,
+        password: str,
+    ) -> AccountIdentity | None:
+        """Проверяет пароль и обновляет счётчик попыток по времени БД."""
         email = normalize_email(email)
         async with self.session.begin():
             now = (await self.session.execute(select(func.now()))).scalar_one()
@@ -64,7 +80,12 @@ class AuthStore:
                 await self.session.delete(attempts)
             return {"id": user.id, "email": user.email}
 
-    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
+    async def create_session(
+        self,
+        user_id: UUID,
+        old_session: str | None = None,
+    ) -> str:
+        """Создаёт сессию и аннулирует старую сессию в одной транзакции."""
         session = secrets.token_urlsafe(32)
         async with self.session.begin():
             now = (await self.session.execute(select(func.now()))).scalar_one()
@@ -82,7 +103,11 @@ class AuthStore:
             )
         return session
 
-    async def get_user(self, session: str) -> dict[str, Any] | None:
+    async def get_user(
+        self,
+        session: str,
+    ) -> SessionUser | None:
+        """Загружает активного пользователя и его отсортированные роли и разрешения."""
         if len(session) > 256:
             return None
         async with self.session.begin():
@@ -120,9 +145,20 @@ class AuthStore:
                     .order_by(Permission.name)
                 )
             ).all()
-            return {**row, "roles": list(roles), "permissions": list(permissions)}
+            return {
+                "id": row["id"],
+                "email": row["email"],
+                "roles": list(roles),
+                "permissions": list(permissions),
+            }
 
-    async def set_role(self, email: str, role: str, grant: bool) -> None:
+    async def set_role(
+        self,
+        email: str,
+        role: str,
+        grant: bool,
+    ) -> None:
+        """Идемпотентно меняет роль. При неизвестном аккаунте или роли вызывает ValueError."""
         async with self.session.begin():
             user_id = await self.session.scalar(
                 select(User.id).where(User.email == normalize_email(email))
@@ -141,6 +177,12 @@ class AuthStore:
                     delete(UserRole).where(UserRole.user_id == user_id, UserRole.role_name == role)
                 )
 
-    async def delete_session(self, session: str) -> None:
+    async def delete_session(
+        self,
+        session: str,
+    ) -> None:
+        """Аннулирует сессию. Повторный вызов не меняет состояние."""
         async with self.session.begin():
-            await self.session.execute(delete(Session).where(Session.session_hash == session_hash(session)))
+            await self.session.execute(
+                delete(Session).where(Session.session_hash == session_hash(session))
+            )

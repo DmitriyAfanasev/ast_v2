@@ -3,19 +3,26 @@
 import asyncio
 import imaplib
 import logging
-import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from email import policy
+from email.message import EmailMessage
 from email.parser import BytesParser
 
-from dishka import make_async_container
+from dishka import Provider, Scope, make_async_container, provide
+from pydantic import Field
+from pydantic_settings import BaseSettings
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings
 from app.core.logging import configure_logging, log_context
+from app.domain.errors import InvalidInput, StateConflict
 from app.infra.container import ApplicationProvider
+from app.llm.codex_cli import CompletionClient
 from app.llm.leasing import MailKind, classify_mail, leasing_client
 from app.mail.store import ClaimedMail, MailStore
 from app.services.leasing_workflow import OfferPreparationError, prepare_offer
@@ -26,7 +33,63 @@ log = logging.getLogger("app.mail.worker")
 MAX_TRANSIENT_RETRY_SECONDS = 300
 
 
-async def mark_processed_read(store: MailStore, mailbox: Mailbox, uid: int, validity: int) -> bool:
+class MailPricing(BaseSettings):
+    """Тарифы почтового процесса, включая обязательную наценку в рублях."""
+
+    leasing_vat_rate: Decimal = Field(default=Decimal("0.22"), ge=0, allow_inf_nan=False)
+    leasing_markup_rub: Decimal = Field(ge=0, allow_inf_nan=False)
+
+
+@dataclass(frozen=True)
+class MailProcessing:
+    """Общие для обработки писем параметры и клиент классификации."""
+
+    settings: Settings
+    pricing: MailPricing
+    classifier: CompletionClient
+
+
+class MailWorkerProvider(Provider):
+    """Собирает зависимости IMAP, SMTP и обработки писем при запуске воркера."""
+
+    @provide(scope=Scope.APP)
+    def mailbox(
+        self,
+        settings: Settings,
+    ) -> Mailbox:
+        """Создаёт клиент почтового ящика с общими учётными данными."""
+        return Mailbox.from_settings(settings)
+
+    @provide(scope=Scope.APP)
+    def processing(
+        self,
+        settings: Settings,
+    ) -> MailProcessing:
+        """Загружает тарифы из окружения и готовит клиент классификации."""
+        return MailProcessing(
+            settings,
+            MailPricing.model_validate({}),
+            leasing_client(settings),
+        )
+
+
+type StoreScope = Callable[[], AbstractAsyncContextManager[MailStore]]
+
+
+def retry_delay(
+    failures: int,
+) -> int:
+    """Рассчитывает задержку повторной попытки в секундах."""
+    return min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+
+
+async def mark_processed_read(
+    store: MailStore,
+    mailbox: Mailbox,
+    uid: int,
+    validity: int,
+) -> bool:
+    """Выставляет флаг прочтения и удаляет отложенное действие после успеха."""
     try:
         await asyncio.to_thread(mailbox.mark_read, uid, validity)
     except Exception:
@@ -36,7 +99,12 @@ async def mark_processed_read(store: MailStore, mailbox: Mailbox, uid: int, vali
     return True
 
 
-async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing) -> bool:
+async def archive_reply(
+    store: MailStore,
+    mailbox: Mailbox,
+    outgoing: EmailMessage,
+) -> bool:
+    """Архивирует уже отправленный ответ с возможностью отдельного повтора."""
     try:
         await asyncio.to_thread(mailbox.archive_sent, outgoing)
     except Exception:
@@ -48,7 +116,11 @@ async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing) -> bool:
     return True
 
 
-async def send_queued_replies(store: MailStore, mailbox: Mailbox):
+async def send_queued_replies(
+    store: MailStore,
+    mailbox: Mailbox,
+) -> None:
+    """Отправляет сохранённые ответы, различая отказ до отправки и неизвестный результат."""
     for due in await store.due_outgoing():
         entry = await store.claim_outgoing(due["message_id"])
         if entry is None:
@@ -57,13 +129,13 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox):
         with log_context(mail_uid=uid):
             try:
                 raw = bytes(entry["message"])
-                outgoing = BytesParser(policy=policy.default).parsebytes(raw)
+                outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(raw)
                 if not outgoing["Message-ID"]:
-                    raise ValueError("Prepared mail has no Message-ID")
+                    raise InvalidInput("Prepared mail has no Message-ID")
                 await asyncio.to_thread(mailbox.send_prepared, outgoing)
             except RetryableSendError:
                 attempts = entry["attempts"] + 1
-                delay = min(30 * 2 ** min(attempts - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+                delay = retry_delay(attempts)
                 await store.retry_outgoing(message_id, attempts, delay)
                 log.warning(
                     "SMTP unavailable before submission for UID %s; retry in %s seconds", uid, delay
@@ -79,12 +151,20 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox):
 
 
 async def process_message(
-    store: MailStore, mailbox: Mailbox, claim: ClaimedMail, vat: Decimal, markup: Decimal
+    store: MailStore,
+    mailbox: Mailbox,
+    claim: ClaimedMail,
+    processing: MailProcessing,
 ) -> None:
+    """Классифицирует письмо и атомарно ставит подготовленный ответ в очередь."""
     message = claim.message
     failure_reason = "Не удалось определить тип обращения."
 
-    async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
+    async def report_progress(
+        stage: OfferStage,
+        providers: ProviderProgress | None,
+    ) -> None:
+        """Сохраняет этап только для действующего захвата письма."""
         await store.set_progress(claim, stage, providers)
 
     with log_context(mail_uid=message.uid):
@@ -95,21 +175,28 @@ async def process_message(
                     claim, "invalid_message", processing_error="Не удалось прочитать письмо."
                 )
                 return
-            settings = get_settings()
             kind = (
                 MailKind.OTHER
                 if message.automated
-                else await classify_mail(message.subject, message.text, leasing_client(settings))
+                else await classify_mail(message.subject, message.text, processing.classifier)
             )
             await store.set_category(claim, kind.value)
             if kind != MailKind.REQUEST:
                 status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
                 await store.finish_message(
-                    claim, status, processing_error=failure_reason if kind == MailKind.UNCERTAIN else None
+                    claim,
+                    status,
+                    processing_error=failure_reason if kind == MailKind.UNCERTAIN else None,
                 )
                 return
             failure_reason = "Не удалось обработать заявку и подготовить КП."
-            offer = await prepare_offer(message.text, settings, vat, markup, report_progress=report_progress)
+            offer = await prepare_offer(
+                message.text,
+                processing.settings,
+                processing.pricing.leasing_vat_rate,
+                processing.pricing.leasing_markup_rub,
+                report_progress=report_progress,
+            )
             pdf = offer.pdf if offer else None
             body = (
                 "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
@@ -118,11 +205,14 @@ async def process_message(
             )
             failure_reason = "Не удалось подготовить ответ к отправке."
             await store.set_progress(claim, OfferStage.PREPARING_REPLY)
-            outgoing = Mailbox.build_reply(mailbox, message, body, pdf)
+            outgoing = mailbox.build_reply(message, body, pdf)
             part = outgoing.get_body(preferencelist=("plain",))
             response_text = part.get_content() if part else body
             await store.queue_reply(
-                claim, outgoing.as_bytes(policy=policy.SMTP), response_text, pdf,
+                claim,
+                outgoing.as_bytes(policy=policy.SMTP),
+                response_text,
+                pdf,
                 listing_url=offer.listing_url if offer else None,
             )
         except SQLAlchemyError:
@@ -133,7 +223,9 @@ async def process_message(
             await store.finish_message(
                 claim,
                 "failed_or_delivery_unknown",
-                processing_error=str(exc) if isinstance(exc, OfferPreparationError) else failure_reason,
+                processing_error=str(exc)
+                if isinstance(exc, OfferPreparationError)
+                else failure_reason,
             )
 
 
@@ -141,18 +233,19 @@ async def process_pending(
     store: MailStore,
     mailbox: Mailbox,
     validity: int,
-    vat: Decimal,
-    markup: Decimal,
-    session_factory: async_sessionmaker[AsyncSession],
+    processing: MailProcessing,
+    open_store: StoreScope,
     concurrency: int,
 ) -> None:
+    """Обрабатывает письма параллельно с отдельным хранилищем на задание."""
+
     async def process_next() -> bool:
-        async with session_factory() as session:
-            message_store = MailStore(session, store.mailbox)
+        """Захватывает одно письмо в собственной сессии."""
+        async with open_store() as message_store:
             claim = await message_store.claim_message(validity)
             if claim is None:
                 return False
-            await process_message(message_store, mailbox, claim, vat, markup)
+            await process_message(message_store, mailbox, claim, processing)
             return True
 
     while True:
@@ -166,11 +259,11 @@ async def process_pending(
 async def poll(
     store: MailStore,
     mailbox: Mailbox,
-    vat: Decimal,
-    markup: Decimal,
-    session_factory: async_sessionmaker[AsyncSession],
+    processing: MailProcessing,
+    open_store: StoreScope,
     concurrency: int,
 ) -> None:
+    """Сверяет поколение ящика, принимает новые письма и завершает ожидающие действия."""
     expected_validity, cursor = await store.cursor()
     if expected_validity is None:
         validity, uid = await asyncio.to_thread(mailbox.latest_uid)
@@ -178,18 +271,20 @@ async def poll(
         log.info("Initialized mail cursor; existing messages are skipped")
         return
     if cursor is None:
-        raise RuntimeError("Курсор почтового ящика повреждён")
+        raise StateConflict("Курсор почтового ящика повреждён")
     validity, messages = await asyncio.to_thread(mailbox.read_after, cursor)
     if validity != expected_validity:
-        raise RuntimeError("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
+        raise StateConflict("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
     await store.ingest(validity, messages)
     await send_queued_replies(store, mailbox)
     for copy in await store.pending_copies():
-        outgoing = BytesParser(policy=policy.default).parsebytes(bytes(copy["message"]))
+        outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(
+            bytes(copy["message"])
+        )
         if not await archive_reply(store, mailbox, outgoing):
             break
     log.info("Mail check: cursor UID %s, new messages %s", cursor, len(messages))
-    await process_pending(store, mailbox, validity, vat, markup, session_factory, concurrency)
+    await process_pending(store, mailbox, validity, processing, open_store, concurrency)
     for flag in await store.pending_flags(validity):
         if not await mark_processed_read(store, mailbox, flag["uid"], validity):
             break
@@ -198,20 +293,20 @@ async def poll(
 async def poll_with_retry_delay(
     store: MailStore,
     mailbox: Mailbox,
-    vat: Decimal,
-    markup: Decimal,
+    processing: MailProcessing,
     failures: int,
     interval: int,
-    session_factory: async_sessionmaker[AsyncSession],
+    open_store: StoreScope,
     concurrency: int,
 ) -> tuple[int, int]:
+    """Выполняет цикл опроса и возвращает счётчик сбоев и задержку."""
     try:
-        await poll(store, mailbox, vat, markup, session_factory, concurrency)
+        await poll(store, mailbox, processing, open_store, concurrency)
     except (SQLAlchemyError, ExceptionGroup):
         raise
     except (OSError, imaplib.IMAP4.abort):
         failures += 1
-        delay = min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
+        delay = retry_delay(failures)
         log.warning("Temporary mail connection failure; retry in %s seconds", delay, exc_info=True)
         return failures, delay
     except Exception:
@@ -220,16 +315,20 @@ async def poll_with_retry_delay(
     return 0, interval
 
 
-async def main():
-    settings = get_settings()
-    mailbox = Mailbox.from_settings(settings)
-    vat = Decimal(os.environ.get("LEASING_VAT_RATE", "0.22"))
-    markup = Decimal(os.environ["LEASING_MARKUP_RUB"])
-    if not vat.is_finite() or not markup.is_finite() or vat < 0 or markup < 0:
-        raise ValueError("Invalid VAT rate or markup")
-    container = make_async_container(ApplicationProvider())
+async def main() -> None:
+    """Держит блокировку ящика и запускает опрос с отдельной сессией на каждое задание."""
+    container = make_async_container(ApplicationProvider(), MailWorkerProvider())
     try:
-        session_factory = await container.get(async_sessionmaker[AsyncSession])
+        processing = await container.get(MailProcessing)
+        settings = processing.settings
+        mailbox = await container.get(Mailbox)
+
+        @asynccontextmanager
+        async def open_store() -> AsyncIterator[MailStore]:
+            """Выдаёт отдельную сессию БД для одного полученного письма."""
+            async with container() as scope:
+                yield await scope.get(MailStore)
+
         async with container() as lock_scope, container() as work_scope:
             lock_session = await lock_scope.get(AsyncSession)
             store = await work_scope.get(MailStore)
@@ -237,7 +336,7 @@ async def main():
             if not await lock_session.scalar(
                 select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
             ):
-                raise RuntimeError("Для этого почтового ящика уже запущен воркер PostgreSQL")
+                raise StateConflict("Для этого почтового ящика уже запущен воркер PostgreSQL")
             try:
                 await store.ensure_cursor()
                 await store.recover_sending()
@@ -250,8 +349,13 @@ async def main():
                     # advisory lock is tied to this database connection.
                     await lock_session.execute(select(1))
                     failures, delay = await poll_with_retry_delay(
-                        store, mailbox, vat, markup, failures, settings.mail_poll_interval_seconds,
-                        session_factory, settings.mail_processing_concurrency,
+                        store,
+                        mailbox,
+                        processing,
+                        failures,
+                        settings.mail_poll_interval_seconds,
+                        open_store,
+                        settings.mail_processing_concurrency,
                     )
                     await asyncio.sleep(delay)
             finally:

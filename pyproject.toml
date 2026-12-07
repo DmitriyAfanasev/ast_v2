@@ -55,5 +55,5 @@ ignore_missing_imports = true
 check_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies", "app.mail.store", "app.infra.runtime"]
+module = ["app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies", "app.mail.store"]
 disallow_untyped_defs = true

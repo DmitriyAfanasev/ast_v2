@@ -47,21 +47,39 @@ def test_vat_label_in_listing_attributes() -> None:
         update={"extra": {"attributes": {"Продажа с НДС": "Возможен вычет"}}}
     )
     assert listing_vat(listing) == VatStatus.INCLUDED
-    assert final_price(LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
-                       Decimal("0.22"), Decimal(200_000)) == Decimal(9_190_000)
-    assert listing_vat(listing.model_copy(update={"description_original": "без НДС"})) == VatStatus.UNKNOWN
+    assert final_price(
+        LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
+        Decimal("0.22"),
+        Decimal(200_000),
+    ) == Decimal(9_190_000)
+    assert (
+        listing_vat(listing.model_copy(update={"description_original": "без НДС"}))
+        == VatStatus.UNKNOWN
+    )
 
 
 def test_price_explicitly_excludes_vat_with_accounting_wording() -> None:
-    listing = candidate(1, 14_878_000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "description_original": "☑️Новый автомобиль\n☑️Цена указана без учёта НДС\n☑️Лизинг",
-    })
+    listing = candidate(1, 14_878_000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "description_original": "☑️Новый автомобиль\n☑️Цена указана без учёта НДС\n☑️Лизинг",
+        }
+    )
     assert listing_vat(listing) == VatStatus.EXCLUDED
-    assert final_price(LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
-                       Decimal("0.22"), Decimal(200000)) == Decimal("18351160.00")
-    assert listing_vat(listing.model_copy(update={
-        "description_original": "Возможна цена без учета НДС",
-    })) == VatStatus.UNKNOWN
+    assert final_price(
+        LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
+        Decimal("0.22"),
+        Decimal(200000),
+    ) == Decimal("18351160.00")
+    assert (
+        listing_vat(
+            listing.model_copy(
+                update={
+                    "description_original": "Возможна цена без учета НДС",
+                }
+            )
+        )
+        == VatStatus.UNKNOWN
+    )
 
 
 def test_cheapest_among_all_matches_before_preference_score() -> None:
@@ -74,30 +92,43 @@ def test_cheapest_among_all_matches_before_preference_score() -> None:
 def test_default_color_order_breaks_equal_price_ties():
     def car(number, color, price=100):
         item = candidate(number, price, 0, VatStatus.UNKNOWN)
-        return LeasingCandidate(item.listing.model_copy(update={"color": color}), item.vat, item.score)
+        return LeasingCandidate(
+            item.listing.model_copy(update={"color": color}), item.vat, item.score
+        )
 
     values = [car(1, "red"), car(2, "серый"), car(3, "white"), car(4, "чёрный")]
+
     def choose(items):
-        return select_candidate(items, vat_rate=Decimal(0), markup=Decimal(0), prefer_default_colors=True)
+        return select_candidate(
+            items, vat_rate=Decimal(0), markup=Decimal(0), prefer_default_colors=True
+        )
+
     assert choose(values) == values[3]
     assert choose(values[:3]) == values[2]
     assert choose(values[:2]) == values[1]
     assert choose([car(4, "black", 120_000), car(5, "red", 100_000)]).listing.color == "black"
     assert choose([car(4, "black", 120_001), car(5, "red", 100_000)]).listing.color == "red"
-    assert choose([car(4, "black", 130_000), car(5, "white", 100_000),
-                   car(6, "red", 90_000)]).listing.color == "white"
+    assert (
+        choose(
+            [car(4, "black", 130_000), car(5, "white", 100_000), car(6, "red", 90_000)]
+        ).listing.color
+        == "white"
+    )
     assert choose([values[3], car(6, None)]) == values[3]
     preferred_red = LeasingCandidate(values[0].listing, values[0].vat, Decimal(1))
     assert choose([preferred_red, values[3]]) == values[3]
 
 
-@pytest.mark.parametrize("filters,enabled", [
-    (CarSearchFilters(), True),
-    (CarSearchFilters(color="blue"), False),
-    (CarSearchFilters(preferences="желательно белого цвета"), False),
-    (CarSearchFilters(preferences="желательно синий"), False),
-    (CarSearchFilters(preferences="желательно камера"), True),
-])
+@pytest.mark.parametrize(
+    "filters,enabled",
+    [
+        (CarSearchFilters(), True),
+        (CarSearchFilters(color="blue"), False),
+        (CarSearchFilters(preferences="желательно белого цвета"), False),
+        (CarSearchFilters(preferences="желательно синий"), False),
+        (CarSearchFilters(preferences="желательно камера"), True),
+    ],
+)
 def test_default_color_priority_only_without_color_request(filters, enabled):
     assert use_default_color_priority(filters) is enabled
 
@@ -124,8 +155,16 @@ def test_best_candidate_falls_back_to_cheapest_when_scores_are_equal() -> None:
 
 def test_optional_blue_color_scores_normalized_listing_without_excluding_other_colors():
     filters = CarSearchFilters(brand="Ford", model="F-150", preferences="Желательно синий цвет")
-    base = CarListing(source="drom", external_id="1", brand="Ford", model="F150", price=100,
-                      currency="RUB", country="RU", color="синий")
+    base = CarListing(
+        source="drom",
+        external_id="1",
+        brand="Ford",
+        model="F150",
+        price=100,
+        currency="RUB",
+        country="RU",
+        color="синий",
+    )
     blue_score = score_listing(base, filters)
     green_score = score_listing(base.model_copy(update={"color": "green"}), filters)
     assert blue_score == 1
@@ -133,11 +172,23 @@ def test_optional_blue_color_scores_normalized_listing_without_excluding_other_c
 
 
 def test_new_vehicle_matches_low_mileage():
-    listing = CarListing(source="drom", external_id="1", brand="Lexus", model="RX", price=100,
-                         currency="RUB", country="RU", mileage_km=100, extra={"vehicle_condition": "new"})
+    listing = CarListing(
+        source="drom",
+        external_id="1",
+        brand="Lexus",
+        model="RX",
+        price=100,
+        currency="RUB",
+        country="RU",
+        mileage_km=100,
+        extra={"vehicle_condition": "new"},
+    )
     filters = CarSearchFilters(brand="Lexus", model="RX", vehicle_condition="new")
     assert score_listing(listing, filters) is not None
-    assert score_listing(listing.model_copy(update={"extra": {"vehicle_condition": "used"}}), filters) is not None
+    assert (
+        score_listing(listing.model_copy(update={"extra": {"vehicle_condition": "used"}}), filters)
+        is not None
+    )
     assert score_listing(listing.model_copy(update={"mileage_km": None}), filters) is not None
 
 
@@ -153,28 +204,57 @@ def test_required_drive_must_be_present_and_match() -> None:
 
 
 def test_lexus_rx300_matches_both_marketplace_model_names() -> None:
-    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "brand": "Lexus", "model": "RX300", "title": "Lexus RX300",
-        "extra": {"equipment_display": "2.0 AT 4WD Black Edition"},
-    })
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "brand": "Lexus",
+            "model": "RX300",
+            "title": "Lexus RX300",
+            "extra": {"equipment_display": "2.0 AT 4WD Black Edition"},
+        }
+    )
     filters = CarSearchFilters(brand="Lexus", model="RX", modification="300 Black Edition")
     assert score_listing(listing, filters) is not None
-    assert score_listing(listing, filters.model_copy(update={"modification": "350 Black Edition"})) is None
+    assert (
+        score_listing(listing, filters.model_copy(update={"modification": "350 Black Edition"}))
+        is None
+    )
     auto = listing.model_copy(update={"model": "RX", "title": "Lexus RX 300 V"})
-    assert score_listing(auto, CarSearchFilters(brand="Lexus", model="RX300", modification="Black Edition")) is not None
-    assert score_listing(auto.model_copy(update={"title": "Lexus RX 350 V"}),
-                         CarSearchFilters(brand="Lexus", model="RX300")) is None
+    assert (
+        score_listing(
+            auto, CarSearchFilters(brand="Lexus", model="RX300", modification="Black Edition")
+        )
+        is not None
+    )
+    assert (
+        score_listing(
+            auto.model_copy(update={"title": "Lexus RX 350 V"}),
+            CarSearchFilters(brand="Lexus", model="RX300"),
+        )
+        is None
+    )
 
 
 def test_model_badge_matching_is_independent_of_brand() -> None:
-    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "brand": "Mercedes-Benz", "model": "GLC300", "title": "Mercedes-Benz GLC300",
-        "extra": {"equipment_display": "Sport"},
-    })
-    assert score_listing(listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC",
-                                                    modification="300 Sport")) is not None
-    assert score_listing(listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC",
-                                                    modification="350 Sport")) is None
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "brand": "Mercedes-Benz",
+            "model": "GLC300",
+            "title": "Mercedes-Benz GLC300",
+            "extra": {"equipment_display": "Sport"},
+        }
+    )
+    assert (
+        score_listing(
+            listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC", modification="300 Sport")
+        )
+        is not None
+    )
+    assert (
+        score_listing(
+            listing, CarSearchFilters(brand="Mercedes-Benz", model="GLC", modification="350 Sport")
+        )
+        is None
+    )
 
 
 def test_minimum_year_is_a_requirement_not_a_preference() -> None:
@@ -225,8 +305,14 @@ def test_missing_facts_are_rejected_only_when_required() -> None:
     listing = candidate(1, 35990000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"brand": "Lamborghini", "model": "Urus", "year": 2025, "city": "Москва"}
     )
-    filters = CarSearchFilters(brand="Lamborghini", model="Urus", city="Москва", year_from=2025,
-                               year_to=2025, preferences="зелёный или чёрный")
+    filters = CarSearchFilters(
+        brand="Lamborghini",
+        model="Urus",
+        city="Москва",
+        year_from=2025,
+        year_to=2025,
+        preferences="зелёный или чёрный",
+    )
     assert score_listing(listing, filters) is not None
     assert score_listing(listing.model_copy(update={"city": "Владивосток"}), filters) is None
     assert score_listing(listing, filters.model_copy(update={"max_mileage_km": 10000})) is not None
@@ -243,14 +329,24 @@ def test_modification_must_be_present_in_listing() -> None:
 
 
 def test_modification_can_span_title_and_equipment() -> None:
-    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "brand": "Lexus", "model": "LX", "title": "Lexus LX 700h IV, 2026",
-        "extra": {"equipment_display": "Boundary"},
-    })
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "brand": "Lexus",
+            "model": "LX",
+            "title": "Lexus LX 700h IV, 2026",
+            "extra": {"equipment_display": "Boundary"},
+        }
+    )
     filters = CarSearchFilters(brand="Lexus", model="LX", modification="700h Boundary")
     assert score_listing(listing, filters) is not None
-    assert score_listing(listing.model_copy(update={"extra": {"equipment_display": "VIP"}}), filters) is None
-    assert score_listing(listing.model_copy(update={"title": "Lexus LX 600 IV, 2026"}), filters) is None
+    assert (
+        score_listing(listing.model_copy(update={"extra": {"equipment_display": "VIP"}}), filters)
+        is None
+    )
+    assert (
+        score_listing(listing.model_copy(update={"title": "Lexus LX 600 IV, 2026"}), filters)
+        is None
+    )
 
 
 def test_russian_automatic_transmission_matches_listing() -> None:
@@ -271,39 +367,93 @@ def test_rounded_engine_displacement_can_match_request() -> None:
 
 
 def test_bmw_x3_long_name_requires_matching_badge_and_generation() -> None:
-    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "brand": "BMW", "model": "X3",
-        "extra": {"equipment_display": "xDrive30Li AT Premium M Sport",
-                  "attributes": {"Поколение": "4 поколение"}},
-    })
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "brand": "BMW",
+            "model": "X3",
+            "extra": {
+                "equipment_display": "xDrive30Li AT Premium M Sport",
+                "attributes": {"Поколение": "4 поколение"},
+            },
+        }
+    )
     filters = CarSearchFilters(brand="BMW", model="X3", modification="Long 30L xDrive IV")
     assert score_listing(listing, filters) is not None
-    assert score_listing(listing.model_copy(update={"extra": {
-        "equipment_display": "xDrive30Li AT", "attributes": {"Поколение": "3 поколение"}
-    }}), filters) is None
-    assert score_listing(listing.model_copy(update={"extra": {
-        "equipment_display": "xDrive25Li AT", "attributes": {"Поколение": "4 поколение"}
-    }}), filters) is None
-    assert score_listing(listing.model_copy(update={"extra": {
-        "equipment_display": "xDrive30Li AT"
-    }}), filters) is None
+    assert (
+        score_listing(
+            listing.model_copy(
+                update={
+                    "extra": {
+                        "equipment_display": "xDrive30Li AT",
+                        "attributes": {"Поколение": "3 поколение"},
+                    }
+                }
+            ),
+            filters,
+        )
+        is None
+    )
+    assert (
+        score_listing(
+            listing.model_copy(
+                update={
+                    "extra": {
+                        "equipment_display": "xDrive25Li AT",
+                        "attributes": {"Поколение": "4 поколение"},
+                    }
+                }
+            ),
+            filters,
+        )
+        is None
+    )
+    assert (
+        score_listing(
+            listing.model_copy(update={"extra": {"equipment_display": "xDrive30Li AT"}}), filters
+        )
+        is None
+    )
 
 
 def test_vat_for_full_vat_price_in_both_offer_workflows():
     listing = candidate(1, 5_800_000, 0, VatStatus.UNKNOWN).listing
-    assert listing_vat(listing.model_copy(update={
-        'description_original': 'Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, доставка обсуждается.'
-    })) == VatStatus.INCLUDED
-    assert listing_vat(listing.model_copy(update={
-        'description_original': 'Возможна цена с полным НДС.'
-    })) == VatStatus.UNKNOWN
-    assert listing_vat(listing.model_copy(update={
-        'description_original': 'Цена указана с полным НДС, цена без НДС по запросу.'
-    })) == VatStatus.UNKNOWN
+    assert (
+        listing_vat(
+            listing.model_copy(
+                update={
+                    "description_original": "Новый автомобиль, ЦЕНА УКАЗАНА С ПОЛНЫМ НДС, доставка обсуждается."
+                }
+            )
+        )
+        == VatStatus.INCLUDED
+    )
+    assert (
+        listing_vat(
+            listing.model_copy(update={"description_original": "Возможна цена с полным НДС."})
+        )
+        == VatStatus.UNKNOWN
+    )
+    assert (
+        listing_vat(
+            listing.model_copy(
+                update={
+                    "description_original": "Цена указана с полным НДС, цена без НДС по запросу."
+                }
+            )
+        )
+        == VatStatus.UNKNOWN
+    )
 
 
 def test_auto_ru_model_slug_matches_requested_model():
-    listing = CarListing(source="auto_ru", external_id="1", brand="Mazda", model="cx_5",
-                         price=2_800_000, currency="RUB", country="RU")
+    listing = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand="Mazda",
+        model="cx_5",
+        price=2_800_000,
+        currency="RUB",
+        country="RU",
+    )
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-5")) is not None
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-50")) is None

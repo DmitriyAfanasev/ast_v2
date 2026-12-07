@@ -17,6 +17,7 @@ OPACITY = 0.08
 @cache
 def watermark_templates() -> tuple[np.ndarray, ...]:
     # Both outlines were measured from aligned 600px and 1200px public Drom photos.
+    """Возвращает шаблоны логотипа Дром для поиска на фото."""
     directory = Path(__file__).with_name("assets")
     masks = []
     for name in ("drom-classic.png", "drom-modern.png"):
@@ -26,11 +27,13 @@ def watermark_templates() -> tuple[np.ndarray, ...]:
 
 
 def high_pass(image: np.ndarray) -> np.ndarray:
+    """Выделяет мелкие детали изображения для сопоставления."""
     detail = image - cv2.GaussianBlur(image, (0, 0), 7)
     return cv2.GaussianBlur(detail, (0, 0), 1.25)
 
 
 def remove_drom_watermark(url: str, content: bytes) -> bytes:
+    """Удаляет полупрозрачный водяной знак Дром с фотографии."""
     parts = urlsplit(url)
     host = parts.hostname or ""
     if not host.endswith(".auto.drom.ru") or not parts.path.startswith("/photo/"):
@@ -58,10 +61,19 @@ def remove_drom_watermark(url: str, content: bytes) -> bytes:
         if bottom - top < mask_height:
             continue
         scores = cv2.matchTemplate(
-            detail[top:bottom, left:right], high_pass(mask), cv2.TM_CCOEFF_NORMED,
+            detail[top:bottom, left:right],
+            high_pass(mask),
+            cv2.TM_CCOEFF_NORMED,
         )
-        scores -= (np.abs(np.arange(scores.shape[1]) - 3)[None, :]
-                   + np.abs(np.arange(scores.shape[0]) - 5)[:, None]) * 0.004
+        scores = np.subtract(
+            scores,
+            (
+                np.abs(np.arange(scores.shape[1]) - 3)[None, :]
+                + np.abs(np.arange(scores.shape[0]) - 5)[:, None]
+            )
+            * 0.004,
+            dtype=np.float32,
+        )
         _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
         if score > best_score:
             best_score = score

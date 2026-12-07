@@ -24,6 +24,7 @@ SALE_PATH = re.compile(r"/(?:[a-z0-9-]+/)?[a-z0-9_-]+/[a-z0-9_-]+/([0-9]{6,12})\
 
 
 def validate_listing_url(url: str) -> str:
+    """Проверяет HTTPS-ссылку на объявление Drom и приводит её к канону."""
     url = validate_public_url(url)
     parts = urlsplit(url)
     host = parts.hostname or ""
@@ -49,10 +50,12 @@ def validate_listing_url(url: str) -> str:
 
 
 def _text(element: Tag | None) -> str:
+    """Возвращает нормализованный текст элемента."""
     return " ".join(element.get_text(" ", strip=True).split()) if element else ""
 
 
 def _photos(images: Any) -> list[str]:
+    """Извлекает уникальные ссылки на фотографии в исходном порядке."""
     result: list[str] = []
     for image in images if isinstance(images, list) else [images]:
         url = image.get("contentUrl", image.get("url")) if isinstance(image, dict) else image
@@ -69,6 +72,7 @@ def _photos(images: Any) -> list[str]:
 
 
 def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
+    """Преобразует JSON-LD автомобиля в поля карточки."""
     offer = node.get("offers", node)
     if not isinstance(offer, dict):
         raise InvalidListing("Drom: некорректная цена объявления")
@@ -109,6 +113,7 @@ def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _add_visible_facts(record: dict[str, Any], text: str) -> None:
+    """Дополняет карточку видимыми характеристиками."""
     record.update(extract_vehicle_facts(text))
     for token, canonical in (("акпп", "automatic"), ("мкпп", "manual")):
         if re.search(r"\b" + token + r"\b", text, re.I):
@@ -122,7 +127,10 @@ def _add_visible_facts(record: dict[str, Any], text: str) -> None:
 
 
 def _specifications(soup: BeautifulSoup) -> dict[str, str]:
+    """Собирает таблицу характеристик объявления."""
+
     def table_facts(table: Tag) -> dict[str, str]:
+        """Читает пары характеристики и значения из таблицы."""
         facts = {}
         for row in table.select("tr"):
             cells = row.find_all(["th", "td"], recursive=False)
@@ -147,6 +155,7 @@ def _specifications(soup: BeautifulSoup) -> dict[str, str]:
 
 
 def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
+    """Добавляет данные страницы объявления к карточке."""
     record["city"] = parse_city(_text(soup.select_one('[data-ftid="city"] [data-ftid="value"]')))
     publication_label = re.compile(
         r"^Объявление\s+" + re.escape(record["external_id"]) + r"\s+от\s+(.+)$"
@@ -188,6 +197,7 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
 
 
 def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListing]:
+    """Разбирает страницу Drom и возвращает карточки в порядке приоритета."""
     parser = JsonLdParser()
     parser.feed(html)
     nodes = [node for doc in parser.documents for node in walk_json_objects(doc)]
@@ -214,8 +224,10 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
                 continue
             summary_card = cards.get(record["source_url"])
             if summary_card is not None:
-                if any(line.strip().casefold() == "новый"
-                       for line in summary_card.get_text("\n", strip=True).splitlines()):
+                if any(
+                    line.strip().casefold() == "новый"
+                    for line in summary_card.get_text("\n", strip=True).splitlines()
+                ):
                     record["extra"]["vehicle_condition"] = "new"
                 subtitle = _text(summary_card.select_one('[data-ftid="bull_subtitle"]'))
                 if subtitle:

@@ -16,6 +16,8 @@ from app.infra.models.base import Base
 
 
 class QuoteRecord(Base):
+    """Хранит заявку на КП, её состояние, попытки и этапы обработки."""
+
     __tablename__ = "quotes"
     __table_args__ = (
         CheckConstraint("status IN ('queued', 'processing', 'ready', 'failed')"),

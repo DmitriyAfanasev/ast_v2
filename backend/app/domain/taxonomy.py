@@ -24,16 +24,33 @@ FUELS = {
 }
 TRANSMISSIONS = {
     "automatic": (
-        "automatic", "automatic_gear", "automatik", "автомат", "автоматическая",
-        "акпп", "자동", "오토",
+        "automatic",
+        "automatic_gear",
+        "automatik",
+        "автомат",
+        "автоматическая",
+        "акпп",
+        "자동",
+        "오토",
     ),
     "manual": ("manual", "manual_gear", "schaltgetriebe", "механика", "мкпп", "수동"),
     "cvt": ("cvt", "вариатор", "무단변속기"),
     "robot": (
-        "robot", "робот", "роботизированный", "роботизированная", "роботизированное",
-        "роботизированной", "роботизированную", "роботизированным", "роботизированного",
-        "роботизированная коробка", "роботизированная коробка передач", "роботизированная кпп",
-        "dct", "dsg", "doppelkupplungsgetriebe",
+        "robot",
+        "робот",
+        "роботизированный",
+        "роботизированная",
+        "роботизированное",
+        "роботизированной",
+        "роботизированную",
+        "роботизированным",
+        "роботизированного",
+        "роботизированная коробка",
+        "роботизированная коробка передач",
+        "роботизированная кпп",
+        "dct",
+        "dsg",
+        "doppelkupplungsgetriebe",
     ),
 }
 DRIVES = {
@@ -50,11 +67,19 @@ TABLES = {
 
 
 def color_alternatives(value: str | None) -> list[str]:
-    """Normalize a list of explicitly listed color alternatives."""
+    """Нормализует перечисленные варианты цвета, сохраняя порядок без повторов."""
     if not value:
         return []
     parts = re.split(r"\s*(?:,|;|/|\bили\b|\bлибо\b|\bor\b)\s*", value.casefold())
-    return list(dict.fromkeys(normalize_taxonomy("color", part) for part in parts if part))
+    return list(
+        dict.fromkeys(
+            color
+            for part in parts
+            if part and (color := normalize_taxonomy("color", part)) is not None
+        )
+    )
+
+
 BRANDS = {
     "bmw": "BMW",
     "бмв": "BMW",
@@ -77,6 +102,7 @@ BRANDS = {
 
 
 def normalize_taxonomy(field: str, value: str | None) -> str | None:
+    """Приводит значение поля к каноническому виду или None."""
     if value is None:
         return None
     token = " ".join(value.split()).casefold()
@@ -87,6 +113,7 @@ def normalize_taxonomy(field: str, value: str | None) -> str | None:
 
 
 def normalize_brand(value: str | None) -> str | None:
+    """Нормализует марку автомобиля."""
     if value is None:
         return None
     value = " ".join(value.split())
@@ -94,6 +121,7 @@ def normalize_brand(value: str | None) -> str | None:
 
 
 def split_brand_model(value: str) -> tuple[str, str | None]:
+    """Разделяет слитную строку марки и модели."""
     value = " ".join(value.split())
     for label in sorted(BRANDS, key=len, reverse=True):
         if value.casefold().startswith(label + " "):
@@ -102,6 +130,7 @@ def split_brand_model(value: str) -> tuple[str, str | None]:
 
 
 def normalize_model(value: str | None) -> str | None:
+    """Нормализует модель автомобиля."""
     if value is None:
         return None
     value = " ".join(value.split())

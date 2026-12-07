@@ -1,16 +1,24 @@
 """Чтение почтовых заявок и статистики за локальный календарный день."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from typing import cast as type_cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import DateTime, and_, cast, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.domain.errors import InvalidInput
 from app.infra.models import MailMessage, MailPendingOutgoing
+from app.mail.models import MailHistoryEntry, MailHistoryPage
 
 
-def day_bounds(day: date | None, timezone: str):
+def day_bounds(
+    day: date | None,
+    timezone: str,
+) -> tuple[datetime | None, datetime | None]:
+    """Вычисляет полуоткрытый интервал локального дня в UTC."""
+
     try:
         zone = ZoneInfo(timezone)
         if day is None:
@@ -19,16 +27,22 @@ def day_bounds(day: date | None, timezone: str):
         end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
         return start, end
     except (ValueError, OverflowError, ZoneInfoNotFoundError) as error:
-        raise ValueError("Некорректная дата или часовой пояс") from error
+        raise InvalidInput("Некорректная дата или часовой пояс") from error
 
 
 async def history(
-    session: AsyncSession, mailbox: str, day: date | None, timezone: str, limit: int, before: str | None
-):
+    session: AsyncSession,
+    mailbox: str,
+    day: date | None,
+    timezone: str,
+    limit: int,
+    before: str | None,
+) -> MailHistoryPage:
+    """Читает страницу и счётчики заявок в текущей транзакции."""
     start, end = day_bounds(day, timezone)
     mailbox = mailbox.strip().casefold()
     if not mailbox:
-        raise ValueError("Почтовый ящик не настроен")
+        raise InvalidInput("Почтовый ящик не настроен")
     m, p = MailMessage, MailPendingOutgoing
     criteria = [m.mailbox == mailbox, m.category.is_distinct_from("other")]
     if start is not None:
@@ -101,7 +115,47 @@ async def history(
     has_more = len(rows) > limit
     page = rows[:limit]
     return {
-        **dict(stats),
-        "items": [dict(row) for row in page],
+        "total": stats["total"],
+        "requests": stats["requests"],
+        "sent": stats["sent"],
+        "needs_attention": stats["needs_attention"],
+        "items": [type_cast(MailHistoryEntry, dict(row)) for row in page],
         "next_cursor": page[-1]["message_id"] if has_more else None,
     }
+
+
+class PostgresMailHistory:
+    """Читает историю почтового ящика и вложения из PostgreSQL."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        mailbox: str,
+    ) -> None:
+        """Принимает область чтения и сессию запроса."""
+        self.session = session
+        self.mailbox = mailbox.strip().casefold()
+
+    async def page(
+        self,
+        day: date | None,
+        timezone: str,
+        limit: int,
+        before: str | None,
+    ) -> MailHistoryPage:
+        """Читает историю в порядке от новых сообщений к старым."""
+        return await history(self.session, self.mailbox, day, timezone, limit, before)
+
+    async def attachment(
+        self,
+        message_id: str,
+    ) -> bytes | None:
+        """Возвращает PDF только для почтовой заявки в настроенном ящике."""
+        content = await self.session.scalar(
+            select(MailMessage.response_pdf).where(
+                MailMessage.mailbox == self.mailbox,
+                MailMessage.message_id == message_id,
+                MailMessage.category == "request",
+            )
+        )
+        return bytes(content) if content is not None else None

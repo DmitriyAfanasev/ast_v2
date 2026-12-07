@@ -13,6 +13,8 @@ from app.infra.models.base import Base
 
 
 class MailCursor(Base):
+    """Хранит последний обработанный UID и UIDVALIDITY для почтового ящика."""
+
     __tablename__ = "mail_cursors"
     __table_args__ = (
         CheckConstraint(

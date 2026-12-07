@@ -1,4 +1,4 @@
-"""Illustrative landed-cost estimates, not a customs/tax determination."""
+"""Иллюстративные оценки стоимости доставки, а не определение пошлин и налогов."""
 
 import os
 from datetime import UTC, date, datetime
@@ -13,6 +13,8 @@ from app.domain.schemas import CarListing, PriceCalculation, PriceLine, Schema
 
 
 class PricingPolicy(Schema):
+    """Содержит курсы, тарифы и допущения демонстрационного расчёта."""
+
     version: str = "demo-policy-v2"
     rate_date: date = Field(default_factory=lambda: datetime.now(UTC).date())
     destination_country: str = Field(default="RU", pattern=r"^[A-Z]{2}$")
@@ -43,7 +45,10 @@ class PricingPolicy(Schema):
 
 
 class PricingEngine:
+    """Считает предварительную стоимость автомобиля по заданной политике."""
+
     def __init__(self, policy: PricingPolicy | None = None) -> None:
+        """Берёт политику из аргумента или ``PRICING_POLICY_JSON``, иначе значения по умолчанию."""
         if policy is not None:
             self.policy = policy
         else:
@@ -62,10 +67,11 @@ class PricingEngine:
         buyer_type: BuyerType = BuyerType.INDIVIDUAL,
         purchase_purpose: PurchasePurpose = PurchasePurpose.PERSONAL,
     ) -> PriceCalculation:
-        """Estimate a personal import for an individual using demonstration tariffs.
+        """Оценивает персональный импорт для физического лица по демонстрационным тарифам.
 
-        Legal entities and leasing require distinct tax/fee/financing policies;
-        reject them explicitly rather than returning a personal-use estimate.
+        Для юрлиц и лизинга нужны отдельные политики налогов, сборов и
+        финансирования, поэтому такие сценарии отклоняются явно, а не
+        рассчитываются по персональной оценке.
         """
         if buyer_type != BuyerType.INDIVIDUAL or purchase_purpose != PurchasePurpose.PERSONAL:
             raise UnsupportedPricingScenario("Расчёт для юрлиц и лизинга пока не поддерживается")
@@ -85,6 +91,7 @@ class PricingEngine:
             raise InvalidPricingPolicy("same-currency FX rate must equal one")
 
         def round_money(value: Decimal) -> Decimal:
+            """Округляет денежную сумму до копеек по правилу половины вверх."""
             return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         vehicle = round_money(listing.price * rate)

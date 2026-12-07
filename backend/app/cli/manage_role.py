@@ -5,21 +5,27 @@ import asyncio
 
 from dishka import make_async_container
 
-from app.infra.auth import AuthStore
+from app.accounts.ports import AccountAdministration
 from app.infra.container import ApplicationProvider
 
 
-async def update(action: str, email: str, role: str):
+async def update(
+    action: str,
+    email: str,
+    role: str,
+) -> None:
+    """Назначает или отзывает роль через адаптер текущей сессии БД."""
     container = make_async_container(ApplicationProvider())
     try:
         async with container() as scope:
-            auth = await scope.get(AuthStore)
+            auth = await scope.get(AccountAdministration)
             await auth.set_role(email, role, action == "grant")
     finally:
         await container.close()
 
 
-def main():
+def main() -> None:
+    """Обрабатывает аргументы команды управления ролями."""
     parser = argparse.ArgumentParser(description="Назначить или отозвать роль пользователя")
     parser.add_argument("action", choices=("grant", "revoke"))
     parser.add_argument("email")

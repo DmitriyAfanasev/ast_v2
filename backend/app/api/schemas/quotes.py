@@ -1,4 +1,4 @@
-"""HTTP schemas for quotes."""
+"""HTTP-схемы заявок на КП."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -10,14 +10,22 @@ from app.quotes.models import QuoteStage, Status
 
 
 class CreateQuote(BaseModel):
+    """Содержит ссылку и необязательную ручную цену для новой заявки."""
+
     url: str = Field(min_length=1, max_length=4096, description="Прямая HTTPS-ссылка на объявление")
     manual_price_rub: Decimal | None = Field(
-        default=None, gt=0, max_digits=12, decimal_places=2, allow_inf_nan=False,
+        default=None,
+        gt=0,
+        max_digits=12,
+        decimal_places=2,
+        allow_inf_nan=False,
         description="Итоговая цена в рублях без автоматического расчёта",
     )
 
 
 class QuoteResponse(BaseModel):
+    """Описывает состояние заявки и сведения о подготовленном автомобиле."""
+
     id: UUID
     url: str
     platform: str
@@ -38,5 +46,7 @@ class QuoteResponse(BaseModel):
 
 
 class QuoteHistoryResponse(BaseModel):
+    """Содержит страницу заявок и курсор продолжения."""
+
     items: list[QuoteResponse]
     next_cursor: UUID | None

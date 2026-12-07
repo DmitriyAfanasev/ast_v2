@@ -14,6 +14,8 @@ from app.infra.models.base import Base
 
 
 class User(Base):
+    """Хранит учётную запись пользователя и признак активности."""
+
     __tablename__ = "auth_users"
     id: Mapped[UUID] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(Text, unique=True)

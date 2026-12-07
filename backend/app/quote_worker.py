@@ -4,11 +4,13 @@ import asyncio
 import logging
 import os
 import socket
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from dishka import make_async_container
+from dishka import AsyncContainer, make_async_container
 from faststream import FastStream
 from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
@@ -17,44 +19,88 @@ from redis.exceptions import ResponseError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import RuntimeSettings
 from app.core.logging import configure_logging, log_context
+from app.domain.errors import InvalidInput
 from app.infra.container import ApplicationProvider
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
 from app.infra.postgres import PostgresQuotes
 from app.infra.redis_adapters import StreamQueue
-from app.infra.runtime import queue_url, stream_name
+from app.quotes.ports import Files, ListingProcessor
 from app.quotes.service import QuoteService
 
 if __name__ == "__main__":
     configure_logging("quote_worker")
 
 log = logging.getLogger("app.quote_worker")
-broker = RedisBroker(queue_url(), logger=logging.getLogger("faststream.ast.redis"))
-state: dict[str, Any] = {}
+runtime = RuntimeSettings()
+broker = RedisBroker(runtime.queue_url, logger=logging.getLogger("faststream.ast.redis"))
+consumer_group = "ast-quote-workers"
+consumer = f"{socket.gethostname()}-{uuid4().hex}"
 concurrency = max(1, min(4, int(os.getenv("QUOTE_WORKER_CONCURRENCY", "1"))))
-processing_limit = asyncio.Semaphore(concurrency)
 
 
-async def publish_outbox():
+@dataclass(frozen=True)
+class QuoteMessage:
+    """Содержит идентификатор заявки и ожидаемую попытку обработки."""
+
+    quote_id: UUID
+    attempt: int
+
+    @classmethod
+    def from_payload(
+        cls,
+        body: Mapping[str, Any],
+    ) -> "QuoteMessage":
+        """Разбирает сообщение очереди и отклоняет некорректные идентификатор и попытку."""
+        try:
+            quote_id = UUID(str(body["quote_id"]))
+            raw_attempt = body["attempt"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidInput("Некорректное сообщение очереди заявок") from exc
+        if isinstance(raw_attempt, bool) or not isinstance(raw_attempt, (int, str)):
+            raise InvalidInput("Некорректное сообщение очереди заявок")
+        try:
+            attempt = int(raw_attempt)
+        except ValueError as exc:
+            raise InvalidInput("Некорректное сообщение очереди заявок") from exc
+        if attempt < 1:
+            raise InvalidInput("Некорректное сообщение очереди заявок")
+        return cls(quote_id, attempt)
+
+
+async def publish_outbox(
+    container: AsyncContainer,
+    queue: StreamQueue,
+) -> None:
+    """Публикует неотправленные задания outbox и фиксирует время публикации."""
+    async with container() as scope:
+        session = await scope.get(AsyncSession)
+        async with session.begin():
+            rows = (
+                await session.scalars(
+                    select(QuoteOutbox)
+                    .where(QuoteOutbox.published_at.is_(None))
+                    .order_by(QuoteOutbox.id)
+                    .with_for_update(skip_locked=True)
+                    .limit(20)
+                )
+            ).all()
+            for row in rows:
+                await queue.publish(row.quote_id, row.attempt)
+                row.published_at = await session.scalar(select(func.now()))
+
+
+async def publish_outbox_forever(
+    container: AsyncContainer,
+    queue: StreamQueue,
+) -> None:
+    """Повторяет публикацию outbox с паузой после временного сбоя хранилища."""
     while True:
         try:
-            async with state["container"]() as scope:
-                session = await scope.get(AsyncSession)
-                async with session.begin():
-                    rows = (
-                        await session.scalars(
-                            select(QuoteOutbox)
-                            .where(QuoteOutbox.published_at.is_(None))
-                            .order_by(QuoteOutbox.id)
-                            .with_for_update(skip_locked=True)
-                            .limit(20)
-                        )
-                    ).all()
-                    for row in rows:
-                        await state["queue"].publish(row.quote_id, row.attempt)
-                        row.published_at = await session.scalar(select(func.now()))
+            await publish_outbox(container, queue)
             await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
@@ -63,29 +109,125 @@ async def publish_outbox():
             await asyncio.sleep(5)
 
 
+async def acquire_quote_lock(
+    session: AsyncSession,
+    quote_id: UUID,
+) -> bool:
+    """Пытается взять неблокирующую advisory-блокировку заявки на текущем соединении."""
+    return bool(
+        await session.scalar(
+            select(
+                func.pg_try_advisory_lock(
+                    func.hashtextextended(f"quote:{quote_id}", 0),
+                )
+            )
+        )
+    )
+
+
+async def release_quote_lock(
+    session: AsyncSession,
+    quote_id: UUID,
+) -> None:
+    """Снимает advisory-блокировку заявки, если она принадлежала этому соединению."""
+    await session.execute(
+        select(
+            func.pg_advisory_unlock(
+                func.hashtextextended(f"quote:{quote_id}", 0),
+            )
+        )
+    )
+
+
+@dataclass
+class QuoteWorker:
+    """Обрабатывает доставки очереди в отдельной сессии и удерживает блокировку заявки."""
+
+    container: AsyncContainer
+    processor: ListingProcessor
+    files: Files
+    queue: StreamQueue
+    redis: Redis
+    group: str = consumer_group
+    limit: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(concurrency))
+
+    async def handle(
+        self,
+        body: Mapping[str, Any],
+        message: RedisMessage,
+    ) -> None:
+        """Обрабатывает одну доставку и подтверждает её только после фиксации результата."""
+        parsed = QuoteMessage.from_payload(body)
+        with log_context(quote_id=str(parsed.quote_id), attempt=parsed.attempt):
+            # Блокировка сеанса сохраняется при commit и снимается при гибели воркера.
+            async with self.limit, self.container() as lock_scope:
+                lock_session = await lock_scope.get(AsyncSession)
+                if not await acquire_quote_lock(lock_session, parsed.quote_id):
+                    # Оставляем доставку неподтверждённой: текущий владелец может упасть
+                    # до ACK, а восстановление повторит попытку без занятия слота.
+                    log.info(
+                        "Заявка %s уже обрабатывается; повторим восстановление позже",
+                        parsed.quote_id,
+                    )
+                    return
+                try:
+                    async with self.container() as work_scope:
+                        repo = await work_scope.get(PostgresQuotes)
+                        service = QuoteService(repo, self.processor, self.files)
+                        await service.process(parsed.quote_id, parsed.attempt)
+                    await message.ack(self.redis, self.group)  # type: ignore[call-arg]
+                finally:
+                    await release_quote_lock(lock_session, parsed.quote_id)
+
+
+@dataclass
+class _ApplicationState:
+    """Хранит собранный воркер в пределах процесса."""
+
+    worker: QuoteWorker | None = None
+
+
+state = _ApplicationState()
+
+
+def require_worker() -> QuoteWorker:
+    """Возвращает собранный воркер или сообщает, что приложение ещё не запущено."""
+    if state.worker is None:
+        raise RuntimeError("Воркер заявок не инициализирован")
+    return state.worker
+
+
 @asynccontextmanager
-async def lifespan():
+async def lifespan() -> AsyncIterator[None]:
+    """Создаёт общие ресурсы воркера и освобождает их при остановке."""
     container = make_async_container(ApplicationProvider())
     try:
-        state["container"] = container
-        state["processor"] = DirectListingProcessor()
-        state["files"] = LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes"))
-        state["queue"] = StreamQueue(broker, stream_name())
-        redis = Redis.from_url(queue_url())
+        queue = StreamQueue(broker, runtime.queue_stream)
+        redis = Redis.from_url(runtime.queue_url)
         try:
             try:
-                await redis.xgroup_create(stream_name(), "ast-quote-workers", id="0", mkstream=True)
+                await redis.xgroup_create(
+                    runtime.queue_stream, consumer_group, id="0", mkstream=True
+                )
             except ResponseError as exc:
                 if "BUSYGROUP" not in str(exc):
                     raise
-            state["redis"] = redis
-            task = asyncio.create_task(publish_outbox())
+            worker = QuoteWorker(
+                container=container,
+                processor=DirectListingProcessor(),
+                files=LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes")),
+                queue=queue,
+                redis=redis,
+            )
+            state.worker = worker
+            task = asyncio.create_task(publish_outbox_forever(container, queue))
             try:
                 yield
             finally:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+                state.worker = None
         finally:
             await redis.aclose()
     finally:
@@ -95,48 +237,27 @@ async def lifespan():
 app = FastStream(broker, lifespan=lifespan, logger=log)
 
 
-# FastStream использует отдельные читатели для новых и зависших сообщений.
-consumer = f"{socket.gethostname()}-{uuid4().hex}"
-
-
 @broker.subscriber(
-    stream=StreamSub(stream_name(), group="ast-quote-workers", consumer=consumer),
+    stream=StreamSub(runtime.queue_stream, group=consumer_group, consumer=consumer),
     ack_policy=AckPolicy.MANUAL,
     max_workers=concurrency,
 )
 @broker.subscriber(
     stream=StreamSub(
-        stream_name(),
-        group="ast-quote-workers",
+        runtime.queue_stream,
+        group=consumer_group,
         consumer=consumer + "-recovery",
         min_idle_time=int(os.getenv("QUOTE_PENDING_IDLE_MS", "300000")),
     ),
     ack_policy=AckPolicy.MANUAL,
     max_workers=concurrency,
 )
-async def handle_quote(body: dict, message: RedisMessage):
-    quote_id, attempt = UUID(body["quote_id"]), int(body["attempt"])
-    with log_context(quote_id=str(quote_id), attempt=attempt):
-        # Блокировка сеанса сохраняется при commit и снимается при гибели воркера.
-        async with processing_limit, state["container"]() as lock_scope:
-            lock_session = await lock_scope.get(AsyncSession)
-            lock = str(quote_id)
-            acquired = await lock_session.scalar(
-                select(func.pg_try_advisory_lock(func.hashtextextended(lock, 0)))
-            )
-            if not acquired:
-                # Keep the delivery pending: the current owner may still crash before ACK.
-                # A later recovery pass can safely try again without occupying a worker slot.
-                log.info("Заявка %s уже обрабатывается; повторим восстановление позже", quote_id)
-                return
-            try:
-                async with state["container"]() as work_scope:
-                    repo = await work_scope.get(PostgresQuotes)
-                    service = QuoteService(repo, state["processor"], state["files"])
-                    await service.process(quote_id, attempt)
-                await message.ack(state["redis"], "ast-quote-workers")  # type: ignore[call-arg]
-            finally:
-                await lock_session.execute(select(func.pg_advisory_unlock(func.hashtextextended(lock, 0))))
+async def handle_quote(
+    body: dict[str, Any],
+    message: RedisMessage,
+) -> None:
+    """Передаёт доставку собранному воркеру заявок."""
+    await require_worker().handle(body, message)
 
 
 if __name__ == "__main__":

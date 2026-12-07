@@ -7,10 +7,12 @@ from bs4 import BeautifulSoup
 
 
 def _key(value: str) -> str:
+    """Нормализует название марки или модели для сравнения."""
     return re.sub(r"[\s_-]+", "", value.casefold())
 
 
 def find_model_route(html: str, *, brand: str, model: str, provider: str) -> str | None:
+    """Ищет опубликованный площадкой маршрут модели в HTML."""
     host = "auto.drom.ru" if provider == "drom" else "auto.ru"
     base = f"https://{host}/"
     wanted = _key(model)

@@ -1,4 +1,4 @@
-"""HTTP schemas for mail."""
+"""HTTP-схемы почты."""
 
 from datetime import datetime
 
@@ -8,14 +8,20 @@ from app.services.offer_progress import OfferStage, ProviderProgress
 
 
 class MailRetryRequest(BaseModel):
+    """Содержит идентификатор письма для повторной обработки."""
+
     message_id: str = Field(min_length=1, max_length=1000)
 
 
 class MailRetryResponse(BaseModel):
+    """Сообщает статус повторной обработки письма."""
+
     status: str
 
 
 class MailHistoryItem(BaseModel):
+    """Описывает одно письмо в истории обработки."""
+
     message_id: str
     uid: int
     status: str
@@ -40,6 +46,8 @@ class MailHistoryItem(BaseModel):
 
 
 class MailHistoryResponse(BaseModel):
+    """Содержит страницу истории писем и сводные счётчики."""
+
     items: list[MailHistoryItem]
     total: int
     requests: int

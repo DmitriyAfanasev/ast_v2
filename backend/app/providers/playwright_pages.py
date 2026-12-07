@@ -1,4 +1,4 @@
-"""Visible browser loader for Auto.ru, using a fresh temporary session."""
+"""Загрузчик Auto.ru через видимый браузер с новой временной сессией."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Response, Route, async_playwright
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -23,13 +23,15 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class AutoRuPage:
+    """Содержит HTML страницы и собранные данные каталога Auto.ru."""
+
     html: str
     catalog_specs: dict[str, str]
     catalog_equipment: list[str] = field(default_factory=list)
 
 
 def parse_catalog_specs(payload: object) -> dict[str, str]:
-    """Extract catalog facts; they are not facts about an individual vehicle."""
+    """Извлекает характеристики каталога, не относящиеся к конкретному автомобилю."""
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         return {}
     groups = payload["data"].get("tech_info_group")
@@ -43,7 +45,11 @@ def parse_catalog_specs(payload: object) -> dict[str, str]:
             if not isinstance(item, dict):
                 continue
             name, value, units = item.get("name"), item.get("value"), item.get("units", "")
-            if not isinstance(name, str) or not isinstance(value, str) or not isinstance(units, str):
+            if (
+                not isinstance(name, str)
+                or not isinstance(value, str)
+                or not isinstance(units, str)
+            ):
                 continue
             name = " ".join(name.split())[:150]
             value = " ".join(f"{value} {units}".split())[:500]
@@ -52,11 +58,18 @@ def parse_catalog_specs(payload: object) -> dict[str, str]:
     return result
 
 
-def matches_catalog_request(url: str, method: str, status: int, body: str | None, tech_id: str) -> bool:
+def matches_catalog_request(
+    url: str, method: str, status: int, body: str | None, tech_id: str
+) -> bool:
+    """Проверяет, относится ли ответ к каталогу нужной модификации."""
     parts = urlsplit(url)
-    if (parts.scheme != "https" or parts.hostname != "auto.ru"
-            or parts.path != "/-/ajax/desktop-search/getCatalogTechInfo/"
-            or method != "POST" or status != 200):
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "auto.ru"
+        or parts.path != "/-/ajax/desktop-search/getCatalogTechInfo/"
+        or method != "POST"
+        or status != 200
+    ):
         return False
     try:
         value = json.loads(body or "{}")
@@ -66,7 +79,7 @@ def matches_catalog_request(url: str, method: str, status: int, body: str | None
 
 
 async def open_catalog_specs(page) -> None:
-    """Open the detail panel and log which step failed for this listing."""
+    """Открывает панель характеристик и пишет в лог этап, на котором возник сбой."""
     step = "ожидание кнопки"
     try:
         button = page.get_by_role("button", name="Все характеристики", exact=True).first
@@ -82,21 +95,31 @@ async def open_catalog_specs(page) -> None:
         await options.first.wait_for(state="visible", timeout=10000)
         log.info("Auto.ru: характеристики открыты url=%s count=%s", page.url, await options.count())
     except PlaywrightError as exc:
-        log.info("Auto.ru: не удалось открыть полный список характеристик url=%s этап=%s ошибка=%s",
-                 page.url, step, type(exc).__name__)
+        log.info(
+            "Auto.ru: не удалось открыть полный список характеристик url=%s этап=%s ошибка=%s",
+            page.url,
+            step,
+            type(exc).__name__,
+        )
 
 
 async def open_equipment_options(page) -> list[str]:
-    """Read the trim catalog panel, keeping it distinct from seller equipment."""
+    """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
         if not await control.count() or not await control.first.is_visible():
             return []
         await control.first.click(timeout=5000)
         panel = page.locator('[role="dialog"] [class*="CardComplectationCurtain-"]')
-        options = panel.locator('[class*="ComplectationOptions__groupOption-"] [class*="ListItem2__listText-"]')
+        options = panel.locator(
+            '[class*="ComplectationOptions__groupOption-"] [class*="ListItem2__listText-"]'
+        )
         await options.first.wait_for(state="visible", timeout=5000)
-        result = list(dict.fromkeys(" ".join(item.split()) for item in await options.all_text_contents() if item.strip()))[:200]
+        result = list(
+            dict.fromkeys(
+                " ".join(item.split()) for item in await options.all_text_contents() if item.strip()
+            )
+        )[:200]
         try:
             await panel.get_by_test_id("Curtain__closer").click(timeout=5000)
         except PlaywrightError:
@@ -104,15 +127,23 @@ async def open_equipment_options(page) -> list[str]:
         log.info("Auto.ru: опции комплектации получены url=%s count=%s", page.url, len(result))
         return result
     except PlaywrightError as exc:
-        log.info("Auto.ru: не удалось открыть список опций url=%s ошибка=%s", page.url, type(exc).__name__)
+        log.info(
+            "Auto.ru: не удалось открыть список опций url=%s ошибка=%s",
+            page.url,
+            type(exc).__name__,
+        )
         return []
 
 
 class VisibleAutoRuLoader:
+    """Загружает Auto.ru в видимом Chromium и собирает каталог."""
+
     def __init__(self, *, pinned_ip: str | None = None) -> None:
+        """Запоминает необязательный проверенный IP."""
         self.pinned_ip = pinned_ip
 
     async def load(self, url: str) -> AutoRuPage:
+        """Открывает страницу и возвращает HTML с характеристиками каталога."""
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
         settings = get_settings()
@@ -143,10 +174,14 @@ class VisibleAutoRuLoader:
                     catalog: dict[str, str] = {}
                     catalog_ready = asyncio.Event()
 
-                    async def capture_catalog(response):
+                    async def capture_catalog(response: Response) -> None:
+                        """Разбирает подходящий ответ каталога и отмечает готовность характеристик."""
                         if not tech_id or not matches_catalog_request(
-                            response.url, response.request.method, response.status,
-                            response.request.post_data, tech_id,
+                            response.url,
+                            response.request.method,
+                            response.status,
+                            response.request.post_data,
+                            tech_id,
                         ):
                             return
                         try:
@@ -159,8 +194,12 @@ class VisibleAutoRuLoader:
                         except (PlaywrightError, ValueError, UnicodeError):
                             log.info("Auto.ru: не удалось разобрать ответ каталога url=%s", url)
 
-                    def on_response(response):
-                        if urlsplit(response.url).path != "/-/ajax/desktop-search/getCatalogTechInfo/":
+                    def on_response(response: Response) -> None:
+                        """Ставит разбор ответа каталога в очередь фоновых задач."""
+                        if (
+                            urlsplit(response.url).path
+                            != "/-/ajax/desktop-search/getCatalogTechInfo/"
+                        ):
                             return
                         task = asyncio.create_task(capture_catalog(response))
                         pending.add(task)
@@ -169,12 +208,18 @@ class VisibleAutoRuLoader:
                     if tech_id:
                         page.on("response", on_response)
                     if self.pinned_ip:
-                        async def restrict_request(route):
+
+                        async def restrict_request(route: Route) -> None:
+                            """Пропускает только публичные HTTPS-запросы к Auto.ru, остальные блокирует."""
                             parts = urlsplit(route.request.url)
                             try:
-                                allowed = (parts.scheme == "https" and parts.hostname == "auto.ru"
-                                           and parts.port in (None, 443)
-                                           and not parts.username and not parts.password)
+                                allowed = (
+                                    parts.scheme == "https"
+                                    and parts.hostname == "auto.ru"
+                                    and parts.port in (None, 443)
+                                    and not parts.username
+                                    and not parts.password
+                                )
                             except ValueError:
                                 allowed = False
                             if allowed:
@@ -208,13 +253,19 @@ class VisibleAutoRuLoader:
                         except TimeoutError:
                             pass
                     if catalog:
-                        log.info("Auto.ru: характеристики получены из каталога url=%s count=%s", url, len(catalog))
+                        log.info(
+                            "Auto.ru: характеристики получены из каталога url=%s count=%s",
+                            url,
+                            len(catalog),
+                        )
                     elif "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
                         await open_catalog_specs(page)
                     html = await page.content()
                     if len(html.encode("utf-8")) > 8_000_000:
                         raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
-                    return AutoRuPage(html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment)
+                    return AutoRuPage(
+                        html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment
+                    )
                 finally:
                     for task in pending:
                         task.cancel()

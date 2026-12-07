@@ -13,6 +13,8 @@ from app.infra.models.base import Base
 
 
 class LoginAttempt(Base):
+    """Хранит счётчик неудачных входов и срок блокировки для email."""
+
     __tablename__ = "auth_login_attempts"
     email: Mapped[str] = mapped_column(Text, primary_key=True)
     failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))

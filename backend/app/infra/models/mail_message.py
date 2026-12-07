@@ -20,13 +20,18 @@ from app.infra.models.base import Base
 
 
 class MailMessage(Base):
+    """Описывает письмо, его обработку, ответ и связанное объявление."""
+
     __tablename__ = "mail_messages"
     __table_args__ = (
         CheckConstraint("category IS NULL OR category IN ('request', 'other', 'uncertain')"),
         CheckConstraint("received_at_source IS NULL OR received_at_source IN ('imap', 'observed')"),
         Index("mail_messages_history", "mailbox", text("received_at DESC"), text("uid DESC")),
         Index(
-            "mail_messages_pending_processing", "mailbox", "validity", "uid",
+            "mail_messages_pending_processing",
+            "mailbox",
+            "validity",
+            "uid",
             postgresql_where=text("status = 'pending_processing'"),
         ),
     )

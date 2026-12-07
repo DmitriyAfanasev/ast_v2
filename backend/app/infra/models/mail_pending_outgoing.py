@@ -17,6 +17,8 @@ from app.infra.models.base import Base
 
 
 class MailPendingOutgoing(Base):
+    """Хранит исходящее письмо и состояние его доставки до подтверждения."""
+
     __tablename__ = "mail_pending_outgoing"
     __table_args__ = (
         CheckConstraint("state IN ('queued', 'sending', 'unknown')"),

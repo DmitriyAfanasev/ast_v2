@@ -8,7 +8,8 @@ router = APIRouter(prefix="/api/platforms", tags=["platforms"])
 
 
 @router.get("", response_model=list[PlatformResponse])
-async def platforms():
+async def platforms() -> list[dict[str, object]]:
+    """Возвращает доступные площадки и поддерживаемые ими типы ссылок."""
     return [
         {"id": "auto_ru", "name": "Auto.ru", "link_types": ["cars/used/sale", "cars/new/group"]},
         {

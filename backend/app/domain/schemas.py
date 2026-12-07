@@ -27,10 +27,14 @@ from app.domain.urls import validate_public_url
 
 
 class Schema(BaseModel):
-    @field_validator("brand", "model", "fuel_type", "transmission", "drive", "color", check_fields=False)
+    """Задаёт общую настройку неизменяемых моделей данных."""
+
+    @field_validator(
+        "brand", "model", "fuel_type", "transmission", "drive", "color", check_fields=False
+    )
     @classmethod
     def normalize_taxonomy_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
-
+        """Нормализует таксономические строки при проверке модели."""
         if info.field_name == "brand":
             return normalize_brand(value)
         if info.field_name == "model":
@@ -41,9 +45,12 @@ class Schema(BaseModel):
 
 
 class CarSearchFilters(Schema):
+    """Содержит параметры поиска и подбора автомобиля."""
+
     @model_validator(mode="before")
     @classmethod
     def split_combined_identity(cls, values: Any) -> Any:
+        """Разделяет слитные марку, модель и модификацию."""
         if not isinstance(values, dict):
             return values
         key = "brand" if "brand" in values else "make"
@@ -113,6 +120,7 @@ class CarSearchFilters(Schema):
     @field_validator("countries")
     @classmethod
     def validate_country_codes(cls, values: list[str]) -> list[str]:
+        """Проверяет двухбуквенные коды стран."""
         values = [v.upper() for v in values]
         if any(len(v) != 2 or not v.isascii() or not v.isalpha() for v in values):
             raise InvalidInput("countries must contain two-letter country codes")
@@ -120,6 +128,7 @@ class CarSearchFilters(Schema):
 
     @model_validator(mode="after")
     def validate_ordered_ranges(self) -> Self:
+        """Проверяет порядок нижних и верхних границ."""
         for name in ("year", "price"):
             lo, hi = getattr(self, name + "_min"), getattr(self, name + "_max")
             if lo is not None and hi is not None and lo > hi:
@@ -128,6 +137,8 @@ class CarSearchFilters(Schema):
 
 
 class CarListing(Schema):
+    """Содержит нормализованные данные одного объявления."""
+
     source: str = Field(min_length=1, max_length=50)
     external_id: str = Field(min_length=1, max_length=200)
     source_url: str | None = Field(
@@ -174,6 +185,7 @@ class CarListing(Schema):
     @field_validator("fetched_at", "published_at", "source_updated_at")
     @classmethod
     def validate_aware_time(cls, value: datetime | None) -> datetime | None:
+        """Приводит время публикации к часовому поясу UTC."""
         if value is not None and value.tzinfo is None:
             raise InvalidInput("timestamps must include a timezone")
         return value
@@ -181,6 +193,7 @@ class CarListing(Schema):
     @field_validator("source_url")
     @classmethod
     def validate_source_url(cls, value: str | None) -> str | None:
+        """Проверяет и нормализует ссылку на объявление."""
         if value is not None:
             return validate_public_url(value)
         return value
@@ -188,15 +201,18 @@ class CarListing(Schema):
     @field_validator("photos")
     @classmethod
     def validate_photo_urls(cls, values: list[str]) -> list[str]:
-
+        """Оставляет уникальные допустимые ссылки на фото."""
         return [validate_public_url(v) for v in values]
 
     @property
     def is_demo(self) -> bool:
+        """Сообщает, является ли карточка демонстрационной."""
         return self.demonstration
 
 
 class PriceLine(Schema):
+    """Содержит строку расчёта стоимости."""
+
     code: str
     label: str
     amount: Decimal = Field(ge=0, allow_inf_nan=False)
@@ -204,6 +220,8 @@ class PriceLine(Schema):
 
 
 class PriceCalculation(Schema):
+    """Содержит итоговый расчёт предложения."""
+
     mode: CalculationMode
     listing_source: str
     listing_external_id: str

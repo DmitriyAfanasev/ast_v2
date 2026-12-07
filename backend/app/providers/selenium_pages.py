@@ -21,11 +21,15 @@ from app.providers.chrome_environment import chrome_environment
 
 
 class SeleniumPageLoader:
+    """Загружает HTML площадки через Selenium и проверяет адрес."""
+
     def __init__(self, *, host: str, label: str) -> None:
+        """Запоминает разрешённый сайт и имя для сообщений."""
         self.host = host
         self.label = label
 
     def _load(self, url: str) -> str:
+        """Открывает страницу и возвращает её HTML или причину отказа."""
         self._check_url(url)
         options = webdriver.ChromeOptions()
         settings = get_settings()
@@ -37,9 +41,7 @@ class SeleniumPageLoader:
         # Let the installed Chrome choose its own current User-Agent and
         # client hints; only the locale is fixed for the Russian marketplace.
         options.add_argument("--lang=ru-RU")
-        options.add_experimental_option(
-            "prefs", {"intl.accept_languages": "ru-RU,ru,en-US,en"}
-        )
+        options.add_experimental_option("prefs", {"intl.accept_languages": "ru-RU,ru,en-US,en"})
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--no-sandbox")
         options.add_argument("--window-size=1920,1080")
@@ -48,8 +50,9 @@ class SeleniumPageLoader:
         try:
             driver = webdriver.Chrome(
                 options=options,
-                service=Service(executable_path=shutil.which("chromedriver"),
-                                env=chrome_environment()),
+                service=Service(
+                    executable_path=shutil.which("chromedriver"), env=chrome_environment()
+                ),
             )
             driver.set_page_load_timeout(25)
             # These are ordinary browser request headers, not an attempt to
@@ -57,10 +60,12 @@ class SeleniumPageLoader:
             # Referer or cookies: Drom should decide access normally.
             driver.execute_cdp_cmd(
                 "Network.setExtraHTTPHeaders",
-                {"headers": {
-                    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-                    "DNT": "1",
-                }},
+                {
+                    "headers": {
+                        "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+                        "DNT": "1",
+                    }
+                },
             )
             driver.get(url)
             self._check_url(driver.current_url)
@@ -76,9 +81,11 @@ class SeleniumPageLoader:
             for entry in driver.get_log("performance"):
                 message = json.loads(entry["message"])["message"]
                 params = message.get("params", {})
-                if (message.get("method") == "Network.responseReceived"
-                        and params.get("type") == "Document"
-                        and params.get("frameId") == main_frame):
+                if (
+                    message.get("method") == "Network.responseReceived"
+                    and params.get("type") == "Document"
+                    and params.get("frameId") == main_frame
+                ):
                     status = int(params["response"]["status"])
             if status is None:
                 raise ProviderUnavailable(f"{self.label}: не удалось определить HTTP-статус")
@@ -95,7 +102,9 @@ class SeleniumPageLoader:
                 raise ProviderUnavailable(f"HTML {self.label} превышает допустимый размер")
             if re.search(
                 r"<(?:title|h1)[^>]*>[^<]*(?:captcha|капч|доступ ограничен|"
-                r"проверка безопасности)|подтвердите, что вы не робот", html, re.IGNORECASE
+                r"проверка безопасности)|подтвердите, что вы не робот",
+                html,
+                re.IGNORECASE,
             ):
                 raise ProviderAccessRestricted(f"{self.label} запросил проверку безопасности")
             return html
@@ -108,10 +117,15 @@ class SeleniumPageLoader:
                 driver.quit()
 
     def _check_url(self, url: str) -> None:
+        """Не даёт браузеру уйти на чужой сайт."""
         parsed = urlsplit(url)
-        if (parsed.scheme != "https" or parsed.hostname != self.host
-                or parsed.port not in (None, 443)):
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != self.host
+            or parsed.port not in (None, 443)
+        ):
             raise ProviderUnavailable(f"{self.label}: недопустимый адрес страницы")
 
     async def load(self, url: str) -> str:
+        """Выполняет загрузку Selenium в отдельном потоке."""
         return await asyncio.to_thread(self._load, url)

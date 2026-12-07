@@ -1,38 +1,62 @@
-from uuid import uuid4
+from collections.abc import Callable
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from app.accounts.models import AccountIdentity, SessionUser
+from app.accounts.ports import SessionAccounts
 from app.api.main import app
 from app.core.security import hash_password, session_hash, verify_password
-from app.infra.auth import AuthStore
-from app.infra.postgres import PostgresQuotes
+from app.quotes.user_ports import UserQuotes
 
 
 class MemoryAuth:
-    def __init__(self):
-        self.user = {"id": uuid4(), "email": "user@example.com"}
-        self.sessions = {}
+    """Хранит тестовые сессии в памяти."""
+
+    def __init__(self) -> None:
+        """Создаёт тестового пользователя без активных сессий."""
+        self.user: AccountIdentity = {"id": uuid4(), "email": "user@example.com"}
+        self.sessions: dict[str, SessionUser] = {}
         self.counter = 0
 
-    async def authenticate(self, email, password):
+    async def authenticate(
+        self,
+        email: str,
+        password: str,
+    ) -> AccountIdentity | None:
+        """Проверяет учётные данные тестового пользователя."""
         return (
             self.user
             if email.lower().strip() == self.user["email"] and password == "correct-password"
             else None
         )
 
-    async def create_session(self, user_id, old_session=None):
+    async def create_session(
+        self,
+        user_id: UUID,
+        old_session: str | None = None,
+    ) -> str:
+        """Создаёт тестовую сессию и удаляет предыдущую при наличии."""
+        assert user_id == self.user["id"]
         if old_session:
             self.sessions.pop(old_session, None)
         self.counter += 1
         session = f"session-{self.counter}"
-        self.sessions[session] = self.user
+        self.sessions[session] = {**self.user, "roles": ["user"], "permissions": []}
         return session
 
-    async def get_user(self, session):
+    async def get_user(
+        self,
+        session: str,
+    ) -> SessionUser | None:
+        """Возвращает профиль тестовой сессии."""
         return self.sessions.get(session)
 
-    async def delete_session(self, session):
+    async def delete_session(
+        self,
+        session: str,
+    ) -> None:
+        """Удаляет тестовую сессию, если она существует."""
         self.sessions.pop(session, None)
 
 
@@ -57,9 +81,13 @@ def test_password_hashes_are_salted_and_verified():
 
 
 @pytest.mark.asyncio
-async def test_login_session_rotation_and_logout(monkeypatch, dishka_overrides):
+async def test_login_session_rotation_and_logout(
+    monkeypatch: pytest.MonkeyPatch,
+    dishka_overrides: Callable[[dict[type, object]], None],
+) -> None:
+    """Проверяет схемы ответов, заголовки и ротацию сессии через HTTP."""
     auth = MemoryAuth()
-    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
+    dishka_overrides({UserQuotes: OwnerRepo(uuid4()), SessionAccounts: auth})
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "true")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://test"
@@ -77,10 +105,15 @@ async def test_login_session_rotation_and_logout(monkeypatch, dishka_overrides):
             "/api/auth/login", json={"email": "USER@example.com", "password": "correct-password"}
         )
         assert login.status_code == 200
+        assert login.json() == {"id": str(auth.user["id"]), "email": auth.user["email"]}
+        assert login.headers["cache-control"] == "no-store"
         cookie = login.headers["set-cookie"].lower()
         assert "httponly" in cookie and "secure" in cookie and "samesite=strict" in cookie
         old_session = client.cookies.get("ast_session")
-        assert (await client.get("/api/auth/me")).json()["email"] == "user@example.com"
+        profile = await client.get("/api/auth/me")
+        assert profile.status_code == 200
+        assert profile.json() == {**login.json(), "roles": ["user"], "permissions": []}
+        assert profile.headers["cache-control"] == "no-store"
         assert (
             await client.post(
                 "/api/auth/login",
@@ -95,7 +128,10 @@ async def test_login_session_rotation_and_logout(monkeypatch, dishka_overrides):
             )
         ).status_code == 200
         assert old_session not in auth.sessions
-        assert (await client.post("/api/auth/logout")).status_code == 200
+        logout = await client.post("/api/auth/logout")
+        assert logout.status_code == 200
+        assert logout.json() == {"ok": True}
+        assert logout.headers["cache-control"] == "no-store"
         assert not auth.sessions
         assert (await client.get("/api/auth/me")).status_code == 401
 
@@ -103,7 +139,7 @@ async def test_login_session_rotation_and_logout(monkeypatch, dishka_overrides):
 @pytest.mark.asyncio
 async def test_cannot_read_or_retry_another_users_quote(monkeypatch, dishka_overrides):
     auth = MemoryAuth()
-    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
+    dishka_overrides({UserQuotes: OwnerRepo(uuid4()), SessionAccounts: auth})
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -119,7 +155,7 @@ async def test_cannot_read_or_retry_another_users_quote(monkeypatch, dishka_over
 @pytest.mark.asyncio
 async def test_same_origin_with_port_and_cross_site_writes(monkeypatch, dishka_overrides):
     auth = MemoryAuth()
-    dishka_overrides({PostgresQuotes: OwnerRepo(uuid4()), AuthStore: auth})
+    dishka_overrides({UserQuotes: OwnerRepo(uuid4()), SessionAccounts: auth})
     credentials = {"email": "user@example.com", "password": "correct-password"}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080"
@@ -153,12 +189,42 @@ async def test_same_origin_with_port_and_cross_site_writes(monkeypatch, dishka_o
 
 
 @pytest.mark.asyncio
-async def test_permission_check_is_independent_of_role_name():
+async def test_permission_check_is_independent_of_role_name() -> None:
+    """Разрешает доступ по праву независимо от присвоенной роли."""
     from app.api.dependencies import require_mail_history
     from fastapi import HTTPException
 
+    user: SessionUser = {
+        "id": uuid4(),
+        "email": "user@example.com",
+        "roles": ["admin"],
+        "permissions": [],
+    }
     with pytest.raises(HTTPException) as denied:
-        await require_mail_history({"roles": ["admin"], "permissions": []})
+        await require_mail_history(user)
     assert denied.value.status_code == 403
-    user = {"roles": ["auditor"], "permissions": ["mail.history.read"]}
+    user.update(roles=["auditor"], permissions=["mail.history.read"])
     assert await require_mail_history(user) is user
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "schema_name", "fields"),
+    [
+        ("/api/auth/login", "post", "LoginResponse", {"id", "email"}),
+        ("/api/auth/me", "get", "SessionUserResponse", {"id", "email", "roles", "permissions"}),
+        ("/api/auth/logout", "post", "LogoutResponse", {"ok"}),
+    ],
+)
+def test_auth_openapi_response_schema(
+    path: str,
+    method: str,
+    schema_name: str,
+    fields: set[str],
+) -> None:
+    """Проверяет, что OpenAPI описывает поля ответов авторизации."""
+    openapi = app.openapi()
+    response = openapi["paths"][path][method]["responses"]["200"]
+    assert response["content"]["application/json"]["schema"] == {
+        "$ref": f"#/components/schemas/{schema_name}",
+    }
+    assert set(openapi["components"]["schemas"][schema_name]["properties"]) == fields

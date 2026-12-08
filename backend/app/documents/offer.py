@@ -398,7 +398,7 @@ def _cover_template() -> str:
             <h3>Оснащение</h3>
             <div class="equipment-lists">
                 {% for column in equipment_columns %}
-                <ul>{% for feature in column %}<li>{{ feature }}</li>{% endfor %}</ul>
+                <ul>{% for feature in column %}<li>{{ feature.removesuffix(' (по каталогу)') }}</li>{% endfor %}</ul>
                 {% endfor %}
             </div>
         </section>

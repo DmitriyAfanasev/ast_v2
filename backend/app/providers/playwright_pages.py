@@ -4,11 +4,20 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from playwright.async_api import (
+    BrowserContext,
+    BrowserType,
+    ProxySettings,
+    Response,
+    Route,
+    async_playwright,
+)
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Response, Route, async_playwright
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -16,9 +25,41 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_profile import lock_browser_profile
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def auto_ru_browser_context(
+    chromium: BrowserType,
+    *,
+    executable_path: str,
+    args: list[str],
+    proxy: ProxySettings | None,
+    profile_path: str,
+) -> AsyncIterator[BrowserContext]:
+    """Открывает временный контекст или заблокированный сохраняемый профиль Auto.ru."""
+    if profile_path:
+        async with lock_browser_profile(profile_path):
+            context = await chromium.launch_persistent_context(
+                user_data_dir=profile_path, executable_path=executable_path, headless=False,
+                args=args, proxy=proxy, locale="ru-RU", service_workers="block",
+            )
+            try:
+                yield context
+            finally:
+                await context.close()
+    else:
+        browser = await chromium.launch(
+            executable_path=executable_path, headless=False, args=args, proxy=proxy,
+        )
+        try:
+            context = await browser.new_context(locale="ru-RU", service_workers="block")
+            yield context
+        finally:
+            await browser.close()
 
 
 def is_access_challenge(
@@ -170,117 +211,135 @@ class VisibleAutoRuLoader:
                         "--disable-quic",
                         "--disable-webrtc",
                     ]
-                browser = await playwright.chromium.launch(
+                proxy: ProxySettings | None = None
+                if settings.auto_ru_proxy_server and not self.pinned_ip:
+                    proxy = {
+                        "server": settings.auto_ru_proxy_server,
+                        "username": settings.auto_ru_proxy_username,
+                        "password": settings.auto_ru_proxy_password.get_secret_value(),
+                    }
+                async with auto_ru_browser_context(
+                    playwright.chromium,
                     executable_path=settings.browser_executable_path or "/usr/bin/chromium",
-                    headless=False,
                     args=args,
-                )
-                pending: set[asyncio.Task] = set()
-                try:
-                    page = await browser.new_page(locale="ru-RU", service_workers="block")
-                    match = re.fullmatch(
-                        r"/cars/new/group/[a-z0-9_-]+/[a-z0-9_-]+/(\d+)/\d+/[0-9]+-[a-zA-Z0-9]+/",
-                        urlsplit(url).path,
-                    )
-                    tech_id = match[1] if match else None
-                    catalog: dict[str, str] = {}
-                    catalog_ready = asyncio.Event()
-
-                    async def capture_catalog(response: Response) -> None:
-                        """Разбирает подходящий ответ каталога и отмечает готовность характеристик."""
-                        if not tech_id or not matches_catalog_request(
-                            response.url,
-                            response.request.method,
-                            response.status,
-                            response.request.post_data,
-                            tech_id,
-                        ):
-                            return
-                        try:
-                            body = await response.body()
-                            if len(body) > 1_000_000:
-                                return
-                            catalog.update(parse_catalog_specs(json.loads(body)))
-                            if catalog:
-                                catalog_ready.set()
-                        except (PlaywrightError, ValueError, UnicodeError):
-                            log.info("Auto.ru: не удалось разобрать ответ каталога url=%s", url)
-
-                    def on_response(response: Response) -> None:
-                        """Ставит разбор ответа каталога в очередь фоновых задач."""
-                        if (
-                            urlsplit(response.url).path
-                            != "/-/ajax/desktop-search/getCatalogTechInfo/"
-                        ):
-                            return
-                        task = asyncio.create_task(capture_catalog(response))
-                        pending.add(task)
-                        task.add_done_callback(pending.discard)
-
-                    if tech_id:
-                        page.on("response", on_response)
-                    if self.pinned_ip:
-
-                        async def restrict_request(route: Route) -> None:
-                            """Пропускает только публичные HTTPS-запросы к Auto.ru, остальные блокирует."""
-                            parts = urlsplit(route.request.url)
-                            try:
-                                allowed = (
-                                    parts.scheme == "https"
-                                    and parts.hostname == "auto.ru"
-                                    and parts.port in (None, 443)
-                                    and not parts.username
-                                    and not parts.password
-                                )
-                            except ValueError:
-                                allowed = False
-                            if allowed:
-                                await route.continue_()
-                            else:
-                                await route.abort()
-
-                        await page.route("**/*", restrict_request)
-                        await page.route_web_socket("**/*", lambda ws: ws.close())
-                    response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                    guard._check_url(page.url)
-                    status = response.status if response else None
-                    title = await page.title()
-                    if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
-                        raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
-                    if status is not None and 400 <= status < 500:
-                        raise ProviderRequestRejected(
-                            f"Auto.ru отклонил запрос (HTTP {status})", status_code=status
-                        )
-                    if status != 200:
-                        raise ProviderUnavailable(f"Auto.ru недоступен (HTTP {status})")
-                    catalog_equipment = []
-                    if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
-                        catalog_equipment = await open_equipment_options(page)
-                    # The site loads the catalog characteristics only after opening this panel.
-                    if tech_id:
-                        try:
-                            await asyncio.wait_for(catalog_ready.wait(), timeout=3)
-                        except TimeoutError:
-                            pass
-                    if catalog:
-                        log.info(
-                            "Auto.ru: характеристики получены из каталога url=%s count=%s",
-                            url,
-                            len(catalog),
-                        )
-                    elif "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
-                        await open_catalog_specs(page)
-                    html = await page.content()
-                    if len(html.encode("utf-8")) > 8_000_000:
-                        raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
-                    return AutoRuPage(
-                        html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment
-                    )
-                finally:
-                    for task in pending:
-                        task.cancel()
-                    if pending:
-                        await asyncio.gather(*pending, return_exceptions=True)
-                    await browser.close()
+                    proxy=proxy,
+                    profile_path="" if self.pinned_ip else settings.auto_ru_browser_profile_path,
+                ) as context:
+                    pending: set[asyncio.Task] = set()
+                    try:
+                        return await self._load_page(context, guard, url, pending)
+                    finally:
+                        for task in pending:
+                            task.cancel()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+
+    async def _load_page(
+        self,
+        context: BrowserContext,
+        guard: SeleniumPageLoader,
+        url: str,
+        pending: set[asyncio.Task],
+    ) -> AutoRuPage:
+        """Загружает страницу и собирает характеристики в открытом контексте."""
+        page = await context.new_page()
+        match = re.fullmatch(
+            r"/cars/new/group/[a-z0-9_-]+/[a-z0-9_-]+/(\d+)/\d+/[0-9]+-[a-zA-Z0-9]+/",
+            urlsplit(url).path,
+        )
+        tech_id = match[1] if match else None
+        catalog: dict[str, str] = {}
+        catalog_ready = asyncio.Event()
+
+        async def capture_catalog(response: Response) -> None:
+            """Разбирает подходящий ответ каталога и отмечает готовность характеристик."""
+            if not tech_id or not matches_catalog_request(
+                response.url,
+                response.request.method,
+                response.status,
+                response.request.post_data,
+                tech_id,
+            ):
+                return
+            try:
+                body = await response.body()
+                if len(body) > 1_000_000:
+                    return
+                catalog.update(parse_catalog_specs(json.loads(body)))
+                if catalog:
+                    catalog_ready.set()
+            except (PlaywrightError, ValueError, UnicodeError):
+                log.info("Auto.ru: не удалось разобрать ответ каталога url=%s", url)
+
+        def on_response(response: Response) -> None:
+            """Ставит разбор ответа каталога в очередь фоновых задач."""
+            if (
+                urlsplit(response.url).path
+                != "/-/ajax/desktop-search/getCatalogTechInfo/"
+            ):
+                return
+            task = asyncio.create_task(capture_catalog(response))
+            pending.add(task)
+            task.add_done_callback(pending.discard)
+
+        if tech_id:
+            page.on("response", on_response)
+        if self.pinned_ip:
+
+            async def restrict_request(route: Route) -> None:
+                """Пропускает только публичные HTTPS-запросы к Auto.ru, остальные блокирует."""
+                parts = urlsplit(route.request.url)
+                try:
+                    allowed = (
+                        parts.scheme == "https"
+                        and parts.hostname == "auto.ru"
+                        and parts.port in (None, 443)
+                        and not parts.username
+                        and not parts.password
+                    )
+                except ValueError:
+                    allowed = False
+                if allowed:
+                    await route.continue_()
+                else:
+                    await route.abort()
+
+            await page.route("**/*", restrict_request)
+            await page.route_web_socket("**/*", lambda ws: ws.close())
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        guard._check_url(page.url)
+        status = response.status if response else None
+        title = await page.title()
+        if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
+            raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
+        if status is not None and 400 <= status < 500:
+            raise ProviderRequestRejected(
+                f"Auto.ru отклонил запрос (HTTP {status})", status_code=status
+            )
+        if status != 200:
+            raise ProviderUnavailable(f"Auto.ru недоступен (HTTP {status})")
+        catalog_equipment = []
+        if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
+            catalog_equipment = await open_equipment_options(page)
+        # The site loads the catalog characteristics only after opening this panel.
+        if tech_id:
+            try:
+                await asyncio.wait_for(catalog_ready.wait(), timeout=3)
+            except TimeoutError:
+                pass
+        if catalog:
+            log.info(
+                "Auto.ru: характеристики получены из каталога url=%s count=%s",
+                url,
+                len(catalog),
+            )
+        elif "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
+            await open_catalog_specs(page)
+        html = await page.content()
+        if len(html.encode("utf-8")) > 8_000_000:
+            raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
+        return AutoRuPage(
+            html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment
+        )

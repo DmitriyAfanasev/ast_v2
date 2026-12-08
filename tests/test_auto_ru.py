@@ -380,6 +380,25 @@ def test_search_display_enrichment():
     assert car.extra["engine_volume_display"] == "3,0 л"
 
 
+def test_seller_equipment_columns_are_not_confused_with_services() -> None:
+    """Извлекает пункты списка оснащения и исключает соседние рекламные услуги."""
+    html = SCREENSHOT_HTML.replace(
+        "<span>в идеальном состоянии  катализаторы не сняты кузов заводской краски</span>",
+        '<span>Оснащение:<br/></span>'
+        '<ul class="CardDescriptionHTML__columns-example">'
+        '<li class="CardDescriptionHTML__columnsItem-example">Адаптивный круиз-контроль;</li>'
+        '<li class="CardDescriptionHTML__columnsItem-example">Цифровая приборная панель.</li>'
+        '</ul><span>После покупки доступны услуги:</span>'
+        '<ul class="CardDescriptionHTML__columns-example">'
+        '<li class="CardDescriptionHTML__columnsItem-example">Установка сигнализации</li>'
+        '</ul>',
+    )
+    (car,) = parse_auto_ru_html(html)
+    assert car.equipment == ["Адаптивный круиз-контроль", "Цифровая приборная панель"]
+    assert "Оснащение:\nАдаптивный круиз-контроль;" in car.description_original
+    assert "Установка сигнализации" not in car.equipment
+
+
 def test_description_contacts_and_recommendation_isolation():
     import json
 

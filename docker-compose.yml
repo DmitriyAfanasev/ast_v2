@@ -22,6 +22,10 @@ x-worker-environment: &worker-environment
   CODEX_PHOTO_TIMEOUT_SECONDS:
   MARKETPLACE_TRANSPORT:
   AUTO_RU_TRANSPORT:
+  AUTO_RU_PROXY_SERVER:
+  AUTO_RU_PROXY_USERNAME:
+  AUTO_RU_PROXY_PASSWORD:
+  AUTO_RU_BROWSER_PROFILE_PATH: ${AUTO_RU_BROWSER_PROFILE_PATH-/data/browser-profiles/auto-ru}
   BROWSER_HEADLESS:
   BROWSER_EXECUTABLE_PATH:
   LEASING_MARKUP_RUB:
@@ -53,6 +57,7 @@ services:
     volumes:
       - documents:${STORAGE_PATH:-/data/documents}
       - codex_auth:/home/ast/.codex
+      - auto_ru_browser_profile:/data/browser-profiles
     depends_on:
       postgres: {condition: service_healthy}
     restart: on-failure
@@ -121,6 +126,7 @@ services:
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
       - codex_auth:/home/ast/.codex
+      - auto_ru_browser_profile:/data/browser-profiles
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -154,3 +160,4 @@ volumes:
   quote_postgres_data:
   quote_redis_data:
   quote_pdf_data:
+  auto_ru_browser_profile:

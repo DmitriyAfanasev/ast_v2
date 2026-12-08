@@ -93,6 +93,29 @@ async def test_optional_or_absent_features_are_not_added():
 
 
 @pytest.mark.asyncio
+async def test_agent_receives_full_seller_description() -> None:
+    """Передаёт агенту всё описание и принимает оснащение с подтверждённой цитатой."""
+    description = "Начало описания\n" + "Прочие сведения. " * 1000 + "\nАдаптивный круиз-контроль"
+
+    class CapturingClient:
+        """Проверяет вход агента и возвращает подтверждённое оснащение."""
+
+        async def complete_structured(
+            self,
+            messages: list[dict[str, str]],
+            schema: dict,
+        ) -> str:
+            """Проверяет полный текст и возвращает структурированный ответ."""
+            assert description in json.loads(messages[1]["content"])["listing"]
+            return json.dumps(result(equipment=[{
+                "value": "Адаптивный круиз-контроль", "quote": "Адаптивный круиз-контроль",
+            }]), ensure_ascii=False)
+
+    enriched, _ = await analyze_listing(car(description), CapturingClient())
+    assert enriched.equipment == ["Адаптивный круиз-контроль"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text,vat",
     [

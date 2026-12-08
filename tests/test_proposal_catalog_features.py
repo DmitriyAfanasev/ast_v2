@@ -96,7 +96,8 @@ def test_option_count_is_not_shown_as_trim():
     assert "Подогрев сидений" in cover
 
 
-def test_catalog_equipment_has_source_without_duplicate_appendix():
+def test_catalog_equipment_has_no_label_or_duplicate_appendix():
+    """Показывает каталог без подписи и не повторяет позиции в приложении."""
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(extra={"catalog_equipment": ["Подогрев сидений", "Климат-контроль"]})
@@ -104,7 +105,7 @@ def test_catalog_equipment_has_source_without_duplicate_appendix():
         LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     pages = PdfReader(BytesIO(pdf)).pages
-    assert "по каталогу" in pages[0].extract_text()
+    assert "по каталогу" not in pages[0].extract_text()
     assert len(pages) == 1
     assert "Подогрев сидений" in pages[0].extract_text()
 

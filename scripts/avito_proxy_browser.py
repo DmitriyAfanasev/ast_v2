@@ -17,6 +17,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import cv2
 import httpx
 import numpy as np
+from dotenv import load_dotenv
 from scrapling.fetchers import StealthySession
 
 DEFAULT_PROFILE_DIR = Path.home() / ".cache" / "ast-leasing" / "avito-profile"
@@ -163,8 +164,9 @@ def clear_snap_gtk_environment() -> None:
 
 def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
     """Разбирает аргументы командной строки и проверяет параметры запуска."""
+    load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--proxy", default="http://45.134.183.35:3000", help="Адрес прокси")
+    parser.add_argument("--proxy", default=os.environ.get("AVITO_PROXY_SERVER", ""), help="Адрес прокси")
     parser.add_argument("--username", help="Логин прокси")
     parser.add_argument("--delay", type=float, default=5, help="Пауза между страницами, секунд")
     parser.add_argument("--cards", type=int, default=3, help="Число карточек после выдачи")
@@ -192,8 +194,8 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
         parser.error("Число попыток пазла должно быть от 1 до 5")
     if args.delay < 0 or not 0 <= args.cards <= 10:
         parser.error("Пауза должна быть неотрицательная, число карточек — от 0 до 10")
-    username = args.username if args.username is not None else "Kubigo3Z"
-    password = os.environ.get("AVITO_PROXY_PASSWORD", "dMW6TVhHTJyu")
+    username = args.username if args.username is not None else os.environ.get("AVITO_PROXY_USERNAME", "")
+    password = os.environ.get("AVITO_PROXY_PASSWORD", "")
     if parts.scheme == "socks5" and username:
         parser.error("Браузер не поддерживает авторизацию SOCKS5; используйте HTTP-прокси.")
     profile = Path(args.profile_dir).expanduser()

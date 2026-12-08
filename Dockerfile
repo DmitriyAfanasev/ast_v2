@@ -13,6 +13,6 @@ COPY backend/app ./backend/app
 COPY backend/alembic ./backend/alembic
 COPY alembic.ini ./alembic.ini
 COPY vendor/ast-kp-standard ./vendor/ast-kp-standard
-RUN mkdir -p /data/documents /data/quotes && useradd --create-home ast && mkdir -p /home/ast/.codex && chown -R ast:ast /app /data/documents /data/quotes /home/ast/.codex
+RUN mkdir -p /data/documents /data/quotes /data/browser-profiles && useradd --create-home ast && mkdir -p /home/ast/.codex && chown -R ast:ast /app /data/documents /data/quotes /data/browser-profiles /home/ast/.codex
 USER ast
 CMD ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]

@@ -313,7 +313,22 @@ def _seller_equipment(soup: Any) -> list[str]:
     text = _seller_description(soup)
     if not text:
         return []
-    return extract_seller_equipment(text.splitlines())
+    result = extract_seller_equipment(text.splitlines())
+    description = soup.select_one('[class*="CardDescriptionHTML-"]')
+    if description:
+        for section in description.select('ul[class*="CardDescriptionHTML__columns-"]'):
+            heading = section.find_previous_sibling()
+            if not heading or not re.fullmatch(
+                r"(?:оснащение|комплектация|опции и оснащение)\s*:?",
+                heading.get_text(" ", strip=True),
+                re.IGNORECASE,
+            ):
+                continue
+            for item in section.select('li[class*="CardDescriptionHTML__columnsItem-"]'):
+                value = mask_contacts(" ".join(item.get_text(" ", strip=True).split())).rstrip(";.").strip()
+                if value and len(value) <= 200 and "скрыт]" not in value:
+                    result.append(value)
+    return list(dict.fromkeys(result))[:60]
 
 
 def _seller_description(soup: Any) -> str:
@@ -323,7 +338,10 @@ def _seller_description(soup: Any) -> str:
         or soup.select_one('[class*="CardDescription-"]')
         or soup.select_one('[data-testid*="description"]')
     )
-    return mask_contacts(description.get_text("\n", strip=True)) if description else ""
+    if not description:
+        return ""
+    lines = (" ".join(line.split()) for line in description.get_text("\n", strip=True).splitlines())
+    return mask_contacts("\n".join(line for line in lines if line))
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
@@ -398,7 +416,7 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                 facts_parser = VehicleFactsParser()
                 facts_parser.feed(str(card))
                 attributes = facts_parser.attributes
-                car.description_original = "\n".join(facts_parser.description)
+                car.description_original = _seller_description(card) or "\n".join(facts_parser.description)
                 car.equipment = _seller_equipment(card)
                 city = card.select_one(".CardSellerNamePlace2__address .MetroListPlace__regionName")
                 if city:
@@ -526,9 +544,7 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         elif listing is primary:
             attributes = {key: value for key, value in facts.attributes.items()}
             text = " ".join(facts.rows + facts.heading)
-            listing.description_original = "\n".join(facts.description) or _seller_description(
-                locations
-            )
+            listing.description_original = _seller_description(locations) or "\n".join(facts.description)
             listing.equipment = list(dict.fromkeys(facts.equipment + _seller_equipment(locations)))
             status = locations.select_one(".CardHead__infoItem.CardHead__year")
             if status and status.get_text(" ", strip=True).casefold() == "новый":

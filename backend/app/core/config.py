@@ -20,6 +20,10 @@ class Settings(BaseSettings):
 
     marketplace_transport: Literal["http", "selenium"] = "http"
     auto_ru_transport: Literal["default", "playwright"] = "playwright"
+    auto_ru_proxy_server: str = ""
+    auto_ru_proxy_username: str = ""
+    auto_ru_proxy_password: SecretStr = SecretStr("")
+    auto_ru_browser_profile_path: str = ""
     mobile_api_username: str = ""
     mobile_api_password: str = ""
     mobile_enabled: bool = Field(

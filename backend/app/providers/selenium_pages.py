@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import logging
 import re
 import shutil
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from selenium import webdriver
@@ -17,7 +19,10 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_diagnostics import screenshot_path
 from app.providers.chrome_environment import chrome_environment
+
+log = logging.getLogger(__name__)
 
 
 class SeleniumPageLoader:
@@ -28,7 +33,12 @@ class SeleniumPageLoader:
         self.host = host
         self.label = label
 
-    def _load(self, url: str) -> str:
+    def _load(
+        self,
+        url: str,
+        *,
+        validate: Callable[[str], None] | None = None,
+    ) -> str:
         """Открывает страницу и возвращает её HTML или причину отказа."""
         self._check_url(url)
         options = webdriver.ChromeOptions()
@@ -107,14 +117,39 @@ class SeleniumPageLoader:
                 re.IGNORECASE,
             ):
                 raise ProviderAccessRestricted(f"{self.label} запросил проверку безопасности")
+            if validate is not None:
+                validate(html)
             return html
         except WebDriverException as exc:
+            if driver is not None:
+                self._save_error_screenshot(driver)
             raise ProviderUnavailable(
                 f"{self.label}: ошибка Selenium ({type(exc).__name__})"
             ) from exc
+        except Exception:
+            if driver is not None:
+                self._save_error_screenshot(driver)
+            raise
         finally:
             if driver is not None:
                 driver.quit()
+
+    def _save_error_screenshot(
+        self,
+        driver: webdriver.Chrome,
+    ) -> None:
+        """Сохраняет экран при сбое, не подменяя исходное исключение."""
+        provider = "drom" if self.host == "auto.drom.ru" else "auto_ru"
+        path = screenshot_path(f"{provider}-error")
+        if path is None:
+            return
+        try:
+            if driver.save_screenshot(str(path)):
+                log.info("Browser error screenshot saved: %s", path.name)
+            else:
+                log.warning("Browser error screenshot failed")
+        except (WebDriverException, OSError) as exc:
+            log.warning("Browser error screenshot failed: %s", type(exc).__name__)
 
     def _check_url(self, url: str) -> None:
         """Не даёт браузеру уйти на чужой сайт."""
@@ -126,6 +161,11 @@ class SeleniumPageLoader:
         ):
             raise ProviderUnavailable(f"{self.label}: недопустимый адрес страницы")
 
-    async def load(self, url: str) -> str:
+    async def load(
+        self,
+        url: str,
+        *,
+        validate: Callable[[str], None] | None = None,
+    ) -> str:
         """Выполняет загрузку Selenium в отдельном потоке."""
-        return await asyncio.to_thread(self._load, url)
+        return await asyncio.to_thread(self._load, url, validate=validate)

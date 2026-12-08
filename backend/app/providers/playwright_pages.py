@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -25,6 +25,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_diagnostics import screenshot_path
 from app.providers.browser_profile import lock_browser_profile
 from app.providers.selenium_pages import SeleniumPageLoader
 
@@ -195,7 +196,12 @@ class VisibleAutoRuLoader:
         """Запоминает необязательный проверенный IP."""
         self.pinned_ip = pinned_ip
 
-    async def load(self, url: str) -> AutoRuPage:
+    async def load(
+        self,
+        url: str,
+        *,
+        validate: Callable[[AutoRuPage], None] | None = None,
+    ) -> AutoRuPage:
         """Открывает страницу и возвращает HTML с характеристиками каталога."""
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
@@ -227,7 +233,14 @@ class VisibleAutoRuLoader:
                 ) as context:
                     pending: set[asyncio.Task] = set()
                     try:
-                        return await self._load_page(context, guard, url, pending)
+                        try:
+                            result = await self._load_page(context, guard, url, pending)
+                            if validate is not None:
+                                validate(result)
+                            return result
+                        except Exception:
+                            await self._save_error_screenshot(context)
+                            raise
                     finally:
                         for task in pending:
                             task.cancel()
@@ -235,6 +248,29 @@ class VisibleAutoRuLoader:
                             await asyncio.gather(*pending, return_exceptions=True)
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+
+    async def _save_error_screenshot(
+        self,
+        context: BrowserContext,
+    ) -> None:
+        """Сохраняет открытый экран при сбое, не подменяя исходное исключение."""
+        if not context.pages:
+            return
+        path = screenshot_path("auto_ru-error")
+        if path is None:
+            return
+        page = context.pages[-1]
+        try:
+            filters = page.get_by_text("Все фильтры", exact=True).first
+            if await filters.is_visible():
+                await filters.click(timeout=2000)
+        except PlaywrightError as exc:
+            log.warning("Browser error screenshot filters unavailable: %s", type(exc).__name__)
+        try:
+            await page.screenshot(path=str(path), timeout=5000, full_page=True)
+            log.info("Browser error screenshot saved: %s", path.name)
+        except (PlaywrightError, OSError) as exc:
+            log.warning("Browser error screenshot failed: %s", type(exc).__name__)
 
     async def _load_page(
         self,

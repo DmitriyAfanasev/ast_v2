@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.providers.base import matches
 from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
@@ -301,6 +302,20 @@ def test_score_and_vat() -> None:
     assert score_listing(listing.model_copy(update={"mileage_km": 10001}), filters) is None
 
 
+def test_requested_power_is_minimum() -> None:
+    """При заданной мощности подходят автомобили не слабее указанного значения."""
+    listing = candidate(1, 2_000_000, 1, VatStatus.UNKNOWN).listing
+    filters = CarSearchFilters(power_hp=200)
+    assert score_listing(listing.model_copy(update={"power_hp": 200}), filters) is not None
+    assert score_listing(listing.model_copy(update={"power_hp": 220}), filters) is not None
+    assert score_listing(listing.model_copy(update={"power_hp": 199}), filters) is None
+    assert score_listing(listing.model_copy(update={"power_hp": None}), filters) is None
+    assert matches(listing.model_copy(update={"power_hp": 220}), filters)
+    assert not matches(listing.model_copy(update={"power_hp": 199}), filters)
+    assert matches(listing.model_copy(update={"power_hp": None}), filters, allow_missing=True)
+    assert not matches(listing.model_copy(update={"power_hp": None}), filters)
+
+
 def test_missing_facts_are_rejected_only_when_required() -> None:
     listing = candidate(1, 35990000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"brand": "Lamborghini", "model": "Urus", "year": 2025, "city": "Москва"}
@@ -356,14 +371,25 @@ def test_russian_automatic_transmission_matches_listing() -> None:
     filters = CarSearchFilters(transmission="автоматическая")
     assert score_listing(listing, filters) is not None
     assert score_listing(listing.model_copy(update={"transmission": "manual"}), filters) is None
+    robot = listing.model_copy(update={"transmission": "robot"})
+    assert score_listing(robot, filters) is not None
+    assert matches(robot, filters)
+    assert score_listing(listing, CarSearchFilters(transmission="robot")) is None
+    assert score_listing(robot, CarSearchFilters(transmission="robot")) is not None
 
 
-def test_rounded_engine_displacement_can_match_request() -> None:
+def test_engine_displacement_uses_requested_minimum() -> None:
+    """Объём не ниже заданного подходит, меньший и неизвестный отклоняются."""
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"extra": {"engine_volume_display": "3,0 л"}}
     )
-    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2993)) is not None
-    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2000)) is None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=3000)) is not None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2000)) is not None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=3001)) is None
+    minimum = CarSearchFilters(engine_volume_cm3=3000)
+    assert score_listing(listing.model_copy(update={"extra": {}}), minimum) is None
+    assert matches(listing.model_copy(update={"engine_volume_cm3": 3500}), minimum)
+    assert not matches(listing.model_copy(update={"engine_volume_cm3": 2999}), minimum)
 
 
 def test_bmw_x3_long_name_requires_matching_badge_and_generation() -> None:

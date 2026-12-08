@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -5,6 +6,7 @@ from io import BytesIO
 
 import pytest
 from app.core.config import Settings
+from app.core.logging import JsonFormatter, log_context
 from app.documents import offer
 from app.documents.offer import (
     display_model,
@@ -19,12 +21,35 @@ from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
     OfferPreparationError,
+    _search_marketplaces,
     prepare_offer,
     prioritize_search_results,
 )
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
+
+
+async def test_provider_failure_logs_safe_reason_and_cause(monkeypatch, caplog):
+    """Диагностика сохраняет причину без текста исключения и данных письма."""
+
+    async def failing_search(name, filters, search_filters):
+        try:
+            raise ValueError("secret from provider")
+        except ValueError as exc:
+            raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
+
+    monkeypatch.setattr("app.services.leasing_workflow._search_provider", failing_search)
+    with caplog.at_level(logging.WARNING), log_context(mail_uid=315):
+        with pytest.raises(OfferPreparationError):
+            await _search_marketplaces(["auto_ru"], CarSearchFilters(), None)
+        record = next(record for record in caplog.records if "exceptions=" in record.getMessage())
+        formatted = JsonFormatter("leasing").format(record)
+    payload = json.loads(formatted)
+    assert payload["mail_uid"] == 315
+    assert "reason=load_or_parse_failed" in payload["message"]
+    assert "ProviderUnavailable -> ValueError" in payload["message"]
+    assert "secret from provider" not in formatted
 
 
 @pytest.mark.asyncio

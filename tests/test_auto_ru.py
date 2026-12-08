@@ -524,9 +524,22 @@ async def test_search_sends_requested_engine_and_price_sort_to_auto_ru() -> None
     assert dict(urls[-1].params) == {
         "with_discount": "false",
         "sort": "price-asc",
-        "displacement_from": "1900",
-        "displacement_to": "2100",
+        "displacement_from": "2000",
         "power_from": "155",
-        "power_to": "155",
         "km_age_to": "10000",
     }
+
+
+async def test_automatic_search_retains_robot_listing(caplog: pytest.LogCaptureFixture) -> None:
+    """Выдача автоматической группы не теряет найденное объявление с роботом."""
+    html = SEARCH_HTML.replace("Автомат</div>", "Робот</div>")
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, text=html, headers={"content-type": "text/html"})
+    )
+    with caplog.at_level("INFO"):
+        listings = await AutoRuProvider(transport=transport).search(
+            CarSearchFilters(transmission="automatic"),
+        )
+    assert len(listings) == 1
+    assert listings[0].transmission == "robot"
+    assert "Auto.ru search parsed=1 matched=1 returned=1" in caplog.text

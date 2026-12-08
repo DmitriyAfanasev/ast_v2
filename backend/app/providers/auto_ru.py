@@ -17,6 +17,8 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
+from app.providers.browser_diagnostics import log_search_request
+from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import find_model_route
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.providers.selenium_pages import SeleniumPageLoader
@@ -87,11 +89,9 @@ def search_query(filters: CarSearchFilters) -> str:
     if filters.sort_by_price:
         params["sort"] = "price-asc"
     if filters.engine_volume_cm3:
-        params["displacement_from"] = max(0, filters.engine_volume_cm3 - 100)
-        params["displacement_to"] = filters.engine_volume_cm3 + 100
+        params["displacement_from"] = filters.engine_volume_cm3
     if filters.power_hp is not None:
         params["power_from"] = str(filters.power_hp)
-        params["power_to"] = str(filters.power_hp)
     engine = ENGINE_GROUPS.get(filters.fuel_type or "")
     drive = DRIVE_GROUPS.get(filters.drive or "")
     if engine:
@@ -133,14 +133,22 @@ class AutoRuProvider:
 
     async def fetch_listings(self, url: str) -> list[CarListing]:
         """Загружает страницу через Playwright, Selenium или HTTP и разбирает карточки."""
+        is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
+        if is_search:
+            log_search_request("auto_ru", url)
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
             try:
-                page = await self._visible_browser.load(url)
-                listings = self._parse_listings(
-                    page.html if isinstance(page, AutoRuPage) else page,
-                    page_url=url,
-                    catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
-                )
+                listings: list[CarListing] = []
+
+                def validate(page: AutoRuPage) -> None:
+                    """Разбирает страницу до закрытия браузера для диагностики ошибок."""
+                    listings.extend(
+                        self._parse_listings(
+                            page.html, page_url=url, catalog_specs=page.catalog_specs,
+                        )
+                    )
+
+                page = await self._visible_browser.load(url, validate=validate)
                 if isinstance(page, AutoRuPage) and page.catalog_equipment:
                     for listing in listings:
                         if listing.source_url == url:
@@ -150,8 +158,14 @@ class AutoRuProvider:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
-                html = await self._browser.load(url)
-                return self._parse_listings(html, page_url=url)
+                selenium_listings: list[CarListing] = []
+
+                def validate_html(html: str) -> None:
+                    """Разбирает HTML до закрытия браузера для диагностики ошибок."""
+                    selenium_listings.extend(self._parse_listings(html, page_url=url))
+
+                await self._browser.load(url, validate=validate_html)
+                return selenium_listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         try:
@@ -216,6 +230,12 @@ class AutoRuProvider:
     ) -> list[CarListing]:
         """Разбирает HTML и запоминает ссылки и характеристики карточек."""
         self._search_html = html
+        path = urlsplit(page_url).path if page_url else ""
+        if not re.search(r"/cars/(?:new/group|used/sale)/", path) and is_empty_search(
+            html, provider="auto_ru"
+        ):
+            log.info("Auto.ru search page recognized as empty")
+            return []
         listings = parse_auto_ru_html(html, page_url=page_url)
         for listing in listings:
             if catalog_specs and listing.source_url == page_url:
@@ -280,9 +300,20 @@ class AutoRuProvider:
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
-        return [
+        matched = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
-        ][: filters.limit]
+        ]
+        log.info(
+            "Auto.ru search parsed=%s matched=%s returned=%s",
+            len(listings), len(matched), min(len(matched), filters.limit),
+        )
+        for listing in listings:
+            if listing not in matched:
+                log.info(
+                    "Auto.ru search candidate excluded id=%s transmission=%s",
+                    listing.external_id, listing.transmission,
+                )
+        return matched[: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:
         """Проверяет ссылку и импортирует конкретное объявление."""

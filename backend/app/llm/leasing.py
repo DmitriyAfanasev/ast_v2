@@ -133,6 +133,8 @@ async def extract_request(text: str, client: CompletionClient) -> CarSearchFilte
                     "or rear-wheel drive. "
                     "Use transmission values automatic, manual, cvt or robot, and fuel values "
                     "petrol, diesel, electric, hybrid or lpg. "
+                    "An explicitly requested robot, robotic gearbox, DSG or DCT is robot, "
+                    "not automatic; preserve this distinction even when a robot is automatic. "
                     "Use body_type for the requested body (e.g. пикап) and steering_wheel "
                     "as left or right when explicitly requested. Preserve all optional colors "
                     "in preferences; do not make a preferred color mandatory. "
@@ -150,6 +152,15 @@ async def extract_request(text: str, client: CompletionClient) -> CarSearchFilte
     value = json.loads(result)
     if not isinstance(value, dict):
         raise ValueError("Model response must be a JSON object")
+    robot_gearbox = re.search(
+        r"\b(?:коробк\w*|кпп)\s*[:—-]?\s*(?:робот\w*|dsg|dct)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if robot_gearbox:
+        prefix = text[max(0, robot_gearbox.start() - 30):robot_gearbox.start()].casefold()
+        if not re.search(r"(?:не|без|желательно|предпочтительно|возможно)\s*$", prefix):
+            value["transmission"] = "robot"
     # Correct the common case where a price wish is mistakenly applied to the car condition.
     required_new = re.search(
         r"(?<!\w)нов(?:ый|ая|ое|ую)\s+(?:автомобиль|машин\w*|авто)\b", text, re.I

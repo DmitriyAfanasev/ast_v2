@@ -4,6 +4,7 @@ from typing import Protocol
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import matches_transmission
 from app.pricing.engine import PricingEngine
 
 
@@ -50,10 +51,7 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         "make",
         "model",
         "fuel",
-        "transmission",
         "color",
-        "engine_volume_cm3",
-        "power_hp",
     ):
         wanted = getattr(filters, field)
         actual = getattr(listing, field)
@@ -66,6 +64,24 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
                 continue
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
+    if filters.transmission and not (
+        (listing.transmission is None and allow_missing)
+        or matches_transmission(filters.transmission, listing.transmission)
+    ):
+        return False
+    if filters.power_hp is not None and (
+        (listing.power_hp is None and not allow_missing)
+        or (listing.power_hp is not None and listing.power_hp < filters.power_hp)
+    ):
+        return False
+    if filters.engine_volume_cm3 is not None and (
+        (listing.engine_volume_cm3 is None and not allow_missing)
+        or (
+            listing.engine_volume_cm3 is not None
+            and listing.engine_volume_cm3 < filters.engine_volume_cm3
+        )
+    ):
+        return False
     if filters.countries and listing.country not in filters.countries:
         return False
     if filters.currency and listing.currency != filters.currency:

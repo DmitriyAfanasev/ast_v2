@@ -21,13 +21,20 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
+from app.providers.browser_diagnostics import log_search_request
+from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import find_model_route
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
 BASE_URL = "https://auto.drom.ru/"
 FUEL_PATHS = {"petrol": "benzin", "diesel": "dizel", "hybrid": "hybrid", "electric": "electro"}
-TRANSMISSION_IDS = {"automatic": ["2", "5"], "manual": ["1"], "robot": ["4"], "cvt": ["3"]}
+TRANSMISSION_IDS = {
+    "automatic": ["2", "3", "4", "5"],
+    "manual": ["1"],
+    "robot": ["4"],
+    "cvt": ["3"],
+}
 DRIVE_IDS = {"front": "1", "rear": "2", "full": "3"}
 COLOR_IDS = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
 
@@ -68,11 +75,9 @@ def append_search_filters(
         return path, brand_path
     params: dict[str, int | str | list[str]] = {}
     if filters.engine_volume_cm3:
-        params["mv"] = str(max(0, filters.engine_volume_cm3 - 100) / 1000)
-        params["xv"] = str((filters.engine_volume_cm3 + 100) / 1000)
+        params["mv"] = str(filters.engine_volume_cm3 / 1000)
     if filters.power_hp is not None:
         params["minpower"] = str(filters.power_hp)
-        params["maxpower"] = str(filters.power_hp)
     if filters.transmission in TRANSMISSION_IDS:
         params["transmission[]"] = TRANSMISSION_IDS[filters.transmission]
     drive = DRIVE_IDS.get(filters.drive or "")
@@ -117,10 +122,18 @@ class DromProvider:
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
         """Загружает страницу выдачи или объявления и разбирает её."""
+        if not detail:
+            log_search_request("drom", url)
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
-                html = await self._browser.load(url)
-                return self._parse_listings(html, url, detail=detail)
+                listings: list[CarListing] = []
+
+                def validate(html: str) -> None:
+                    """Разбирает HTML до закрытия браузера для диагностики ошибок."""
+                    listings.extend(self._parse_listings(html, url, detail=detail))
+
+                await self._browser.load(url, validate=validate)
+                return listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable("Не удалось разобрать страницу Drom") from exc
         try:
@@ -179,6 +192,10 @@ class DromProvider:
 
     def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
         """Разбирает HTML и запоминает ссылки и пагинацию."""
+        if not detail and is_empty_search(html, provider="drom"):
+            self._search_html = html
+            self._next_pages.pop(url, None)
+            return []
         listings = parse_drom_html(html, page_url=url if detail else None)
         if not detail:
             self._search_html = html

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     enabled_providers: str = "auto_ru,drom"
     browser_headless: bool = True
     browser_executable_path: str | None = None
+    browser_error_screenshot_dir: str = ""
 
     marketplace_transport: Literal["http", "selenium"] = "http"
     auto_ru_transport: Literal["default", "playwright"] = "playwright"

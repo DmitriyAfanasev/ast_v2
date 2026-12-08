@@ -66,6 +66,20 @@ TABLES = {
 }
 
 
+def matches_transmission(
+    requested: str,
+    actual: str | None,
+) -> bool:
+    """Сопоставляет автоматическую группу и конкретные типы коробок передач."""
+    if actual is None:
+        return False
+    wanted = normalize_taxonomy("transmission", requested)
+    found = normalize_taxonomy("transmission", actual)
+    if wanted == "automatic":
+        return found in {"automatic", "robot", "cvt"}
+    return wanted == found
+
+
 def color_alternatives(value: str | None) -> list[str]:
     """Нормализует перечисленные варианты цвета, сохраняя порядок без повторов."""
     if not value:

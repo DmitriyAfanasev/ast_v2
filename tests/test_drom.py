@@ -1,12 +1,13 @@
 import json
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
-from app.providers.drom import DromProvider
+from app.providers.drom import DromProvider, append_search_filters
 
 URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
 PHOTO = "https://s12.auto.drom.ru/photo/v2/example/gen600.jpg"
@@ -533,15 +534,23 @@ async def test_search_sends_requested_engine_and_price_sort_to_drom():
             sort_by_price=True,
         )
     )
-    from urllib.parse import parse_qs, urlsplit
-
     search_url = next(url for url in calls if "/benzin/" in url)
     query = parse_qs(urlsplit(search_url).query)
-    assert query["transmission[]"] == ["2", "5"]
-    assert query["minpower"] == query["maxpower"] == ["155"]
-    assert query["mv"] == ["1.9"] and query["xv"] == ["2.1"]
+    assert query["transmission[]"] == ["2", "3", "4", "5"]
+    assert query["minpower"] == ["155"] and "maxpower" not in query
+    assert query["mv"] == ["2.0"] and "xv" not in query
     assert query["privod"] == ["1"] and query["maxprobeg"] == ["10000"]
     assert query["order"] == ["price"]
+
+
+def test_robot_filter_uses_only_robot_code() -> None:
+    """Явный запрос робота передаёт Дрому только код роботизированной коробки."""
+    url, _ = append_search_filters(
+        CarSearchFilters(transmission="robot"),
+        "https://auto.drom.ru/porsche/panamera/",
+        "https://auto.drom.ru/porsche/",
+    )
+    assert parse_qs(urlsplit(url).query)["transmission[]"] == ["4"]
 
 
 @pytest.mark.parametrize("restricted", [False, True])

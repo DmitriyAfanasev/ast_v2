@@ -6,7 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import COLORS, color_alternatives, normalize_taxonomy
+from app.domain.taxonomy import COLORS, color_alternatives, matches_transmission, normalize_taxonomy
 
 
 class VatStatus(StrEnum):
@@ -236,12 +236,18 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             match = re.fullmatch(r"(\d+[.,]\d+)\s*л", display)
             if match:
                 volume = int(Decimal(match[1].replace(",", ".")) * 1000)
-        if volume is None or abs(volume - filters.engine_volume_cm3) > 100:
+        if volume is None or volume < filters.engine_volume_cm3:
             return None
-    for field in ("fuel_type", "transmission", "power_hp"):
+    for field in ("fuel_type",):
         wanted = getattr(filters, field)
         if wanted and str(getattr(listing, field)).casefold() != str(wanted).casefold():
             return None
+    if filters.transmission and not matches_transmission(filters.transmission, listing.transmission):
+        return None
+    if filters.power_hp is not None and (
+        listing.power_hp is None or listing.power_hp < filters.power_hp
+    ):
+        return None
     if filters.color and listing.color not in color_alternatives(filters.color):
         return None
     if filters.drive:

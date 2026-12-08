@@ -184,6 +184,16 @@ async def _search_provider(
                 "year_to": filters.year_to,
             }
         )
+    logged_fields = {
+        "brand", "model", "modification", "trim", "year_from", "year_to", "engine_volume_cm3",
+        "power_hp", "fuel_type", "transmission", "drive", "body_type", "steering_wheel",
+        "search_colors", "search_max_mileage_km", "search_recent_days", "search_no_damage",
+        "search_in_stock", "vehicle_condition", "sort_by_price", "countries",
+    }
+    log.info(
+        "Leasing search filters provider=%s filters=%s",
+        name, provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
+    )
     for attempt in range(2):
         try:
             found = await asyncio.wait_for(provider.search(provider_filters), timeout=130)
@@ -250,7 +260,12 @@ async def _search_marketplaces(
     failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
-            log.warning("Leasing provider %s failed: %s", name, type(result).__name__)
+            log.warning(
+                "Leasing provider %s failed: reason=%s exceptions=%s",
+                name,
+                _provider_failure_reason(result),
+                _exception_types(result),
+            )
             source = "Auto.ru" if name == "auto_ru" else "Дром"
             if isinstance(result, ProviderAccessRestricted):
                 reason = "площадка ограничила доступ или запросила CAPTCHA"
@@ -277,6 +292,44 @@ async def _search_marketplaces(
         for name, result in zip(names, results, strict=True)
         if isinstance(result, tuple)
     }
+
+
+def _provider_failure_reason(
+    error: BaseException,
+) -> str:
+    """Возвращает безопасную категорию отказа без текста исключения и данных запроса."""
+    if isinstance(error, ProviderAccessRestricted):
+        return "access_restricted"
+    if isinstance(error, ProviderRequestRejected):
+        return f"request_rejected_http_{error.status_code or 'unknown'}"
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(error, ProviderUnavailable):
+        message = str(error)
+        if message.startswith(("Не удалось разобрать страницу", "Не удалось загрузить или разобрать")):
+            return "load_or_parse_failed"
+        if ": ошибка браузера (" in message or ": ошибка Selenium (" in message:
+            return "browser_failed"
+        if "превышает допустимый размер" in message:
+            return "html_too_large"
+        if "не удалось определить HTTP-статус" in message:
+            return "http_status_unknown"
+        if "недоступен (HTTP " in message:
+            return "http_unavailable"
+        return "provider_unavailable"
+    return "unexpected_error"
+
+
+def _exception_types(
+    error: BaseException,
+) -> str:
+    """Возвращает типы цепочки причин без потенциально закрытых сообщений."""
+    types: list[str] = []
+    current: BaseException | None = error
+    while current is not None and len(types) < 5:
+        types.append(type(current).__name__)
+        current = current.__cause__
+    return " -> ".join(types)
 
 
 def _prioritize_details(

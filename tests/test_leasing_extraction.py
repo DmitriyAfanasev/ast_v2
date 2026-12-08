@@ -12,6 +12,16 @@ class Client:
         return json.dumps(self.value)
 
 
+@pytest.mark.parametrize("gearbox", ["Коробка робот", "КПП: DSG", "коробка роботизированная"])
+async def test_explicit_robot_overrides_wrong_automatic_from_model(gearbox: str) -> None:
+    """Явный робот не превращается в общий фильтр автоматических коробок."""
+    filters = await extract_request(
+        f"Porsche Panamera, {gearbox}",
+        Client({"brand": "Porsche", "model": "Panamera", "transmission": "automatic"}),
+    )
+    assert filters.transmission == "robot"
+
+
 @pytest.mark.asyncio
 async def test_new_car_required_even_if_agent_groups_it_with_price_wish():
     result = await extract_request(

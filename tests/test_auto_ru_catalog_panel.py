@@ -6,12 +6,31 @@ import pytest
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.playwright_pages import (
+    is_access_challenge,
     matches_catalog_request,
     open_catalog_specs,
     open_equipment_options,
     parse_catalog_specs,
 )
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+
+@pytest.mark.parametrize(
+    ("title", "url", "expected"),
+    [
+        ("Верификация", "https://auto.ru/rossiya/cars/zeekr/all/", True),
+        ("Вы не робот?", "https://auto.ru/", True),
+        ("", "https://auto.ru/tmgrdfrend/showcaptcha", True),
+        ("Купить Zeekr", "https://auto.ru/rossiya/cars/zeekr/all/", False),
+    ],
+)
+def test_auto_ru_access_challenge_detection(
+    title: str,
+    url: str,
+    expected: bool,
+) -> None:
+    """Отличает страницу проверки доступа от обычной выдачи объявлений."""
+    assert is_access_challenge(title, url) is expected
 
 
 @pytest.mark.asyncio

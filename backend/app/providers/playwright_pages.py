@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import ProxySettings, Response, Route, async_playwright
+from playwright.async_api import Response, Route, async_playwright
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -19,6 +19,18 @@ from app.providers.base import (
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+
+
+def is_access_challenge(
+    title: str,
+    url: str,
+) -> bool:
+    """Определяет страницу проверки доступа Auto.ru по заголовку или адресу."""
+    path = urlsplit(url).path.casefold()
+    return bool(
+        re.search(r"captcha|капч|вы не робот|проверка безопасности|верификаци[яи]", title, re.IGNORECASE)
+        or "showcaptcha" in path
+    )
 
 
 @dataclass(frozen=True)
@@ -158,18 +170,10 @@ class VisibleAutoRuLoader:
                         "--disable-quic",
                         "--disable-webrtc",
                     ]
-                proxy: ProxySettings | None = None
-                if settings.auto_ru_proxy_server and not self.pinned_ip:
-                    proxy = {
-                        "server": settings.auto_ru_proxy_server,
-                        "username": settings.auto_ru_proxy_username,
-                        "password": settings.auto_ru_proxy_password.get_secret_value(),
-                    }
                 browser = await playwright.chromium.launch(
                     executable_path=settings.browser_executable_path or "/usr/bin/chromium",
                     headless=False,
                     args=args,
-                    proxy=proxy,
                 )
                 pending: set[asyncio.Task] = set()
                 try:
@@ -241,9 +245,7 @@ class VisibleAutoRuLoader:
                     guard._check_url(page.url)
                     status = response.status if response else None
                     title = await page.title()
-                    if status in {401, 403, 429, 439} or re.search(
-                        r"captcha|капч|вы не робот|проверка безопасности", title, re.IGNORECASE
-                    ):
+                    if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
                         raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
                     if status is not None and 400 <= status < 500:
                         raise ProviderRequestRejected(

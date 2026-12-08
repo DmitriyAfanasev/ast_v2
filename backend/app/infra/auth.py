@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import AccountIdentity, SessionUser
 from app.core.security import (
     DUMMY_HASH,
@@ -39,11 +40,13 @@ class AuthStore:
         password_hash = hash_password(password)
         async with self.session.begin():
             user_id = uuid4()
-            await self.session.execute(
+            created = await self.session.scalar(
                 insert(User).values(
                     id=user_id, email=normalize_email(email), password_hash=password_hash
-                )
+                ).on_conflict_do_nothing(index_elements=[User.email]).returning(User.id)
             )
+            if created is None:
+                raise AccountAlreadyExists
             await self.session.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
             return {"id": user_id, "email": normalize_email(email)}
 

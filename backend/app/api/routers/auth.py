@@ -6,13 +6,40 @@ from typing import Annotated
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
+from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import SessionUser
-from app.accounts.ports import SessionAccounts
+from app.accounts.ports import AccountAdministration, SessionAccounts
 from app.api.dependencies import current_user, same_origin
-from app.api.schemas.auth import LoginBody, LoginResponse, LogoutResponse, SessionUserResponse
+from app.api.schemas.auth import (
+    LoginBody,
+    LoginResponse,
+    LogoutResponse,
+    RegistrationBody,
+    SessionUserResponse,
+)
 from app.core.security import COOKIE_NAME, SESSION_SECONDS
 
 router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=DishkaRoute)
+
+
+@router.post(
+    "/register",
+    response_model=LoginResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(same_origin)],
+)
+async def register(
+    body: RegistrationBody,
+    response: Response,
+    accounts: FromDishka[AccountAdministration],
+) -> LoginResponse:
+    """Создаёт обычного пользователя; повторный адрес возвращает конфликт."""
+    try:
+        user = await accounts.create_user(body.email, body.password)
+    except AccountAlreadyExists as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Пользователь с таким email уже существует") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return LoginResponse(**user)
 
 
 @router.post(

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Response, Route, async_playwright
+from playwright.async_api import ProxySettings, Response, Route, async_playwright
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -158,10 +158,18 @@ class VisibleAutoRuLoader:
                         "--disable-quic",
                         "--disable-webrtc",
                     ]
+                proxy: ProxySettings | None = None
+                if settings.auto_ru_proxy_server and not self.pinned_ip:
+                    proxy = {
+                        "server": settings.auto_ru_proxy_server,
+                        "username": settings.auto_ru_proxy_username,
+                        "password": settings.auto_ru_proxy_password.get_secret_value(),
+                    }
                 browser = await playwright.chromium.launch(
                     executable_path=settings.browser_executable_path or "/usr/bin/chromium",
                     headless=False,
                     args=args,
+                    proxy=proxy,
                 )
                 pending: set[asyncio.Task] = set()
                 try:

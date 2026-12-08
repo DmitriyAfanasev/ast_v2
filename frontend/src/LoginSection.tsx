@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { login } from './auth';
+import { login, register } from './auth';
 
 export default function LoginSection() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [registering, setRegistering] = useState(() => new URLSearchParams(window.location.search).get('mode') === 'register');
 
   async function submitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -11,6 +12,13 @@ export default function LoginSection() {
     setBusy(true);
     const data = new FormData(event.currentTarget);
     try {
+      if (registering) {
+        if (data.get('password') !== data.get('password_confirmation')) {
+          setError('Пароли не совпадают');
+          return;
+        }
+        await register({ email: data.get('email'), password: data.get('password') });
+      }
       await login({ email: data.get('email'), password: data.get('password') });
       window.location.assign('/quote');
     } catch (error) {
@@ -30,17 +38,18 @@ export default function LoginSection() {
           <a className="button light" href="#demo">Посмотреть демонстрацию</a>
         </div>
         <div className="auth-form">
-          <h1>Вход<span>.</span></h1>
-          <p className="small">Логин и пароль выдаются после одобрения анкеты.</p>
+          <h1>{registering ? 'Регистрация' : 'Вход'}<span>.</span></h1>
+          <p className="small">{registering ? 'Создайте учётную запись для работы с КП.' : 'Войдите в свою учётную запись.'}</p>
           <form onSubmit={submitLogin}>
             <input name="email" type="email" autoComplete="username" aria-label="Логин (email)" placeholder="Логин (email)" required/>
-            <input name="password" type="password" autoComplete="current-password" aria-label="Пароль" placeholder="Пароль" required/>
-            <button className="button orange" disabled={busy}>{busy ? 'Вход…' : 'Войти'}</button>
+            <input name="password" type="password" autoComplete={registering ? 'new-password' : 'current-password'} aria-label="Пароль" placeholder={registering ? 'Пароль — от 12 символов' : 'Пароль'} minLength={registering ? 12 : undefined} required/>
+            {registering && <input name="password_confirmation" type="password" autoComplete="new-password" aria-label="Повторите пароль" placeholder="Повторите пароль" minLength={12} required/>}
+            <button className="button orange" disabled={busy}>{busy ? 'Подождите…' : registering ? 'Зарегистрироваться' : 'Войти'}</button>
           </form>
           {error && <p role="alert" className="error">{error}</p>}
           <div className="auth-links">
             <span>Забыли пароль? Обратитесь к администратору.</span>
-            <a href="/#access">Нет доступа? Заполнить анкету</a>
+            <button type="button" className="form-link" onClick={() => { setError(''); setRegistering(!registering); }}>{registering ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт'}</button>
           </div>
         </div>
       </div>

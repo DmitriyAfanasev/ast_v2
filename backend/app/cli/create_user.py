@@ -5,8 +5,8 @@ import asyncio
 import getpass
 
 from dishka import make_async_container
-from sqlalchemy.exc import IntegrityError
 
+from app.accounts.errors import AccountAlreadyExists
 from app.accounts.ports import AccountAdministration
 from app.core.security import normalize_email
 from app.infra.container import ApplicationProvider
@@ -41,7 +41,7 @@ def main() -> None:
         parser.error("Пароли не совпадают")
     try:
         asyncio.run(create(email, password))
-    except IntegrityError:
+    except AccountAlreadyExists:
         parser.error("Пользователь с таким email уже существует")
     print("Пользователь создан.")
 

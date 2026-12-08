@@ -3,8 +3,9 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import AccountIdentity, SessionUser
-from app.accounts.ports import SessionAccounts
+from app.accounts.ports import AccountAdministration, SessionAccounts
 from app.api.main import app
 from app.core.security import hash_password, session_hash, verify_password
 from app.quotes.user_ports import UserQuotes
@@ -69,6 +70,47 @@ class OwnerRepo:
 
     async def get(self, quote_id):
         return None
+
+
+class MemoryRegistration:
+    """Создаёт учётные записи в памяти для проверки HTTP-контракта."""
+
+    def __init__(self) -> None:
+        """Инициализирует пустой список адресов."""
+        self.users: dict[str, AccountIdentity] = {}
+
+    async def create_user(
+        self,
+        email: str,
+        password: str,
+    ) -> AccountIdentity:
+        """Создаёт пользователя или сообщает о занятом адресе."""
+        if email in self.users:
+            raise AccountAlreadyExists
+        user: AccountIdentity = {"id": uuid4(), "email": email}
+        self.users[email] = user
+        return user
+
+
+@pytest.mark.asyncio
+async def test_registration_validation_duplicates_and_origin(
+    dishka_overrides: Callable[[dict[type, object]], None],
+) -> None:
+    """Проверяет регистрацию, повторный адрес, пароль и источник запроса."""
+    accounts = MemoryRegistration()
+    dishka_overrides({AccountAdministration: accounts})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        body = {"email": "USER@example.com", "password": "long-enough-password"}
+        assert (await client.post("/api/auth/register", json=body, headers={"origin": "https://evil"})).status_code == 403
+        assert (await client.post("/api/auth/register", json={**body, "password": "short"})).status_code == 422
+        assert (await client.post("/api/auth/register", json={**body, "email": "invalid"})).status_code == 422
+        result = await client.post("/api/auth/register", json=body)
+        assert result.status_code == 201
+        assert result.json()["email"] == "user@example.com"
+        assert result.headers["cache-control"] == "no-store"
+        assert (await client.post("/api/auth/register", json=body)).status_code == 409
 
 
 def test_password_hashes_are_salted_and_verified():

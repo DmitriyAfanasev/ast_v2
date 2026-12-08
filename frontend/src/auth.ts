@@ -20,6 +20,14 @@ export function login(credentials: { email: FormDataEntryValue | null; password:
   });
 }
 
+export function register(credentials: { email: FormDataEntryValue | null; password: FormDataEntryValue | null }) {
+  return request<LoginResponse>('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(credentials),
+  });
+}
+
 export function loadSessionUser() {
   return request<SessionUser>('/api/auth/me');
 }

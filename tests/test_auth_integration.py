@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from app.accounts.errors import AccountAlreadyExists
 from app.core.security import session_hash
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
@@ -26,6 +27,8 @@ async def test_auth_storage_and_quote_ownership() -> None:
         auth = AuthStore(session)
         email = f"{uuid4()}@example.com"
         user = await auth.create_user(email.upper(), "correct-password")
+        with pytest.raises(AccountAlreadyExists):
+            await auth.create_user(email, "another-password")
         assert await auth.authenticate(email, "wrong") is None
         assert (await auth.authenticate(email.upper(), "correct-password"))["id"] == user["id"]
         token = await auth.create_session(user["id"])

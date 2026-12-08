@@ -1,4 +1,3 @@
-import { useState, type FormEvent } from 'react';
 import Demo from './Demo';
 import LoginSection from './LoginSection';
 
@@ -20,20 +19,10 @@ const features = [
   },
 ];
 
-const occupations = [
-  'Менеджер лизинговой компании',
-  'Закупщик автосалона',
-  'Перекуп / автобизнес',
-  'Частный клиент — ищу авто себе',
-  'Корпоративный закупщик (парк авто)',
-  'Сотрудник АСТ avtonds.ru',
-  'Другое',
-];
-
 const benefits = [
   '30 поисков в день на менеджера',
   'Ваша ссылка или поисковый запрос',
-  'Доступ после одобрения анкеты',
+  'Регистрация на сайте',
 ];
 
 function Hero() {
@@ -48,7 +37,7 @@ function Hero() {
           <a className="button orange" href="#access">Получить доступ　→</a>
           <a className="button outline" href="#demo">▷　Посмотреть пример</a>
         </div>
-        <p className="small">Доступ после аккредитации · Без собственных ключей ИИ</p>
+        <p className="small">Регистрация на сайте · Без собственных ключей ИИ</p>
       </div>
     </section>
   );
@@ -101,35 +90,18 @@ function Audience() {
 }
 
 function Access() {
-  const [notice, setNotice] = useState(false);
-
-  function submitApplication(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setNotice(true);
-  }
-
   return (
     <section className="access" id="access">
       <div className="container access-grid">
         <div>
           <p className="eyebrow">СЛЕДУЮЩИЙ ЗАПРОС — УЖЕ В СЕРВИСЕ</p>
           <h2>Получите доступ к Автоподбору ИИ.</h2>
-          <p>Оставьте заявку, расскажите, чем занимаетесь. Администратор рассмотрит анкету; после одобрения вы получите логин и пароль.</p>
-          <p className="small">Это заявка на аккредитацию, а не оформление платной подписки.</p>
+          <p>Создайте учётную запись и приступайте к работе.</p>
         </div>
-        <form onSubmit={submitApplication}>
-          <input aria-label="Имя" placeholder="Имя" required/>
-          <input aria-label="Контактный телефон" placeholder="Контактный телефон" type="tel" required/>
-          <input aria-label="Email" placeholder="Email" type="email" required/>
-          <input aria-label="Telegram" placeholder="Telegram (@username)"/>
-          <select aria-label="Должность или род занятий" defaultValue="" required>
-            <option value="" disabled>Должность или род занятий</option>
-            {occupations.map(occupation => <option key={occupation}>{occupation}</option>)}
-          </select>
-          <button className="button orange">Отправить анкету</button>
-          {notice && <p role="status">Отправка анкеты пока не подключена.</p>}
+        <div>
+          <a className="button orange" href="/auth?mode=register">Зарегистрироваться</a>
           <a className="form-link" href="/auth">У меня есть логин — войти</a>
-        </form>
+        </div>
       </div>
     </section>
   );

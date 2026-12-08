@@ -563,6 +563,7 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
             "Подогрев руля",
             "Электропривод багажника",
             "Ассистент движения по полосе",
+            "Дополнительная опция для проверки переноса",
         ],
         extra={"attributes": {"Привод": "4WD"}},
     )
@@ -576,7 +577,12 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
     assert "Автодоводчики дверей" in cover and "M Sport" in cover
-    assert "Электропривод багажника" in cover and "Ассистент движения по полосе" not in cover
+    assert "Электропривод багажника" in cover and "Ассистент движения по полосе" in cover
+    assert "Дополнительная опция для проверки переноса" not in cover
+    assert any(
+        "Дополнительная опция для проверки переноса" in page.extract_text()
+        for page in PdfReader(BytesIO(pdf)).pages[1:]
+    )
     assert "Условия" not in cover and "Черновик" not in cover
     assert "Действительно до" not in cover and "1.0.0-rc3" not in cover
     assert rendered_html[0].count("<ul>") == 2

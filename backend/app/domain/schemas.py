@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AliasChoices,
@@ -22,6 +22,7 @@ from app.domain.taxonomy import (
     normalize_model,
     normalize_taxonomy,
     split_brand_model,
+    split_model_restyling,
 )
 from app.domain.urls import validate_public_url
 
@@ -73,9 +74,28 @@ class CarSearchFilters(Schema):
             raise InvalidInput("Укажите марку и модель отдельно: в полях указаны разные модели")
         return {**values, key: brand, "model": explicit_model or embedded_model}
 
+    @model_validator(mode="before")
+    @classmethod
+    def separate_restyling(
+        cls,
+        values: Any,
+    ) -> Any:
+        """Переносит приписанный модели рестайлинг в отдельное условие поиска."""
+        if not isinstance(values, dict) or not isinstance(model := values.get("model"), str):
+            return values
+        family, restyling = split_model_restyling(model)
+        if restyling is None:
+            return values
+        stated = values.get("restyling")
+        # Номер в исходном названии уточняет общее указание модели.
+        if stated is None or stated == "any":
+            stated = restyling
+        return {**values, "model": family, "restyling": stated}
+
     brand: str | None = Field(default=None, validation_alias=AliasChoices("brand", "make"))
     make = property(lambda self: self.brand)
     model: str | None = None
+    restyling: Literal["any"] | Annotated[int, Field(ge=1, le=9)] | None = None
     city: str | None = Field(default=None, max_length=200)
     modification: str | None = Field(default=None, max_length=100)
     trim: str | None = Field(default=None, max_length=100)
@@ -107,6 +127,9 @@ class CarSearchFilters(Schema):
     preferences: str = Field(
         default="", validation_alias=AliasChoices("preferences", "additional_wishes")
     )
+    search_request: str = Field(default="", exclude=True)
+    vat_required: bool = False
+    excluded_interior_colors: list[str] = Field(default_factory=list)
     fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
     fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None

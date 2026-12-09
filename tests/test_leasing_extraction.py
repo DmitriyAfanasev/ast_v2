@@ -4,6 +4,23 @@ import pytest
 from app.llm.leasing import MailKind, classify_mail, extract_request
 
 
+@pytest.mark.parametrize(
+    ("model", "restyling"),
+    [("GLE рестайлинг", "any"), ("GLE новый ристалинг", "any"), ("GLE 2-й рестайлинг", 2)],
+)
+async def test_extract_separates_restyling_from_the_model(
+    model: str,
+    restyling: str | int,
+) -> None:
+    """Исправляет наблюдаемый ответ модели, сохраняя запрошенный рестайлинг."""
+    filters = await extract_request(
+        f"Здравствуйте, хочу Mercedes-Benz {model}",
+        Client({"brand": "Mercedes-Benz", "model": model}),
+    )
+    assert filters.model == "GLE"
+    assert filters.restyling == restyling
+
+
 class Client:
     def __init__(self, value: dict) -> None:
         self.value = value

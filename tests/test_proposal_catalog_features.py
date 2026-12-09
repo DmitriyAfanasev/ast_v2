@@ -67,7 +67,8 @@ def test_catalog_technical_specs_are_not_presented_as_equipment():
     assert proposal_features(listing(extra={"attributes": {"Привод": "полный"}})) == []
 
 
-def test_generated_offer_shows_seller_features_and_catalog_appendix():
+def test_generated_offer_shows_seller_features_on_one_page() -> None:
+    """Проверяет, что характеристики каталога не создают отдельную страницу."""
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(
@@ -77,11 +78,12 @@ def test_generated_offer_shows_seller_features_and_catalog_appendix():
         LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     pages = PdfReader(BytesIO(pdf)).pages
+    assert len(pages) == 1
     cover = pages[0].extract_text()
     assert "Цифровая приборная панель" in cover
     assert "Мультимедийный экран" in cover
     assert "(каталог)" not in cover
-    assert "Характеристики модификации" in pages[1].extract_text()
+    assert "Характеристики модификации" not in cover
 
 
 def test_option_count_is_not_shown_as_trim():
@@ -97,7 +99,7 @@ def test_option_count_is_not_shown_as_trim():
 
 
 def test_catalog_equipment_has_no_label_or_duplicate_appendix():
-    """Показывает каталог без подписи и не повторяет позиции в приложении."""
+    """Показывает ключевое оснащение из каталога на одной странице."""
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(extra={"catalog_equipment": ["Подогрев сидений", "Климат-контроль"]})
@@ -110,11 +112,12 @@ def test_catalog_equipment_has_no_label_or_duplicate_appendix():
     assert "Подогрев сидений" in pages[0].extract_text()
 
 
-def test_equipment_appendix_contains_only_items_not_on_cover():
+def test_long_equipment_list_prints_only_key_options() -> None:
+    """Оставляет приоритетные опции из объявления и каталога на одной странице."""
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
-    seller = [f"Опция продавца {i:02}" for i in range(15)]
-    catalog = ["Опция продавца 00", *[f"Опция каталога {i:02}" for i in range(5)]]
+    seller = [*[f"Опция продавца {i:02}" for i in range(15)], "Камера кругового обзора"]
+    catalog = ["Опция продавца 00", "Адаптивный круиз-контроль"]
     car = listing(equipment=seller, extra={"catalog_equipment": catalog})
     pages = PdfReader(
         BytesIO(
@@ -125,12 +128,11 @@ def test_equipment_appendix_contains_only_items_not_on_cover():
             )
         )
     ).pages
-    assert len(pages) == 2
+    assert len(pages) == 1
     cover = " ".join(pages[0].extract_text().split())
-    appendix = " ".join(pages[1].extract_text().split())
-    for item in seller + catalog[1:]:
-        assert (item in cover) != (item in appendix)
-    assert "Оснащение по каталогу комплектации" in appendix
+    assert "Камера кругового обзора" in cover and "Адаптивный круиз-контроль" in cover
+    assert cover.count("Опция продавца 00") == 1
+    assert "Опция продавца 14" not in cover
 
 
 @pytest.mark.asyncio

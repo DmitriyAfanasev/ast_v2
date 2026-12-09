@@ -40,7 +40,7 @@ def test_price_and_unknown_vat() -> None:
     assert final_price(included, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
     assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
-    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
+    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
 
 
 def test_vat_label_in_listing_attributes() -> None:
@@ -256,6 +256,33 @@ def test_model_badge_matching_is_independent_of_brand() -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "model", "title", "attributes"),
+    [
+        ("auto_ru", "gle_klasse", "Mercedes-Benz GLE 450 d II (V167) Рестайлинг 2", {}),
+        ("drom", "GLE-Class", "Mercedes-Benz GLE-Class", {"Поколение": "2 поколение, 2 рестайлинг"}),
+    ],
+)
+def test_gle_restyling_matches_platform_model_and_generation(
+    source: str,
+    model: str,
+    title: str,
+    attributes: dict[str, str],
+) -> None:
+    """Принимает GLE со вторым рестайлингом на обеих площадках."""
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
+        "source": source, "brand": "Mercedes-Benz", "model": model,
+        "title": title, "year": 2026, "extra": {"attributes": attributes},
+    })
+    filters = CarSearchFilters(brand="Mercedes-Benz", model="GLE рестайлинг", year_from=2026)
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing, filters.model_copy(update={"restyling": 2})) is not None
+    assert score_listing(listing, filters.model_copy(update={"restyling": 1})) is None
+    assert score_listing(listing.model_copy(update={"model": "GLE Coupe"}), filters) is None
+    without_restyling = listing.model_copy(update={"title": "Mercedes-Benz GLE", "extra": {}})
+    assert score_listing(without_restyling, filters) is None
 
 
 def test_minimum_year_is_a_requirement_not_a_preference() -> None:

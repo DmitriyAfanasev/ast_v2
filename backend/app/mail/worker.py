@@ -24,9 +24,11 @@ from app.domain.errors import InvalidInput, StateConflict
 from app.infra.container import ApplicationProvider
 from app.llm.codex_cli import CompletionClient
 from app.llm.leasing import MailKind, classify_mail, leasing_client
+from app.mail.models import NO_OFFER_STATUS
 from app.mail.store import ClaimedMail, MailStore
-from app.services.leasing_workflow import OfferPreparationError, prepare_offer
+from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
 from app.services.mailbox import Mailbox, RetryableSendError
+from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
 
 log = logging.getLogger("app.mail.worker")
@@ -156,9 +158,10 @@ async def process_message(
     claim: ClaimedMail,
     processing: MailProcessing,
 ) -> None:
-    """Классифицирует письмо и атомарно ставит подготовленный ответ в очередь."""
+    """Сохраняет итог поиска и ставит ответ в очередь только при наличии КП."""
     message = claim.message
     failure_reason = "Не удалось определить тип обращения."
+    diagnostics = OfferDiagnostics()
 
     async def report_progress(
         stage: OfferStage,
@@ -196,34 +199,37 @@ async def process_message(
                 processing.pricing.leasing_vat_rate,
                 processing.pricing.leasing_markup_rub,
                 report_progress=report_progress,
+                diagnostics=diagnostics,
             )
-            pdf = offer.pdf if offer else None
-            body = (
-                "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
-                if pdf
-                else "Подходящий автомобиль по текущей выборке объявлений не найден."
-            )
+            if offer is None or not offer.pdf:
+                await store.finish_message(claim, NO_OFFER_STATUS, processing_error=diagnostics.summary())
+                return
+            body = "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
             failure_reason = "Не удалось подготовить ответ к отправке."
             await store.set_progress(claim, OfferStage.PREPARING_REPLY)
-            outgoing = mailbox.build_reply(message, body, pdf)
+            outgoing = mailbox.build_reply(message, body, offer.pdf)
             part = outgoing.get_body(preferencelist=("plain",))
             response_text = part.get_content() if part else body
             await store.queue_reply(
                 claim,
                 outgoing.as_bytes(policy=policy.SMTP),
                 response_text,
-                pdf,
-                listing_url=offer.listing_url if offer else None,
+                offer.pdf,
+                listing_url=offer.listing_url,
             )
         except SQLAlchemyError:
             # Restart under the mailbox lock so uncertain database commits are recovered.
             raise
+        except NoPreparedOffer as exc:
+            await store.finish_message(
+                claim, NO_OFFER_STATUS, processing_error=diagnostics.summary(str(exc)),
+            )
         except Exception as exc:
             log.exception("Mail processing failed")
             await store.finish_message(
                 claim,
                 "failed_or_delivery_unknown",
-                processing_error=str(exc)
+                processing_error=diagnostics.summary(str(exc))
                 if isinstance(exc, OfferPreparationError)
                 else failure_reason,
             )

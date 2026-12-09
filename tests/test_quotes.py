@@ -290,6 +290,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         price=1000000,
         currency="RUB",
         country="RU",
+        description_original="" if analysis_fails else "Цена с НДС.",
     )
     captured = {}
     stages = []
@@ -340,7 +341,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         )
     ).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
-    assert captured["price"] == Decimal(1000000)
+    assert captured["price"] == (Decimal(1220000) if analysis_fails else Decimal(1000000))
     assert captured["equipment"] == (["Камера кругового обзора"] if analysis_fails else ["Камера кругового обзора", "Панорамная крыша"])
     assert stages == [
         QuoteStage.ANALYZING_LISTING,
@@ -423,7 +424,7 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
             "5900000.00",
         ),
         ("Цена без НДС.", None, "excluded", "7176000.00"),
-        ("Возможна цена с полным НДС.", None, "unknown", "5900000.00"),
+        ("Возможна цена с полным НДС.", None, "unknown", "7176000.00"),
         ("Цена без НДС.", Decimal("6212345.57"), "excluded", "6212345.57"),
     ],
 )

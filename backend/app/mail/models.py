@@ -4,6 +4,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TypedDict
 
+NO_OFFER_STATUS = "no_offer"
+
 
 class MailRetryResult(StrEnum):
     """Описывает итог попытки поставить почтовую заявку в очередь."""

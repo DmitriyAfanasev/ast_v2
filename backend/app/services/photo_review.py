@@ -43,12 +43,14 @@ class ReviewedPhotos(list[bytes | None]):
         *,
         body_color: str | None = None,
         interior_color: str | None = None,
+        verified_interior_color: str | None = None,
         diagnostics: dict[str, int] | None = None,
     ) -> None:
         """Создаёт список фото и сохраняет необязательные оценки."""
         super().__init__(images)
         self.body_color = body_color
         self.interior_color = interior_color
+        self.verified_interior_color = verified_interior_color
         self.diagnostics = diagnostics or {}
 
 
@@ -145,6 +147,22 @@ def consensus_color(observations: Iterable[str | None]) -> str | None:
         return None
     color, votes = counts.most_common(1)[0]
     return color if votes * 2 > counts.total() else None
+
+
+def verified_seat_color(
+    reviews: Iterable[PhotoReview],
+) -> str | None:
+    """Подтверждает цвет обивки по двум или более согласованным ракурсам салона."""
+    colors = [
+        review.interior_color
+        for review in reviews
+        if not review.review_failed
+        and review.view_certain
+        and review.view in {"dashboard", "rear_seats"}
+        and review.view_quality >= 3
+        and review.interior_color is not None
+    ]
+    return colors[0] if len(colors) >= 2 and len(set(colors)) == 1 else None
 
 
 def review_messages(
@@ -544,8 +562,14 @@ async def process_selected_photos(
     return processed, drom_backups
 
 
-async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> ReviewedPhotos:
-    """Выбирает до шести ракурсов и заменяет кадры, не прошедшие проверку."""
+async def prepare_reviewed_photos(
+    urls: list[str],
+    client: ImageReviewer,
+    *,
+    excluded_interior_colors: Iterable[str] = (),
+) -> ReviewedPhotos:
+    """Выбирает до шести ракурсов после проверки обязательного цвета салона."""
+    excluded = {color for value in excluded_interior_colors if (color := parse_photo_color(value))}
     images: list[bytes] = []
     seen: set[bytes] = set()
     reviews: list[PhotoReview] = []
@@ -554,6 +578,9 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
     limit = min(len(urls), 30)
     offset = 0
     while True:
+        seat_color = verified_seat_color(reviews) if excluded else None
+        if seat_color is not None and seat_color in excluded:
+            return ReviewedPhotos([], verified_interior_color=seat_color)
         safe_indexes = [
             i
             for i, review in enumerate(reviews)
@@ -569,7 +596,8 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
                 not any(r.categorized for r in safe) or {"dashboard", "rear_seats", "door"} <= found
             )
         )
-        if offset < limit and not enough_photos:
+        missing_color = bool(excluded) and seat_color is None
+        if offset < limit and (not enough_photos or missing_color):
             batch = []
             for url in urls[offset : min(offset + 6, limit)]:
                 image = await asyncio.to_thread(proposal_photo, [url])
@@ -587,6 +615,8 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
                 images.extend(batch)
                 reviews.extend(await review_in_batches(batch, client))
             continue
+        if missing_color:
+            return ReviewedPhotos([])
         chosen = select_photo_indexes(safe_indexes, reviews)
         pending = [i for i in chosen if i is not None and i not in processed]
         if not pending:
@@ -635,6 +665,7 @@ async def prepare_reviewed_photos(urls: list[str], client: ImageReviewer) -> Rev
         selected_images,
         body_color=consensus_color(review.body_color for review in reviews),
         interior_color=consensus_color(review.interior_color for review in reviews),
+        verified_interior_color=verified_seat_color(reviews),
         diagnostics={
             "photo_urls": len(urls),
             "downloaded_unique": len(images),

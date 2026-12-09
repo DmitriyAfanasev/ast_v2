@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.documents.offer import render_offer
 from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
-from app.llm.listing_analysis import analyze_listing, listing_source_text
+from app.llm.listing_analysis import analyze_listing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.base import (
     ProviderAccessRestricted,
@@ -25,7 +25,7 @@ from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.links import resolve_link as resolve_link
 from app.quotes.models import PreparedQuote, QuoteError, QuoteStage, VehicleInfo
 from app.quotes.ports import ReportStage
-from app.services.leasing_selection import LeasingCandidate, explicit_price_vat, final_price
+from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
 
 log = logging.getLogger(__name__)
@@ -112,14 +112,13 @@ class DirectListingProcessor:
         if report_stage is not None:
             await report_stage(QuoteStage.ANALYZING_LISTING)
         try:
-            listing, vat = await analyze_listing(listing, leasing_client(get_settings()))
+            listing, _ = await analyze_listing(listing, leasing_client(get_settings()))
         except Exception:
             log.warning(
                 "Codex listing analysis failed for %s; using parsed details",
                 platform,
                 exc_info=True,
             )
-            vat, _ = explicit_price_vat(listing_source_text(listing))
         if equipment:
             combined = clean_equipment([*equipment, *listing.equipment])
             try:
@@ -131,7 +130,7 @@ class DirectListingProcessor:
             listing = listing.model_copy(update={"equipment": combined})
         if report_stage is not None:
             await report_stage(QuoteStage.PREPARING_PHOTOS)
-        candidate = LeasingCandidate(listing, vat, Decimal(0))
+        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
         price = manual_price_rub
         if price is None:
             price = final_price(

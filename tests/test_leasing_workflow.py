@@ -25,6 +25,7 @@ from app.services.leasing_workflow import (
     prepare_offer,
     prioritize_search_results,
 )
+from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
@@ -50,6 +51,123 @@ async def test_provider_failure_logs_safe_reason_and_cause(monkeypatch, caplog):
     assert "reason=load_or_parse_failed" in payload["message"]
     assert "ProviderUnavailable -> ValueError" in payload["message"]
     assert "secret from provider" not in formatted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interior_text", "photo_color", "selected"),
+    [
+        ("Салон: бежевый", None, 5),
+        ("", "beige", 5),
+        ("", "red", None),
+        ("", None, 6),
+        ("Салон: красный", "beige", None),
+    ],
+)
+async def test_offer_checks_next_batch_and_verifies_interior(
+    monkeypatch: pytest.MonkeyPatch,
+    interior_text: str,
+    photo_color: str | None,
+    selected: int | None,
+) -> None:
+    """Готовит КП по шестой карточке только с разрешённым цветом салона."""
+    listings = [
+        CarListing(
+            source="auto_ru",
+            external_id=str(index),
+            brand="Porsche",
+            model="Cayenne",
+            year=2025,
+            price=10_000_000 + index,
+            currency="RUB",
+            country="RU",
+            description_original=interior_text if index == 5 else "Цена с НДС\nСалон: чёрный",
+            equipment=["Подогрев сидений"],
+            source_url=f"https://example.com/{index}",
+            photos=["https://example.com/photo.jpg"] if index == 5 else [],
+        )
+        for index in range(6)
+    ]
+    if selected == 6:
+        listings.append(listings[5].model_copy(update={
+            "external_id": "6",
+            "source_url": "https://example.com/6",
+            "description_original": "Салон: бежевый",
+        }))
+
+    class Provider:
+        """Возвращает найденные карточки как источник Codex."""
+
+        async def search(
+            self,
+            filters: CarSearchFilters,
+        ) -> list[CarListing]:
+            """Возвращает шесть карточек в порядке цены."""
+            return listings[:6]
+
+        async def search_additional(
+            self,
+            filters: CarSearchFilters,
+        ) -> list[CarListing]:
+            """Возвращает седьмую карточку после исчерпания исходной выдачи."""
+            return listings[6:]
+
+        async def get_listing(
+            self,
+            listing_id: str,
+        ) -> CarListing:
+            """Возвращает карточку по идентификатору."""
+            return listings[int(listing_id)]
+
+    async def extract(
+        text: str,
+        client: object,
+    ) -> CarSearchFilters:
+        """Задаёт обязательные условия сделки и цвета салона."""
+        return CarSearchFilters(
+            brand="Porsche", model="Cayenne", year_from=2025,
+            vat_required=True, excluded_interior_colors=["black", "red"],
+        )
+
+    async def analyze(
+        listing: CarListing,
+        client: object,
+    ) -> tuple[CarListing, VatStatus]:
+        """Возвращает сведения карточки без вызова модели."""
+        return listing, VatStatus.INCLUDED
+
+    async def review(
+        urls: list[str],
+        client: object,
+        *,
+        excluded_interior_colors: list[str] | None = None,
+    ) -> ReviewedPhotos:
+        """Возвращает обложку и результат проверки обивки на снимках."""
+        assert urls == ["https://example.com/photo.jpg"]
+        return ReviewedPhotos([b"photo"], verified_interior_color=photo_color)
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer",
+        lambda candidate, total, images: str(total).encode(),
+    )
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "Заявка на Porsche", Settings(enabled_providers="codex"), Decimal("0.22"), Decimal(0),
+        diagnostics=diagnostics,
+    )
+    if selected is not None:
+        assert result is not None
+        assert result.listing_url == f"https://example.com/{selected}"
+        assert result.pdf == b"12200006.10"
+    else:
+        assert result is None
+    if photo_color == "red":
+        assert "Авто.ру № 5" in diagnostics.summary()
+        assert "По фотографиям салон запрещённого цвета (красный)." in diagnostics.summary()
 
 
 @pytest.mark.asyncio
@@ -308,7 +426,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
     pdf = await run()
     assert len(analyzed) == 5
     assert pdf is not None
-    assert pdf.pdf == (b"1200000.00" if missing_cheapest else b"1100000.00")
+    assert pdf.pdf == (b"1420000.00" if missing_cheapest else b"1298000.00")
     assert pdf.listing_url == (
         "https://example.com/0" if missing_cheapest else "https://example.com/5"
     )
@@ -454,7 +572,8 @@ async def test_new_car_mileage_limit(
     assert (result is not None) is eligible
 
 
-def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
+def test_offer_has_key_vehicle_fields_on_one_page() -> None:
+    """Сохраняет характеристики автомобиля на обложке и пропускает приложение."""
     listing = CarListing(
         source="test",
         external_id="1",
@@ -476,14 +595,12 @@ def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
         [sample_photo()],
     )
     pages = PdfReader(BytesIO(pdf)).pages
-    assert len(pages) == 2
+    assert len(pages) == 1
     cover = pages[0].extract_text()
-    appendix = pages[1].extract_text()
     assert "Premium M Sport" in cover and "внедорожник" in cover
     assert "Привод Полный" in " ".join(cover.split())
     assert "Руль" not in cover and "левый" not in cover
-    assert "Колёсная база" in appendix and "2975 мм" in appendix and "Клиренс" in appendix
-    assert "каталога площадки" in appendix
+    assert "Колёсная база" not in cover and "Клиренс" not in cover
 
 
 def test_offer_features_city_new_condition_and_complete_equipment() -> None:
@@ -597,17 +714,18 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
         Decimal(14150000),
         [image.getvalue(), None, image.getvalue(), second.getvalue()],
     )
-    cover = PdfReader(BytesIO(pdf)).pages[0].extract_text()
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert len(pages) == 1
+    cover = pages[0].extract_text()
     assert "РФЕкатеринбург" in "".join(cover.split()) and "Город" not in cover
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
-    assert "Автодоводчики дверей" in cover and "M Sport" in cover
-    assert "Электропривод багажника" in cover and "Ассистент движения по полосе" in cover
+    assert "Автодоводчики дверей" in cover and "Панорамная стеклянная крыша" in cover
+    assert "Ассистент движения по полосе" in " ".join(cover.split())
+    assert "Расчётная цена с НДС" in " ".join(cover.split())
+    assert "НДС в объявлении не подтверждён" not in " ".join(cover.split())
+    assert "НДС требует подтверждения" not in " ".join(cover.split())
     assert "Дополнительная опция для проверки переноса" not in cover
-    assert any(
-        "Дополнительная опция для проверки переноса" in page.extract_text()
-        for page in PdfReader(BytesIO(pdf)).pages[1:]
-    )
     assert "Условия" not in cover and "Черновик" not in cover
     assert "Действительно до" not in cover and "1.0.0-rc3" not in cover
     assert rendered_html[0].count("<ul>") == 2
@@ -688,7 +806,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     assert "rejected: ['color']" in caplog.text
     assert "id=over-budget" in caplog.text
     assert "score=0" in caplog.text
-    assert "final_price=200.00 eligible=False" in caplog.text
+    assert "final_price=244.00 eligible=False" in caplog.text
     assert "budget=100" not in caplog.text
 
 

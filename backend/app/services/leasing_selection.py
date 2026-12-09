@@ -6,7 +6,14 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import COLORS, color_alternatives, matches_transmission, normalize_taxonomy
+from app.domain.taxonomy import (
+    COLORS,
+    Restyling,
+    color_alternatives,
+    matches_transmission,
+    normalize_taxonomy,
+    restyling_from_label,
+)
 
 
 class VatStatus(StrEnum):
@@ -32,24 +39,49 @@ _EXCLUDED_PRICE = re.compile(
 _QUALIFIED_VAT = re.compile(
     r"возмож|может|можно|при\s+услов|по\s+запрос|по\s+договоренност|"
     r"физ(?:ическ\w*|\.?)\s*лиц|юр(?:идическ\w*|\.?)\s*лиц|доплат|сверху|\+\s*\d|"
-    r"(?:^|\s)не\s+(?:цена|цены|стоимость)",
+    r"ндс\s+и\s+без\b|(?:^|\s)не\s+(?:цена|цены|стоимость)",
     re.IGNORECASE,
+)
+_BUYER = r"(?:юр(?:идическ\w*|\.?)|физ(?:ическ\w*|\.?))\s*лиц"
+_SERVICE_BUYER = re.compile(rf"\bтрейд[ -]ин\s+для\s+{_BUYER}\w*\b", re.IGNORECASE)
+_CONDITIONAL_LISTED_PRICE = re.compile(
+    rf"\b{_PRICE}[^.!?\n]{{0,100}}\b(?:сформирован[аы]?|действу\w*|актуальн\w*)"
+    r"\s+(?:только\s+)?(?:при\s+(?!любом\b)|для\s+)",
+    re.IGNORECASE,
+)
+_SALE_WITH_VAT = re.compile(
+    r"^[^\w\n]*продажа(?:[ \t]+от[ \t]+юридического[ \t]+лица)?[ \t]+с[ \t]+"
+    r"(?:полным[ \t]+)?ндс(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$"
+    r"|(?:^[^\w\n]*|\|[ \t]*)в[ \t]+том[ \t]+числе[ \t]+ндс"
+    r"(?:[ \t]+по[ \t]+ставке)?(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
-def explicit_price_vat(source: str) -> tuple[VatStatus, str]:
+def explicit_price_vat(
+    source: str,
+    *,
+    has_sale_badge: bool = False,
+) -> tuple[VatStatus, str]:
     """Распознаёт только прямые и не оговорённые утверждения о цене в объявлении."""
     text = source.replace("ё", "е").replace("Ё", "Е")
     found: list[tuple[VatStatus, re.Match[str]]] = []
-    for status, pattern in (
+    patterns = [
         (VatStatus.INCLUDED, _INCLUDED_PRICE),
         (VatStatus.EXCLUDED, _EXCLUDED_PRICE),
-    ):
+    ]
+    if has_sale_badge:
+        patterns.append((VatStatus.INCLUDED, _SALE_WITH_VAT))
+    for status, pattern in patterns:
         for match in pattern.finditer(text):
             start = max((text.rfind(char, 0, match.start()) for char in ",;\n.!?"), default=-1) + 1
             ends = [text.find(char, match.end()) for char in ",;\n.!?"]
             end = min((pos for pos in ends if pos >= 0), default=len(text))
-            if _QUALIFIED_VAT.search(text[start:end]):
+            clause = text[start:end]
+            if pattern is _SALE_WITH_VAT:
+                # В самой фразе указано, кто продаёт машину, а не кому доступна цена.
+                clause = f"{text[start:match.start()]} {text[match.end():end]}"
+            if _QUALIFIED_VAT.search(clause):
                 return VatStatus.UNKNOWN, ""
             found.append((status, match))
     if not found or len({status for status, _ in found}) != 1:
@@ -63,11 +95,10 @@ def explicit_price_vat(source: str) -> tuple[VatStatus, str]:
         re.IGNORECASE,
     ):
         return VatStatus.UNKNOWN, ""
-    if re.search(
-        r"\b(?:только\s+)?для\s+(?:юр(?:идическ\w*|\.?)|физ(?:ическ\w*|\.?))\s*лиц",
-        text,
-        re.IGNORECASE,
-    ):
+    buyer_terms = _SERVICE_BUYER.sub("", text)
+    if re.search(rf"\bдля\s+{_BUYER}", buyer_terms, re.IGNORECASE):
+        return VatStatus.UNKNOWN, ""
+    if _CONDITIONAL_LISTED_PRICE.search(text):
         return VatStatus.UNKNOWN, ""
     if re.search(r"\bндс\s+не\s+(?:включен|учтен)\b", text, re.IGNORECASE):
         return VatStatus.UNKNOWN, ""
@@ -115,7 +146,6 @@ def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
 def listing_vat(listing: CarListing) -> VatStatus:
     """Берёт явную формулировку цены или непротиворечивую метку площадки о НДС."""
     text = f"{listing.title}\n{listing.description_original}"
-    price_status, _ = explicit_price_vat(text)
     attributes = listing.extra.get("attributes")
     label_excluded = False
     label_included = False
@@ -125,6 +155,7 @@ def listing_vat(listing: CarListing) -> VatStatus:
         label_included = bool(re.search(r"\bпродажа\s+с\s+ндс\b", labels))
     if label_included and label_excluded:
         return VatStatus.UNKNOWN
+    price_status, _ = explicit_price_vat(text, has_sale_badge=label_included)
     if price_status == VatStatus.INCLUDED:
         return VatStatus.UNKNOWN if label_excluded else price_status
     if price_status == VatStatus.EXCLUDED:
@@ -156,7 +187,129 @@ def _bmw_x3_long_30l(listing: CarListing, requested: str) -> bool:
     )
 
 
-def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
+def _cayenne_coupe_match(
+    listing: CarListing,
+    requested: str,
+) -> bool:
+    """Сопоставляет Cayenne Coupe III с карточкой при подтверждении кузова и поколения."""
+    if listing.brand.casefold() != "porsche" or not re.fullmatch(
+        r"cayenne\s+coup[eé]\s+iii", requested, re.IGNORECASE,
+    ):
+        return False
+    if not re.fullmatch(r"cayenne(?:[\s_-]+coup[eé])?", listing.model, re.IGNORECASE):
+        return False
+    attrs = listing.extra.get("attributes")
+    if (
+        listing.source == "drom"
+        and re.fullmatch(r"cayenne[\s_-]+coup[eé]", listing.model, re.IGNORECASE)
+        and isinstance(attrs, dict)
+        and re.fullmatch(
+            r"1\s+поколение(?:\s*,\s*рестайлинг)?",
+            str(attrs.get("Поколение", "")).strip(),
+            re.IGNORECASE,
+        )
+    ):
+        # Дром нумерует Coupé отдельно от базового Cayenne (кузов E3).
+        return True
+    facts = f"{listing.model} {listing.title} {attrs if isinstance(attrs, dict) else ''}"
+    return bool(
+        re.search(r"\b(?:coupe|coupé|купе)\b", facts, re.IGNORECASE)
+        and re.search(r"\b(?:iii|3\s*поколени\w*)\b", facts, re.IGNORECASE)
+    )
+
+
+def matches_required_evidence(
+    listing: CarListing,
+    filters: CarSearchFilters,
+    *,
+    photo_interior_color: str | None = None,
+) -> str | None:
+    """Проверяет цвет по объявлению или согласованным снимкам при отсутствии данных."""
+    if filters.excluded_interior_colors:
+        attributes = listing.extra.get("attributes")
+        stated_colors = re.findall(
+            r"^[^\w\n]*(?:(?:цвет[ \t]+салона|салон)[ \t]*:|"
+            r"(?:двухцветный|комбинированный)[ \t]+(?:кожаный[ \t]+)?салон\b)"
+            r"[ \t]*([^\n.!?;]+)",
+            listing.description_original,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        if isinstance(attributes, dict):
+            stated_colors.extend(
+                color for key in ("Цвет салона", "Цвет обивки", "Цвет интерьера")
+                if isinstance(color := attributes.get(key), str)
+            )
+        actual = " ".join(stated_colors).casefold().replace("ё", "е")
+        known = {name for name, variants in COLORS.items() if any(
+            re.search(r"(?<!\w)" + re.escape(variant.replace("ё", "е")) + r"\w*", actual)
+            for variant in variants
+        )}
+        excluded = {normalize_taxonomy("color", value) for value in filters.excluded_interior_colors}
+        if not known and photo_interior_color is not None and photo_interior_color in COLORS:
+            known.add(photo_interior_color)
+        if not known:
+            return "interior_color_unconfirmed"
+        if known & excluded:
+            return "interior_color_excluded"
+    return None
+
+
+def _matches_model(
+    listing: CarListing,
+    requested_model: str,
+    modification: str | None,
+) -> bool:
+    """Сверяет модель, обозначения семейства и индекс модификации."""
+    requested = re.sub(r"[\s_-]+", "", requested_model.casefold())
+    actual = re.sub(r"[\s_-]+", "", listing.model.casefold())
+    if listing.brand.casefold() == "mercedes-benz":
+        requested = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", requested)
+        actual = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", actual)
+    if requested == actual:
+        return True
+    badge_match = re.match(r"^(\d{3})(?=\s|$)", modification or "")
+    requested_full = (
+        requested + badge_match[1]
+        if badge_match and re.fullmatch(r"[a-z]{2,}", requested)
+        else requested
+    )
+    return bool(
+        requested_full == actual
+        or (
+            re.fullmatch(r"[a-z]{2,}\d{3}", requested_full)
+            and requested_full[:-3] == actual
+            and re.search(
+                r"(?<!\w)" + re.escape(actual) + r"[\s-]*" + requested_full[-3:] + r"(?!\w)",
+                listing.title,
+                re.IGNORECASE,
+            )
+        )
+        or _cayenne_coupe_match(listing, requested_model)
+    )
+
+
+def _matches_restyling(
+    listing: CarListing,
+    wanted: Restyling,
+) -> bool:
+    """Сверяет рестайлинг по названию карточки и данным о поколении."""
+    labels = [listing.title, listing.model]
+    attributes = listing.extra.get("attributes")
+    if isinstance(attributes, dict):
+        labels.extend(
+            value for key in ("Поколение", "Заголовок")
+            if isinstance(value := attributes.get(key), str)
+        )
+    stated = {value for label in labels if (value := restyling_from_label(label)) is not None}
+    if wanted == "any":
+        return bool(stated)
+    return stated - {"any"} == {wanted}
+
+
+def score_listing(
+    listing: CarListing,
+    filters: CarSearchFilters,
+) -> Decimal | None:
     """Проверяет пригодные факты и обязательные ограничения запроса перед оценкой пожеланий."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
@@ -166,30 +319,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         and listing.extra.get("vehicle_condition") != filters.vehicle_condition
     ):
         return None
-    for field in ("brand", "model"):
-        wanted = getattr(filters, field)
-        if wanted and getattr(listing, field).casefold() != wanted.casefold():
-            requested = re.sub(r"[\s_-]+", "", wanted.casefold())
-            actual = re.sub(r"[\s_-]+", "", listing.model.casefold())
-            badge_match = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
-            requested_full = (
-                requested + badge_match[1]
-                if badge_match and re.fullmatch(r"[a-z]{2,}", requested)
-                else requested
-            )
-            same_combined = field == "model" and requested_full == actual
-            actual_family = (
-                field == "model"
-                and re.fullmatch(r"[a-z]{2,}\d{3}", requested_full)
-                and re.sub(r"\d{3}$", "", requested_full) == actual
-                and re.search(
-                    r"(?<!\w)" + re.escape(actual) + r"[\s-]*" + requested_full[-3:] + r"(?!\w)",
-                    listing.title,
-                    re.I,
-                )
-            )
-            if not (same_combined or actual_family):
-                return None
+    if filters.brand and listing.brand.casefold() != filters.brand.casefold():
+        return None
+    if filters.model and not _matches_model(listing, filters.model, filters.modification):
+        return None
+    if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
+        return None
     if filters.modification:
         badge = re.escape(filters.modification.casefold())
         text = (
@@ -236,7 +371,8 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             match = re.fullmatch(r"(\d+[.,]\d+)\s*л", display)
             if match:
                 volume = int(Decimal(match[1].replace(",", ".")) * 1000)
-        if volume is None or volume < filters.engine_volume_cm3:
+        tolerance = 50 if filters.engine_volume_cm3 % 100 == 0 else 0
+        if volume is None or volume < filters.engine_volume_cm3 - tolerance:
             return None
     for field in ("fuel_type",):
         wanted = getattr(filters, field)
@@ -322,12 +458,16 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     return score
 
 
-def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal) -> Decimal:
-    """Считает итоговую цену с НДС и наценкой."""
+def final_price(
+    candidate: LeasingCandidate,
+    vat_rate: Decimal,
+    markup: Decimal,
+) -> Decimal:
+    """Начисляет НДС на цену в рублях без подтверждённого включения налога, затем наценку."""
     if vat_rate < 0 or markup < 0 or not vat_rate.is_finite() or not markup.is_finite():
         raise ValueError("VAT rate and markup must be finite and non-negative")
     price = candidate.listing.price
-    if candidate.vat == VatStatus.EXCLUDED:
+    if candidate.vat != VatStatus.INCLUDED:
         price *= 1 + vat_rate
     return (price + markup).quantize(Decimal("0.01"))
 

@@ -1,5 +1,5 @@
 import re
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
@@ -42,6 +42,18 @@ class Provider(Protocol):
         listing_id: str,
     ) -> CarListing:
         """Возвращает подробности объявления по идентификатору."""
+        ...
+
+
+@runtime_checkable
+class SupplementalSearchProvider(Protocol):
+    """Описывает поиск новых карточек после исчерпания исходной выдачи."""
+
+    async def search_additional(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Возвращает только дополнительные проверенные карточки."""
         ...
 
 

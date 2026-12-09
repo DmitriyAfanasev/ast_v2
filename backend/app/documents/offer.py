@@ -12,16 +12,16 @@ from urllib.parse import unquote, urlparse
 from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
-from weasyprint.document import Document
 
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
 from app.domain.schemas import CarListing
 from app.domain.taxonomy import normalize_taxonomy
-from app.services.leasing_selection import LeasingCandidate, VatStatus
+from app.services.leasing_selection import LeasingCandidate
 from app.services.photo_review import ReviewedPhotos
 
 STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
+MAX_PRINTED_FEATURES = 8
 COLOR_LABELS = {
     "black": "Чёрный",
     "white": "Белый",
@@ -64,7 +64,7 @@ def _is_drive_type(
 def proposal_features(
     listing: CarListing,
 ) -> list[str]:
-    """Выбирает подтверждённое оснащение для первой страницы КП."""
+    """Выбирает до восьми коротких ключевых позиций оснащения для КП."""
     result: list[str] = []
     technical = re.compile(
         r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
@@ -106,7 +106,8 @@ def proposal_features(
         r"подогрев.*сиден|обогрев.*сиден|сиден\w*.*подогрев",
         r"автодоводчик|доводчик",
         r"адаптивн.*круиз",
-        r"слеп\w*\s+зон|blind\s*spot|смен\w*\s+полос|удержани\w*\s+полос|помощ\w*.*полос",
+        r"слеп\w*\s+зон|blind\s*spot|смен\w*\s+полос|удержани\w*\s+полос|"
+        r"ассистент\w*\s+движени\w*\s+по\s+полос|помощ\w*.*полос",
         r"памят\w*.*(?:сиден|сидень|настроек)|(?:сиден\w*|сидень\w*).*памят",
         r"бесключев\w*|комфортн\w*\s+доступ|ключ\w*.*(?:доступ|запуск)",
         r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
@@ -124,7 +125,7 @@ def proposal_features(
                 result.append(item)
                 break
     result.extend(item for item in items if len(item) <= 100 and item not in result)
-    return result[:12]
+    return result[:MAX_PRINTED_FEATURES]
 
 
 def display_trim(
@@ -196,10 +197,9 @@ def _gallery(
 
 
 def _price_fields(
-    candidate: LeasingCandidate,
     total: Decimal,
     fixed_price: bool,
-) -> tuple[str, str, str]:
+) -> tuple[str, str]:
     """Форматирует цену и подписи о НДС для выбранного способа расчёта."""
     if fixed_price:
         rubles, kopecks = f"{total:,.2f}".split(".")
@@ -207,13 +207,10 @@ def _price_fields(
         if kopecks != "00":
             price += f",{kopecks}"
         price_note = ""
-        brand_subtitle = ""
     else:
         price = f"{total:,.0f}".replace(",", " ")
-        vat_known = candidate.vat != VatStatus.UNKNOWN
-        price_note = "Расчётная цена с НДС" if vat_known else "НДС в объявлении не подтверждён"
-        brand_subtitle = "Авто с НДС" if vat_known else "НДС требует подтверждения"
-    return price, price_note, brand_subtitle
+        price_note = "Расчётная цена с НДС"
+    return price, price_note
 
 
 def _cover_fields(
@@ -221,7 +218,6 @@ def _cover_fields(
     images: list[bytes | None] | None,
     price: str,
     price_note: str,
-    brand_subtitle: str,
 ) -> dict[str, object]:
     """Готовит поля автомобиля и условий предложения для шаблона обложки."""
     listing = candidate.listing
@@ -309,31 +305,13 @@ def _cover_fields(
                 if value
             )
             or "Не указан",
-            "BRAND_SUBTITLE": brand_subtitle,
+            "BRAND_SUBTITLE": "",
             "QUOTE_ID": "Предварительное",
             "DATE": datetime.now().strftime("%d.%m.%Y"),
             "COMPANY_NAME": "АСТ",
             "PHOTO_CAPTION": "Фото из объявления, принадлежность автомобилю не подтверждена",
             "COMPANY_DETAILS": "",
             "CONTACT_LINE": "",
-            "WHY_1_TITLE": "Наличие",
-            "WHY_1_TEXT": listing.city or "Не подтверждено",
-            "WHY_2_TITLE": "НДС",
-            "WHY_2_TEXT": (
-                "Включён в цену"
-                if candidate.vat == VatStatus.INCLUDED
-                else "Требует подтверждения"
-                if candidate.vat == VatStatus.UNKNOWN
-                else "Без НДС в объявлении"
-            ),
-            "WHY_3_TITLE": "Состояние",
-            "WHY_3_TEXT": (
-                "Новый"
-                if listing.extra.get("vehicle_condition") == "new"
-                else str(attributes.get("Состояние") or "Не указано")
-            ),
-            "WHY_4_TITLE": "Условия",
-            "WHY_4_TEXT": "По согласованию",
         }
     )
     return data
@@ -493,100 +471,6 @@ def _asset_fetcher(
     return local_fetch
 
 
-def _append_specs(
-    document: Document,
-    listing: CarListing,
-) -> Document:
-    """Добавляет характеристики модификации на отдельных страницах."""
-    specs = listing.extra.get("catalog_specs")
-    if isinstance(specs, dict) and specs:
-        # A separate document avoids the fixed A4 cover's overflow clipping the appendix.
-        rows = [
-            (str(k)[:150], str(v)[:500])
-            for k, v in specs.items()
-            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
-        ][:100]
-        if rows:
-            appendix_template = Environment(autoescape=True).from_string("""<!doctype html>
-                <html lang="ru"><head><meta charset="utf-8"><style>
-                @page { size: A4; margin: 15mm; }
-                body { font-family: sans-serif; font-size: 9pt; color: #111318; }
-                h1 { font-size: 17pt; margin: 0 0 4mm; }
-                p { color: #5b626b; margin: 0 0 6mm; }
-                table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-                tr { break-inside: avoid; } td { border-bottom: 1px solid #dadde2;
-                padding: 2mm; vertical-align: top; overflow-wrap: anywhere; }
-                .name { color: #5b626b; width: 27%; } .value { width: 23%; }
-                </style></head><body><h1>Характеристики модификации</h1>
-                <p>Данные каталога площадки; характеристики конкретного автомобиля
-                требуют подтверждения.</p><table>
-                {% for left, right in pairs %}<tr><td class="name">{{ left[0] }}</td>
-                <td class="value">{{ left[1] }}</td>{% if right %}
-                <td class="name">{{ right[0] }}</td><td class="value">{{ right[1] }}</td>
-                {% else %}<td></td><td></td>{% endif %}</tr>{% endfor %}</table></body></html>""")
-            split = (len(rows) + 1) // 2
-            pairs = [
-                (row, rows[i + split] if i + split < len(rows) else None)
-                for i, row in enumerate(rows[:split])
-            ]
-            appendix = HTML(string=appendix_template.render(pairs=pairs)).render()
-            document = document.copy(document.pages + appendix.pages)
-    return document
-
-
-def _append_equipment(
-    document: Document,
-    listing: CarListing,
-    features: list[str],
-) -> Document:
-    """Добавляет оставшееся оснащение с указанием происхождения данных."""
-    catalog_equipment = listing.extra.get("catalog_equipment")
-    catalog_items = (
-        [item for item in catalog_equipment if isinstance(item, str) and item.strip()]
-        if isinstance(catalog_equipment, list)
-        else []
-    )
-    # Show each option only once, keeping catalogue provenance for the remainder.
-    shown = {" ".join(item.removesuffix(" (по каталогу)").split()).casefold() for item in features}
-
-    def remaining(
-        items: list[str],
-    ) -> list[str]:
-        """Выбирает ещё не показанные позиции в исходном порядке."""
-        result = []
-        for item in items:
-            value = " ".join(item.split())
-            key = value.casefold()
-            if value and not _is_drive_type(value) and key not in shown:
-                shown.add(key)
-                result.append(value)
-        return result
-
-    remaining_equipment = remaining(listing.equipment)
-    remaining_catalog = remaining(catalog_items)
-    if remaining_equipment or remaining_catalog:
-        equipment_template = Environment(
-            autoescape=True
-        ).from_string("""<!doctype html>
-            <html lang="ru"><head><meta charset="utf-8"><style>
-            @page { size: A4; margin: 15mm; }
-            body { font-family: sans-serif; font-size: 9pt; color: #111318; }
-            h1 { font-size: 17pt; margin: 0 0 4mm; }
-            li { padding: 1.4mm 0; break-inside: avoid; }
-            </style></head><body><h1>Дополнительное оснащение</h1>
-            {% if equipment %}<ul>{% for item in equipment %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
-            {% if catalog %}<h2>Оснащение по каталогу комплектации</h2>
-            <p>Оснащение конкретного автомобиля требует подтверждения.</p>
-            <ul>{% for item in catalog %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</body></html>""")
-        appendix = HTML(
-            string=equipment_template.render(
-                equipment=remaining_equipment, catalog=remaining_catalog
-            )
-        ).render()
-        document = document.copy(document.pages + appendix.pages)
-    return document
-
-
 def render_offer(
     candidate: LeasingCandidate,
     total: Decimal,
@@ -594,17 +478,15 @@ def render_offer(
     *,
     fixed_price: bool = False,
 ) -> bytes:
-    """Формирует PDF из проверенных фото, карточки автомобиля и локального стандарта."""
+    """Формирует одностраничный PDF с фотографиями и ключевым оснащением."""
     listing = candidate.listing
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
-    price, price_note, subtitle = _price_fields(candidate, total, fixed_price)
-    fields = _cover_fields(candidate, images, price, price_note, subtitle)
+    price, price_note = _price_fields(total, fixed_price)
+    fields = _cover_fields(candidate, images, price, price_note)
     features = proposal_features(listing)
     html = _cover_html(listing, fields, gallery, features, fixed_price, price)
-    document = HTML(
+    return HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",
         url_fetcher=_asset_fetcher(gallery),
-    ).render()
-    document = _append_specs(document, listing)
-    return _append_equipment(document, listing, features).write_pdf()
+    ).write_pdf()

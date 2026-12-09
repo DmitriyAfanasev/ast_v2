@@ -5,10 +5,14 @@ import os
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from decimal import Decimal
 from email.message import EmailMessage
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from app.core.config import Settings
+from app.domain.schemas import CarListing
 from app.infra.models import (
     MailCursor,
     MailMessage,
@@ -17,8 +21,11 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.mail import worker
+from app.mail.history import history
+from app.mail.models import MailRetryResult
 from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
-from app.services.mailbox import IncomingMail, parse_message
+from app.services.mailbox import IncomingMail, Mailbox, parse_message
+from app.services.offer_diagnostics import OfferDiagnostics
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -85,6 +92,86 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     await worker.process_pending(Store(None, None), None, VALIDITY, None, open_store, 2)
     assert peak == 2
     assert sorted(seen) == list(range(1, 6))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL с применёнными миграциями")
+@pytest.mark.parametrize("blocked_during_preparation", [False, True])
+async def test_mail_without_offer_is_saved_and_never_queued(
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_during_preparation: bool,
+) -> None:
+    """Проверяет историю, ручной повтор и блокировку ранее подготовленного пустого ответа."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    make_session = async_sessionmaker(engine, expire_on_commit=False)
+    address = f"no-offer-{uuid4()}@example.org"
+    mailbox = Mock(spec=Mailbox)
+    processing = worker.MailProcessing(
+        Settings(_env_file=None),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        AsyncMock(),
+    )
+    listing = CarListing(
+        source="auto_ru", external_id="1160908875-599c34e3", brand="Porsche",
+        model="Cayenne", country="RU", currency="RUB", price=16_500_000,
+        source_url="https://auto.ru/cars/used/sale/porsche/cayenne/1160908875-599c34e3/",
+    )
+
+    async def no_offer(
+        *args: object,
+        diagnostics: OfferDiagnostics,
+        **kwargs: object,
+    ) -> None:
+        """Передаёт воркеру объяснение отказа по салону."""
+        diagnostics.observe(listing, reason="По фотографиям салон запрещённого цвета (чёрный).")
+        if blocked_during_preparation:
+            raise worker.NoPreparedOffer("Не найдено объявление для КП.")
+
+    monkeypatch.setattr(worker, "classify_mail", AsyncMock(return_value=worker.MailKind.REQUEST))
+    monkeypatch.setattr(worker, "prepare_offer", no_offer)
+    try:
+        async with make_session() as session:
+            store = MailStore(session, address)
+            await store.ensure_cursor()
+            await store.initialize_cursor(VALIDITY, 10)
+            current, legacy = incoming(11), incoming(12)
+            await store.ingest(VALIDITY, [current, legacy])
+            claim = await store.claim_message(VALIDITY)
+            assert claim is not None and claim.message.message_id == current.message_id
+            await worker.process_message(store, mailbox, claim, processing)
+            mailbox.build_reply.assert_not_called()
+            assert await store.due_outgoing() == []
+
+            old_claim = await store.claim_message(VALIDITY)
+            assert old_claim is not None and old_claim.message.message_id == legacy.message_id
+            await store.set_category(old_claim, "request")
+            await store.queue_reply(
+                old_claim, b"saved mail",
+                "Подходящий автомобиль по текущей выборке объявлений не найден.\n\nИсходная заявка:",
+                None,
+            )
+            await worker.send_queued_replies(store, mailbox)
+            mailbox.send_prepared.assert_not_called()
+            assert await store.due_outgoing() == []
+            async with session.begin():
+                page = await history(session, address, None, "UTC", 20, None)
+            assert page["needs_attention"] == 2
+            assert page["sent"] == 0
+            items = {item["message_id"]: item for item in page["items"]}
+            item = items[current.message_id]
+            assert item["status"] == items[legacy.message_id]["status"] == "no_offer"
+            assert item["response_text"] is None and item["outgoing_state"] is None
+            reason = item["processing_error"] or ""
+            assert "16 500 000 ₽" in reason and "запрещённого цвета (чёрный)" in reason
+            assert listing.source_url in reason
+            assert "№ 1160908875" not in reason
+            assert await store.retry_failed_request(current.message_id) == MailRetryResult.QUEUED
+    finally:
+        async with engine.begin() as conn:
+            for model in (MailPendingOutgoing, MailMessage, MailCursor):
+                await conn.execute(delete(model).where(model.mailbox == address))
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

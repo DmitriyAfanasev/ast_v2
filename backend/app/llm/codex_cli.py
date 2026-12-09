@@ -29,12 +29,14 @@ class CodexClient:
         *,
         model: str = "",
         reasoning_effort: str = "",
+        web_search: bool = False,
     ) -> None:
         """Запоминает исполняемый файл, таймаут и параметры окружения."""
         self.executable = executable
         self.timeout = timeout
         self.model = model
         self.reasoning_effort = reasoning_effort
+        self.web_search = web_search
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         """Возвращает текстовый ответ модели."""
@@ -66,6 +68,8 @@ class CodexClient:
                 "--output-last-message",
                 str(output),
             ]
+            if self.web_search:
+                args.insert(1, "--search")
             if self.model:
                 args.extend(["--model", self.model])
             if self.reasoning_effort:

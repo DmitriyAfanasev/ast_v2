@@ -1,16 +1,55 @@
 import json
+from dataclasses import replace
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from app.documents.drom_watermark import remove_drom_watermark, watermark_templates
 from app.services.photo_review import (
+    PhotoReview,
     covered_by_existing_mask,
     mask_photo,
     prepare_reviewed_photos,
     review_images,
     review_in_batches,
+    verified_seat_color,
 )
 from PIL import Image, ImageDraw
+
+
+def test_seat_color_requires_agreeing_interior_views() -> None:
+    """Проверяет обивку по салону и исключает конфликт и оценки кузова."""
+    front = PhotoReview(
+        cover=False, cover_certain=True, uncertain=False, regions=[],
+        view="dashboard", view_certain=True, interior_color="beige",
+    )
+    rear = replace(front, view="rear_seats")
+    exterior = replace(front, view="exterior", interior_color="black")
+    assert verified_seat_color([front, exterior]) is None
+    assert verified_seat_color([front, rear, exterior]) == "beige"
+    assert verified_seat_color([front, rear, replace(rear, interior_color="red")]) is None
+
+
+@pytest.mark.asyncio
+async def test_excluded_seat_color_skips_photo_retouch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Отклоняет красный салон по двум ракурсам до ретуши и подготовки галереи."""
+    images = {"front": photo("red"), "rear": photo("darkred")}
+    review = PhotoReview(
+        cover=False, cover_certain=True, uncertain=False, regions=[],
+        view="dashboard", view_certain=True, interior_color="red",
+    )
+    retouch = AsyncMock()
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: images[urls[0]])
+    monkeypatch.setattr(
+        "app.services.photo_review.review_in_batches",
+        AsyncMock(return_value=[review, replace(review, view="rear_seats")]),
+    )
+    monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
+    result = await prepare_reviewed_photos(["front", "rear"], AsyncMock(), excluded_interior_colors=["red"])
+    assert result == [] and result.verified_interior_color == "red"
+    retouch.assert_not_called()
 
 
 def photo(color: str) -> bytes:

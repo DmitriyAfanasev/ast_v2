@@ -482,9 +482,14 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     facts.feed(html)
     # Detail facts belong to the primary vehicle, never recommendation Offers.
     primary = next(
-        (item for item in listings if item.originals.get("@type") in ("Product", "Car", "Vehicle")),
+        (item for item in listings if page_url and item.source_url == page_url),
         None,
     )
+    if primary is None and not page_url:
+        primary = next(
+            (item for item in listings if item.originals.get("@type") in ("Product", "Car", "Vehicle")),
+            None,
+        )
     locations = BeautifulSoup(html, "html.parser")
     for hidden in locations.select('script, style, [hidden], [aria-hidden="true"]'):
         hidden.decompose()

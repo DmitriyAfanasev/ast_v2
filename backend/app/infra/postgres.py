@@ -3,13 +3,15 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import Date, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.infra.models import QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
+from app.domain.quote_contacts import QuoteContacts
+from app.infra.models import QuoteDailyUsage, QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
 from app.quotes.models import Quote, QuoteBranding, QuoteStage, Status, VehicleInfo
+from app.quotes.quota import DAILY_QUOTE_LIMIT, QUOTE_QUOTA_TIMEZONE, QuoteQuotaExceeded
 
 
 class PostgresQuotes:
@@ -22,6 +24,11 @@ class PostgresQuotes:
     @staticmethod
     def to_quote(record: QuoteRecord, vehicle: QuoteVehicle | None = None) -> Quote:
         """Собирает доменную заявку из строки БД и необязательных данных автомобиля."""
+        contacts = QuoteContacts(
+            manager_name=record.manager_name,
+            manager_phone=record.manager_phone,
+            manager_email=record.manager_email,
+        )
         return Quote(
             id=record.id,
             url=record.url,
@@ -44,7 +51,30 @@ class PostgresQuotes:
             processing_started_at=record.processing_started_at,
             search_finished_at=record.search_finished_at,
             processing_finished_at=record.processing_finished_at,
+            contacts=contacts if contacts.has_values else None,
         )
+
+    async def _consume_quota(
+        self,
+        user_id: UUID,
+    ) -> None:
+        """Списывает один запрос в транзакции заявки или сообщает об исчерпанной квоте."""
+        local_date = cast(
+            func.timezone(QUOTE_QUOTA_TIMEZONE, func.statement_timestamp()),
+            Date,
+        )
+        used = await self.session.scalar(
+            insert(QuoteDailyUsage)
+            .values(user_id=user_id, local_date=local_date, used=1)
+            .on_conflict_do_update(
+                index_elements=[QuoteDailyUsage.user_id, QuoteDailyUsage.local_date],
+                set_={"used": QuoteDailyUsage.used + 1},
+                where=QuoteDailyUsage.used < DAILY_QUOTE_LIMIT,
+            )
+            .returning(QuoteDailyUsage.used),
+        )
+        if used is None:
+            raise QuoteQuotaExceeded
 
     async def create(
         self,
@@ -55,9 +85,14 @@ class PostgresQuotes:
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        enforce_daily_limit: bool = False,
+        contacts: QuoteContacts | None = None,
     ) -> Quote:
-        """Создаёт заявку, владельца и outbox в одной транзакции."""
+        """Создаёт заявку, владельца и outbox в одной транзакции со списанием квоты."""
         async with self.session.begin():
+            if enforce_daily_limit and user_id is not None:
+                await self._consume_quota(user_id)
+            contacts = contacts or QuoteContacts()
             record = QuoteRecord(
                 id=uuid4(),
                 url=url,
@@ -67,6 +102,9 @@ class PostgresQuotes:
                 manual_price_rub=manual_price_rub,
                 equipment=equipment,
                 branding=branding.value,
+                manager_name=contacts.manager_name,
+                manager_phone=contacts.manager_phone,
+                manager_email=contacts.manager_email,
             )
             self.session.add(record)
             await self.session.flush()
@@ -139,8 +177,13 @@ class PostgresQuotes:
             ).first()
             return self.to_quote(*row) if row else None
 
-    async def retry(self, quote_id: UUID) -> Quote | None:
-        """Переводит упавшую заявку в очередь и создаёт задание outbox."""
+    async def retry(
+        self,
+        quote_id: UUID,
+        *,
+        quota_user_id: UUID | None = None,
+    ) -> Quote | None:
+        """Ставит упавшую заявку в очередь, списывая квоту при указанном пользователе."""
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -158,6 +201,8 @@ class PostgresQuotes:
                 .returning(QuoteRecord)
             )
             if record:
+                if quota_user_id is not None:
+                    await self._consume_quota(quota_user_id)
                 self.session.add(QuoteOutbox(quote_id=record.id, attempt=record.attempt))
                 return self.to_quote(record)
             return None

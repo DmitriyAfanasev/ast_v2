@@ -4,12 +4,12 @@ import secrets
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.errors import AccountAlreadyExists
-from app.accounts.models import AccountIdentity, SessionUser
+from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
 from app.core.security import (
     DUMMY_HASH,
     SESSION_SECONDS,
@@ -154,6 +154,55 @@ class AuthStore:
                 "roles": list(roles),
                 "permissions": list(permissions),
             }
+
+    async def get_profile(
+        self,
+        user_id: UUID,
+    ) -> AccountProfile | None:
+        """Читает имя и контакты, если аккаунт ещё активен."""
+        async with self.session.begin():
+            row = (await self.session.execute(
+                select(
+                    User.first_name,
+                    User.last_name,
+                    User.middle_name,
+                    User.phone,
+                    User.telegram,
+                    User.max_contact,
+                ).where(User.id == user_id, User.active.is_(True)),
+            )).one_or_none()
+            if row is None:
+                return None
+            return AccountProfile(
+                first_name=row.first_name,
+                last_name=row.last_name,
+                middle_name=row.middle_name,
+                phone=row.phone,
+                telegram=row.telegram,
+                max_contact=row.max_contact,
+            )
+
+    async def save_profile(
+        self,
+        user_id: UUID,
+        profile: AccountProfile,
+    ) -> AccountProfile | None:
+        """Обновляет личные данные активного аккаунта."""
+        async with self.session.begin():
+            saved_user = await self.session.scalar(
+                update(User)
+                .where(User.id == user_id, User.active.is_(True))
+                .values(
+                    first_name=profile.first_name,
+                    last_name=profile.last_name,
+                    middle_name=profile.middle_name,
+                    phone=profile.phone,
+                    telegram=profile.telegram,
+                    max_contact=profile.max_contact,
+                )
+                .returning(User.id),
+            )
+            return profile if saved_user is not None else None
 
     async def set_role(
         self,

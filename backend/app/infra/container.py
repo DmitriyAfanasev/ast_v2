@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.accounts.ports import AccountAdministration, SessionAccounts
+from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
 from app.core.config import Settings, get_settings
 from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
@@ -26,6 +26,7 @@ class ApplicationProvider(Provider):
 
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)
+    account_profiles = alias(source=AuthStore, provides=AccountProfiles)
     user_quotes = alias(source=PostgresQuotes, provides=UserQuotes)
     quote_files = alias(source=LocalFiles, provides=Files)
     mail_retries = alias(source=MailStore, provides=MailRetries)

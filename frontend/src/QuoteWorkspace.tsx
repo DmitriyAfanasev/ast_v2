@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type SVGProps } from 'reac
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, useHistoryClock } from './historyTiming';
+import QuoteContactFields, { emptyQuoteContacts, type QuoteContacts } from './QuoteContactFields';
 import './workspace.css';
 
 type QuoteStatus = 'queued' | 'processing' | 'ready' | 'failed';
@@ -115,6 +116,7 @@ export default function QuoteWorkspace() {
   const [url, setUrl] = useState('');
   const [manualPrice, setManualPrice] = useState('');
   const [equipment, setEquipment] = useState('');
+  const [contacts, setContacts] = useState<QuoteContacts>(emptyQuoteContacts);
   const [branding, setBranding] = useState<'ast' | 'anonymous'>('ast');
   const priceInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Quote[]>([]);
@@ -196,11 +198,18 @@ export default function QuoteWorkspace() {
       await request<Quote>('/api/quotes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ branding, url: url.trim(), manual_price_rub: price || null, equipment: equipment.split(/\r?\n/).map(item => item.trim()).filter(Boolean) }),
+        body: JSON.stringify({
+          branding,
+          url: url.trim(),
+          manual_price_rub: price || null,
+          equipment: equipment.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
+          contacts,
+        }),
       });
       setUrl('');
       setManualPrice('');
       setEquipment('');
+      setContacts(emptyQuoteContacts);
       setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
       await loadHistory();
     } catch (error) {
@@ -300,6 +309,22 @@ export default function QuoteWorkspace() {
                 <label htmlFor="quote-equipment">Опции автомобиля</label>
                 <p className="workspace-price-help" id="quote-equipment-help">Укажите каждую опцию с новой строки. Мы постараемся исправить опечатки и объединить повторы перед добавлением в PDF.</p>
                 <textarea id="quote-equipment" value={equipment} disabled={creating} onChange={event => setEquipment(event.target.value)} rows={5} placeholder={"Панорамная крыша\nКамера кругового обзора"} aria-describedby="quote-equipment-help"/>
+              </div>
+            </details>
+            <details className="workspace-price-section">
+              <summary className="workspace-price-heading">
+                <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="plus"/></span> Контакты лизинг-менеджера</span>
+                <span className="workspace-option-hint">Необязательно</span>
+              </summary>
+              <div className="workspace-price-fields">
+                <p className="workspace-price-help quote-contact-preview-note">
+                  Заполненные поля увидит получатель PDF.
+                </p>
+                <QuoteContactFields
+                  contacts={contacts}
+                  disabled={creating}
+                  onChange={setContacts}
+                />
               </div>
             </details>
             <div className="workspace-form-row">

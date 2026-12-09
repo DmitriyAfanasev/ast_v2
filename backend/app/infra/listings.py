@@ -11,6 +11,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.documents.offer import render_offer
+from app.domain.quote_contacts import QuoteContacts
 from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
@@ -68,6 +69,7 @@ class DirectListingProcessor:
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        contacts: QuoteContacts | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         """Загружает объявление, анализирует его и формирует PDF."""
@@ -147,5 +149,6 @@ class DirectListingProcessor:
         content = await asyncio.to_thread(
             render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None,
             branding=branding,
+            contacts=contacts,
         )
         return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))

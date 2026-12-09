@@ -9,6 +9,7 @@ import httpx
 import pytest
 from app.api.main import app
 from app.documents.offer import proposal_features
+from app.domain.quote_contacts import QuoteContacts
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor, resolve_link
 from app.providers.playwright_pages import AutoRuPage
@@ -31,7 +32,7 @@ class MemoryQuotes:
         self.item = None
         self.outbox = []
 
-    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST):
+    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, enforce_daily_limit=False, contacts=None):
         now = datetime.now(UTC)
         self.item = Quote(
             uuid4(),
@@ -44,6 +45,7 @@ class MemoryQuotes:
             manual_price_rub=manual_price_rub,
             equipment=equipment,
             branding=branding,
+            contacts=contacts,
         )
         self.outbox.append(1)
         return self.item
@@ -54,7 +56,7 @@ class MemoryQuotes:
     async def get(self, quote_id):
         return self.item if self.item and self.item.id == quote_id else None
 
-    async def retry(self, quote_id):
+    async def retry(self, quote_id, *, quota_user_id=None):
         if self.item and self.item.id == quote_id and self.item.status == Status.FAILED:
             self.item = replace(
                 self.item,
@@ -126,12 +128,14 @@ class Processor:
         self.prices = []
         self.equipment = []
         self.branding = []
+        self.contacts = []
 
-    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, report_stage=None):
+    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, report_stage=None, contacts=None):
         self.calls += 1
         self.prices.append(manual_price_rub)
         self.equipment.append(equipment)
         self.branding.append(branding)
+        self.contacts.append(contacts)
         if self.error:
             raise self.error
         await report_stage(QuoteStage.ANALYZING_LISTING)
@@ -160,12 +164,21 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, bra
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             payload = {"branding": branding, "url": "https://auto.drom.ru/toyota/camry/12345678.html", "equipment": [" Камера ", "Подогрев сидений"]}
+            if manual_price:
+                payload["contacts"] = {
+                    "manager_name": " Дмитрий ",
+                    "manager_phone": " +7 900 000-00-00 ",
+                    "manager_email": "manager@example.com",
+                }
             if manual_price is not None:
                 payload["manual_price_rub"] = manual_price
+            obsolete = {**payload, "contacts": {"company_email": "office@example.com"}}
+            assert (await client.post("/api/quotes", json=obsolete)).status_code == 422
             response = await client.post("/api/quotes", json=payload)
             assert response.status_code == 202
             assert response.json()["manual_price_rub"] == manual_price
             assert response.json()["branding"] == branding
+            assert "contacts" not in response.json()
             assert response.json()["processing_started_at"] is None
             quote = repo.item
             assert (await client.get(f"/api/quotes/{quote.id}")).json()["status"] == "queued"
@@ -173,6 +186,14 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, bra
             await service.process(quote.id, 1)
             assert processor.equipment == [["Камера", "Подогрев сидений"]]
             assert processor.branding == [branding]
+            assert processor.contacts == [
+                QuoteContacts(
+                    manager_name="Дмитрий",
+                    manager_phone="+7 900 000-00-00",
+                    manager_email="manager@example.com",
+                )
+                if manual_price else None,
+            ]
             assert processor.calls == 1
             assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
             data = (await client.get(f"/api/quotes/{quote.id}")).json()
@@ -339,7 +360,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return []
 
-    def render(candidate, price, images, *, fixed_price, branding):
+    def render(candidate, price, images, *, fixed_price, branding, contacts):
         assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
@@ -420,7 +441,7 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
         """Исключает загрузку фотографий в проверке."""
         return []
 
-    def render(candidate, price, images, *, fixed_price, branding):
+    def render(candidate, price, images, *, fixed_price, branding, contacts):
         """Проверяет опцию в данных, используемых шаблоном КП."""
         assert "Подогрев сидений (по каталогу)" in proposal_features(candidate.listing)
         return b"pdf"
@@ -527,7 +548,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     async def photos(*args):
         return []
 
-    def render(candidate, price, images, *, fixed_price, branding):
+    def render(candidate, price, images, *, fixed_price, branding, contacts):
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b"pdf"

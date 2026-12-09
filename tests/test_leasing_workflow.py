@@ -848,7 +848,7 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     assert "Расчётная цена с НДС" in " ".join(cover.split())
     assert "НДС в объявлении не подтверждён" not in " ".join(cover.split())
     assert "НДС требует подтверждения" not in " ".join(cover.split())
-    assert "Дополнительная опция для проверки переноса" not in cover
+    assert "Дополнительная опция для проверки переноса" in " ".join(cover.split())
     assert "Условия" not in cover and "Черновик" not in cover
     assert "Действительно до" not in cover and "1.0.0-rc3" not in cover
     assert rendered_html[0].count("<ul>") == 2

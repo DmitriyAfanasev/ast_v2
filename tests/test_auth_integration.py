@@ -1,15 +1,21 @@
 """Интеграционные проверки авторизации на выделенной базе PostgreSQL."""
 
+import asyncio
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
 from app.accounts.errors import AccountAlreadyExists
+from app.accounts.models import AccountProfile
 from app.core.security import session_hash
+from app.domain.quote_contacts import QuoteContacts
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
+from app.quotes.models import Quote, Status
+from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
@@ -27,6 +33,15 @@ async def test_auth_storage_and_quote_ownership() -> None:
         auth = AuthStore(session)
         email = f"{uuid4()}@example.com"
         user = await auth.create_user(email.upper(), "correct-password")
+        assert await auth.get_profile(user["id"]) == AccountProfile()
+        contacts = QuoteContacts(
+            manager_name="Дмитрий",
+            manager_phone="+71234567890",
+            manager_email="manager@example.com",
+        )
+        profile = AccountProfile(first_name="Иван", phone="+79990001122")
+        assert await auth.save_profile(user["id"], profile) == profile
+        assert await auth.get_profile(user["id"]) == profile
         with pytest.raises(AccountAlreadyExists):
             await auth.create_user(email, "another-password")
         assert await auth.authenticate(email, "wrong") is None
@@ -43,7 +58,15 @@ async def test_auth_storage_and_quote_ownership() -> None:
                 "SELECT session_hash FROM auth_sessions WHERE user_id=$1",
                 user["id"],
             ) == session_hash(token)
-        quote = await repo.create("https://example.com", "drom", user["id"])
+        quote = await repo.create("https://example.com", "drom", user["id"], contacts=contacts)
+        other_quote = await repo.create("https://example.com/2", "drom", user["id"])
+        assert (await repo.get(other_quote.id)).contacts is None
+        updated_profile = AccountProfile(first_name="Иван")
+        assert await auth.save_profile(user["id"], updated_profile) == updated_profile
+        assert (await repo.get(quote.id)).contacts == contacts
+        assert await repo.begin(quote.id, 1)
+        await repo.fail(quote.id, 1, "Ошибка", retry=False)
+        assert (await repo.retry(quote.id)).contacts == contacts
         assert await repo.owned_by(quote.id, user["id"])
         assert not await repo.owned_by(quote.id, uuid4())
         rotated = await auth.create_session(user["id"], token)
@@ -58,3 +81,63 @@ async def test_auth_storage_and_quote_ownership() -> None:
         await session.close()
         await engine.dispose()
         await pool.close()
+
+
+async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
+    """Проверяет конкурентные запросы, ручной повтор и смену календарного дня."""
+    url = os.getenv("TEST_AUTH_DATABASE_URL")
+    if not url:
+        pytest.skip("Требуется отдельная тестовая база PostgreSQL")
+    engine = create_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def create(
+        user_id: UUID,
+    ) -> Quote | None:
+        """Создаёт заявку через независимое подключение или получает отказ по квоте."""
+        async with sessions() as session:
+            try:
+                return await PostgresQuotes(session).create(
+                    "https://auto.drom.ru/toyota/camry/12345678.html",
+                    "drom",
+                    user_id,
+                    enforce_daily_limit=True,
+                )
+            except QuoteQuotaExceeded:
+                return None
+
+    try:
+        async with sessions() as session:
+            auth = AuthStore(session)
+            user = await auth.create_user(f"{uuid4()}@example.com", "correct-password")
+            other = await auth.create_user(f"{uuid4()}@example.com", "correct-password")
+            user_id = user["id"]
+            submissions = await asyncio.gather(
+                *(create(user_id) for _ in range(DAILY_QUOTE_LIMIT + 2)),
+            )
+            accepted = [item for item in submissions if item is not None]
+            assert len(accepted) == DAILY_QUOTE_LIMIT
+            assert await create(other["id"]) is not None
+            repo = PostgresQuotes(session)
+            quote_id = accepted[0].id
+            assert await repo.begin(quote_id, 1)
+            await repo.fail(quote_id, 1, "Ошибка", retry=False)
+            with pytest.raises(QuoteQuotaExceeded):
+                await repo.retry(quote_id, quota_user_id=user_id)
+            failed = await repo.get(quote_id)
+            assert failed and (failed.status, failed.attempt) == (Status.FAILED, 1)
+
+            async with session.begin():
+                await session.execute(
+                    text("UPDATE quote_daily_usage SET local_date = local_date - 1 WHERE user_id = :id"),
+                    {"id": user_id},
+                )
+            retried = await repo.retry(quote_id, quota_user_id=user_id)
+            assert retried and (retried.status, retried.attempt) == (Status.QUEUED, 2)
+            assert await repo.retry(quote_id, quota_user_id=user_id) is None
+            submissions = await asyncio.gather(
+                *(create(user_id) for _ in range(DAILY_QUOTE_LIMIT)),
+            )
+            assert sum(item is not None for item in submissions) == DAILY_QUOTE_LIMIT - 1
+    finally:
+        await engine.dispose()

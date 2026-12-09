@@ -7,11 +7,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.api.schemas.quote_contacts import QuoteContactsFields
 from app.quotes.models import QuoteBranding, QuoteStage, Status
 
 
 class CreateQuote(BaseModel):
-    """Содержит ссылку и необязательную ручную цену для новой заявки."""
+    """Содержит ссылку, цену, оснащение и контакты для новой заявки."""
 
     url: str = Field(min_length=1, max_length=4096, description="Прямая HTTPS-ссылка на объявление")
     manual_price_rub: Decimal | None = Field(
@@ -25,6 +26,7 @@ class CreateQuote(BaseModel):
 
     branding: QuoteBranding = QuoteBranding.AST
     equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(default_factory=list, max_length=100)
+    contacts: QuoteContactsFields | None = None
 
 
 class QuoteResponse(BaseModel):

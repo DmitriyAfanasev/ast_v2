@@ -7,13 +7,15 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.accounts.errors import AccountAlreadyExists
-from app.accounts.models import SessionUser
-from app.accounts.ports import AccountAdministration, SessionAccounts
+from app.accounts.models import AccountProfile, SessionUser
+from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
 from app.api.dependencies import current_user, same_origin
 from app.api.schemas.auth import (
     LoginBody,
     LoginResponse,
     LogoutResponse,
+    ProfileBody,
+    ProfileResponse,
     RegistrationBody,
     SessionUserResponse,
 )
@@ -81,6 +83,40 @@ async def me(
     """Возвращает профиль и разрешения пользователя сессии."""
     response.headers["Cache-Control"] = "no-store"
     return SessionUserResponse(**user)
+
+
+@router.get("/profile", response_model=ProfileResponse)
+async def get_profile(
+    response: Response,
+    profiles: FromDishka[AccountProfiles],
+    user: Annotated[SessionUser, Depends(current_user)],
+) -> ProfileResponse:
+    """Возвращает личные данные только владельцу сессии."""
+    profile = await profiles.get_profile(user["id"])
+    if profile is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется вход")
+    response.headers["Cache-Control"] = "no-store"
+    return ProfileResponse.model_validate(profile, from_attributes=True)
+
+
+@router.put(
+    "/profile",
+    response_model=ProfileResponse,
+    dependencies=[Depends(same_origin)],
+)
+async def update_profile(
+    body: ProfileBody,
+    response: Response,
+    profiles: FromDishka[AccountProfiles],
+    user: Annotated[SessionUser, Depends(current_user)],
+) -> ProfileResponse:
+    """Сохраняет имя и контакты владельца сессии."""
+    profile = AccountProfile(**body.model_dump())
+    saved = await profiles.save_profile(user["id"], profile)
+    if saved is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется вход")
+    response.headers["Cache-Control"] = "no-store"
+    return ProfileResponse.model_validate(saved, from_attributes=True)
 
 
 @router.post(

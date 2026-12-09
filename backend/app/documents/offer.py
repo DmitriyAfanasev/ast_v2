@@ -4,10 +4,11 @@ import io
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
@@ -15,6 +16,7 @@ from weasyprint import HTML, default_url_fetcher
 
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
+from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
 from app.domain.taxonomy import normalize_taxonomy
 from app.quotes.models import QuoteBranding
@@ -22,7 +24,7 @@ from app.services.leasing_selection import LeasingCandidate
 from app.services.photo_review import ReviewedPhotos
 
 STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
-MAX_PRINTED_FEATURES = 8
+MAX_PRINTED_FEATURES = 16
 COLOR_LABELS = {
     "black": "Чёрный",
     "white": "Белый",
@@ -65,7 +67,7 @@ def _is_drive_type(
 def proposal_features(
     listing: CarListing,
 ) -> list[str]:
-    """Выбирает до восьми коротких ключевых позиций оснащения для КП."""
+    """Выбирает до шестнадцати коротких ключевых позиций оснащения для КП."""
     result: list[str] = []
     technical = re.compile(
         r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
@@ -311,11 +313,40 @@ def _cover_fields(
             "DATE": datetime.now().strftime("%d.%m.%Y"),
             "COMPANY_NAME": "АСТ",
             "PHOTO_CAPTION": "Фото из объявления, принадлежность автомобилю не подтверждена",
-            "COMPANY_DETAILS": "",
-            "CONTACT_LINE": "",
         }
     )
     return data
+
+
+@dataclass(frozen=True)
+class ContactPart:
+    """Хранит видимый текст и необязательную ссылку для подписи КП."""
+
+    value: str
+    href: str | None = None
+
+
+def _contact_parts(
+    contacts: QuoteContacts | None,
+) -> list[ContactPart]:
+    """Собирает имя, номер для звонка и адрес для письма в порядке печати."""
+    parts: list[ContactPart] = []
+    if contacts is None:
+        return parts
+    if contacts.manager_name:
+        parts.append(ContactPart(contacts.manager_name))
+    if contacts.manager_phone:
+        number = re.sub(r"[^+0-9]", "", contacts.manager_phone)
+        display = contacts.manager_phone
+        if match := re.fullmatch(r"(?:\+?7|8)([0-9]{3})([0-9]{3})([0-9]{2})([0-9]{2})", number):
+            area, prefix, first, last = match.groups()
+            display = f"+7 {area} {prefix}-{first}-{last}"
+            number = f"+7{area}{prefix}{first}{last}"
+        parts.append(ContactPart(display, f"tel:{number}"))
+    if contacts.manager_email:
+        email = quote(contacts.manager_email, safe="@")
+        parts.append(ContactPart(contacts.manager_email, f"mailto:{email}"))
+    return parts
 
 
 def _cover_template(
@@ -338,7 +369,12 @@ def _cover_template(
     )
     source = source.replace('</div><div class="cols">', '</div>{% endif %}<div class="cols">', 1)
     source = source.replace(
-        " · {{COMPANY_DETAILS}}", "{% if COMPANY_DETAILS %} · {{COMPANY_DETAILS}}{% endif %}"
+        " · {{COMPANY_DETAILS}}<br>{{CONTACT_LINE}}",
+        "{% if contact_parts %}{% if COMPANY_NAME %} · Автомобили с НДС<br>{% endif %}"
+        '<span class="offer-contact">{% for part in contact_parts %}'
+        "{% if not loop.first %} · {% endif %}"
+        '{% if part.href %}<a href="{{ part.href }}">{{ part.value }}</a>'
+        "{% else %}{{ part.value }}{% endif %}{% endfor %}</span>{% endif %}",
     )
     source = source.replace(
         "{{MILEAGE}}<small>км</small>", "{{MILEAGE}}<small>{{MILEAGE_UNIT}}</small>"
@@ -402,6 +438,7 @@ def _cover_html(
     fixed_price: bool,
     price: str,
     branding: QuoteBranding = QuoteBranding.AST,
+    contacts: QuoteContacts | None = None,
 ) -> str:
     """Заполняет обложку и применяет печатную раскладку."""
     for index, key in enumerate(
@@ -419,9 +456,26 @@ def _cover_html(
     equipment_columns = [column for column in (features[:split], features[split:]) if column]
     if not equipment_columns:
         equipment_columns = [["Оснащение требует уточнения"]]
+    contact_parts = _contact_parts(contacts)
     html = template.from_string(_cover_template(branding)).render(
-        **data, equipment_columns=equipment_columns
+        **data, equipment_columns=equipment_columns, contact_parts=contact_parts,
     )
+    extended_equipment_styles = (
+        ".hero,.hero img{height:98mm}"
+        ".gal img{height:24mm}"
+        ".equipment-lists{gap:3mm}"
+        ".equipment-lists ul+ul{padding-left:3mm}"
+        ".equipment-lists li{font-size:8pt;line-height:1.16;padding:.45mm 0 .45mm 3mm}"
+        ".equipment-lists li::before{top:1.3mm;width:1.2mm;height:1.2mm}"
+        if len(features) > 8 else ""
+    )
+    long_equipment_styles = (
+        ".gal img{height:20mm}"
+        ".equipment{padding-top:3.3mm;padding-bottom:3.3mm}"
+        ".equipment-lists li{font-size:7.6pt;line-height:1.12;padding-top:.3mm;padding-bottom:.3mm}"
+        if sum(map(len, features)) > MAX_PRINTED_FEATURES * 65 else ""
+    )
+    contact_styles = _contact_styles(contact_parts)
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
     html = html.replace(
@@ -437,11 +491,31 @@ def _cover_html(
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"
         ".equipment-lists ul+ul{border-left:1px solid var(--line);padding-left:4mm}"
+        + extended_equipment_styles
+        + long_equipment_styles
+        + contact_styles
         + (".price .v{font-size:19pt}" if fixed_price and len(price) > 12 else "")
         + "</style>",
         1,
     )
     return html
+
+
+def _contact_styles(
+    parts: list[ContactPart],
+) -> str:
+    """Резервирует место внизу PDF с учётом длины адресов."""
+    if not parts:
+        return ""
+    extra_lines = len(" · ".join(part.value for part in parts)) // 72
+    footer_height = 17 + 3.8 * extra_lines
+    hero_height = max(68, 94 - 3.8 * extra_lines)
+    return (
+        f".hero,.hero img{{height:{hero_height:g}mm}}.gal img{{height:20mm}}"
+        f"footer{{height:{footer_height:g}mm;gap:4mm}}"
+        "footer .c{min-width:0;flex:1;color:#d5d9df;font-size:8pt;overflow-wrap:anywhere}"
+        "footer .site{flex:none}.offer-contact a{color:inherit;text-decoration:none}"
+    )
 
 
 def _asset_fetcher(
@@ -486,8 +560,9 @@ def render_offer(
     *,
     fixed_price: bool = False,
     branding: QuoteBranding = QuoteBranding.AST,
+    contacts: QuoteContacts | None = None,
 ) -> bytes:
-    """Формирует одностраничный PDF с фотографиями и ключевым оснащением."""
+    """Формирует PDF с автомобилем, оснащением и указанными контактами."""
     listing = candidate.listing
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
     price, price_note = _price_fields(total, fixed_price)
@@ -495,7 +570,7 @@ def render_offer(
     if branding == QuoteBranding.ANONYMOUS:
         fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)
-    html = _cover_html(listing, fields, gallery, features, fixed_price, price, branding)
+    html = _cover_html(listing, fields, gallery, features, fixed_price, price, branding, contacts)
     return HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",

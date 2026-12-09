@@ -3,6 +3,7 @@ from io import BytesIO
 
 import pytest
 from app.documents.offer import proposal_features, render_offer
+from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
 from app.llm.equipment import clean_equipment
 from app.quotes.models import QuoteBranding
@@ -51,7 +52,6 @@ def test_highlights_use_seller_options_and_prioritize_cabin_features():
         "Мультимедийный экран",
         "Многофункциональный руль",
     ]
-    assert len(features) <= 12
     assert all("(каталог)" not in item for item in features)
 
 
@@ -114,24 +114,32 @@ def test_catalog_equipment_has_no_label_or_duplicate_appendix():
 
 
 def test_long_equipment_list_prints_only_key_options() -> None:
-    """Оставляет приоритетные опции из объявления и каталога на одной странице."""
-    image = BytesIO()
-    Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
-    seller = [*[f"Опция продавца {i:02}" for i in range(15)], "Камера кругового обзора"]
-    catalog = ["Опция продавца 00", "Адаптивный круиз-контроль"]
+    """Печатает шестнадцать позиций с приоритетными опциями и полной галереей."""
+    photos = []
+    for shade in range(40, 160, 20):
+        image = BytesIO()
+        Image.new("RGB", (40, 40), (shade, shade, shade)).save(image, "JPEG")
+        photos.append(image.getvalue())
+    seller = [
+        f"Опция продавца {i:02} — дополнительные настройки комфорта для пассажиров второго ряда"
+        for i in range(15)
+    ] + ["Камера кругового обзора"]
+    catalog = [seller[0], "Адаптивный круиз-контроль"]
     car = listing(equipment=seller, extra={"catalog_equipment": catalog})
     pages = PdfReader(
         BytesIO(
             render_offer(
                 LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
                 Decimal(100),
-                [image.getvalue()],
+                photos,
             )
         )
     ).pages
     assert len(pages) == 1
     cover = " ".join(pages[0].extract_text().split())
     assert "Камера кругового обзора" in cover and "Адаптивный круиз-контроль" in cover
+    for i in range(14):
+        assert f"Опция продавца {i:02}" in cover
     assert cover.count("Опция продавца 00") == 1
     assert "Опция продавца 14" not in cover
 
@@ -229,3 +237,68 @@ def test_offer_branding_in_pdf(branding: QuoteBranding) -> None:
     assert ("АСТ" in text) == (branding == QuoteBranding.AST)
     assert ("avtonds" in text) == (branding == QuoteBranding.AST)
     assert ("АСТ" in str(reader.metadata)) == (branding == QuoteBranding.AST)
+    assert "Контакт" not in text
+
+
+@pytest.mark.parametrize("branding", [QuoteBranding.AST, QuoteBranding.ANONYMOUS])
+@pytest.mark.parametrize(
+    ("name", "phone", "email", "signature"),
+    [
+        (
+            "Дмитрий",
+            "89000000000",
+            "manager+kp@example.com",
+            "Дмитрий · +7 900 000-00-00 · manager+kp@example.com",
+        ),
+        ("Дмитрий", "+7 (900) 000-00-00", None, "Дмитрий · +7 900 000-00-00"),
+        (None, "+7 (900) 000-00-00", None, "+7 900 000-00-00"),
+        (None, None, "manager+kp@example.com", "manager+kp@example.com"),
+        ("Анна & Иван", None, None, "Анна & Иван"),
+    ],
+)
+def test_offer_has_clickable_contacts_below_equipment(
+    branding: QuoteBranding,
+    name: str | None,
+    phone: str | None,
+    email: str | None,
+    signature: str,
+) -> None:
+    """Проверяет контакты и ссылки на одной странице с галереей и оснащением."""
+    images = []
+    for shade in range(6):
+        image = BytesIO()
+        Image.new("RGB", (80, 60), (60 + shade * 20, 70, 90)).save(image, "JPEG")
+        images.append(image.getvalue())
+    options = [
+        f"Опция {index:02} — регулировка и сохранение индивидуальных настроек"
+        for index in range(1, 17)
+    ]
+    car = listing(equipment=options)
+    contacts = QuoteContacts(manager_name=name, manager_phone=phone, manager_email=email)
+    pdf = render_offer(
+        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
+        Decimal(100),
+        images,
+        branding=branding,
+        contacts=contacts,
+    )
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert len(pages) == 1
+    page = pages[0]
+    text = " ".join(page.extract_text().split())
+    assert "Опция 16" in text
+    assert signature in text
+    for label in ("Контакт", "Телефон менеджера", "Почта менеджера", "Почта компании"):
+        assert label not in text
+    assert ("АСТ · Автомобили с НДС" in text) == (branding == QuoteBranding.AST)
+    assert ("avtonds" in text) == (branding == QuoteBranding.AST)
+    links = [annot.get_object() for annot in page.get("/Annots", []) if "/A" in annot.get_object()]
+    expected_links = set()
+    if phone:
+        expected_links.add("tel:+79000000000")
+    if email:
+        expected_links.add("mailto:manager%2Bkp@example.com")
+    assert {link["/A"]["/URI"] for link in links} == expected_links
+    for link in links:
+        bottom, top = sorted((link["/Rect"][1], link["/Rect"][3]))
+        assert 0 < bottom < top < 72

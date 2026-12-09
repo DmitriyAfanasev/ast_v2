@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.quote_contacts import QuoteContacts
 from app.quotes.models import PreparedQuote, Quote, QuoteBranding, QuoteStage, VehicleInfo
 
 ReportStage = Callable[[QuoteStage], Awaitable[None]]
@@ -88,6 +89,7 @@ class ListingProcessor(Protocol):
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        contacts: QuoteContacts | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         """Возвращает содержимое КП и данные автомобиля для заявки."""

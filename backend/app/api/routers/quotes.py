@@ -14,10 +14,20 @@ from app.domain.errors import InvalidListing
 from app.quotes.links import resolve_link
 from app.quotes.models import Status
 from app.quotes.ports import Files
+from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from app.quotes.user_ports import UserQuotes
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/quotes", tags=["quotes"], route_class=DishkaRoute)
+
+
+def quota_error() -> HTTPException:
+    """Сообщает пользователю размер дневной квоты и время её обновления."""
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        f"Дневной лимит на формирование КП исчерпан ({DAILY_QUOTE_LIMIT} запросов). "
+        "Попробуйте после полуночи по самарскому времени.",
+    )
 
 
 @router.get("", response_model=QuoteHistoryResponse)
@@ -68,9 +78,19 @@ async def create_quote(
         platform, url = resolve_link(body.url)
     except InvalidListing as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    quote = await repo.create(
-        url, platform, user["id"], manual_price_rub=body.manual_price_rub, equipment=body.equipment, branding=body.branding,
-    )
+    try:
+        quote = await repo.create(
+            url,
+            platform,
+            user["id"],
+            manual_price_rub=body.manual_price_rub,
+            equipment=body.equipment,
+            branding=body.branding,
+            enforce_daily_limit="admin" not in user["roles"],
+            contacts=body.contacts.to_contacts() if body.contacts else None,
+        )
+    except QuoteQuotaExceeded as exc:
+        raise quota_error() from exc
     log.info("Quote queued", extra={"event_fields": {"quote_id": str(quote.id)}})
     return QuoteResponse.model_validate(quote, from_attributes=True)
 
@@ -97,10 +117,17 @@ async def get_quote(
 async def retry_quote(
     quote_id: UUID,
     repo: FromDishka[UserQuotes],
+    user: Annotated[SessionUser, Depends(current_user)],
     _: Annotated[None, Depends(require_quote_owner)],
 ) -> QuoteResponse:
     """Ставит в очередь заявку текущего пользователя со статусом ошибки."""
-    quote = await repo.retry(quote_id)
+    try:
+        quote = await repo.retry(
+            quote_id,
+            quota_user_id=None if "admin" in user["roles"] else user["id"],
+        )
+    except QuoteQuotaExceeded as exc:
+        raise quota_error() from exc
     if not quote:
         if not await repo.get(quote_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")

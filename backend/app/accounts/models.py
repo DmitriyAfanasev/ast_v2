@@ -1,5 +1,6 @@
 """Внутренние типы данных учётных записей."""
 
+from dataclasses import dataclass
 from typing import TypedDict
 from uuid import UUID
 
@@ -16,3 +17,15 @@ class SessionUser(AccountIdentity):
 
     roles: list[str]
     permissions: list[str]
+
+
+@dataclass(frozen=True)
+class AccountProfile:
+    """Хранит необязательные имя и контакты владельца аккаунта."""
+
+    first_name: str | None = None
+    last_name: str | None = None
+    middle_name: str | None = None
+    phone: str | None = None
+    telegram: str | None = None
+    max_contact: str | None = None

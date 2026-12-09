@@ -4,6 +4,7 @@ import './style.css';
 import { loadSessionUser, logout, mailHistoryPermission, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
 import MailWorkspace from './MailWorkspace';
+import ProfilePage from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
 
 type HeaderProps = {
@@ -21,7 +22,7 @@ function Header({ user, onLogout }: HeaderProps) {
           {user?.permissions.includes(mailHistoryPermission) && <a className="work-link" href="/mail">Почта</a>}
           {user ? (
             <>
-              <span className="account-email">{user.email}</span>
+              <a className="profile-link" href="/profile">Профиль</a>
               <button className="button light" onClick={onLogout}>Выйти</button>
             </>
           ) : <a className="button light" href="/auth">Войти　→</a>}
@@ -32,7 +33,7 @@ function Header({ user, onLogout }: HeaderProps) {
 }
 
 type WorkspaceProps = {
-  path: '/mail' | '/quote';
+  path: '/mail' | '/profile' | '/quote';
   checking: boolean;
   user: SessionUser | null;
 };
@@ -53,6 +54,9 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
   if (path === '/quote') {
     return <QuoteWorkspace/>;
   }
+  if (path === '/profile') {
+    return <ProfilePage email={user.email}/>;
+  }
   if (user.permissions.includes(mailHistoryPermission)) {
     return <MailWorkspace/>;
   }
@@ -72,8 +76,12 @@ function App() {
   const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
-    document.title = isAuth ? 'Вход — Автоподбор' : 'Автоподбор ИИ — поиск и КП для лизинга и закупщиков';
-  }, [isAuth]);
+    if (path === '/profile') {
+      document.title = 'Профиль — Автоподбор';
+    } else {
+      document.title = isAuth ? 'Вход — Автоподбор' : 'Автоподбор ИИ — поиск и КП для лизинга и закупщиков';
+    }
+  }, [isAuth, path]);
 
   useEffect(() => {
     loadSessionUser()
@@ -96,7 +104,7 @@ function App() {
     <>
       <Header user={user} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
-      {path === '/mail' || path === '/quote'
+      {path === '/mail' || path === '/profile' || path === '/quote'
         ? <Workspace path={path} user={user} checking={checking}/>
         : <LandingPage isAuth={isAuth}/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>

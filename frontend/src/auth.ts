@@ -10,6 +10,15 @@ export type SessionUser = LoginResponse & {
   permissions: string[];
 };
 
+export type AccountProfile = {
+  first_name: string | null;
+  last_name: string | null;
+  middle_name: string | null;
+  phone: string | null;
+  telegram: string | null;
+  max_contact: string | null;
+};
+
 export const mailHistoryPermission = 'mail.history.read';
 
 export function login(credentials: { email: FormDataEntryValue | null; password: FormDataEntryValue | null }) {
@@ -30,6 +39,18 @@ export function register(credentials: { email: FormDataEntryValue | null; passwo
 
 export function loadSessionUser() {
   return request<SessionUser>('/api/auth/me');
+}
+
+export function loadProfile() {
+  return request<AccountProfile>('/api/auth/profile');
+}
+
+export function saveProfile(profile: AccountProfile) {
+  return request<AccountProfile>('/api/auth/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profile),
+  });
 }
 
 export function logout() {

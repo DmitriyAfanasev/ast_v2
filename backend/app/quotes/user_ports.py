@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.quote_contacts import QuoteContacts
 from app.quotes.models import Quote, QuoteBranding
 
 
@@ -19,8 +20,10 @@ class UserQuotes(Protocol):
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        enforce_daily_limit: bool = False,
+        contacts: QuoteContacts | None = None,
     ) -> Quote:
-        """Создаёт заявку пользователя и публикует задание через outbox."""
+        """Создаёт заявку и outbox, списывая квоту при включённом лимите."""
         ...
 
     async def owned_by(
@@ -58,6 +61,8 @@ class UserQuotes(Protocol):
     async def retry(
         self,
         quote_id: UUID,
+        *,
+        quota_user_id: UUID | None = None,
     ) -> Quote | None:
-        """Повторно ставит неуспешную заявку в очередь после проверки её владельца."""
+        """Повторно ставит неуспешную заявку в очередь и при необходимости списывает квоту."""
         ...

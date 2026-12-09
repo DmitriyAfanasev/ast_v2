@@ -8,6 +8,7 @@ from app.infra.models.mail_pending_outgoing import MailPendingOutgoing
 from app.infra.models.mail_pending_read_flag import MailPendingReadFlag
 from app.infra.models.mail_pending_sent_copy import MailPendingSentCopy
 from app.infra.models.permission import Permission
+from app.infra.models.quote_daily_usage import QuoteDailyUsage
 from app.infra.models.quote_outbox import QuoteOutbox
 from app.infra.models.quote_owner import QuoteOwner
 from app.infra.models.quote_record import QuoteRecord
@@ -28,6 +29,7 @@ __all__ = [
     "MailPendingReadFlag",
     "MailPendingSentCopy",
     "Permission",
+    "QuoteDailyUsage",
     "QuoteOutbox",
     "QuoteOwner",
     "QuoteRecord",

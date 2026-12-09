@@ -6,6 +6,8 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
+from app.domain.quote_contacts import QuoteContacts
+
 
 class Status(StrEnum):
     """Описывает состояние заявки."""
@@ -56,6 +58,7 @@ class Quote:
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None
     processing_finished_at: datetime | None = None
+    contacts: QuoteContacts | None = None
 
 
 @dataclass(frozen=True)

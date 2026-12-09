@@ -1,9 +1,11 @@
 """Загрузчик Auto.ru через видимый браузер с новой временной сессией."""
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
+import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -30,6 +32,46 @@ from app.providers.browser_profile import lock_browser_profile
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+
+
+async def resolve_static_host() -> str:
+    """Возвращает проверенный публичный IP сервера скриптов Auto.ru."""
+    try:
+        records = await asyncio.get_running_loop().getaddrinfo(
+            "st.avto.ru", 443, type=socket.SOCK_STREAM,
+        )
+        addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+    except (OSError, ValueError) as exc:
+        raise ProviderUnavailable("Auto.ru: не удалось определить адрес статических ресурсов") from exc
+    if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
+        raise ProviderUnavailable("Auto.ru: недопустимый адрес статических ресурсов")
+    return str(addresses[0])
+
+
+def allowed_pinned_request(
+    url: str,
+    method: str,
+    resource_type: str,
+) -> bool:
+    """Разрешает запросы к площадке и загрузку её публичных скриптов и стилей."""
+    parts = urlsplit(url)
+    try:
+        return (
+            parts.scheme == "https"
+            and parts.port in (None, 443)
+            and not parts.username
+            and not parts.password
+            and (
+                parts.hostname == "auto.ru"
+                or (
+                    parts.hostname == "st.avto.ru"
+                    and method == "GET"
+                    and resource_type in {"script", "stylesheet"}
+                )
+            )
+        )
+    except ValueError:
+        return False
 
 
 @asynccontextmanager
@@ -211,8 +253,11 @@ class VisibleAutoRuLoader:
                 args = ["--no-sandbox", "--disable-dev-shm-usage"]
                 if self.pinned_ip:
                     address = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
+                    static_ip = await resolve_static_host()
+                    static_address = f"[{static_ip}]" if ":" in static_ip else static_ip
                     args += [
-                        f"--host-resolver-rules=MAP auto.ru {address}, MAP * ~NOTFOUND",
+                        f"--host-resolver-rules=MAP auto.ru {address}, "
+                        f"MAP st.avto.ru {static_address}, MAP * ~NOTFOUND",
                         "--no-proxy-server",
                         "--disable-quic",
                         "--disable-webrtc",
@@ -325,19 +370,10 @@ class VisibleAutoRuLoader:
         if self.pinned_ip:
 
             async def restrict_request(route: Route) -> None:
-                """Пропускает только публичные HTTPS-запросы к Auto.ru, остальные блокирует."""
-                parts = urlsplit(route.request.url)
-                try:
-                    allowed = (
-                        parts.scheme == "https"
-                        and parts.hostname == "auto.ru"
-                        and parts.port in (None, 443)
-                        and not parts.username
-                        and not parts.password
-                    )
-                except ValueError:
-                    allowed = False
-                if allowed:
+                """Ограничивает запросы браузера проверенными адресами и типами ресурсов."""
+                if allowed_pinned_request(
+                    route.request.url, route.request.method, route.request.resource_type,
+                ):
                     await route.continue_()
                 else:
                     await route.abort()

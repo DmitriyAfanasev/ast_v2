@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
+from app.domain.location import matches_city
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
     COLORS,
@@ -358,7 +359,7 @@ def score_listing(
         actual_trim = actual_trim.removeprefix("комплектация")
         if not requested_trim or not actual_trim or requested_trim not in actual_trim:
             return None
-    if filters.city and (not listing.city or listing.city.casefold() != filters.city.casefold()):
+    if filters.city and not matches_city(listing.city, filters.city):
         return None
     if filters.year_from is not None and (listing.year is None or listing.year < filters.year_from):
         return None
@@ -463,13 +464,13 @@ def final_price(
     vat_rate: Decimal,
     markup: Decimal,
 ) -> Decimal:
-    """Начисляет НДС на цену в рублях без подтверждённого включения налога, затем наценку."""
+    """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену."""
     if vat_rate < 0 or markup < 0 or not vat_rate.is_finite() or not markup.is_finite():
         raise ValueError("VAT rate and markup must be finite and non-negative")
-    price = candidate.listing.price
+    price = candidate.listing.price + markup
     if candidate.vat != VatStatus.INCLUDED:
         price *= 1 + vat_rate
-    return (price + markup).quantize(Decimal("0.01"))
+    return price.quantize(Decimal("0.01"))
 
 
 def use_default_color_priority(filters: CarSearchFilters) -> bool:

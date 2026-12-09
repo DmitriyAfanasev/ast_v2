@@ -5,6 +5,7 @@ import pytest
 from app.documents.offer import proposal_features, render_offer
 from app.domain.schemas import CarListing
 from app.llm.equipment import clean_equipment
+from app.quotes.models import QuoteBranding
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from PIL import Image
 from pypdf import PdfReader
@@ -210,3 +211,21 @@ def test_drive_is_only_in_vehicle_details_not_equipment():
     assert "Привод Полный" in cover
     assert "Полный привод" not in text and "4WD" not in text and "Привод: полный" not in text
     assert "Электропривод крышки багажника" in text
+
+
+@pytest.mark.parametrize("branding", [QuoteBranding.AST, QuoteBranding.ANONYMOUS])
+def test_offer_branding_in_pdf(branding: QuoteBranding) -> None:
+    """Проверяет наличие реквизитов АСТ только в фирменном PDF."""
+    image = BytesIO()
+    Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
+    pdf = render_offer(
+        LeasingCandidate(listing(), VatStatus.UNKNOWN, Decimal(0)),
+        Decimal(100),
+        [image.getvalue()],
+        branding=branding,
+    )
+    reader = PdfReader(BytesIO(pdf))
+    text = " ".join(page.extract_text() for page in reader.pages)
+    assert ("АСТ" in text) == (branding == QuoteBranding.AST)
+    assert ("avtonds" in text) == (branding == QuoteBranding.AST)
+    assert ("АСТ" in str(reader.metadata)) == (branding == QuoteBranding.AST)

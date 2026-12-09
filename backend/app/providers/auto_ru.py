@@ -18,6 +18,7 @@ from app.providers.base import (
     matches,
 )
 from app.providers.browser_diagnostics import log_search_request
+from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import find_model_route
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
@@ -50,13 +51,16 @@ STEERING_GROUPS = {
 }
 
 
-def build_brand_path(filters: CarSearchFilters) -> tuple[str, str]:
-    """Возвращает базовый адрес площадки и адрес страницы марки."""
+def build_brand_path(
+    filters: CarSearchFilters,
+    base_path: str = BASE_PATH,
+) -> tuple[str, str]:
+    """Возвращает базовый адрес выдачи и адрес страницы марки."""
     brand = (filters.make or "").casefold()
     brand_slug = brand.replace("-", "_")
     if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
-        return BASE_PATH, BASE_PATH + brand_slug + "/"
-    return BASE_PATH, BASE_PATH
+        return base_path, base_path + brand_slug + "/"
+    return base_path, base_path
 
 
 def search_section(filters: CarSearchFilters) -> str:
@@ -260,9 +264,20 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        # Without an explicit country region Auto.ru can silently choose a city
-        # based on the browser's location, hiding listings from other regions.
-        base_path, brand_path = build_brand_path(filters)
+        listings = await search_city_pages(filters, "auto_ru", self._search_city)
+        if filters.sort_by_price:
+            listings.sort(key=lambda listing: listing.price)
+        return listings[: filters.limit]
+
+    async def _search_city(
+        self,
+        filters: CarSearchFilters,
+        slug: str | None,
+    ) -> list[CarListing]:
+        """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
+        base_path, brand_path = build_brand_path(
+            filters, f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
+        )
         path = brand_path
         brand_slug = (filters.make or "").casefold().replace("-", "_")
         brand_listings = None
@@ -297,8 +312,6 @@ class AutoRuProvider:
                 if brand_listings is not None and section == "all" and not query
                 else await self.fetch_listings(brand_search_path + query)
             )
-        if filters.sort_by_price:
-            listings.sort(key=lambda listing: listing.price)
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
         matched = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
@@ -313,7 +326,7 @@ class AutoRuProvider:
                     "Auto.ru search candidate excluded id=%s transmission=%s",
                     listing.external_id, listing.transmission,
                 )
-        return matched[: filters.limit]
+        return matched
 
     async def get_listing_by_url(self, url: str) -> CarListing:
         """Проверяет ссылку и импортирует конкретное объявление."""

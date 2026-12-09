@@ -23,6 +23,7 @@ class QuoteRecord(Base):
     __table_args__ = (
         CheckConstraint("status IN ('queued', 'processing', 'ready', 'failed')"),
         CheckConstraint("attempt > 0"),
+        CheckConstraint("branding IN ('ast', 'anonymous')", name="ck_quotes_branding"),
         CheckConstraint(
             "manual_price_rub > 0 AND manual_price_rub <= 9999999999.99",
             name="ck_quotes_manual_price_rub",
@@ -37,6 +38,7 @@ class QuoteRecord(Base):
     result_key: Mapped[str | None] = mapped_column(Text)
     manual_price_rub: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     equipment: Mapped[list[str] | None] = mapped_column(JSON)
+    branding: Mapped[str] = mapped_column(Text, server_default="ast")
     processing_stage: Mapped[str | None] = mapped_column(Text)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

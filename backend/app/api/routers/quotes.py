@@ -69,7 +69,7 @@ async def create_quote(
     except InvalidListing as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     quote = await repo.create(
-        url, platform, user["id"], manual_price_rub=body.manual_price_rub, equipment=body.equipment,
+        url, platform, user["id"], manual_price_rub=body.manual_price_rub, equipment=body.equipment, branding=body.branding,
     )
     log.info("Quote queued", extra={"event_fields": {"quote_id": str(quote.id)}})
     return QuoteResponse.model_validate(quote, from_attributes=True)

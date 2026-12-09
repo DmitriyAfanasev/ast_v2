@@ -17,6 +17,7 @@ from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
 from app.domain.schemas import CarListing
 from app.domain.taxonomy import normalize_taxonomy
+from app.quotes.models import QuoteBranding
 from app.services.leasing_selection import LeasingCandidate
 from app.services.photo_review import ReviewedPhotos
 
@@ -317,9 +318,15 @@ def _cover_fields(
     return data
 
 
-def _cover_template() -> str:
+def _cover_template(
+    branding: QuoteBranding = QuoteBranding.AST,
+) -> str:
     """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее."""
     source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
+    if branding == QuoteBranding.ANONYMOUS:
+        source = source.replace("КП АСТ —", "Коммерческое предложение —")
+        source = source.replace('<div class="brand"><img class="logo" src="../assets/ast-logo.png" alt="АСТ"><div class="t"><b>АСТ</b><span>{{BRAND_SUBTITLE}}</span></div></div>', '<div class="brand"></div>')
+        source = source.replace('<div class="site">avtonds<i>.</i>ru</div>', "")
     for index in range(1, 6):
         key = f"PHOTO_{index}"
         tag = '<img src="{{' + key + '}}" alt="{{PHOTO_CAPTION}}">'
@@ -394,6 +401,7 @@ def _cover_html(
     features: list[str],
     fixed_price: bool,
     price: str,
+    branding: QuoteBranding = QuoteBranding.AST,
 ) -> str:
     """Заполняет обложку и применяет печатную раскладку."""
     for index, key in enumerate(
@@ -411,7 +419,7 @@ def _cover_html(
     equipment_columns = [column for column in (features[:split], features[split:]) if column]
     if not equipment_columns:
         equipment_columns = [["Оснащение требует уточнения"]]
-    html = template.from_string(_cover_template()).render(
+    html = template.from_string(_cover_template(branding)).render(
         **data, equipment_columns=equipment_columns
     )
     # WeasyPrint handles the original flex layout differently from a browser.
@@ -477,14 +485,17 @@ def render_offer(
     images: list[bytes | None] | None = None,
     *,
     fixed_price: bool = False,
+    branding: QuoteBranding = QuoteBranding.AST,
 ) -> bytes:
     """Формирует одностраничный PDF с фотографиями и ключевым оснащением."""
     listing = candidate.listing
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
     price, price_note = _price_fields(total, fixed_price)
     fields = _cover_fields(candidate, images, price, price_note)
+    if branding == QuoteBranding.ANONYMOUS:
+        fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)
-    html = _cover_html(listing, fields, gallery, features, fixed_price, price)
+    html = _cover_html(listing, fields, gallery, features, fixed_price, price, branding)
     return HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",

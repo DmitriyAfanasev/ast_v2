@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import merge_listing_data
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.taxonomy import color_alternatives
 from app.llm.leasing import extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import StructuredClient, analyze_listing
@@ -50,6 +51,28 @@ from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 log = logging.getLogger(__name__)
 RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
+EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
+
+_EXCLUDED_LOCATIONS = frozenset({
+    "чечня", "чеченская республика", "чеченская респ", "грозный", "аргун",
+    "гудермес", "шали", "урус-мартан", "курчалой",
+    "дагестан", "республика дагестан", "махачкала", "дербент", "каспийск",
+    "хасавюрт", "буйнакск", "кизляр", "избербаш", "дагестанские огни",
+    "кизилюрт", "южно-сухокумск", "донецк", "луганск", "владикавказ",
+})
+
+
+def _excluded_location(
+    listing: CarListing,
+) -> bool:
+    """Проверяет явно указанное местоположение объявления по списку исключений."""
+    if not listing.city:
+        return False
+    parts = (part.strip().casefold().replace("ё", "е") for part in listing.city.split(","))
+    return any(
+        re.sub(r"^(?:г\.?\s+|город\s+)", "", part) in _EXCLUDED_LOCATIONS
+        for part in parts
+    )
 
 
 @dataclass(frozen=True)
@@ -140,6 +163,7 @@ def _marketplace_filters(
     return CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
+        city=filters.city,
         restyling=filters.restyling,
         countries=["RU"],
         limit=100,
@@ -216,7 +240,7 @@ async def _search_provider(
             }
         )
     logged_fields = {
-        "brand", "model", "restyling", "modification", "trim", "year_from", "year_to", "engine_volume_cm3",
+        "brand", "model", "city", "restyling", "modification", "trim", "year_from", "year_to", "engine_volume_cm3",
         "power_hp", "fuel_type", "transmission", "drive", "body_type", "steering_wheel",
         "search_colors", "search_max_mileage_km", "search_recent_days", "search_no_damage",
         "search_in_stock", "vehicle_condition", "sort_by_price", "countries",
@@ -368,6 +392,7 @@ def _prioritize_details(
     results: dict[str, SearchResult],
     filters: CarSearchFilters,
     diagnostics: OfferDiagnostics,
+    excluded_sellers: frozenset[str] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
     """Отбирает до 30 объявлений на источник для загрузки подробностей."""
     pending = []
@@ -375,6 +400,12 @@ def _prioritize_details(
         selected = 0
         for listing in prioritize_search_results(listings, filters):
             diagnostics.observe(listing)
+            if is_excluded_seller(listing, excluded_sellers):
+                diagnostics.observe(listing, reason=EXCLUDED_SELLER_REASON)
+                continue
+            if _excluded_location(listing):
+                diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
+                continue
             if selected >= 30:
                 log.info(
                     "Leasing candidate source=%s id=%s url=%s not examined: "
@@ -468,7 +499,8 @@ def _analysis_shortlist(
 ) -> list[CarListing]:
     """Отбирает до пяти карточек на площадку с учётом совпадения, цвета и итоговой цены."""
     unique = {
-        (listing.source, listing.external_id): listing for listing in details if listing is not None
+        (listing.source, listing.external_id): listing
+        for listing in details if listing is not None and not _excluded_location(listing)
     }
 
     analysis_minima: dict[tuple[str, bool], Decimal] = {}
@@ -630,10 +662,18 @@ def _eligible_candidates(
     candidates = []
     rejected = dict.fromkeys(FILTER_CRITERIA, 0)
     for listing in details:
+        if _excluded_location(listing):
+            diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
+            continue
         score = score_listing(listing, filters)
         if score is None:
             reasons = _rejection_reasons(listing, filters)
-            diagnostics.observe(listing, reason=describe_filter_rejection(reasons))
+            diagnostics.observe(
+                listing,
+                reason=describe_filter_rejection(
+                    reasons, listing_city=listing.city, requested_city=filters.city,
+                ),
+            )
             for reason in reasons:
                 if reason in rejected:
                     rejected[reason] += 1
@@ -801,13 +841,20 @@ async def _refresh_candidate(
     semaphore: asyncio.Semaphore,
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
     diagnostics: OfferDiagnostics,
+    excluded_sellers: frozenset[str],
 ) -> LeasingCandidate | None:
     """Перепроверяет параметры объявления и сохраняет причины отсева."""
     fresh = await _load_detail(provider, listing, semaphore)
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
         return None
+    if is_excluded_seller(fresh, excluded_sellers):
+        diagnostics.observe(fresh, reason=EXCLUDED_SELLER_REASON)
+        return None
     fresh = await analyze_detail(fresh)
+    if _excluded_location(fresh):
+        diagnostics.observe(fresh, reason="Местоположение исключено из подбора.")
+        return None
     score = score_listing(fresh, filters)
     if score is None:
         diagnostics.observe(fresh, reason=describe_filter_rejection(_rejection_reasons(fresh, filters)))
@@ -829,6 +876,7 @@ async def _select_offer(
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
+    excluded_sellers: frozenset[str],
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     had_confirmed_candidate = False
@@ -854,6 +902,7 @@ async def _select_offer(
             refreshed.add(identity)
             updated = await _refresh_candidate(
                 provider, chosen.listing, filters, detail_limit, analyze_detail, diagnostics,
+                excluded_sellers,
             )
             candidates.remove(chosen)
             if updated is not None:
@@ -910,23 +959,29 @@ async def _prepare_from_results(
     markup: Decimal,
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
+    excluded_sellers: frozenset[str],
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
     await report_stage(OfferStage.LOADING_LISTINGS)
-    pending = _prioritize_details(results, filters, diagnostics)
+    pending = _prioritize_details(results, filters, diagnostics, excluded_sellers)
     detail_limit = asyncio.Semaphore(3)
-    details = await asyncio.gather(
+    loaded = await asyncio.gather(
         *(_load_detail(provider, listing, detail_limit) for provider, listing in pending)
     )
-    for (_, listing), detail in zip(pending, details, strict=True):
+    details: list[CarListing] = []
+    for (_, listing), detail in zip(pending, loaded, strict=True):
         if detail is None:
             diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
-    if pending and not any(listing is not None for listing in details):
+        elif is_excluded_seller(detail, excluded_sellers):
+            diagnostics.observe(detail, reason=EXCLUDED_SELLER_REASON)
+        else:
+            details.append(detail)
+    if pending and not any(detail is not None for detail in loaded):
         raise OfferPreparationError(
             "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
         )
     await report_stage(OfferStage.ANALYZING_LISTINGS)
-    detail_count = sum(item is not None for item in details)
+    detail_count = len(details)
     shortlist = _analysis_shortlist(details, filters, vat, markup)
     timeout = max(settings.codex_timeout_seconds, 90)
     analysis_client = leasing_client(settings.model_copy(update={"codex_timeout_seconds": timeout}))
@@ -975,6 +1030,7 @@ async def _prepare_from_results(
         analyze_detail,
         report_stage,
         diagnostics,
+        excluded_sellers,
     )
 
 
@@ -986,6 +1042,7 @@ async def prepare_offer(
     *,
     report_progress: ReportProgress | None = None,
     diagnostics: OfferDiagnostics | None = None,
+    excluded_sellers: frozenset[str] = frozenset(),
 ) -> PreparedOffer | None:
     """Готовит КП по исходной выборке или дополнительно ищет салон нужного цвета."""
 
@@ -1001,7 +1058,9 @@ async def prepare_offer(
         diagnostics = OfferDiagnostics()
     filters = await _extract_filters(text, settings)
     results = await _search_marketplaces(_provider_names(settings), filters, report_progress)
-    offer = await _prepare_from_results(results, filters, settings, vat, markup, report_stage, diagnostics)
+    offer = await _prepare_from_results(
+        results, filters, settings, vat, markup, report_stage, diagnostics, excluded_sellers,
+    )
     if offer is not None or not filters.excluded_interior_colors or "codex" not in results:
         return offer
     provider, _ = results["codex"]
@@ -1023,4 +1082,5 @@ async def prepare_offer(
         return None
     return await _prepare_from_results(
         {"codex": (provider, new_listings)}, filters, settings, vat, markup, report_stage, diagnostics,
+        excluded_sellers,
     )

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.quotes.models import QuoteStage, Status
+from app.quotes.models import QuoteBranding, QuoteStage, Status
 
 
 class CreateQuote(BaseModel):
@@ -23,6 +23,7 @@ class CreateQuote(BaseModel):
         description="Итоговая цена в рублях без автоматического расчёта",
     )
 
+    branding: QuoteBranding = QuoteBranding.AST
     equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(default_factory=list, max_length=100)
 
 
@@ -42,6 +43,7 @@ class QuoteResponse(BaseModel):
     vehicle_model: str | None = None
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
+    branding: QuoteBranding = QuoteBranding.AST
     processing_stage: QuoteStage | None = None
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None

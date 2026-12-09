@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup, Tag
 from app.domain.errors import InvalidListing
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
+from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.urls import validate_public_url
 from app.parsers.base import (
     JsonLdParser,
@@ -19,6 +20,7 @@ from app.parsers.base import (
 )
 from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
+from app.parsers.seller import organization_from_offer, visible_seller_name
 
 SALE_PATH = re.compile(r"/(?:[a-z0-9-]+/)?[a-z0-9_-]+/[a-z0-9_-]+/([0-9]{6,12})\.html")
 
@@ -154,9 +156,29 @@ def _specifications(soup: BeautifulSoup) -> dict[str, str]:
     return {}
 
 
+def _detail_seller(
+    soup: BeautifulSoup,
+) -> str | None:
+    """Читает название из ссылки, которая ведёт в ту же карточку продавца."""
+    links = soup.select("a[href]")
+    label = "смотреть карточку продавца"
+    profile = next((link.get("href") for link in links if _text(link).casefold() == label), None)
+    if profile is not None:
+        for link in links:
+            if link.get("href") == profile and _text(link).casefold() != label:
+                if name := visible_seller_name(link):
+                    return name
+    return visible_seller_name(soup.select_one('[data-ftid="bulletin-seller-name"]'))
+
+
 def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
     """Добавляет данные страницы объявления к карточке."""
-    record["city"] = parse_city(_text(soup.select_one('[data-ftid="city"] [data-ftid="value"]')))
+    seller = _detail_seller(soup)
+    if seller:
+        record["extra"][SELLER_NAME_FIELD] = seller
+    city = parse_city(_text(soup.select_one('[data-ftid="city"] [data-ftid="value"]')))
+    if city:
+        record["city"] = city
     publication_label = re.compile(
         r"^Объявление\s+" + re.escape(record["external_id"]) + r"\s+от\s+(.+)$"
     )
@@ -220,8 +242,14 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
     for node in cars + offers:
         try:
             record = _vehicle_record(node)
+            offer = node.get("offers", node)
+            seller = organization_from_offer(offer.get("seller")) if isinstance(offer, dict) else None
             if record["external_id"] in listings:
+                if seller:
+                    listings[record["external_id"]].extra.setdefault(SELLER_NAME_FIELD, seller)
                 continue
+            if seller:
+                record["extra"][SELLER_NAME_FIELD] = seller
             summary_card = cards.get(record["source_url"])
             if summary_card is not None:
                 if any(

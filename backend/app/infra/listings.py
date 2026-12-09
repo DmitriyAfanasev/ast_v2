@@ -23,7 +23,7 @@ from app.providers.base import (
 from app.providers.drom import DromProvider
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.links import resolve_link as resolve_link
-from app.quotes.models import PreparedQuote, QuoteError, QuoteStage, VehicleInfo
+from app.quotes.models import PreparedQuote, QuoteBranding, QuoteError, QuoteStage, VehicleInfo
 from app.quotes.ports import ReportStage
 from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
@@ -67,6 +67,7 @@ class DirectListingProcessor:
         *,
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
+        branding: QuoteBranding = QuoteBranding.AST,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
         """Загружает объявление, анализирует его и формирует PDF."""
@@ -91,6 +92,8 @@ class DirectListingProcessor:
                 listing = next((item for item in listings if item.source_url == canonical), None)
                 if listing is None:
                     raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
+                if isinstance(page, AutoRuPage) and page.catalog_equipment:
+                    listing.extra["catalog_equipment"] = [*page.catalog_equipment]
             else:
                 drom_provider = DromProvider(transport=PinnedTransport())
                 listing = await drom_provider.get_listing_by_url(canonical)
@@ -142,6 +145,7 @@ class DirectListingProcessor:
         if report_stage is not None:
             await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(
-            render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None
+            render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None,
+            branding=branding,
         )
         return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))

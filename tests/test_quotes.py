@@ -1,3 +1,5 @@
+import asyncio
+import socket
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -6,11 +8,22 @@ from uuid import uuid4
 import httpx
 import pytest
 from app.api.main import app
+from app.documents.offer import proposal_features
 from app.infra.files import LocalFiles
-from app.infra.listings import resolve_link
-from app.quotes.models import PreparedQuote, Quote, QuoteError, QuoteStage, Status, VehicleInfo
+from app.infra.listings import DirectListingProcessor, resolve_link
+from app.providers.playwright_pages import AutoRuPage
+from app.quotes.models import (
+    PreparedQuote,
+    Quote,
+    QuoteBranding,
+    QuoteError,
+    QuoteStage,
+    Status,
+    VehicleInfo,
+)
 from app.quotes.ports import Files
 from app.quotes.service import QuoteService
+from test_auto_ru import DETAIL_HTML, URL
 
 
 class MemoryQuotes:
@@ -18,7 +31,7 @@ class MemoryQuotes:
         self.item = None
         self.outbox = []
 
-    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None):
+    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST):
         now = datetime.now(UTC)
         self.item = Quote(
             uuid4(),
@@ -30,6 +43,7 @@ class MemoryQuotes:
             now,
             manual_price_rub=manual_price_rub,
             equipment=equipment,
+            branding=branding,
         )
         self.outbox.append(1)
         return self.item
@@ -111,11 +125,13 @@ class Processor:
         self.error = None
         self.prices = []
         self.equipment = []
+        self.branding = []
 
-    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, report_stage=None):
+    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, report_stage=None):
         self.calls += 1
         self.prices.append(manual_price_rub)
         self.equipment.append(equipment)
+        self.branding.append(branding)
         if self.error:
             raise self.error
         await report_stage(QuoteStage.ANALYZING_LISTING)
@@ -125,8 +141,9 @@ class Processor:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("branding", ["ast", "anonymous"])
 @pytest.mark.parametrize("manual_price", [None, "1250000.57"])
-async def test_create_process_download_and_duplicate(tmp_path, manual_price, dishka_overrides):
+async def test_create_process_download_and_duplicate(tmp_path, manual_price, branding, dishka_overrides):
     from app.api.dependencies import current_user
     from app.quotes.user_ports import UserQuotes
 
@@ -142,18 +159,20 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, dis
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            payload = {"url": "https://auto.drom.ru/toyota/camry/12345678.html", "equipment": [" Камера ", "Подогрев сидений"]}
+            payload = {"branding": branding, "url": "https://auto.drom.ru/toyota/camry/12345678.html", "equipment": [" Камера ", "Подогрев сидений"]}
             if manual_price is not None:
                 payload["manual_price_rub"] = manual_price
             response = await client.post("/api/quotes", json=payload)
             assert response.status_code == 202
             assert response.json()["manual_price_rub"] == manual_price
+            assert response.json()["branding"] == branding
             assert response.json()["processing_started_at"] is None
             quote = repo.item
             assert (await client.get(f"/api/quotes/{quote.id}")).json()["status"] == "queued"
             await service.process(quote.id, 1)
             await service.process(quote.id, 1)
             assert processor.equipment == [["Камера", "Подогрев сидений"]]
+            assert processor.branding == [branding]
             assert processor.calls == 1
             assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
             data = (await client.get(f"/api/quotes/{quote.id}")).json()
@@ -179,7 +198,7 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
     repo, processor = MemoryQuotes(), Processor()
     service = QuoteService(repo, processor, LocalFiles(str(tmp_path)), max_attempts=2)
     price = Decimal("1250000.57")
-    quote = await service.create("url", "drom", manual_price_rub=price)
+    quote = await repo.create("url", "drom", manual_price_rub=price, branding=QuoteBranding.ANONYMOUS)
     processor.error = QuoteError("Площадка временно недоступна", temporary=True)
     await service.process(quote.id, 1)
     assert repo.item.status == Status.QUEUED and repo.outbox == [1, 2]
@@ -197,6 +216,7 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
     await service.process(quote.id, 3)
     assert repo.item.status == Status.READY
     assert processor.prices == [price, price, price]
+    assert processor.branding == [QuoteBranding.ANONYMOUS] * 3
 
 
 @pytest.mark.parametrize("price", ["0", "-1", "0.001", "10000000000", "NaN", "Infinity", True])
@@ -319,7 +339,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return []
 
-    def render(candidate, price, images, *, fixed_price):
+    def render(candidate, price, images, *, fixed_price, branding):
         assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
@@ -367,6 +387,53 @@ async def test_pinned_transport_rejects_private_dns(monkeypatch):
             await transport.handle_async_request(httpx.Request("GET", "https://auto.ru/cars/"))
     finally:
         await transport.aclose()
+
+
+@pytest.mark.asyncio
+async def test_direct_auto_ru_quote_includes_catalog_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Передаёт опции из панели Auto.ru в оснащение сформированного КП."""
+    async def lookup(*args: object, **kwargs: object) -> list[tuple]:
+        """Возвращает публичный адрес для изолированной проверки."""
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+
+    class Browser:
+        """Возвращает страницу с опциями каталога без обращения к сети."""
+
+        def __init__(self, *, pinned_ip: str) -> None:
+            """Проверяет закреплённый адрес браузера."""
+            assert pinned_ip == "8.8.8.8"
+
+        async def load(self, url: str) -> AutoRuPage:
+            """Возвращает HTML и список из панели комплектации."""
+            assert url == URL
+            return AutoRuPage(
+                html=DETAIL_HTML, catalog_specs={}, catalog_equipment=["Подогрев сидений"],
+            )
+
+    async def analyze(car, client):
+        """Сохраняет разобранные данные объявления."""
+        return car, None
+
+    async def photos(*args):
+        """Исключает загрузку фотографий в проверке."""
+        return []
+
+    def render(candidate, price, images, *, fixed_price, branding):
+        """Проверяет опцию в данных, используемых шаблоном КП."""
+        assert "Подогрев сидений (по каталогу)" in proposal_features(candidate.listing)
+        return b"pdf"
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader", Browser)
+    monkeypatch.setattr("app.infra.listings.analyze_listing", analyze)
+    monkeypatch.setattr("app.infra.listings.prepare_reviewed_photos", photos)
+    monkeypatch.setattr("app.infra.listings.render_offer", render)
+    monkeypatch.setattr("app.infra.listings.leasing_client", lambda settings: None)
+    monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
+    result = await DirectListingProcessor().prepare(URL, "auto_ru")
+    assert result.content == b"pdf"
 
 
 @pytest.mark.asyncio
@@ -423,8 +490,8 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
             "included",
             "5900000.00",
         ),
-        ("Цена без НДС.", None, "excluded", "7176000.00"),
-        ("Возможна цена с полным НДС.", None, "unknown", "7176000.00"),
+        ("Цена без НДС.", None, "excluded", "7198000.00"),
+        ("Возможна цена с полным НДС.", None, "unknown", "7198000.00"),
         ("Цена без НДС.", Decimal("6212345.57"), "excluded", "6212345.57"),
     ],
 )
@@ -460,7 +527,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     async def photos(*args):
         return []
 
-    def render(candidate, price, images, *, fixed_price):
+    def render(candidate, price, images, *, fixed_price, branding):
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b"pdf"

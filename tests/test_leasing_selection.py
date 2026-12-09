@@ -38,9 +38,9 @@ def test_price_and_unknown_vat() -> None:
     included = candidate(1, 2_000_000, 1, VatStatus.INCLUDED)
     excluded = candidate(2, 2_000_000, 1, VatStatus.EXCLUDED)
     assert final_price(included, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
-    assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
+    assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
-    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
+    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
 
 
 def test_vat_label_in_listing_attributes() -> None:
@@ -70,7 +70,7 @@ def test_price_explicitly_excludes_vat_with_accounting_wording() -> None:
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
         Decimal(200000),
-    ) == Decimal("18351160.00")
+    ) == Decimal("18395160.00")
     assert (
         listing_vat(
             listing.model_copy(

@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api.routers import auth, health, mail, platforms, quotes
+from app.api.routers import auth, health, mail, platforms, quotes, seller_exclusions
 from app.infra.container import ApplicationProvider
 
 
@@ -43,6 +43,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="AST Leasing API", version="1.0", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(mail.router)
+app.include_router(seller_exclusions.router)
 app.include_router(quotes.router)
 app.include_router(platforms.router)
 app.include_router(health.router)

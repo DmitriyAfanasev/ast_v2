@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput, StateConflict
+from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.llm.codex_cli import CompletionClient
 from app.llm.leasing import MailKind, classify_mail, leasing_client
@@ -49,6 +50,7 @@ class MailProcessing:
     settings: Settings
     pricing: MailPricing
     classifier: CompletionClient
+    seller_exclusions: SellerExclusions | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -66,12 +68,14 @@ class MailWorkerProvider(Provider):
     def processing(
         self,
         settings: Settings,
+        seller_exclusions: SellerExclusions,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
             settings,
             MailPricing.model_validate({}),
             leasing_client(settings),
+            seller_exclusions,
         )
 
 
@@ -193,6 +197,10 @@ async def process_message(
                 )
                 return
             failure_reason = "Не удалось обработать заявку и подготовить КП."
+            excluded_sellers = frozenset(
+                seller_key(entry.name)
+                for entry in await processing.seller_exclusions.list()
+            ) if processing.seller_exclusions is not None else frozenset()
             offer = await prepare_offer(
                 message.text,
                 processing.settings,
@@ -200,6 +208,7 @@ async def process_message(
                 processing.pricing.leasing_markup_rub,
                 report_progress=report_progress,
                 diagnostics=diagnostics,
+                excluded_sellers=excluded_sellers,
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(claim, NO_OFFER_STATUS, processing_error=diagnostics.summary())

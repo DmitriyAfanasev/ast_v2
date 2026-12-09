@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from app.domain.errors import InvalidListing
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
+from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.urls import validate_public_url
 from app.parsers.base import (
     JsonLdParser,
@@ -22,6 +23,7 @@ from app.parsers.base import (
 )
 from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
+from app.parsers.seller import organization_from_offer, visible_seller_name
 
 SALE_PATH = re.compile(
     r"/cars/used/sale/([a-z0-9_-]+)/([a-z0-9_-]+)/([0-9]{8,16}-[a-zA-Z0-9]{6,32})/"
@@ -156,11 +158,15 @@ def parse_jsonld_listings(html: str) -> list[CarListing]:
                     },
                 }
                 listing = normalize_listing(record, source="auto_ru")
+                if seller := organization_from_offer(offer.get("seller")):
+                    listing.extra[SELLER_NAME_FIELD] = seller
                 listing.originals = {
                     key: sanitize_vehicle_data(value) for key, value in node.items()
                 }
                 # Product carries more facts than its nested Offer.
-                listings.setdefault(external_id, listing)
+                existing = listings.setdefault(external_id, listing)
+                if seller:
+                    existing.extra.setdefault(SELLER_NAME_FIELD, seller)
                 recognized = True
             except (ValueError, TypeError, KeyError):
                 continue
@@ -507,6 +513,12 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     primary_city = locations.select_one(
         ".CardSellerNamePlace2__address .MetroListPlace__regionName"
     )
+    primary_seller = visible_seller_name(
+        locations.select_one(
+            '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
+            '[class*="CardSellerNamePlace2"] a[href^="/diler/"]',
+        ),
+    )
     visible_prices: dict[str, int | None] = {}
     for listing_card in locations.select('[class*="ListingItemUniversal-"]'):
         link = listing_card.select_one("a.ListingItemTitle__link[href]")
@@ -535,6 +547,8 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         listing.city = cities.get(listing.source_url or "")
         if listing is primary and primary_city:
             listing.city = parse_city(primary_city.get_text())
+        if listing is primary and primary_seller:
+            listing.extra[SELLER_NAME_FIELD] = primary_seller
         card = facts.cards.get(listing.source_url or "")
         attributes: dict[str, str] = {}
         text = None

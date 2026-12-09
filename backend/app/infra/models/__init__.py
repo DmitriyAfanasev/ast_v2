@@ -14,6 +14,7 @@ from app.infra.models.quote_record import QuoteRecord
 from app.infra.models.quote_vehicle import QuoteVehicle
 from app.infra.models.role import Role
 from app.infra.models.role_permission import RolePermission
+from app.infra.models.seller_exclusion import SellerExclusionRow
 from app.infra.models.session import Session
 from app.infra.models.user import User
 from app.infra.models.user_role import UserRole
@@ -33,6 +34,7 @@ __all__ = [
     "QuoteVehicle",
     "Role",
     "RolePermission",
+    "SellerExclusionRow",
     "Session",
     "User",
     "UserRole",

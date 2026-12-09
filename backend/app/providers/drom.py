@@ -22,6 +22,7 @@ from app.providers.base import (
     matches,
 )
 from app.providers.browser_diagnostics import log_search_request
+from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import find_model_route
 from app.providers.selenium_pages import SeleniumPageLoader
@@ -39,12 +40,15 @@ DRIVE_IDS = {"front": "1", "rear": "2", "full": "3"}
 COLOR_IDS = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
 
 
-def build_brand_path(filters: CarSearchFilters) -> tuple[str, str]:
+def build_brand_path(
+    filters: CarSearchFilters,
+    base_url: str = BASE_URL,
+) -> tuple[str, str]:
     """Возвращает начальный путь марки и её нормализованное имя."""
     brand = (filters.brand or "").casefold().replace(" ", "_")
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
-        return BASE_URL + brand + "/", brand
-    return BASE_URL, brand
+        return base_url + brand + "/", brand
+    return base_url, brand
 
 
 def append_search_filters(
@@ -229,17 +233,33 @@ class DromProvider:
             raise InvalidProviderFilters("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        path, brand = build_brand_path(filters)
+        candidates = await search_city_pages(filters, "drom", self._search_city)
+        now = datetime.now(UTC)
+        candidates.sort(
+            key=(lambda listing: listing.price)
+            if filters.sort_by_price
+            else (lambda listing: publication_sort_key(listing.published_at, now=now))
+        )
+        return candidates[: filters.limit]
+
+    async def _search_city(
+        self,
+        filters: CarSearchFilters,
+        slug: str | None,
+    ) -> list[CarListing]:
+        """Читает выдачу одного города, включая доступные страницы и подробности."""
+        base_url = f"{BASE_URL}{slug}/" if slug else BASE_URL
+        path, brand = build_brand_path(filters, base_url)
         # Resolve model routes from the manufacturer's own public links.
         brand_path = path
         brand_listings = None
-        if filters.model and brand_path != BASE_URL:
+        if filters.model and brand_path != base_url:
             brand_listings = await self._fetch(brand_path)
             route = find_model_route(
                 self._search_html, brand=brand, model=filters.model, provider="drom"
             )
             if route:
-                path = route
+                path = base_url + route.removeprefix(BASE_URL)
             else:
                 log.warning("Drom model route not found; searching brand page")
         path, brand_path = append_search_filters(filters, path, brand_path)
@@ -247,6 +267,7 @@ class DromProvider:
             listings = (
                 brand_listings
                 if path == brand_path and brand_listings is not None
+                and (not slug or path == base_url + brand + "/")
                 else await self._fetch(path)
             )
         except ProviderRequestRejected as exc:
@@ -322,16 +343,9 @@ class DromProvider:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        candidates = [
+        return [
             listing for listing in candidates if matches(listing, local_filters, allow_missing=True)
         ]
-        now = datetime.now(UTC)
-        candidates.sort(
-            key=(lambda listing: listing.price)
-            if filters.sort_by_price
-            else (lambda listing: publication_sort_key(listing.published_at, now=now))
-        )
-        return candidates[: filters.limit]
 
     async def get_listing_by_url(self, url: str) -> CarListing:
         """Проверяет ссылку и импортирует конкретное объявление."""

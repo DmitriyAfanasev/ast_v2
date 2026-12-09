@@ -1,18 +1,62 @@
+import asyncio
 import logging
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
+from app.providers.base import ProviderUnavailable
 from app.providers.playwright_pages import (
+    allowed_pinned_request,
     is_access_challenge,
     matches_catalog_request,
     open_catalog_specs,
     open_equipment_options,
     parse_catalog_specs,
+    resolve_static_host,
 )
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+
+@pytest.mark.parametrize(
+    ("url", "method", "resource_type", "allowed"),
+    [
+        ("https://auto.ru/cars/", "GET", "document", True),
+        ("https://st.avto.ru/app.js", "GET", "script", True),
+        ("https://st.avto.ru/app.css", "GET", "stylesheet", True),
+        ("https://st.avto.ru/app.js", "POST", "script", False),
+        ("https://st.avto.ru/data", "GET", "fetch", False),
+        ("https://st.avto.ru@evil.example/app.js", "GET", "script", False),
+        ("http://st.avto.ru/app.js", "GET", "script", False),
+        ("https://st.avto.ru:444/app.js", "GET", "script", False),
+    ],
+)
+def test_pinned_browser_allows_only_required_static_resources(
+    url: str,
+    method: str,
+    resource_type: str,
+    allowed: bool,
+) -> None:
+    """Разрешает скрипты панели и сохраняет ограничения остальных запросов."""
+    assert allowed_pinned_request(url, method, resource_type) is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "169.254.169.254"])
+async def test_static_host_rejects_nonpublic_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+    address: str,
+) -> None:
+    """Не разрешает частные адреса сервера статических ресурсов."""
+    async def lookup(*args: object, **kwargs: object) -> list[tuple]:
+        """Подменяет DNS закрытым адресом."""
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    with pytest.raises(ProviderUnavailable):
+        await resolve_static_host()
 
 
 @pytest.mark.parametrize(

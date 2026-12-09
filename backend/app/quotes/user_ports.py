@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
-from app.quotes.models import Quote
+from app.quotes.models import Quote, QuoteBranding
 
 
 class UserQuotes(Protocol):
@@ -18,6 +18,7 @@ class UserQuotes(Protocol):
         *,
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
+        branding: QuoteBranding = QuoteBranding.AST,
     ) -> Quote:
         """Создаёт заявку пользователя и публикует задание через outbox."""
         ...

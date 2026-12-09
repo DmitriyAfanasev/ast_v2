@@ -35,6 +35,9 @@ _CRITERIA = {
 
 def describe_filter_rejection(
     reasons: list[str],
+    *,
+    listing_city: str | None = None,
+    requested_city: str | None = None,
 ) -> str:
     """Переводит коды проверки фильтров в короткие объяснения для админки."""
     messages = []
@@ -45,6 +48,12 @@ def describe_filter_rejection(
             messages.append("цена указана не в рублях")
         elif reason.startswith("price="):
             messages.append("нет положительной цены")
+        elif reason == "city" and requested_city:
+            messages.append(
+                f"в объявлении указан город «{listing_city}», в заявке «{requested_city}»"
+                if listing_city
+                else f"в объявлении не указан город (в заявке «{requested_city}»)"
+            )
         elif reason in _CRITERIA:
             messages.append(_CRITERIA[reason])
     return "Не соответствует заявке: " + ", ".join(messages) if messages else (

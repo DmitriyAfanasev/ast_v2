@@ -54,6 +54,16 @@ SEARCH_SPECS = f'''<a href="/toyota/camry/">Camry</a><div data-ftid="bulls-list_
 гибрид, вариатор, передний, 8 912 км</div></div>'''
 
 
+def test_detail_reads_drom_seller_from_profile_link() -> None:
+    """Связывает публичное название продавца со ссылкой на его карточку."""
+    seller = (
+        '<a href="/example-dealer/">Тестовый автосалон</a>'
+        '<a href="/example-dealer/">Смотреть карточку продавца</a>'
+    )
+    (car,) = parse_drom_html(ld(vehicle()) + SPECS + seller, page_url=URL)
+    assert car.extra["seller_organization"] == "Тестовый автосалон"
+
+
 def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin():
     (car,) = parse_drom_html(ld(vehicle()) + SPECS, page_url=URL)
     assert (car.source, car.external_id, car.source_url) == ("drom", "116283061", URL)
@@ -238,6 +248,38 @@ async def test_provider_searches_the_requested_year_page():
         CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020)
     )
     assert calls[1] == "https://auto.drom.ru/toyota/camry/year-2020/"
+
+
+@pytest.mark.asyncio
+async def test_provider_keeps_city_on_model_and_year_routes() -> None:
+    """Запрашивает городскую страницу модели и отсеивает соседние города."""
+    paths: list[str] = []
+    summary = SEARCH_SPECS.replace('href="/toyota/camry/"', 'href="/novosibirsk/toyota/camry/"').replace(
+        'data-ftid="bull_subtitle"', 'data-ftid="bull_location"',
+    ).replace("2.0 AT Black Edition", "Новосибирск")
+    other_url = URL.replace("novosibirsk", "berdsk").replace("116283061", "116283062")
+    other = vehicle(offers={"url": other_url, "price": 3000000, "priceCurrency": "RUB"})
+
+    def reply(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """Отдаёт карточки города и ближайшего населённого пункта."""
+        paths.append(request.url.path)
+        body = (
+            SPECS + '<div data-ftid="city"><span data-ftid="value">Новосибирск</span></div>'
+            if request.url.path.endswith(".html")
+            else summary + ld(other) + summary.replace(URL, other_url).replace("Новосибирск", "Бердск")
+        )
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=ld(vehicle()) + body)
+
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    result = await provider.search(
+        CarSearchFilters(brand="Toyota", model="Camry", city="Новосибирск", year_from=2025),
+    )
+    assert paths == [
+        "/novosibirsk/toyota/", "/novosibirsk/toyota/camry/", urlsplit(URL).path,
+    ]
+    assert [listing.city for listing in result] == ["Новосибирск"]
 
 
 async def test_year_search_follows_only_advertised_pagination():

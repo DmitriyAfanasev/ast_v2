@@ -3,9 +3,56 @@
 import asyncio
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
+from uuid import UUID
+
+_MAX_GENERATED_IMAGE_BYTES = 12_000_000
+
+
+def _codex_environment() -> dict[str, str]:
+    """Возвращает только переменные, нужные для запуска и авторизации CLI."""
+    return {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR")
+        if key in os.environ
+    }
+
+
+def _image_session_directory(
+    events: BinaryIO,
+    image_root: Path,
+) -> Path | None:
+    """Находит папку изображений по UUID потока, полученному от CLI."""
+    events.seek(0)
+    for line in events.read(64_000).splitlines():
+        try:
+            event = json.loads(line)
+            if isinstance(event, dict) and event.get("type") == "thread.started":
+                return image_root / str(UUID(event["thread_id"]))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def _read_edited_image(
+    folder: Path,
+) -> bytes:
+    """Читает единственный растровый результат ограниченного размера."""
+    pictures = [
+        path for path in folder.iterdir()
+        if path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}
+        and not path.is_symlink() and path.is_file()
+    ]
+    if len(pictures) != 1:
+        raise ValueError("Codex did not return exactly one edited image")
+    with pictures[0].open("rb") as stream:
+        content = stream.read(_MAX_GENERATED_IMAGE_BYTES + 1)
+    if not content or len(content) > _MAX_GENERATED_IMAGE_BYTES:
+        raise ValueError("Invalid edited image size")
+    return content
 
 
 class CompletionClient(Protocol):
@@ -46,6 +93,65 @@ class CodexClient:
         """Возвращает структурированный JSON-ответ модели."""
         return await self.run(messages, [], schema=schema)
 
+    async def edit_image(
+        self,
+        prompt: str,
+        image: bytes,
+    ) -> bytes:
+        """Редактирует вложение встроенным инструментом и убирает файлы своего сеанса."""
+        if not image or len(image) > 6_000_000:
+            raise ValueError("Invalid image input")
+        env = _codex_environment()
+        codex_home = Path(env["CODEX_HOME"]) if "CODEX_HOME" in env else Path.home() / ".codex"
+        image_root = (codex_home / "generated_images").resolve()
+        with tempfile.TemporaryDirectory(prefix="ast-codex-edit-") as directory:
+            attachment = Path(directory) / "photo.jpg"
+            attachment.write_bytes(image)
+            args = [
+                self.executable, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+                "--sandbox", "read-only", "--json", "--enable", "image_generation",
+                "--disable", "shell_tool", "--config", 'web_search="disabled"',
+                "--cd", directory, "--image", str(attachment),
+            ]
+            if self.model:
+                args.extend(["--model", self.model])
+            args.append("-")
+            with (Path(directory) / "events.jsonl").open("w+b") as events:
+                process = await asyncio.create_subprocess_exec(
+                    *args, stdin=asyncio.subprocess.PIPE, stdout=events,
+                    stderr=asyncio.subprocess.DEVNULL, env=env,
+                )
+                try:
+                    await self._communicate(process, prompt)
+                    folder = _image_session_directory(events, image_root)
+                    if (
+                        process.returncode != 0 or folder is None
+                        or folder.is_symlink() or not folder.is_dir()
+                    ):
+                        raise RuntimeError("Codex did not produce an edited image")
+                    return _read_edited_image(folder)
+                finally:
+                    folder = _image_session_directory(events, image_root)
+                    if folder is not None and not folder.is_symlink() and folder.is_dir():
+                        shutil.rmtree(folder)
+
+    async def _communicate(
+        self,
+        process: asyncio.subprocess.Process,
+        prompt: str,
+    ) -> None:
+        """Передаёт инструкцию и останавливает CLI при отмене или истечении времени."""
+        try:
+            await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
+        except (TimeoutError, asyncio.CancelledError):
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await process.wait()
+            raise
+
     async def run(
         self, messages: list[dict[str, str]], images: list[bytes], *, schema: dict | None = None,
     ) -> str:
@@ -85,25 +191,15 @@ class CodexClient:
                 path.write_bytes(content)
                 args.extend(["--image", str(path)])
             args.append("-")
-            env = {
-                key: os.environ[key]
-                for key in ("PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR")
-                if key in os.environ
-            }
             prompt = "\n\n".join(f"{m['role'].upper()}:\n{m['content']}" for m in messages)
             process = await asyncio.create_subprocess_exec(
                 *args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
-                env=env,
+                env=_codex_environment(),
             )
-            try:
-                await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
-            except (TimeoutError, asyncio.CancelledError):
-                process.kill()
-                await process.wait()
-                raise
+            await self._communicate(process, prompt)
             if process.returncode != 0 or not output.is_file() or output.stat().st_size > 100_000:
                 raise RuntimeError("Codex CLI failed or returned no result")
             result = output.read_text(encoding="utf-8").strip()

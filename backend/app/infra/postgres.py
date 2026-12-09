@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.infra.models import QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
-from app.quotes.models import Quote, QuoteStage, Status, VehicleInfo
+from app.quotes.models import Quote, QuoteBranding, QuoteStage, Status, VehicleInfo
 
 
 class PostgresQuotes:
@@ -37,6 +37,7 @@ class PostgresQuotes:
             vehicle_year=vehicle.year if vehicle else None,
             manual_price_rub=record.manual_price_rub,
             equipment=record.equipment,
+            branding=QuoteBranding(record.branding),
             processing_stage=QuoteStage(record.processing_stage)
             if record.processing_stage
             else None,
@@ -53,6 +54,7 @@ class PostgresQuotes:
         *,
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
+        branding: QuoteBranding = QuoteBranding.AST,
     ) -> Quote:
         """Создаёт заявку, владельца и outbox в одной транзакции."""
         async with self.session.begin():
@@ -64,6 +66,7 @@ class PostgresQuotes:
                 attempt=1,
                 manual_price_rub=manual_price_rub,
                 equipment=equipment,
+                branding=branding.value,
             )
             self.session.add(record)
             await self.session.flush()

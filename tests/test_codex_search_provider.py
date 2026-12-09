@@ -105,6 +105,36 @@ async def test_search_expands_sparse_results_for_required_evidence() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_retries_when_cards_have_no_requested_city() -> None:
+    """Повторяет поиск по городу после проверки карточек и ставит точное совпадение первым."""
+    other_url = URL.replace("abcdef12", "abcdef13")
+    client = AsyncMock()
+    client.complete_structured.side_effect = [
+        json.dumps({"status": "ok", "urls": [URL]}),
+        json.dumps({"status": "ok", "urls": [URL, other_url]}),
+    ]
+    auto = AsyncMock()
+    auto.get_listing_by_url.side_effect = [
+        CarListing(
+            source="auto_ru", external_id=url.split("/")[-2], source_url=url,
+            brand="BMW", model="X5", price=price, currency="RUB", country="RU", city=city,
+        )
+        for url, city, price in ((URL, "Мытищи", 1_000_000), (other_url, "г. Москва", 2_000_000))
+    ]
+    provider = CodexSearchProvider(client=client, auto_ru=auto, drom=AsyncMock())
+    filters = CarSearchFilters(brand="BMW", model="X5", city="Москва или СПб", sort_by_price=True)
+    results = await provider.search(filters)
+    assert [listing.source_url for listing in results] == [other_url, URL]
+    assert auto.get_listing_by_url.await_count == 2
+    for call in client.complete_structured.await_args_list:
+        prompt = call.args[0][0]["content"]
+        assert "https://auto.ru/moskva/cars/all/" in prompt
+        assert "https://auto.drom.ru/spb/" in prompt
+        assert "Проверь город продажи в самой карточке" in prompt
+    assert URL in client.complete_structured.await_args.args[0][0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_supplemental_search_checks_only_new_urls() -> None:
     """Догружает новую карточку, сохраняя карточку из исходного поиска."""
     other_url = URL.replace("abcdef12", "abcdef13")

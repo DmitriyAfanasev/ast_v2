@@ -22,7 +22,7 @@ def find_model_route(html: str, *, brand: str, model: str, provider: str) -> str
         if parts.scheme != "https" or parts.netloc != host:
             continue
         if provider == "drom":
-            match = re.fullmatch(rf"/{re.escape(brand)}/([a-z0-9_-]+)/", parts.path)
+            match = re.fullmatch(rf"/(?:[a-z0-9-]+/)?{re.escape(brand)}/([a-z0-9_-]+)/", parts.path)
         else:
             match = re.fullmatch(
                 rf"/(?:[a-z0-9_-]+/)?cars/{re.escape(brand)}/([a-z0-9_-]+)/(?:all|used|new)/",

@@ -3,6 +3,7 @@ from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
+from app.domain.location import matches_city
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import matches_transmission
 from app.pricing.engine import PricingEngine
@@ -76,6 +77,10 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
                 continue
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
+    if filters.city and not (
+        (not listing.city and allow_missing) or matches_city(listing.city, filters.city)
+    ):
+        return False
     if filters.transmission and not (
         (listing.transmission is None and allow_missing)
         or matches_transmission(filters.transmission, listing.transmission)

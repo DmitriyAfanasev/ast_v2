@@ -250,4 +250,5 @@ async def test_drom_availability_filter_is_preserved_for_exact_year(monkeypatch)
     )
     query = parse_qs(requests[-1].url.query.decode())
     assert query["whereabouts[]"] == ["0"]
+    assert query["unsold"] == ["1"]
     assert query["minyear"] == query["maxyear"] == ["2026"]

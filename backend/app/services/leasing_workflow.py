@@ -13,11 +13,12 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.documents.offer import proposal_features, render_offer
-from app.domain.listing_data import merge_listing_data
+from app.domain.listing_data import is_out_of_stock, merge_listing_data
+from app.domain.mercedes import e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.taxonomy import color_alternatives
-from app.llm.leasing import extract_request, leasing_client, photo_client
+from app.llm.leasing import EmailSearchRequest, extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import StructuredClient, analyze_listing
 from app.providers.base import (
     Provider,
@@ -26,7 +27,7 @@ from app.providers.base import (
     ProviderUnavailable,
     SupplementalSearchProvider,
 )
-from app.providers.codex_search import codex_search_timeout
+from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
@@ -52,6 +53,7 @@ log = logging.getLogger(__name__)
 RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
+OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
 
 _EXCLUDED_LOCATIONS = frozenset({
     "чечня", "чеченская республика", "чеченская респ", "грозный", "аргун",
@@ -140,7 +142,7 @@ type ReportStage = Callable[[OfferStage], Awaitable[None]]
 
 
 async def _extract_filters(
-    text: str,
+    text: str | EmailSearchRequest,
     settings: Settings,
 ) -> CarSearchFilters:
     """Извлекает параметры запроса и подставляет исходные ограничения по году и пробегу."""
@@ -153,7 +155,8 @@ async def _extract_filters(
     if filters.year_from is None and filters.year_to is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request parsed")
-    return filters.model_copy(update={"search_request": text})
+    request_text = text.as_text() if isinstance(text, EmailSearchRequest) else text
+    return filters.model_copy(update={"search_request": request_text})
 
 
 def _marketplace_filters(
@@ -163,11 +166,11 @@ def _marketplace_filters(
     return CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
+        modification=filters.modification if e_class_search_indexes(filters) else None,
         city=filters.city,
         restyling=filters.restyling,
         countries=["RU"],
         limit=100,
-        vehicle_condition=None if filters.vehicle_condition == "new" else filters.vehicle_condition,
         sort_by_price=True,
         year_from=filters.year_from,
         year_to=filters.year_to,
@@ -217,12 +220,6 @@ async def _search_provider(
     """Ищет объявления на одной площадке с повтором временного сбоя."""
     provider = get_provider(name)
     provider_filters = search_filters
-    if name == "codex":
-        provider_filters = provider_filters.model_copy(update={
-            "search_recent_days": None,
-            "search_no_damage": False,
-            "search_in_stock": False,
-        })
     model = (filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
     combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
@@ -249,14 +246,27 @@ async def _search_provider(
         "Leasing search filters provider=%s filters=%s",
         name, provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
     )
+    variants = max(1, len(e_class_search_indexes(provider_filters)))
+    timeout = (
+        codex_search_timeout(get_settings().codex_timeout_seconds, variants=variants)
+        if name == "codex" else 130 * variants
+    )
+    first_codex_error: CodexSearchError | None = None
     for attempt in range(2):
         try:
-            timeout = codex_search_timeout(get_settings().codex_timeout_seconds) if name == "codex" else 130
             found = await asyncio.wait_for(provider.search(provider_filters), timeout=timeout)
             break
         except (ProviderUnavailable, TimeoutError) as exc:
-            if attempt or isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
+            if isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
                 raise
+            if attempt:
+                if first_codex_error is not None and isinstance(exc, CodexSearchError):
+                    raise CodexSearchError(
+                        f"Первая попытка. {first_codex_error}\nПовторная попытка. {exc}",
+                    ) from exc
+                raise
+            if isinstance(exc, CodexSearchError):
+                first_codex_error = exc
             log.warning("Leasing provider %s failed temporarily; retrying search once", name)
             await asyncio.sleep(1)
     if name == "drom" and provider_filters.model != search_filters.model:
@@ -276,11 +286,15 @@ async def _search_marketplaces(
     names: list[str],
     filters: CarSearchFilters,
     report_progress: ReportProgress | None,
+    *,
+    diagnostics: OfferDiagnostics | None = None,
 ) -> dict[str, SearchResult]:
     """Дожидается всех площадок и последовательно записывает их прогресс."""
     search_filters = _marketplace_filters(filters)
+    if diagnostics is not None:
+        diagnostics.record_search(search_filters)
     log.info(
-        "Leasing marketplace filters: auto_ru_recent_days=%s no_damage=%s in_stock=%s; "
+        "Leasing marketplace filters: recent_days=%s no_damage=%s in_stock=%s; "
         "listings filtered by the marketplace are not individually visible",
         search_filters.search_recent_days,
         search_filters.search_no_damage,
@@ -322,17 +336,20 @@ async def _search_marketplaces(
                 _provider_failure_reason(result),
                 _exception_types(result),
             )
+            if isinstance(result, CodexSearchError):
+                failed_sources.append(str(result))
+                continue
             source = {"auto_ru": "Auto.ru", "drom": "Дром", "codex": "Codex"}.get(name, name)
             if isinstance(result, ProviderAccessRestricted):
-                reason = "площадка ограничила доступ или запросила CAPTCHA"
+                reason = "площадка ограничила доступ"
             elif isinstance(result, (TimeoutError, httpx.TimeoutException)) or isinstance(
                 result.__cause__, (TimeoutError, httpx.TimeoutException)
             ):
                 reason = "площадка не ответила вовремя"
             elif isinstance(result, ProviderRequestRejected):
                 reason = "площадка отклонила запрос"
-            elif isinstance(result, ProviderUnavailable):
-                reason = "площадка недоступна или её страницу не удалось прочитать"
+                if result.status_code is not None:
+                    reason += f" (HTTP {result.status_code})"
             else:
                 reason = "ошибка поиска на площадке"
             failed_sources.append(f"{source} — {reason}")
@@ -340,8 +357,7 @@ async def _search_marketplaces(
             log.info("Leasing provider %s returned %s listings", name, len(result[1]))
     if failed_sources:
         raise OfferPreparationError(
-            f"Не удалось выполнить поиск объявлений ({', '.join(failed_sources)}). "
-            "Сравнить цены и подготовить КП не получилось."
+            "\n".join((*failed_sources, "Сравнить цены и подготовить КП не получилось.")),
         )
     return {
         name: result
@@ -848,6 +864,9 @@ async def _refresh_candidate(
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
         return None
+    if is_out_of_stock(fresh):
+        diagnostics.observe(fresh, reason=OUT_OF_STOCK_REASON)
+        return None
     if is_excluded_seller(fresh, excluded_sellers):
         diagnostics.observe(fresh, reason=EXCLUDED_SELLER_REASON)
         return None
@@ -972,6 +991,8 @@ async def _prepare_from_results(
     for (_, listing), detail in zip(pending, loaded, strict=True):
         if detail is None:
             diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
+        elif is_out_of_stock(detail):
+            diagnostics.observe(detail, reason=OUT_OF_STOCK_REASON)
         elif is_excluded_seller(detail, excluded_sellers):
             diagnostics.observe(detail, reason=EXCLUDED_SELLER_REASON)
         else:
@@ -1035,7 +1056,7 @@ async def _prepare_from_results(
 
 
 async def prepare_offer(
-    text: str,
+    text: str | EmailSearchRequest,
     settings: Settings,
     vat: Decimal,
     markup: Decimal,
@@ -1057,7 +1078,9 @@ async def prepare_offer(
     if diagnostics is None:
         diagnostics = OfferDiagnostics()
     filters = await _extract_filters(text, settings)
-    results = await _search_marketplaces(_provider_names(settings), filters, report_progress)
+    results = await _search_marketplaces(
+        _provider_names(settings), filters, report_progress, diagnostics=diagnostics,
+    )
     offer = await _prepare_from_results(
         results, filters, settings, vat, markup, report_stage, diagnostics, excluded_sellers,
     )
@@ -1068,11 +1091,7 @@ async def prepare_offer(
         return None
 
     await report_stage(OfferStage.SEARCHING)
-    supplemental_filters = _marketplace_filters(filters).model_copy(update={
-        "search_recent_days": None,
-        "search_no_damage": False,
-        "search_in_stock": False,
-    })
+    supplemental_filters = _marketplace_filters(filters)
     try:
         new_listings = await provider.search_additional(supplemental_filters)
     except ProviderUnavailable as error:

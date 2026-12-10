@@ -3,7 +3,8 @@
 from dataclasses import dataclass, field
 
 from app.domain.errors import InvalidListing
-from app.domain.schemas import CarListing
+from app.domain.mercedes import e_class_search_indexes
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
@@ -11,6 +12,8 @@ _LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
 _COLORS = {"black": "чёрный", "red": "красный", "grey": "серый", "beige": "бежевый",
            "brown": "коричневый", "white": "белый", "blue": "синий", "green": "зелёный",
            "silver": "серебристый", "yellow": "жёлтый", "orange": "оранжевый"}
+_FUELS = {"petrol": "бензин", "diesel": "дизель", "hybrid": "гибрид",
+          "electric": "электро", "lpg": "газ"}
 _CRITERIA = {
     "brand": "другая марка",
     "model": "другая модель или не подтверждено поколение",
@@ -94,6 +97,52 @@ class OfferDiagnostics:
     """Собирает решения по объявлениям одного поиска без записи в базу."""
 
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
+    _search_lines: tuple[str, ...] = ()
+
+    def record_search(
+        self,
+        filters: CarSearchFilters,
+    ) -> None:
+        """Запоминает параметры, с которыми начался поиск по площадкам."""
+        query = " ".join(part for part in (filters.brand, filters.model) if part)
+        regions = filters.city or "все регионы России"
+        lines = [
+            f"Поиск по запросу «{query}»" if query else "Параметры поиска",
+            "• Раздел площадок — «Все»",
+            f"• География — {regions}",
+        ]
+        indexes = e_class_search_indexes(filters)
+        if len(indexes) > 1:
+            variants = ", ".join(f"E {index}" for index in indexes)
+            lines.append(f"• Отдельные поиски — {variants}")
+        elif filters.modification:
+            lines.append(f"• Модификация — {filters.modification}")
+        if filters.search_colors:
+            colors = " или ".join(_COLORS.get(color, color) for color in filters.search_colors)
+            lines.append(f"• Цвет кузова — {colors}")
+        if filters.fuel_type:
+            lines.append(f"• Топливо — {_FUELS.get(filters.fuel_type, filters.fuel_type)}")
+        if filters.year_from is not None and filters.year_to is not None:
+            year = (
+                str(filters.year_from)
+                if filters.year_from == filters.year_to
+                else f"{filters.year_from}–{filters.year_to}"
+            )
+            lines.append(f"• Год выпуска — {year}")
+        elif filters.year_from is not None:
+            lines.append(f"• Год выпуска — от {filters.year_from}")
+        elif filters.year_to is not None:
+            lines.append(f"• Год выпуска — до {filters.year_to}")
+        if filters.search_max_mileage_km is not None:
+            mileage = f"{filters.search_max_mileage_km:,}".replace(",", " ")
+            lines.append(f"• Пробег — до {mileage} км")
+        if filters.search_recent_days is not None:
+            lines.append(f"• Период публикации — последние {filters.search_recent_days} дн.")
+        if filters.search_in_stock:
+            lines.append("• Наличие — в наличии, непроданные")
+        if filters.search_no_damage:
+            lines.append("• Состояние — не битые")
+        self._search_lines = tuple(lines)
 
     def observe(
         self,
@@ -124,10 +173,11 @@ class OfferDiagnostics:
         message: str | None = None,
     ) -> str:
         """Формирует текст для истории заявок и различает пустую выборку и отказы."""
+        lines = [*self._search_lines, ""] if self._search_lines and message is None else []
+        lines.append(message or "Подходящих вариантов не найдено.")
         if not self._entries:
-            return message or "Поиск завершился, но объявления по заявке не найдены."
-        headline = message or "КП не сформировано по результатам поиска."
-        lines = [headline, f"Найдено карточек: {len(self._entries)}."]
+            return "\n".join(lines)
+        lines.append(f"Найдено карточек: {len(self._entries)}.")
         lines.extend(
             f"• {entry.caption} — {entry.reason or 'Карточка не дошла до окончательного отбора.'}"
             for entry in self._entries.values()

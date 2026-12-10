@@ -112,13 +112,16 @@ async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
             user = await auth.create_user(f"{uuid4()}@example.com", "correct-password")
             other = await auth.create_user(f"{uuid4()}@example.com", "correct-password")
             user_id = user["id"]
+            repo = PostgresQuotes(session)
+            assert await repo.get_daily_usage(user_id) == 0
             submissions = await asyncio.gather(
                 *(create(user_id) for _ in range(DAILY_QUOTE_LIMIT + 2)),
             )
             accepted = [item for item in submissions if item is not None]
             assert len(accepted) == DAILY_QUOTE_LIMIT
             assert await create(other["id"]) is not None
-            repo = PostgresQuotes(session)
+            assert await repo.get_daily_usage(user_id) == DAILY_QUOTE_LIMIT
+            assert await repo.get_daily_usage(other["id"]) == 1
             quote_id = accepted[0].id
             assert await repo.begin(quote_id, 1)
             await repo.fail(quote_id, 1, "Ошибка", retry=False)
@@ -132,9 +135,11 @@ async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
                     text("UPDATE quote_daily_usage SET local_date = local_date - 1 WHERE user_id = :id"),
                     {"id": user_id},
                 )
+            assert await repo.get_daily_usage(user_id) == 0
             retried = await repo.retry(quote_id, quota_user_id=user_id)
             assert retried and (retried.status, retried.attempt) == (Status.QUEUED, 2)
             assert await repo.retry(quote_id, quota_user_id=user_id) is None
+            assert await repo.get_daily_usage(user_id) == 1
             submissions = await asyncio.gather(
                 *(create(user_id) for _ in range(DAILY_QUOTE_LIMIT)),
             )

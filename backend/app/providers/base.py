@@ -3,7 +3,9 @@ from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
+from app.domain.listing_data import is_out_of_stock
 from app.domain.location import matches_city
+from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import matches_transmission
 from app.pricing.engine import PricingEngine
@@ -58,8 +60,18 @@ class SupplementalSearchProvider(Protocol):
         ...
 
 
+def matches_stock(
+    listing: CarListing,
+    filters: CarSearchFilters,
+) -> bool:
+    """Исключает карточки, которые площадка пометила как недоступные, при поиске в наличии."""
+    return not filters.search_in_stock or not is_out_of_stock(listing)
+
+
 def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
     """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
+    if not matches_stock(listing, filters):
+        return False
     for field in (
         "make",
         "model",
@@ -71,6 +83,8 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         if actual is None and allow_missing:
             continue
         if field == "model" and wanted and actual:
+            if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):
+                continue
             if re.sub(r"[\s_-]+", "", str(wanted).casefold()) == re.sub(
                 r"[\s_-]+", "", str(actual).casefold()
             ):

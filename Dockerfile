@@ -9,10 +9,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 RUN npm install -g @openai/codex@0.172.0
-COPY backend/app ./backend/app
-COPY backend/alembic ./backend/alembic
-COPY alembic.ini ./alembic.ini
-COPY vendor/ast-kp-standard ./vendor/ast-kp-standard
-RUN mkdir -p /data/documents /data/quotes /data/browser-profiles && useradd --create-home ast && mkdir -p /home/ast/.codex && chown -R ast:ast /app /data/documents /data/quotes /data/browser-profiles /home/ast/.codex
+RUN useradd --create-home ast \
+    && install -d -o ast -g ast /data/documents /data/quotes /data/browser-profiles /home/ast/.codex \
+    && chown ast:ast /app
+COPY --chown=ast:ast backend/app ./backend/app
+COPY --chown=ast:ast backend/alembic ./backend/alembic
+COPY --chown=ast:ast alembic.ini ./alembic.ini
+COPY --chown=ast:ast vendor/ast-kp-standard ./vendor/ast-kp-standard
 USER ast
 CMD ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type SVGProps } from 'react';
+import { useEffect, useReducer, useRef, useState, type FormEvent, type SVGProps } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, useHistoryClock } from './historyTiming';
@@ -24,6 +24,7 @@ type Quote = {
   processing_finished_at: string | null;
 };
 type HistoryPage = { items: Quote[]; next_cursor: string | null };
+type QuoteQuota = { limit: number; remaining: number };
 
 type IconName = 'document' | 'link' | 'clock' | 'external' | 'refresh' | 'plus' | 'check';
 function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
@@ -130,6 +131,8 @@ export default function QuoteWorkspace() {
   const [pollError, setPollError] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [quota, setQuota] = useState<QuoteQuota | null | 'unavailable'>();
+  const [quotaRevision, refreshQuota] = useReducer((revision: number) => revision + 1, 0);
 
   async function loadHistory(cursors: (string | null)[] = [null]) {
     const before = cursors[cursors.length - 1];
@@ -150,6 +153,36 @@ export default function QuoteWorkspace() {
   }
 
   useEffect(() => { void loadHistory(); }, []);
+
+  useEffect(() => {
+    if (sessionExpired) return;
+    let activeRequest: AbortController | undefined;
+
+    async function loadQuota() {
+      activeRequest?.abort();
+      const controller = new AbortController();
+      activeRequest = controller;
+      try {
+        const quota = await request<QuoteQuota | null>('/api/quotes/quota', { signal: controller.signal });
+        if (!controller.signal.aborted) setQuota(quota);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (isUnauthorized(error)) setSessionExpired(true);
+        else setQuota('unavailable');
+      }
+    }
+
+    void loadQuota();
+    window.addEventListener('focus', loadQuota);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadQuota();
+    }, 60_000);
+    return () => {
+      activeRequest?.abort();
+      window.removeEventListener('focus', loadQuota);
+      window.clearInterval(timer);
+    };
+  }, [quotaRevision, sessionExpired]);
 
   const now = useHistoryClock(items.some(item => item.status === 'processing' && item.processing_started_at));
 
@@ -211,10 +244,12 @@ export default function QuoteWorkspace() {
       setEquipment('');
       setContacts(emptyQuoteContacts);
       setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
+      refreshQuota();
       await loadHistory();
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setFormError(messageFor(error));
+      if (error instanceof ApiError && error.status === 429) refreshQuota();
     } finally { setCreating(false); }
   }
 
@@ -242,9 +277,11 @@ export default function QuoteWorkspace() {
       const quote = await request<Quote>(`/api/quotes/${id}/retry`, { method: 'POST' });
       setItems(current => current.map(item => item.id === id ? quote : item));
       setAnnouncement('Заявка снова поставлена в очередь.');
+      refreshQuota();
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setHistoryError(messageFor(error));
+      if (error instanceof ApiError && error.status === 429) refreshQuota();
     } finally { setRetrying(null); }
   }
 
@@ -328,7 +365,18 @@ export default function QuoteWorkspace() {
               </div>
             </details>
             <div className="workspace-form-row">
-              <button className="workspace-submit" type="submit" disabled={creating || loading || retrying !== null || sessionExpired} aria-live="polite">
+              <div id="quote-quota" className="workspace-quota" role="status">
+                {quota === undefined ? 'Проверяем дневной лимит…'
+                  : quota === 'unavailable' ? 'Не удалось загрузить дневной лимит.'
+                  : quota === null ? 'Создание КП без дневного лимита.'
+                  : <>
+                    <strong className={quota.remaining === 0 ? 'workspace-quota-exhausted' : undefined}>
+                      {quota.remaining === 0 ? 'Дневной лимит исчерпан' : 'Запросов на КП сегодня осталось'} · {quota.remaining} из {quota.limit}
+                    </strong>
+                    <span>Повторы входят в лимит. Лимит обновляется в полночь по Самаре.</span>
+                  </>}
+              </div>
+              <button className="workspace-submit" type="submit" disabled={creating || loading || retrying !== null || sessionExpired} aria-describedby="quote-quota" aria-live="polite">
                 {creating ? <><span className="workspace-spinner" aria-hidden="true"/>Готовим КП…</> : <><Icon name="document"/>Создать КП</>}
               </button>
             </div>

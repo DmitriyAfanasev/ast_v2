@@ -12,7 +12,7 @@ from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAc
 from app.api.main import app
 from app.core.security import hash_password, session_hash, verify_password
 from app.quotes.models import Quote, Status
-from app.quotes.quota import QuoteQuotaExceeded
+from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from app.quotes.user_ports import UserQuotes
 
 
@@ -304,6 +304,42 @@ async def test_quote_quota_applies_to_users_but_not_admins(
         assert (await client.post(retry_url)).status_code == 202
         assert repo.create.await_args.kwargs["enforce_daily_limit"] is False
         assert repo.retry.await_args.kwargs["quota_user_id"] is None
+
+
+async def test_quote_quota_shows_remaining_for_current_account(
+    dishka_overrides: Callable[[dict[type, object]], None],
+) -> None:
+    """Проверяет доступ к остатку квоты, её исчерпание и отсутствие лимита у администратора."""
+    auth = MemoryAuth()
+    repo = SimpleNamespace(get_daily_usage=AsyncMock(return_value=4))
+    dishka_overrides({UserQuotes: repo, SessionAccounts: auth})
+    quota_url = "/api/quotes/quota"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://test",
+    ) as client:
+        assert (await client.get(quota_url)).status_code == 401
+        repo.get_daily_usage.assert_not_awaited()
+        await client.post(
+            "/api/auth/login",
+            json={"email": "user@example.com", "password": "correct-password"},
+        )
+
+        response = await client.get(quota_url)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json() == {"limit": DAILY_QUOTE_LIMIT, "remaining": DAILY_QUOTE_LIMIT - 4}
+        repo.get_daily_usage.assert_awaited_once_with(auth.user["id"])
+
+        repo.get_daily_usage.return_value = DAILY_QUOTE_LIMIT
+        assert (await client.get(quota_url)).json()["remaining"] == 0
+
+        repo.get_daily_usage.reset_mock()
+        auth.sessions[client.cookies["ast_session"]]["roles"].append("admin")
+        response = await client.get(quota_url)
+        assert response.status_code == 200
+        assert response.json() is None
+        repo.get_daily_usage.assert_not_awaited()
 
 
 @pytest.mark.asyncio

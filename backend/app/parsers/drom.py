@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from bs4 import BeautifulSoup, Tag
 
 from app.domain.errors import InvalidListing
+from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
@@ -173,6 +174,11 @@ def _detail_seller(
 
 def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
     """Добавляет данные страницы объявления к карточке."""
+    location_banner = soup.select_one('[data-ftid="bulletin-location-banner"]')
+    if soup.select_one(
+        '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
+    ) is not None or "услуга покупки и привоза авто" in _text(location_banner).casefold():
+        record["extra"][LISTING_IN_STOCK_FIELD] = False
     seller = _detail_seller(soup)
     if seller:
         record["extra"][SELLER_NAME_FIELD] = seller

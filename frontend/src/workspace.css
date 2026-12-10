@@ -14,6 +14,17 @@
 .workspace-price-input input::placeholder{font-size:14px;font-weight:400}
 .workspace-price-input>span{display:grid;place-items:center;min-width:34px;height:34px;border-left:1px solid #ece9e4;color:#68727d;font-size:15px;font-weight:700}
 .workspace-form-row{justify-content:flex-end;margin-top:18px}
+.workspace-quota {
+  display: grid;
+  align-self: center;
+  gap: 3px;
+  margin-inline-end: auto;
+  color: #5f6b78;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.workspace-quota strong { color: #313a45; }
+.workspace-quota .workspace-quota-exhausted { color: #a03933; }
 .workspace .workspace-input input:focus-visible{outline:0}
 @media(min-width:851px){.history-columns,.history-row{grid-template-columns:minmax(0,1.8fr) minmax(120px,1.1fr) minmax(95px,.75fr) minmax(90px,.8fr) minmax(120px,.9fr);gap:18px}}
 @media(min-width:651px) and (max-width:850px){.history-columns,.history-row{grid-template-columns:minmax(0,1.4fr) minmax(90px,1fr) minmax(85px,.8fr) minmax(85px,.8fr) minmax(100px,.9fr);gap:10px}}

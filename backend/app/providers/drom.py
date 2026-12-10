@@ -12,7 +12,8 @@ from bs4 import BeautifulSoup
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
 from app.domain.listing_data import merge_listing_data
-from app.domain.publication import publication_sort_key
+from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
+from app.domain.publication import is_recent_publication, publication_sort_key
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import (
@@ -24,7 +25,8 @@ from app.providers.base import (
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
-from app.providers.model_routes import find_model_route
+from app.providers.model_routes import catalog_model_path, find_model_route
+from app.providers.search_variants import search_e_class_variants
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -38,6 +40,8 @@ TRANSMISSION_IDS = {
 }
 DRIVE_IDS = {"front": "1", "rear": "2", "full": "3"}
 COLOR_IDS = {"black": ["1"], "white": ["12"], "grey": ["4", "16"], "silver": ["4", "16"]}
+COLOR_PATHS = {"black": "color-black", "white": "color-white"}
+DROM_IN_STOCK_PARAMS = {"whereabouts[]": "0", "unsold": "1"}
 
 
 def build_brand_path(
@@ -88,7 +92,7 @@ def append_search_filters(
     if drive:
         params["privod"] = drive
     if filters.search_in_stock:
-        params["whereabouts[]"] = ["0"]
+        params.update(DROM_IN_STOCK_PARAMS)
     if filters.search_no_damage:
         params["damaged"] = "2"
     if filters.year_from is not None:
@@ -99,9 +103,14 @@ def append_search_filters(
         params["maxprobeg"] = filters.search_max_mileage_km
     if filters.sort_by_price:
         params["order"] = "price"
-    if filters.search_colors and all(color in COLOR_IDS for color in filters.search_colors):
+    colors = tuple(dict.fromkeys(filters.search_colors))
+    color_path = COLOR_PATHS.get(colors[0]) if len(colors) == 1 else None
+    if color_path:
+        path += f"{color_path}/"
+        brand_path += f"{color_path}/"
+    elif colors and all(color in COLOR_IDS for color in colors):
         params["colorid[]"] = list(
-            dict.fromkeys(code for color in filters.search_colors for code in COLOR_IDS[color])
+            dict.fromkeys(code for color in colors for code in COLOR_IDS[color])
         )
     if params:
         query = "?" + urlencode(params, doseq=True)
@@ -233,7 +242,7 @@ class DromProvider:
             raise InvalidProviderFilters("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        candidates = await search_city_pages(filters, "drom", self._search_city)
+        candidates = await search_e_class_variants(filters, self._search_variant)
         now = datetime.now(UTC)
         candidates.sort(
             key=(lambda listing: listing.price)
@@ -241,6 +250,20 @@ class DromProvider:
             else (lambda listing: publication_sort_key(listing.published_at, now=now))
         )
         return candidates[: filters.limit]
+
+    async def _search_variant(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Читает выдачу по одному набору условий и проверяет период публикации."""
+        candidates = await search_city_pages(filters, "drom", self._search_city)
+        if e_class_search_indexes(filters) and filters.search_recent_days is not None:
+            now = datetime.now(UTC)
+            candidates = [
+                listing for listing in candidates
+                if is_recent_publication(listing.published_at, filters.search_recent_days, now=now)
+            ]
+        return candidates
 
     async def _search_city(
         self,
@@ -253,7 +276,9 @@ class DromProvider:
         # Resolve model routes from the manufacturer's own public links.
         brand_path = path
         brand_listings = None
-        if filters.model and brand_path != base_url:
+        if route := catalog_model_path(filters.brand, filters.model, "drom"):
+            path = base_url + route + "/"
+        elif filters.model and brand_path != base_url:
             brand_listings = await self._fetch(brand_path)
             route = find_model_route(
                 self._search_html, brand=brand, model=filters.model, provider="drom"
@@ -311,6 +336,9 @@ class DromProvider:
         candidates = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
         ]
+        indexes = e_class_search_indexes(filters)
+        if indexes:
+            candidates.sort(key=lambda listing: e_class_listing_index(listing) not in indexes)
         # Read at most eight primary detail pages, retaining the summary on a transient failure.
         semaphore = asyncio.Semaphore(2)
         restricted = asyncio.Event()
@@ -344,7 +372,9 @@ class DromProvider:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         return [
-            listing for listing in candidates if matches(listing, local_filters, allow_missing=True)
+            listing for listing in candidates
+            if matches(listing, local_filters, allow_missing=True)
+            and (not indexes or e_class_listing_index(listing) in indexes)
         ]
 
     async def get_listing_by_url(self, url: str) -> CarListing:

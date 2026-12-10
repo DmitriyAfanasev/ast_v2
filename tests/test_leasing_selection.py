@@ -510,3 +510,38 @@ def test_auto_ru_model_slug_matches_requested_model():
     )
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-5")) is not None
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-50")) is None
+@pytest.mark.parametrize(
+    ("model", "title", "trim", "matches"),
+    [
+        ("E-Class", "Mercedes-Benz E-Class", "E 300 AT 4MATIC", True),
+        ("e_klasse", "Mercedes-Benz Е-Класс 350 VI", "", True),
+        ("E-Class", "Mercedes-Benz E-Class", "Mercedes-Benz E-Класс VI (W214) 300 2.0 AT", True),
+        ("E-Class", "Mercedes-Benz E-Class", "E 200 AT", False),
+        ("E-Class", "Mercedes-Benz E-Class", "E 300e AT", False),
+        ("E-Class", "Mercedes-Benz E-Класс 300 VI", "E 300 de AT", False),
+        ("E-Class", "Mercedes-Benz E-Class", "", False),
+    ],
+)
+def test_e_class_requires_structured_badge_confirmation(
+    model: str,
+    title: str,
+    trim: str,
+    matches: bool,
+) -> None:
+    """Проверяет допустимые индексы по карточке и игнорирует упоминание в описании."""
+    listing = CarListing(
+        source="drom",
+        external_id="example",
+        country="RU",
+        brand="Mercedes-Benz",
+        model=model,
+        title=title,
+        price=9_000_000,
+        currency="RUB",
+        description_original="Сравним с E 300. Цена 300.",
+        extra={"equipment_display": trim},
+    )
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
+    )
+    assert (score_listing(listing, filters) is not None) is matches

@@ -2,7 +2,18 @@
 
 from pydantic import JsonValue
 
+from app.domain.schemas import CarListing
+
 type ListingData = dict[str, JsonValue]
+
+LISTING_IN_STOCK_FIELD = "listing_in_stock"
+
+
+def is_out_of_stock(
+    listing: CarListing,
+) -> bool:
+    """Проверяет, отметила ли площадка объявление как недоступное для покупки из наличия."""
+    return listing.extra.get(LISTING_IN_STOCK_FIELD) is False
 
 
 def _mapping(value: JsonValue) -> dict[str, JsonValue]:

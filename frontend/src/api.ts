@@ -14,5 +14,6 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
       response.status,
     );
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }

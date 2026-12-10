@@ -6,6 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.location import matches_city
+from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
     COLORS,
@@ -122,7 +123,7 @@ class LeasingCandidate:
 
 
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
-    """Подставляет ограничение пробега для новых автомобилей."""
+    """Подставляет лимит 10 000 км для заявки без указанного пробега."""
     if filters.max_mileage_km is not None:
         return filters
     return filters.model_copy(update={"max_mileage_km": 10_000})
@@ -322,11 +323,15 @@ def score_listing(
         return None
     if filters.brand and listing.brand.casefold() != filters.brand.casefold():
         return None
-    if filters.model and not _matches_model(listing, filters.model, filters.modification):
+    indexes = e_class_search_indexes(filters)
+    if indexes:
+        if e_class_listing_index(listing) not in indexes:
+            return None
+    elif filters.model and not _matches_model(listing, filters.model, filters.modification):
         return None
     if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
         return None
-    if filters.modification:
+    if filters.modification and not indexes:
         badge = re.escape(filters.modification.casefold())
         text = (
             f"{listing.title} {listing.model} {listing.description_original} "

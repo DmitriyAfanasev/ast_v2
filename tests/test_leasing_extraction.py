@@ -29,6 +29,30 @@ class Client:
         return json.dumps(self.value)
 
 
+@pytest.mark.parametrize(
+    ("text", "model", "modification", "expected"),
+    [
+        ("Mercedes-Benz Е 300", "Е 300", None, "E 300"),
+        ("Mercedes-Benz E350", "E-Class", "350", "E 350"),
+        ("Mercedes-Benz E 300 или E 350", "E300", "300", "E 300 или E 350"),
+        ("Mercedes-Benz E 300e", "E300e", None, None),
+    ],
+)
+async def test_extract_mercedes_e_class_and_requested_variants(
+    text: str,
+    model: str,
+    modification: str | None,
+    expected: str | None,
+) -> None:
+    """Сохраняет оба допустимых индекса и отличает E 300e от E 300."""
+    filters = await extract_request(
+        text,
+        Client({"brand": "Mercedes-Benz", "model": model, "modification": modification}),
+    )
+    assert filters.model == ("E-Class" if expected else "E300E")
+    assert filters.modification == expected
+
+
 @pytest.mark.parametrize("gearbox", ["Коробка робот", "КПП: DSG", "коробка роботизированная"])
 async def test_explicit_robot_overrides_wrong_automatic_from_model(gearbox: str) -> None:
     """Явный робот не превращается в общий фильтр автоматических коробок."""

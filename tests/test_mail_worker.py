@@ -1,6 +1,7 @@
 """Regression tests for durable mail work and SMTP claim safety."""
 
 import asyncio
+import json
 import os
 from collections import deque
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.models import (
     MailCursor,
     MailMessage,
@@ -24,6 +25,8 @@ from app.mail import worker
 from app.mail.history import history
 from app.mail.models import MailRetryResult
 from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
+from app.providers.base import ProviderRequestRejected
+from app.providers.codex_search import CodexSearchProvider
 from app.services.mailbox import IncomingMail, Mailbox, parse_message
 from app.services.offer_diagnostics import OfferDiagnostics
 from sqlalchemy import delete, select
@@ -92,6 +95,109 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     await worker.process_pending(Store(None, None), None, VALIDITY, None, open_store, 2)
     assert peak == 2
     assert sorted(seen) == list(range(1, 6))
+
+
+@pytest.mark.asyncio
+async def test_mail_search_uses_subject_and_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
+    message = replace(
+        incoming(11),
+        subject="поиск Aston Martin DBX",
+        text="Добрый день!\n\nНовый или небольшой пробег. НДС.",
+    )
+    claim = ClaimedMail(message, VALIDITY, uuid4())
+    classifier = AsyncMock()
+    classifier.complete.return_value = '{"kind": "request"}'
+    extractor = AsyncMock()
+    extractor.complete.return_value = (
+        '{"brand": "Aston Martin", "model": "DBX", "vat_required": true, '
+        '"preferences": "Новый или небольшой пробег"}'
+    )
+    provider = Mock(search=AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    store = Mock(spec=MailStore)
+    mailbox = Mock(spec=Mailbox)
+    processing = worker.MailProcessing(
+        Settings(_env_file=None, enabled_providers="auto_ru"),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        classifier,
+    )
+
+    await worker.process_message(store, mailbox, claim, processing)
+
+    extractor.complete.assert_awaited_once()
+    prompt = extractor.complete.await_args.args[0][-1]["content"]
+    assert message.subject in prompt
+    assert message.text in prompt
+    provider.search.assert_awaited_once()
+    filters: CarSearchFilters = provider.search.await_args.args[0]
+    assert (filters.brand, filters.model) == ("Aston Martin", "DBX")
+    assert filters.vat_required
+    assert filters.preferences == "Новый или небольшой пробег"
+    assert filters.search_request == prompt
+
+
+@pytest.mark.asyncio
+async def test_mail_stores_card_check_failures_from_both_search_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сохраняет число найденных ссылок и конкретный сбой каждой попытки."""
+    auto_url = "https://auto.ru/cars/used/sale/bmw/x5/1234567890-abcdef12/"
+    drom_url = "https://auto.drom.ru/bmw/x5/12345678.html"
+    auto_urls = [auto_url, auto_url.replace("abcdef12", "abcdef13")]
+    client = AsyncMock()
+    client.complete_structured.side_effect = [
+        json.dumps({"status": "ok", "urls": urls}) for urls in (auto_urls, [drom_url])
+    ]
+    auto_ru = AsyncMock()
+    drom = AsyncMock()
+
+    async def stalled_card(
+        _url: str,
+    ) -> CarListing:
+        """Имитирует загрузку, которая прерывается по общему времени проверки."""
+        return await asyncio.Future[CarListing]()
+
+    auto_ru.get_listing_by_url.side_effect = stalled_card
+    drom.get_listing_by_url.side_effect = ProviderRequestRejected(
+        "Закрытые детали запроса",
+        status_code=404,
+    )
+    provider = CodexSearchProvider(client=client, auto_ru=auto_ru, drom=drom)
+    extractor = AsyncMock()
+    extractor.complete.return_value = '{"brand": "BMW", "model": "X5"}'
+    monkeypatch.setattr("app.providers.codex_search._DETAIL_TIMEOUT", 0.01)
+    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    classifier = AsyncMock()
+    classifier.complete.return_value = '{"kind": "request"}'
+    processing = worker.MailProcessing(
+        Settings(_env_file=None, enabled_providers="codex"),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        classifier,
+    )
+    store = Mock(spec=MailStore)
+    claim = ClaimedMail(incoming(11), VALIDITY, uuid4())
+
+    await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
+
+    store.finish_message.assert_awaited_once()
+    assert store.finish_message.await_args.args == (claim, "failed_or_delivery_unknown")
+    reason: str = store.finish_message.await_args.kwargs["processing_error"]
+    assert reason.splitlines() == [
+        "Первая попытка. Codex нашёл ссылки для сравнения (2). "
+        "Попыток открыть карточки — 2, подтверждено — 0.",
+        "• Авто.ру — превышено время проверки карточки (0.01 с). Карточек — 2.",
+        "Повторная попытка. Codex нашёл ссылки для сравнения (1). "
+        "Попыток открыть карточки — 1, подтверждено — 0.",
+        "• Дром — площадка отклонила запрос карточки (HTTP 404). Карточек — 1.",
+        "Сравнить цены и подготовить КП не получилось.",
+    ]
+    assert "Закрытые детали запроса" not in reason
+    store.queue_reply.assert_not_awaited()
 
 
 @pytest.mark.asyncio

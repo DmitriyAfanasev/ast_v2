@@ -33,7 +33,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 
 const statuses: Record<string, string> = {
   pending_processing: 'Ожидает обработки', processing: 'В обработке', queued: 'Ожидает отправки', sending: 'Отправляется',
   sent: 'Ответ отправлен', failed_or_delivery_unknown: 'Нужна проверка',
-  no_offer: 'КП не сформировано',
+  no_offer: 'Поиск завершён',
   classification_uncertain: 'Тип не определён', invalid_message: 'Ошибка чтения', ignored_other: 'Не заявка',
 };
 const stageLabels: Record<MailStage, string> = {
@@ -213,7 +213,7 @@ export default function MailWorkspace() {
     <div className="workspace-heading"><div><p className="workspace-kicker"><span/> ДОСТУП АДМИНИСТРАТОРА</p><h1>Почтовые <span>заявки.</span></h1><p>Входящие запросы, ответы и результаты обработки в одном месте.</p></div><a className="workspace-history-link" href="/quote">Мои КП</a></div>
     {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>.</div>}
     <section className="mail-toolbar" aria-label="Период истории"><div><label htmlFor="mail-day">День получения</label><div className="mail-date-controls"><input id="mail-day" type="date" value={day} onChange={event => changeDay(event.target.value)}/><button className={!day ? 'active' : ''} onClick={() => changeDay('')}>Все даты</button><button onClick={() => changeDay(initialDate())}>Сегодня</button></div><p>Часовой пояс: {timeZone}</p></div><button className="history-refresh" disabled={loading || navigating || sessionExpired} onClick={() => setRevision(value => value + 1)}>↻ Обновить</button></section>
-    <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>ТРЕБУЮТ ПРОВЕРКИ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
+    <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>БЕЗ КП ИЛИ НА ПРОВЕРКЕ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
     <section className="mail-history" aria-labelledby="mail-history-title"><div className="history-heading"><div><p className="workspace-overline">ПОЧТА</p><h2 id="mail-history-title">История обращений</h2><p>{day ? 'Письма, полученные за выбранный день.' : 'Все записи, включая перенесённые без даты.'}</p></div></div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
       {retryError && <div className="workspace-notice workspace-notice-error" role="alert">{retryError}</div>}
@@ -227,14 +227,15 @@ export default function MailWorkspace() {
             : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
             : statuses[status] ?? status;
           const statusClass = status === 'sent' ? 'ready'
-            : ['no_offer', 'failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(status) ? 'failed'
+            : noOffer ? 'search-complete'
+            : ['failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(status) ? 'failed'
             : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
           const listing = listingLink(item.listing_url);
           const providers = item.status !== 'processing' ? providerProgress(item) : '';
           const retryable = (noOffer || status === 'failed_or_delivery_unknown')
             && item.category === 'request' && !item.outgoing_state;
-          const review = reason && <div className={`workspace-notice workspace-notice-error${noOffer ? ' mail-review' : ''}`}>
-            <strong>{noOffer ? 'Почему КП не сформировано' : 'Причина'}</strong>
+          const review = reason && <div className={`workspace-notice ${noOffer ? 'mail-review' : 'workspace-notice-error'}`}>
+            <strong>{noOffer ? 'Результат подбора' : 'Причина'}</strong>
             <div className="mail-review-reason">{reviewReason(reason)}</div>
             {retryable && <button className="mail-retry" onClick={() => void retryRequest(item)} disabled={retryingMessageId !== null || loading || navigating || sessionExpired}>
               {retryingMessageId === item.message_id ? 'Повторяем поиск…' : '↻ Повторить поиск'}

@@ -186,6 +186,46 @@ async def test_search_uses_model_route_published_by_auto_ru() -> None:
     ]
 
 
+async def test_auto_ru_searches_mercedes_variants_at_separate_addresses() -> None:
+    """Запрашивает оба маршрута E-Class, даже если первая выдача пуста."""
+    requests: list[httpx.Request] = []
+
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """Возвращает подтверждённую пустую выдачу Авто.ру."""
+        requests.append(request)
+        return httpx.Response(
+            200, headers={"content-type": "text/html"}, text="<h1>Ничего не найдено</h1>",
+        )
+
+    provider = AutoRuProvider(transport=httpx.MockTransport(handler))
+    found = await provider.search(CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="E-Class",
+        modification="E 300 или E 350",
+        year_from=2026,
+        search_recent_days=14,
+        search_max_mileage_km=10_000,
+        search_in_stock=True,
+        search_no_damage=True,
+    ))
+    assert found == []
+    assert [request.url.path for request in requests] == [
+        "/rossiya/cars/mercedes/e_klasse-300/all/",
+        "/rossiya/cars/mercedes/e_klasse-350/all/",
+    ]
+    for request in requests:
+        assert dict(request.url.params) == {
+            "with_discount": "false",
+            "in_stock": "IN_STOCK",
+            "resolution_filter": "is_accidents_ok",
+            "top_days": "14",
+            "year_from": "2026",
+            "km_age_to": "10000",
+        }
+
+
 @pytest.mark.asyncio
 async def test_search_uses_requested_cities_on_auto_ru() -> None:
     """Сохраняет город в маршруте модели и объединяет результаты городских запросов."""

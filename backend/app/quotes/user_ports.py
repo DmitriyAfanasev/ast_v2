@@ -11,6 +11,13 @@ from app.quotes.models import Quote, QuoteBranding
 class UserQuotes(Protocol):
     """Хранит заявки пользователей и их принадлежность аккаунтам."""
 
+    async def get_daily_usage(
+        self,
+        user_id: UUID,
+    ) -> int:
+        """Возвращает число списанных запросов за текущий день по самарскому времени."""
+        ...
+
     async def create(
         self,
         url: str,

@@ -384,8 +384,10 @@ class VisibleAutoRuLoader:
         guard._check_url(page.url)
         status = response.status if response else None
         title = await page.title()
-        if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
+        if is_access_challenge(title, page.url):
             raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
+        if status in {401, 403, 429, 439}:
+            raise ProviderAccessRestricted(f"Auto.ru ограничил доступ (HTTP {status})")
         if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(
                 f"Auto.ru отклонил запрос (HTTP {status})", status_code=status

@@ -9,7 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.accounts.models import SessionUser
 from app.api.dependencies import current_user, require_quote_owner, same_origin
-from app.api.schemas.quotes import CreateQuote, QuoteHistoryResponse, QuoteResponse
+from app.api.schemas.quotes import (
+    CreateQuote,
+    QuoteHistoryResponse,
+    QuoteQuotaResponse,
+    QuoteResponse,
+)
 from app.domain.errors import InvalidListing
 from app.quotes.links import resolve_link
 from app.quotes.models import Status
@@ -60,6 +65,23 @@ async def quote_updates(
     response.headers["Cache-Control"] = "no-store"
     quotes = await repo.get_many_for_user(user["id"], ids)
     return [QuoteResponse.model_validate(quote, from_attributes=True) for quote in quotes]
+
+
+@router.get("/quota", response_model=QuoteQuotaResponse | None)
+async def quote_quota(
+    response: Response,
+    repo: FromDishka[UserQuotes],
+    user: Annotated[SessionUser, Depends(current_user)],
+) -> QuoteQuotaResponse | None:
+    """Возвращает остаток квоты текущего аккаунта или null для администратора."""
+    response.headers["Cache-Control"] = "no-store"
+    if "admin" in user["roles"]:
+        return None
+    used = await repo.get_daily_usage(user["id"])
+    return QuoteQuotaResponse(
+        limit=DAILY_QUOTE_LIMIT,
+        remaining=max(0, DAILY_QUOTE_LIMIT - used),
+    )
 
 
 @router.post(

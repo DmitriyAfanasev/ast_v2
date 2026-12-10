@@ -226,6 +226,7 @@ async def test_offer_checks_next_batch_and_verifies_interior(
             filters: CarSearchFilters,
         ) -> list[CarListing]:
             """Возвращает шесть карточек в порядке цены."""
+            assert filters.search_in_stock and filters.search_no_damage
             return listings[:6]
 
         async def search_additional(
@@ -233,6 +234,7 @@ async def test_offer_checks_next_batch_and_verifies_interior(
             filters: CarSearchFilters,
         ) -> list[CarListing]:
             """Возвращает седьмую карточку после исчерпания исходной выдачи."""
+            assert filters.search_in_stock and filters.search_no_damage
             return listings[6:]
 
         async def get_listing(
@@ -298,8 +300,8 @@ async def test_offer_checks_next_batch_and_verifies_interior(
     ("failure", "reason"),
     [
         (TimeoutError("internal detail"), "не ответила вовремя"),
-        (ProviderAccessRestricted("internal detail"), "CAPTCHA"),
-        (ProviderUnavailable("internal detail"), "площадка недоступна"),
+        (ProviderAccessRestricted("internal detail"), "площадка ограничила доступ"),
+        (ProviderUnavailable("internal detail"), "ошибка поиска на площадке"),
     ],
 )
 async def test_provider_search_failure_has_safe_reason(monkeypatch, failure, reason):
@@ -978,14 +980,38 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
 
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
-    await prepare_offer("текст", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0))
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "текст",
+        Settings(enabled_providers="auto_ru"),
+        Decimal("0.22"),
+        Decimal(0),
+        diagnostics=diagnostics,
+    )
+    assert result is None
     assert seen[0].year_from == (
         datetime.now().year if year_from is None and year_to is None else year_from
     )
     assert seen[0].year_to == year_to
     assert seen[0].search_recent_days == 14
+    assert seen[0].search_max_mileage_km == 10_000
+    assert seen[0].vehicle_condition is None
+    assert seen[0].city is None
     assert seen[0].search_no_damage is True
     assert seen[0].search_in_stock is True
+    summary = diagnostics.summary()
+    assert "Поиск по запросу «Audi A8»" in summary
+    assert "Раздел площадок — «Все»" in summary
+    assert "География — все регионы России" in summary
+    if year_to is None:
+        assert f"Год выпуска — от {year_from or datetime.now().year}" in summary
+    else:
+        assert f"Год выпуска — до {year_to}" in summary
+    assert "Пробег — до 10 000 км" in summary
+    assert "Период публикации — последние 14 дн." in summary
+    assert "Наличие — в наличии, непроданные" in summary
+    assert "Состояние — не битые" in summary
+    assert summary.endswith("Подходящих вариантов не найдено.")
 
 
 @pytest.mark.asyncio

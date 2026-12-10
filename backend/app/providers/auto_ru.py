@@ -20,8 +20,9 @@ from app.providers.base import (
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
-from app.providers.model_routes import find_model_route
+from app.providers.model_routes import catalog_model_path, catalog_search_path, find_model_route
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
+from app.providers.search_variants import search_e_class_variants
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -264,10 +265,17 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        listings = await search_city_pages(filters, "auto_ru", self._search_city)
+        listings = await search_e_class_variants(filters, self._search_variant)
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         return listings[: filters.limit]
+
+    async def _search_variant(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Читает выдачу Авто.ру для одного набора условий."""
+        return await search_city_pages(filters, "auto_ru", self._search_city)
 
     async def _search_city(
         self,
@@ -281,7 +289,13 @@ class AutoRuProvider:
         path = brand_path
         brand_slug = (filters.make or "").casefold().replace("-", "_")
         brand_listings = None
-        if filters.model and brand_path != base_path:
+        if route := catalog_search_path(filters, "auto_ru"):
+            path = base_path + route + "/"
+            brand_path = base_path + route.split("/", 1)[0] + "/"
+            family = catalog_model_path(filters.brand, filters.model, "auto_ru")
+            if family is not None and family != route:
+                brand_path = base_path + family + "/"
+        elif filters.model and brand_path != base_path:
             brand_listings = await self.fetch_listings(brand_path + "all/")
             route = find_model_route(
                 self._search_html, brand=brand_slug, model=filters.model, provider="auto_ru"

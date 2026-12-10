@@ -1,5 +1,6 @@
 """Заявки и outbox изменяются в одной транзакции PostgreSQL."""
 
+from datetime import date
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -7,11 +8,20 @@ from sqlalchemy import Date, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import ColumnElement
 
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.models import QuoteDailyUsage, QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
 from app.quotes.models import Quote, QuoteBranding, QuoteStage, Status, VehicleInfo
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QUOTE_QUOTA_TIMEZONE, QuoteQuotaExceeded
+
+
+def _quota_local_date() -> ColumnElement[date]:
+    """Определяет календарный день квоты по времени начала SQL-запроса."""
+    return cast(
+        func.timezone(QUOTE_QUOTA_TIMEZONE, func.statement_timestamp()),
+        Date,
+    )
 
 
 class PostgresQuotes:
@@ -54,18 +64,28 @@ class PostgresQuotes:
             contacts=contacts if contacts.has_values else None,
         )
 
+    async def get_daily_usage(
+        self,
+        user_id: UUID,
+    ) -> int:
+        """Читает дневной счётчик пользователя, возвращая ноль при отсутствии записи."""
+        async with self.session.begin():
+            used = await self.session.scalar(
+                select(QuoteDailyUsage.used).where(
+                    QuoteDailyUsage.user_id == user_id,
+                    QuoteDailyUsage.local_date == _quota_local_date(),
+                ),
+            )
+        return used or 0
+
     async def _consume_quota(
         self,
         user_id: UUID,
     ) -> None:
         """Списывает один запрос в транзакции заявки или сообщает об исчерпанной квоте."""
-        local_date = cast(
-            func.timezone(QUOTE_QUOTA_TIMEZONE, func.statement_timestamp()),
-            Date,
-        )
         used = await self.session.scalar(
             insert(QuoteDailyUsage)
-            .values(user_id=user_id, local_date=local_date, used=1)
+            .values(user_id=user_id, local_date=_quota_local_date(), used=1)
             .on_conflict_do_update(
                 index_elements=[QuoteDailyUsage.user_id, QuoteDailyUsage.local_date],
                 set_={"used": QuoteDailyUsage.used + 1},

@@ -57,3 +57,10 @@ class QuoteHistoryResponse(BaseModel):
 
     items: list[QuoteResponse]
     next_cursor: UUID | None
+
+
+class QuoteQuotaResponse(BaseModel):
+    """Сообщает дневной лимит и остаток запросов на формирование КП."""
+
+    limit: int
+    remaining: int

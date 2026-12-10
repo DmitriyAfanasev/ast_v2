@@ -21,7 +21,7 @@ def log_search_request(
         "engine_group", "gear_type", "steering_wheel", "in_stock", "resolution_filter",
         "top_days", "year_from", "year_to", "km_age_to", "color", "mv", "xv", "minpower",
         "transmission[]", "privod", "whereabouts[]", "damaged", "minyear", "maxyear",
-        "maxprobeg", "order", "colorid[]",
+        "maxprobeg", "order", "colorid[]", "unsold",
     }
     parts = urlsplit(url)
     params = {

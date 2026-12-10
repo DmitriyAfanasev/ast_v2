@@ -24,7 +24,7 @@ from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.llm.codex_cli import CompletionClient
-from app.llm.leasing import MailKind, classify_mail, leasing_client
+from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.store import ClaimedMail, MailStore
 from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
@@ -202,7 +202,7 @@ async def process_message(
                 for entry in await processing.seller_exclusions.list()
             ) if processing.seller_exclusions is not None else frozenset()
             offer = await prepare_offer(
-                message.text,
+                EmailSearchRequest(subject=message.subject, body=message.text),
                 processing.settings,
                 processing.pricing.leasing_vat_rate,
                 processing.pricing.leasing_markup_rub,

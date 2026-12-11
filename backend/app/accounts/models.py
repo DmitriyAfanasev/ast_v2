@@ -1,6 +1,6 @@
 """Внутренние типы данных учётных записей."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TypedDict
 from uuid import UUID
 
@@ -17,6 +17,14 @@ class SessionUser(AccountIdentity):
 
     roles: list[str]
     permissions: list[str]
+
+
+@dataclass(frozen=True)
+class SignedInAccount:
+    """Возвращает владельца и токен вновь открытой сессии."""
+
+    user: AccountIdentity
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True)

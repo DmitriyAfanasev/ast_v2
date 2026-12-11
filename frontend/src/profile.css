@@ -1,77 +1,53 @@
-.profile-page {
-  padding-top: 40px;
+.profile-page .workspace-inner {
+  max-width: 930px;
+  width: min(930px, 100% - 56px);
+  margin-inline: auto;
 }
-
-.profile-back {
-  display: inline-block;
-  margin-bottom: 20px;
-  color: #505b68;
-  font-size: 14px;
-}
-
-.profile-back:hover,
-.profile-link:hover {
-  text-decoration: underline;
-}
-
-.profile-email {
+.profile-page .work-panel { overflow: clip; }
+.profile-identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 24px clamp(22px, 3vw, 36px);
+  background: linear-gradient(110deg, #182331 30%, #182331ed 53%, #18233155),
+    #182331 url('/auto-business-hero.png') right 62% / 65% auto no-repeat;
+  color: white;
   overflow-wrap: anywhere;
 }
-
-.profile-page .profile-form {
-  max-width: 760px;
-  margin: 24px 0 16px;
-  padding: clamp(16px, 4vw, 28px);
-  border: 1px solid #ded9d1;
-  border-radius: 12px;
-  background: #fff;
-}
-
-.profile-form fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.profile-form legend {
-  margin-bottom: 16px;
-  padding: 0;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.profile-fields {
+.profile-identity > span {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 20px;
-  margin-bottom: 16px;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  font-size: 22px;
+  font-weight: 800;
+  background: #ffe2d1;
+  color: #983610;
 }
-
-.profile-fields input {
-  margin-top: 6px;
+.profile-identity p { margin: 0 0 3px; font-size: 13px; color: #d3dce6; }
+.profile-form fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.profile-page .profile-form { padding: clamp(22px, 3vw, 36px); }
+.profile-form legend { padding: 0; margin-bottom: 16px; font-size: 19px; font-weight: 800; letter-spacing: -.025em; }
+.profile-form fieldset + fieldset { margin-top: 28px; }
+.profile-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.profile-fields label { font-size: 14px; font-weight: 700; }
+.profile-fields input { display: block; margin-top: 7px; }
+.profile-fields input[aria-invalid="true"] { border-color: #ae2930; }
+.profile-field-error { display: block; margin-top: 5px; color: #ae2930; font-size: 13px; font-weight: 500; }
+.profile-actions { display: flex; align-items: center; gap: 12px; }
+.profile-page .profile-actions {
+  border-top: 1px solid var(--work-line);
+  justify-content: flex-end;
+  padding-top: 24px;
+  margin-top: 32px;
 }
-
-.profile-fields input[aria-invalid="true"] {
-  border-color: #ae2930;
-}
-
-.profile-field-error {
-  display: block;
-  margin-top: 4px;
-  color: #ae2930;
-  font-size: 13px;
-  font-weight: 400;
-}
-
-.profile-link {
-  font-size: 14px;
-}
-
-.profile-actions {
-  display: flex;
-  gap: 12px;
-}
+.profile-page .profile-actions p { margin: 0; color: #216247; font-size: 14px; }
+.profile-page .profile-actions button { min-width: 155px; }
+.profile-setup .profile-fields { gap: 12px; }
+.profile-setup legend { font-size: 16px; margin-bottom: 10px; }
+.profile-setup .profile-actions { margin-top: 14px; }
 
 .profile-setup {
   --inset: clamp(20px, 4vw, 32px);
@@ -125,24 +101,7 @@ body:has(.profile-setup[open]) {
   font-size: 14px;
 }
 
-.profile-setup label {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.profile-setup input {
-  height: 44px;
-  border-radius: 8px;
-  font-size: 16px;
-  font-weight: 400;
-  scroll-margin-bottom: 100px;
-}
-
-.profile-setup input:focus {
-  outline: 3px solid #ee702c22;
-  border-color: #e66a27;
-}
-
+.profile-setup input { height: 44px; font-size: 16px; scroll-margin-bottom: 100px; }
 .profile-setup .profile-actions {
   position: sticky;
   bottom: 0;
@@ -155,7 +114,13 @@ body:has(.profile-setup[open]) {
   font-weight: 700;
 }
 
-@media (max-width: 650px) {
+@media (max-width: 730px) {
+  .profile-page .workspace-inner { width: calc(100% - 32px); }
+  .profile-identity { padding: 20px; background-size: cover; background-position: center; }
+  .profile-identity > span { width: 42px; height: 42px; font-size: 18px; }
+  .profile-identity strong { font-size: 14px; }
+  .profile-page .profile-actions { flex-direction: column; margin-top: 24px; padding-top: 20px; }
+  .profile-page .profile-actions button { width: 100%; }
   .profile-fields {
     grid-template-columns: 1fr;
   }

@@ -155,6 +155,29 @@ async def test_ambiguous_cards_stay_in_history_without_an_offer(
     assert "другая модель" not in summary
 
 
+async def test_other_generation_does_not_consume_description_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сохраняет причину отсева без запуска анализа оснащения другого поколения."""
+    filters = await _filters()
+    car = _car("Premium").model_copy(update={
+        "title": TITLE.replace("XV80", "XV70"), "description_original": "Максимальная комплектация",
+    })
+    provider = AsyncMock()
+    provider.search.return_value = [car]
+    provider.get_listing.return_value = car
+    analyze = AsyncMock()
+    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
+    monkeypatch.setattr(workflow, "_analyze_detail", analyze)
+    diagnostics = OfferDiagnostics()
+    result = await workflow.prepare_offer(
+        REQUEST, Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0), diagnostics=diagnostics,
+    )
+    assert result is None and "индекс поколения" in diagnostics.summary()
+    analyze.assert_not_awaited()
+
+
 async def test_confirmed_trim_in_next_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -227,6 +250,7 @@ async def test_only_verified_catalog_pages_count(
 async def test_catalog_is_shared_by_scope_and_only_for_named_versions() -> None:
     """Группирует одинаковые версии разных продавцов и сверяет названия с одной таблицей."""
     catalog = AsyncMock()
+    catalog.equipment.return_value = {}
     catalog.lookup.return_value = {SCOPE: {"pro": TrimRank.MAXIMUM, "sport": TrimRank.LOWER}}
     review = TrimReview(catalog)
     diagnostics = OfferDiagnostics()
@@ -238,6 +262,7 @@ async def test_catalog_is_shared_by_scope_and_only_for_named_versions() -> None:
         for index, name in enumerate(("", "Pro", "Sport", "Pro Plus"))
     ]
     await review.load(cars[:1])
+    catalog.equipment.assert_awaited_once_with([SCOPE])
     catalog.lookup.assert_not_awaited()
     await review.load(cars)
     await review.load(cars[1:])

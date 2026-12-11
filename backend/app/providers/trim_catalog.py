@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from dataclasses import asdict, dataclass
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.taxonomy import restyling_from_label
 from app.domain.trim import TrimRank, TrimScope, TrimTable, trim_key
+from app.domain.trim_equipment import TrimEquipment
 from app.llm.listing_analysis import StructuredClient
 
 log = logging.getLogger(__name__)
@@ -52,6 +54,8 @@ def _matches_engine(
 def parse_trim_table(
     html: str,
     scope: TrimScope,
+    *,
+    top_links: dict[str, str] | None = None,
 ) -> TrimTable:
     """Принимает только уровни из подходящих по рынку, поколению, периоду и мотору строк."""
     soup = BeautifulSoup(html, "html.parser")
@@ -87,10 +91,34 @@ def parse_trim_table(
             else:
                 rank = TrimRank.UNKNOWN
             name = link.get_text(" ", strip=True)
+            if top_links is not None and rank == TrimRank.MAXIMUM:
+                top_links[name] = str(link.get("href", ""))
             short = re.split(r"\b(?:CVT|AT|MT|DCT|AMT)\s+", name, flags=re.I)[-1]
             for key in {trim_key(name), trim_key(short)} - {""}:
                 levels[key] = rank if levels.get(key, rank) == rank else TrimRank.UNKNOWN
     return levels
+
+
+def parse_equipment(
+    html: str,
+    scope: TrimScope,
+    name: str,
+) -> TrimEquipment | None:
+    """Читает только штатные опции соответствующей версии, пропуская платные пакеты."""
+    soup = BeautifulSoup(html, "html.parser")
+    heading = soup.h1.get_text(" ", strip=True) if soup.h1 else ""
+    expected = f"{scope.brand} {scope.model} {name}"
+    if not re.match(rf"{re.escape(expected)}(?:\s*\(|$)", heading, re.I):
+        return None
+    features = []
+    for row in soup.select("tr"):
+        cells = row.find_all("td", recursive=False)
+        if len(cells) != 2 or not cells[1].find("use", attrs={"xlink:href": "#yes"}):
+            continue
+        label = cells[0].get_text(" ", strip=True)
+        if label and len(label) <= 90 and "опция" not in label.casefold():
+            features.append(label)
+    return TrimEquipment(name, tuple(dict.fromkeys(features))) if features else None
 
 
 async def _load_page(
@@ -120,10 +148,10 @@ class DromTrimCatalog:
 
     client: StructuredClient
 
-    async def lookup(
+    async def _pages(
         self,
         scopes: list[TrimScope],
-    ) -> dict[TrimScope, TrimTable]:
+    ) -> dict[TrimScope, tuple[str, str]]:
         """Ищет каталог для каждой версии без отправки текста письма или описаний продавца."""
         prompt = (
             "Найди через веб-поиск в каталоге Дром страницы поколений для этих автомобилей. "
@@ -150,4 +178,36 @@ class DromTrimCatalog:
         async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as http:
             results = await asyncio.gather(*(_load_page(http, url) for url in unique))
         html = dict(zip(unique, results, strict=True))
-        return {scope: parse_trim_table(html[url], scope) for scope, url in chosen.items()}
+        return {scope: (url, html[url]) for scope, url in chosen.items()}
+
+    async def lookup(
+        self,
+        scopes: list[TrimScope],
+    ) -> dict[TrimScope, TrimTable]:
+        """Читает ранги для карточек с названной комплектацией."""
+        pages = await self._pages(scopes)
+        return {scope: parse_trim_table(html, scope) for scope, (_, html) in pages.items()}
+
+    async def equipment(
+        self,
+        scopes: list[TrimScope],
+    ) -> dict[TrimScope, list[TrimEquipment]]:
+        """Следует только по ссылкам на верхние версии из того же каталога модели."""
+        pages = await self._pages(scopes)
+        result: dict[TrimScope, list[TrimEquipment]] = {}
+        async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as http:
+            for scope, (url, html) in pages.items():
+                links: dict[str, str] = {}
+                parse_trim_table(html, scope, top_links=links)
+                base = url.rsplit("/", 2)[0] + "/"
+                for name, path in list(links.items())[:3]:
+                    try:
+                        address = urljoin(url, path)
+                    except ValueError:
+                        continue
+                    if not re.fullmatch(re.escape(base) + r"\d+/", address):
+                        continue
+                    detail = await _load_page(http, address)
+                    if equipment := parse_equipment(detail, scope, name):
+                        result.setdefault(scope, []).append(equipment)
+        return result

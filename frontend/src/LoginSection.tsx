@@ -1,18 +1,24 @@
 import { useState, type FormEvent } from 'react';
-import { confirmEmail, login, profileSetupHash, register, resendVerification } from './auth';
+import {
+  confirmEmail, login, profileSetupHash, register, requestPasswordReset, resendVerification, resetPassword,
+} from './auth';
+import PasswordField from './PasswordField';
+import './entry.css';
 
-type Mode = 'login' | 'register' | 'resend' | 'verify';
+type Mode = 'login' | 'register' | 'resend' | 'verify' | 'forgot' | 'reset';
 
-const copy: Record<Mode, { title: string; description: string; action: string }> = {
-  login: { title: 'Вход', description: 'Войдите в свою учётную запись.', action: 'Войти' },
-  register: { title: 'Регистрация', description: 'Укажите email. По ссылке из письма вы сможете задать пароль.', action: 'Отправить письмо' },
+const copy: Record<Mode, { title: string; description?: string; action: string }> = {
+  login: { title: 'Вход в аккаунт', action: 'Войти' },
+  register: { title: 'Создать аккаунт', description: 'Отправим ссылку для подтверждения почты и создания пароля.', action: 'Отправить письмо' },
   resend: { title: 'Новое письмо', description: 'Запросите новую ссылку на адрес, указанный при регистрации.', action: 'Отправить ссылку' },
-  verify: { title: 'Подтверждение почты', description: 'Задайте пароль, чтобы подтвердить адрес и завершить регистрацию.', action: 'Подтвердить почту' },
+  verify: { title: 'Создайте пароль', description: 'После сохранения пароля почта подтвердится, и вы сразу войдёте в аккаунт.', action: 'Сохранить пароль и войти' },
+  forgot: { title: 'Восстановление пароля', description: 'Укажите электронную почту, с которой вы регистрировались.', action: 'Отправить ссылку' },
+  reset: { title: 'Новый пароль', description: 'Задайте новый пароль для входа в аккаунт.', action: 'Сохранить пароль' },
 };
 
 function initialMode(): Mode {
   const mode = new URLSearchParams(window.location.search).get('mode');
-  return mode === 'register' || mode === 'resend' || mode === 'verify' ? mode : 'login';
+  return mode && Object.hasOwn(copy, mode) ? mode as Mode : 'login';
 }
 
 export default function LoginSection() {
@@ -23,6 +29,7 @@ export default function LoginSection() {
   const [busy, setBusy] = useState(false);
   const token = new URLSearchParams(window.location.hash.slice(1)).get('token') ?? '';
   const validLink = /^[A-Za-z0-9_-]{43}$/.test(token);
+  const settingPassword = mode === 'verify' || mode === 'reset';
   const { title, description, action } = copy[mode];
 
   function switchMode(next: Mode, message = '') {
@@ -42,19 +49,27 @@ export default function LoginSection() {
     setNotice('');
     setBusy(true);
     try {
-      if (mode === 'verify') {
+      if (settingPassword) {
         if (password !== data.get('password_confirmation')) {
           setError('Пароли не совпадают');
           return;
         }
-        await confirmEmail(token, password);
-        window.location.replace(`/quote${profileSetupHash}`);
+        if (mode === 'verify') {
+          await confirmEmail(token, password);
+          window.location.replace(`/quote${profileSetupHash}`);
+        } else {
+          await resetPassword(token, password);
+          switchMode('login', 'Пароль изменён. Войдите с новым паролем.');
+        }
       } else if (mode === 'register') {
         await register(email);
         switchMode('resend', 'Письмо отправлено. Проверьте входящие и папку «Спам».');
       } else if (mode === 'resend') {
         await resendVerification(email);
         setNotice('Если адрес ждёт подтверждения и с последней отправки прошло две минуты, мы отправили новую ссылку. Проверьте также папку «Спам».');
+      } else if (mode === 'forgot') {
+        await requestPasswordReset(email);
+        setNotice('Если для этого адреса есть подтверждённый аккаунт, на почту придёт ссылка. Проверьте папку «Спам».');
       } else {
         await login({ email, password });
         window.location.assign('/quote');
@@ -67,49 +82,61 @@ export default function LoginSection() {
   }
 
   return (
-    <section className="auth">
-      <div className="container auth-grid">
-        <div>
-          <p className="eyebrow">АВТОПОДБОР ИИ</p>
-          <h2>Автомобиль, расчёт и КП — в одном рабочем процессе.</h2>
-          <p>Для лизинг-менеджеров и закупщиков: сравните цены, уточните наличие и подготовьте предложение с НДС.</p>
-          <a className="button light" href="#demo">Посмотреть демонстрацию</a>
-        </div>
-        <div className="auth-form">
-          <h1>{title}<span>.</span></h1>
-          <p className="small">{description}</p>
-          {mode === 'verify' && !validLink ? (
-            <p role="alert" className="error">Ссылка неполная. Запросите новую ссылку.</p>
+    <main className="auth-page">
+      <div className="container auth-card">
+        <section className="auth-form" aria-labelledby="auth-title">
+          <h1 id="auth-title">{title}</h1>
+          {description && <p className="auth-description">{description}</p>}
+          {notice && <p className="auth-message" role="status">{notice}</p>}
+          {settingPassword && !validLink ? (
+            <p className="auth-message auth-message-error" role="alert">Ссылка неполная. Запросите новую ссылку.</p>
           ) : (
             <form key={mode} onSubmit={submit}>
-              {mode !== 'verify' && (
-                <input name="email" type="email" autoComplete="username" aria-label="Электронная почта" placeholder="Электронная почта" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} required disabled={busy}/>
+              {!settingPassword && (
+                <label className="auth-field">
+                  Электронная почта
+                  <input name="email" type="email" autoComplete="username" placeholder="name@example.ru" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} required disabled={busy}/>
+                </label>
               )}
-              {(mode === 'login' || mode === 'verify') && (
-                <input name="password" type="password" autoComplete={mode === 'verify' ? 'new-password' : 'current-password'} aria-label="Пароль" placeholder={mode === 'verify' ? 'Пароль — от 12 символов' : 'Пароль'} minLength={mode === 'verify' ? 12 : undefined} maxLength={1024} required disabled={busy}/>
+              {(mode === 'login' || settingPassword) && (
+                <PasswordField name="password" newPassword={settingPassword} disabled={busy}/>
               )}
-              {mode === 'verify' && (
-                <input name="password_confirmation" type="password" autoComplete="new-password" aria-label="Повторите пароль" placeholder="Повторите пароль" minLength={12} maxLength={1024} required disabled={busy}/>
+              {settingPassword && (
+                <PasswordField name="password_confirmation" newPassword disabled={busy}/>
               )}
-              <button className="button orange" disabled={busy}>{busy ? 'Подождите…' : action}</button>
+              {error && <p className="auth-message auth-message-error" role="alert">{error}</p>}
+              <button className="entry-primary" type="submit" disabled={busy}>
+                {busy ? 'Подождите…' : action}<span aria-hidden="true">→</span>
+              </button>
             </form>
           )}
-          {notice && <p role="status">{notice}</p>}
-          {error && <p role="alert" className="error">{error}</p>}
-          <div className="auth-links">
-            {mode === 'login' && <span>Забыли пароль? Обратитесь к администратору.</span>}
+          <div className="auth-options">
             {(mode === 'login' || mode === 'resend') && (
-              <button type="button" className="text-button" disabled={busy} onClick={() => switchMode('register')}>Создать аккаунт</button>
+              <div className="auth-option-row">
+                <span>Нет аккаунта?</span>
+                <button type="button" className="auth-link" disabled={busy} onClick={() => switchMode('register')}>Регистрация</button>
+              </div>
             )}
-            {mode !== 'resend' && (
-              <button type="button" className="text-button" disabled={busy} onClick={() => switchMode('resend')}>Запросить новую ссылку</button>
+            {(mode === 'register' || mode === 'verify') && (
+              <button type="button" className="auth-link auth-link-secondary" disabled={busy} onClick={() => switchMode('resend')}>Запросить новую ссылку</button>
+            )}
+            {mode === 'reset' && (
+              <button type="button" className="auth-link auth-link-secondary" disabled={busy} onClick={() => switchMode('forgot')}>Запросить ссылку для нового пароля</button>
             )}
             {mode !== 'login' && (
-              <button type="button" className="text-button" disabled={busy} onClick={() => switchMode('login')}>Перейти ко входу</button>
+              <button type="button" className="auth-link" disabled={busy} onClick={() => switchMode('login')}>Перейти ко входу</button>
+            )}
+            {mode === 'login' && (
+              <button type="button" className="auth-link auth-link-secondary" disabled={busy} onClick={() => switchMode('forgot')}>Забыли пароль?</button>
             )}
           </div>
-        </div>
+        </section>
+        <aside className="auth-visual">
+          <h2>Подбор автомобилей</h2>
+          <p>Сравнивайте объявления и готовьте предложения с НДС.</p>
+          <a href="/#demo">Посмотреть пример <span aria-hidden="true">↗</span></a>
+        </aside>
       </div>
-    </section>
+    </main>
   );
 }

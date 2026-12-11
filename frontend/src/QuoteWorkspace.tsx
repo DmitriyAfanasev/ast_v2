@@ -1,9 +1,11 @@
-import { useEffect, useReducer, useRef, useState, type FormEvent, type SVGProps } from 'react';
+import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, useHistoryClock } from './historyTiming';
 import QuoteContactFields, { emptyQuoteContacts, type QuoteContacts } from './QuoteContactFields';
-import './workspace.css';
+import Icon from './WorkspaceIcon';
+import QuoteSample from './QuoteSample';
+import './quote.css';
 
 type QuoteStatus = 'queued' | 'processing' | 'ready' | 'failed';
 type QuoteStage = 'loading_listing' | 'analyzing_listing' | 'preparing_photos' | 'creating_pdf' | 'saving_pdf';
@@ -25,20 +27,6 @@ type Quote = {
 };
 type HistoryPage = { items: Quote[]; next_cursor: string | null };
 type QuoteQuota = { limit: number; remaining: number };
-
-type IconName = 'document' | 'link' | 'clock' | 'external' | 'refresh' | 'plus' | 'check';
-function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
-  const paths: Record<IconName, React.ReactNode> = {
-    document: <><path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14 3.5v4h4M8.5 12h6.5M8.5 15.5h6.5"/></>,
-    link: <><path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7l-1.6 1.6"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.6-1.6"/></>,
-    clock: <><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></>,
-    external: <><path d="M13 5h6v6M19 5l-8 8"/><path d="M18 13v5H6V6h5"/></>,
-    refresh: <><path d="M19 8a7.5 7.5 0 0 0-12.5-2L4.5 8M5 4v4h4"/><path d="M5 16a7.5 7.5 0 0 0 12.5 2l2-2M19 20v-4h-4"/></>,
-    plus: <path d="M12 5v14M5 12h14"/>,
-    check: <path d="m5 12 4.5 4.5L19 7"/>,
-  };
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>{paths[name]}</svg>;
-}
 
 const statusLabels: Record<QuoteStatus, string> = {
   queued: 'В очереди', processing: 'В работе', ready: 'Готово', failed: 'Ошибка',
@@ -287,22 +275,35 @@ export default function QuoteWorkspace() {
 
   return <main className="workspace">
     <div className="container workspace-inner">
-      <div className="workspace-heading">
+      <div className="workspace-heading quote-heading">
         <div>
-          <p className="workspace-kicker"><span/> ЛИЧНЫЙ КАБИНЕТ</p>
-          <h1>Коммерческие <span>предложения.</span></h1>
-          <p>Создавайте КП по ссылке и возвращайтесь к ним в любое время.</p>
+          <h1>Мои КП</h1>
+          <a className="workspace-history-link" href="#history"><Icon name="clock"/> История запросов</a>
         </div>
-        <a className="workspace-history-link" href="#history"><Icon name="clock"/> История запросов</a>
+        <div id="quote-quota" className="workspace-quota" role="status">
+          {quota === undefined ? 'Проверяем дневной лимит…'
+            : quota === 'unavailable' ? 'Не удалось загрузить дневной лимит.'
+            : quota === null ? 'Создание КП без дневного лимита.'
+            : <>
+              <strong className={quota.remaining === 0 ? 'workspace-quota-exhausted' : undefined}>
+                {quota.remaining === 0 ? 'Дневной лимит исчерпан' : 'Осталось запросов на сегодня'} · {quota.remaining} из {quota.limit}
+              </strong>
+              <span>Повторы учитываются. Обновление в полночь по Самаре.</span>
+            </>}
+        </div>
       </div>
 
       {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>, чтобы продолжить работу.</div>}
 
-      <section className="create-card" aria-labelledby="create-title">
+      <section className="create-card work-panel" aria-labelledby="create-title">
         <div className="create-main">
-          <div className="create-title-line"><div className="workspace-icon"><Icon name="document"/></div><div><p className="workspace-overline">НОВЫЙ ЗАПРОС</p><h2 id="create-title">Создать предложение</h2></div></div>
-          <p className="create-description">Вставьте прямую ссылку на объявление. Подготовим предварительное КП в PDF.</p>
+          <h2 id="create-title">Новое предложение</h2>
           <form onSubmit={createQuote}>
+            <div className="url-heading">
+              <label htmlFor="quote-url">Ссылка на объявление</label>
+              <span>Авто.ру или Дром</span>
+            </div>
+            <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="Вставьте ссылку на автомобиль"/></div>
             <fieldset className="quote-branding" disabled={creating}>
               <legend>Оформление КП</legend>
               <div className="quote-branding-options">
@@ -320,75 +321,64 @@ export default function QuoteWorkspace() {
                 </label>
               </div>
             </fieldset>
-            <label htmlFor="quote-url">Ссылка на объявление</label>
-            <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://auto.ru/..."/></div>
-            <details className="workspace-price-section">
-              <summary className="workspace-price-heading">
-                <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="plus"/></span> Указать цену вручную</span>
-                <span className="workspace-option-hint">Необязательно</span>
-              </summary>
-              <div className="workspace-price-fields">
-                <label htmlFor="quote-price">Цена для клиента</label>
-                <p className="workspace-price-help" id="quote-price-help">Эта сумма будет указана в предварительном КП. Если оставить поле пустым, рассчитаем её по объявлению.</p>
-                <div className="workspace-input workspace-price-input">
-                  <input ref={priceInputRef} id="quote-price" inputMode="decimal" value={manualPrice} disabled={creating}
-                    onChange={event => updateManualPrice(event.target.value, event.target.selectionStart ?? event.target.value.length)} placeholder="Например, 4 200 000" aria-describedby="quote-price-help"/>
-                  <span aria-hidden="true">₽</span>
+            <div className="quote-options">
+              <details className="workspace-price-section">
+                <summary className="workspace-price-heading">
+                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="price"/></span> Указать цену вручную</span>
+                  <Icon name="down"/>
+                </summary>
+                <div className="workspace-price-fields">
+                  <label htmlFor="quote-price">Цена для клиента</label>
+                  <p className="workspace-price-help" id="quote-price-help">Эта сумма будет указана в предварительном КП. Если оставить поле пустым, рассчитаем её по объявлению.</p>
+                  <div className="workspace-input workspace-price-input">
+                    <input ref={priceInputRef} id="quote-price" inputMode="decimal" value={manualPrice} disabled={creating}
+                      onChange={event => updateManualPrice(event.target.value, event.target.selectionStart ?? event.target.value.length)} placeholder="Например, 4 200 000" aria-describedby="quote-price-help"/>
+                    <span aria-hidden="true">₽</span>
+                  </div>
                 </div>
-              </div>
-            </details>
-            <details className="workspace-price-section">
-              <summary className="workspace-price-heading">
-                <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="plus"/></span> Добавить оснащение</span>
-                <span className="workspace-option-hint">Необязательно</span>
-              </summary>
-              <div className="workspace-price-fields">
-                <label htmlFor="quote-equipment">Опции автомобиля</label>
-                <p className="workspace-price-help" id="quote-equipment-help">Укажите каждую опцию с новой строки. Мы постараемся исправить опечатки и объединить повторы перед добавлением в PDF.</p>
-                <textarea id="quote-equipment" value={equipment} disabled={creating} onChange={event => setEquipment(event.target.value)} rows={5} placeholder={"Панорамная крыша\nКамера кругового обзора"} aria-describedby="quote-equipment-help"/>
-              </div>
-            </details>
-            <details className="workspace-price-section">
-              <summary className="workspace-price-heading">
-                <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="plus"/></span> Контакты лизинг-менеджера</span>
-                <span className="workspace-option-hint">Необязательно</span>
-              </summary>
-              <div className="workspace-price-fields">
-                <p className="workspace-price-help quote-contact-preview-note">
-                  Заполненные поля увидит получатель PDF.
-                </p>
-                <QuoteContactFields
-                  contacts={contacts}
-                  disabled={creating}
-                  onChange={setContacts}
-                />
-              </div>
-            </details>
+              </details>
+              <details className="workspace-price-section">
+                <summary className="workspace-price-heading">
+                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="list"/></span> Добавить оснащение</span>
+                  <Icon name="down"/>
+                </summary>
+                <div className="workspace-price-fields">
+                  <label htmlFor="quote-equipment">Опции автомобиля</label>
+                  <p className="workspace-price-help" id="quote-equipment-help">Укажите каждую опцию с новой строки. Мы постараемся исправить опечатки и объединить повторы перед добавлением в PDF.</p>
+                  <textarea id="quote-equipment" value={equipment} disabled={creating} onChange={event => setEquipment(event.target.value)} rows={5} placeholder={"Панорамная крыша\nКамера кругового обзора"} aria-describedby="quote-equipment-help"/>
+                </div>
+              </details>
+              <details className="workspace-price-section">
+                <summary className="workspace-price-heading">
+                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="user"/></span> Контакты лизинг-менеджера</span>
+                  <Icon name="down"/>
+                </summary>
+                <div className="workspace-price-fields">
+                  <p className="workspace-price-help quote-contact-preview-note">
+                    Заполненные поля увидит получатель PDF.
+                  </p>
+                  <QuoteContactFields
+                    contacts={contacts}
+                    disabled={creating}
+                    onChange={setContacts}
+                  />
+                </div>
+              </details>
+            </div>
             <div className="workspace-form-row">
-              <div id="quote-quota" className="workspace-quota" role="status">
-                {quota === undefined ? 'Проверяем дневной лимит…'
-                  : quota === 'unavailable' ? 'Не удалось загрузить дневной лимит.'
-                  : quota === null ? 'Создание КП без дневного лимита.'
-                  : <>
-                    <strong className={quota.remaining === 0 ? 'workspace-quota-exhausted' : undefined}>
-                      {quota.remaining === 0 ? 'Дневной лимит исчерпан' : 'Запросов на КП сегодня осталось'} · {quota.remaining} из {quota.limit}
-                    </strong>
-                    <span>Повторы входят в лимит. Лимит обновляется в полночь по Самаре.</span>
-                  </>}
-              </div>
-              <button className="workspace-submit" type="submit" disabled={creating || loading || retrying !== null || sessionExpired} aria-describedby="quote-quota" aria-live="polite">
+              <span>Готовый PDF появится в истории запросов.</span>
+              <button className="button orange workspace-submit" type="submit" disabled={creating || loading || retrying !== null || sessionExpired} aria-describedby="quote-quota" aria-live="polite">
                 {creating ? <><span className="workspace-spinner" aria-hidden="true"/>Готовим КП…</> : <><Icon name="document"/>Создать КП</>}
               </button>
             </div>
             {formError && <p className="workspace-form-error" role="alert">{formError}</p>}
-            <p className="workspace-platforms">Поддерживаемые площадки <strong>Авто.ру</strong><span>·</span><strong>Дром</strong></p>
           </form>
         </div>
-        <div className="create-aside"><div className="aside-art" aria-hidden="true"><div className="aside-paper"><span/><span/><span/><i><Icon name="check"/></i></div></div><p className="aside-label">ВСЁ В ОДНОМ МЕСТЕ</p><p className="aside-title">От ссылки<br/>{' '}до готового КП.</p><p className="aside-copy">Когда PDF будет готов, он появится в вашей истории.</p></div>
+        <QuoteSample branded={branding === 'ast'} price={manualPrice}/>
       </section>
 
       <section id="history" className="history-section" aria-labelledby="history-title">
-        <div className="history-heading"><div><p className="workspace-overline">ВАША РАБОТА</p><h2 id="history-title">История запросов</h2><p>Все ваши предложения, ссылки и статусы в одном месте.</p></div><button className="history-refresh" onClick={() => void loadHistory()} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/> Обновить</button></div>
+        <div className="history-heading"><h2 id="history-title">История запросов</h2><button className="history-refresh" onClick={() => void loadHistory()} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/> Обновить</button></div>
         {announcement && <p className="workspace-announcement" role="status">{announcement}</p>}
         {historyError && <div className="workspace-notice workspace-notice-error" role="alert">{historyError}</div>}
         {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}

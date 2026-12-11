@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, request } from './api';
+import Icon from './WorkspaceIcon';
 import './seller-exclusions.css';
 
 type Seller = { id: string; name: string };
@@ -12,6 +13,8 @@ function errorMessage(error: unknown) {
 
 export default function SellerExclusions() {
   const [sellers, setSellers] = useState<Seller[] | null>(null);
+  const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -39,7 +42,7 @@ export default function SellerExclusions() {
       });
       setSellers(current => [...(current ?? []).filter(item => item.id !== seller.id), seller]
         .sort((a, b) => a.name.localeCompare(b.name, 'ru')));
-      setName(''); setEditing(null);
+      setName(''); setEditing(null); setQuery('');
     } catch (value) { setError(errorMessage(value)); }
     finally { setBusy(false); }
   }
@@ -55,30 +58,68 @@ export default function SellerExclusions() {
     finally { setBusy(false); }
   }
 
+  const search = query.trim().toLocaleLowerCase('ru');
+  const filtered = sellers?.filter(seller => seller.name.toLocaleLowerCase('ru').includes(search)) ?? [];
+
+  function edit(seller: Seller) {
+    setEditing(seller.id);
+    setName(seller.name);
+    setError('');
+    inputRef.current?.focus();
+  }
+
   return <section className="seller-exclusions" aria-labelledby="seller-exclusions-title">
-    <h2 id="seller-exclusions-title">Исключённые продавцы</h2>
-    <p>Общий список для почтового подбора. Название сравнивается целиком, без учёта регистра.</p>
+    <div className="workspace-heading">
+      <div>
+        <h1 id="seller-exclusions-title">Исключённые продавцы</h1>
+        <p>При подборе по почте пропускаем объявления продавцов из этого списка.</p>
+      </div>
+    </div>
     {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
     {sellers === null ? (error
-      ? <button type="button" onClick={() => setRevision(value => value + 1)}>Повторить загрузку</button>
+      ? <button className="button light" type="button" onClick={() => setRevision(value => value + 1)}>Повторить загрузку</button>
       : <p role="status">Загружаем список…</p>) : <>
-      {sellers.length === 0 ? <p>Список пока пуст.</p> : <ul>
-        {sellers.map(seller => <li key={seller.id}>
-          <span>{seller.name}</span>
-          <div className="seller-actions">
-            <button type="button" disabled={busy} onClick={() => { setEditing(seller.id); setName(seller.name); setError(''); }}>Изменить<span className="seller-sr-only"> {seller.name}</span></button>
-            <button type="button" disabled={busy} onClick={() => void remove(seller)}>Удалить<span className="seller-sr-only"> {seller.name}</span></button>
-          </div>
-        </li>)}
-      </ul>}
-      <form onSubmit={save}>
+      <form className="work-panel" onSubmit={save}>
         <label htmlFor="seller-name">{editing ? 'Изменить название продавца' : 'Название продавца'}</label>
         <div className="seller-form-controls">
-          <input id="seller-name" value={name} onChange={event => setName(event.target.value)} maxLength={200} required disabled={busy}/>
-          <button type="submit" className="button orange" disabled={busy || !name.trim()}>{editing ? 'Сохранить' : 'Добавить'}</button>
-          {editing && <button type="button" disabled={busy} onClick={() => { setEditing(null); setName(''); setError(''); }}>Отмена</button>}
+          <input ref={inputRef} id="seller-name" value={name} onChange={event => setName(event.target.value)}
+            placeholder="Как в объявлении" aria-describedby="seller-help" maxLength={200} required disabled={busy}/>
+          <button type="submit" className="button orange" disabled={busy || !name.trim()}>
+            <Icon name={editing ? 'check' : 'plus'}/>{editing ? 'Сохранить' : 'Добавить'}
+          </button>
+          {editing && <button className="button light" type="button" disabled={busy}
+            onClick={() => { setEditing(null); setName(''); setError(''); }}>Отмена</button>}
         </div>
+        <p id="seller-help">Название должно совпадать целиком. Регистр букв не важен.</p>
       </form>
+      <div className="history-heading">
+        <h2>Список исключений <span>{sellers.length}</span></h2>
+        {sellers.length > 0 && <label className="seller-search">
+          <Icon name="search"/>
+          <input type="search" aria-label="Поиск по названию" placeholder="Поиск по названию"
+            value={query} onChange={event => setQuery(event.target.value)}/>
+        </label>}
+      </div>
+      <div className="history-card">
+        {filtered.length === 0 ? <div className="history-empty" role="status">
+          <div className="empty-icon"><Icon name={search ? 'search' : 'store'}/></div>
+          <h3>{sellers.length ? 'Совпадений нет' : 'Список пока пуст'}</h3>
+          {sellers.length ? <button type="button" className="text-button empty-link" onClick={() => setQuery('')}>Сбросить поиск</button>
+            : <p>Введите название продавца выше, чтобы исключить его объявления из подбора.</p>}
+        </div> : <ul>
+          {filtered.map(seller => <li key={seller.id} className={editing === seller.id ? 'is-editing' : undefined}>
+            <span><Icon name="store"/>{seller.name}</span>
+            <div className="seller-actions">
+              <button type="button" disabled={busy} onClick={() => edit(seller)} aria-label={`Изменить ${seller.name}`}>
+                <Icon name="edit"/>Изменить
+              </button>
+              <button type="button" disabled={busy} onClick={() => void remove(seller)} aria-label={`Удалить ${seller.name}`}>
+                <Icon name="trash"/>Удалить
+              </button>
+            </div>
+          </li>)}
+        </ul>}
+      </div>
     </>}
   </section>;
 }

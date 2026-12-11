@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.errors import AccountAlreadyExists
-from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
+from app.accounts.models import AccountIdentity, AccountProfile, SessionUser, SignedInAccount
 from app.core.security import (
     DUMMY_HASH,
     hash_password,
@@ -55,34 +55,56 @@ class AuthStore:
         password: str,
     ) -> AccountIdentity | None:
         """Проверяет пароль и обновляет счётчик попыток по времени БД."""
-        email = normalize_email(email)
         async with self.session.begin():
-            now = (await self.session.execute(select(func.now()))).scalar_one()
-            await self.session.execute(
-                delete(LoginAttempt).where(LoginAttempt.updated_at < now - timedelta(days=1))
-            )
-            attempts = await self.session.get(LoginAttempt, email)
-            if attempts and attempts.locked_until and attempts.locked_until > now:
+            return await self._authenticate(email, password)
+
+    async def sign_in(
+        self,
+        email: str,
+        password: str,
+        old_session: str | None,
+    ) -> SignedInAccount | None:
+        """Выдаёт сессию в транзакции проверки пароля, не допуская гонки при его смене."""
+        async with self.session.begin():
+            user = await self._authenticate(email, password)
+            if user is None:
                 return None
-            user = await self.session.scalar(select(User).where(User.email == email))
-            valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
-            if user and not user.email_confirmed:
-                return None
-            if not user or not user.active or not valid:
-                if attempts is None:
-                    attempts = LoginAttempt(email=email, failures=1, updated_at=now)
-                    self.session.add(attempts)
-                else:
-                    recent = attempts.updated_at >= now - timedelta(minutes=15)
-                    attempts.failures = attempts.failures + 1 if recent else 1
-                    attempts.locked_until = (
-                        now + timedelta(minutes=15) if recent and attempts.failures >= 5 else None
-                    )
-                    attempts.updated_at = now
-                return None
-            if attempts:
-                await self.session.delete(attempts)
-            return {"id": user.id, "email": user.email}
+            token = await issue_session(self.session, user["id"], old_session)
+            return SignedInAccount(user, token)
+
+    async def _authenticate(
+        self,
+        email: str,
+        password: str,
+    ) -> AccountIdentity | None:
+        """Проверяет пароль под блокировкой аккаунта и учитывает попытки входа."""
+        email = normalize_email(email)
+        user = await self.session.scalar(select(User).where(User.email == email).with_for_update())
+        now = (await self.session.execute(select(func.now()))).scalar_one()
+        await self.session.execute(
+            delete(LoginAttempt).where(LoginAttempt.updated_at < now - timedelta(days=1)),
+        )
+        attempts = await self.session.get(LoginAttempt, email)
+        if attempts and attempts.locked_until and attempts.locked_until > now:
+            return None
+        valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
+        if user and not user.email_confirmed:
+            return None
+        if not user or not user.active or not valid:
+            if attempts is None:
+                attempts = LoginAttempt(email=email, failures=1, updated_at=now)
+                self.session.add(attempts)
+            else:
+                recent = attempts.updated_at >= now - timedelta(minutes=15)
+                attempts.failures = attempts.failures + 1 if recent else 1
+                attempts.locked_until = (
+                    now + timedelta(minutes=15) if recent and attempts.failures >= 5 else None
+                )
+                attempts.updated_at = now
+            return None
+        if attempts:
+            await self.session.delete(attempts)
+        return {"id": user.id, "email": user.email}
 
     async def create_session(
         self,

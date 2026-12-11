@@ -10,7 +10,7 @@ class VerificationUnavailable(Exception):
 
 
 class VerificationSendLimit(Exception):
-    """Исчерпан лимит отправки писем подтверждения за последние 24 часа."""
+    """Исчерпан общий лимит писем для аккаунтов за последние 24 часа."""
 
 
 class InvalidVerificationLink(Exception):

@@ -13,6 +13,13 @@ from app.domain.trim import (
     trim_name,
     trim_scope,
 )
+from app.domain.trim_equipment import (
+    TrimEquipment,
+    camry_reference,
+    has_factory_name,
+    matching_options,
+    seller_claims_maximum,
+)
 from app.services.offer_diagnostics import OfferDiagnostics
 
 
@@ -26,6 +33,13 @@ class TrimCatalog(Protocol):
         """Проверяет версии автомобилей по каталогу, пропуская недоступные данные."""
         ...
 
+    async def equipment(
+        self,
+        scopes: list[TrimScope],
+    ) -> dict[TrimScope, list[TrimEquipment]]:
+        """Возвращает наборы штатных опций верхних версий."""
+        ...
+
 
 @dataclass
 class TrimReview:
@@ -33,6 +47,7 @@ class TrimReview:
 
     catalog: TrimCatalog | None
     tables: dict[TrimScope, TrimTable] = field(default_factory=dict)
+    options: dict[TrimScope, list[TrimEquipment]] = field(default_factory=dict)
 
     async def load(
         self,
@@ -40,9 +55,17 @@ class TrimReview:
     ) -> None:
         """Загружает один раз все необходимые справочники текущей выборки."""
         missing = []
+        unnamed = []
         for listing in listings:
             scope = trim_scope(listing)
-            if not scope or not trim_name(listing) or scope in self.tables:
+            if not scope:
+                continue
+            if not has_factory_name(listing):
+                if scope not in self.options and not known_trim_table(scope):
+                    self.options[scope] = []
+                    unnamed.append(scope)
+                continue
+            if scope in self.tables:
                 continue
             table = known_trim_table(scope)
             self.tables[scope] = table or {}
@@ -50,6 +73,26 @@ class TrimReview:
                 missing.append(scope)
         if missing and self.catalog:
             self.tables.update(await self.catalog.lookup(missing))
+        if unnamed and self.catalog:
+            self.options.update(await self.catalog.equipment(unnamed))
+
+    def _comparison(
+        self,
+        listing: CarListing,
+        scope: TrimScope | None,
+    ) -> str:
+        """Показывает совпавшие признаки одной версии, не подтверждая её по списку опций."""
+        reference = camry_reference(listing, scope)
+        versions = [reference] if reference else self.options.get(scope, []) if scope else []
+        if not versions:
+            return "Для сверки опций недостаточно данных каталога."
+        matches, name = max(
+            ((matching_options(listing, version), version.name) for version in versions),
+            key=lambda item: len(item[0]),
+        )
+        if not matches:
+            return "Совпадения опций с верхней версией не подтверждены."
+        return f"С «{name}» совпадают опции — " + ", ".join(matches[:4]) + "."
 
     def confirmed(
         self,
@@ -57,7 +100,7 @@ class TrimReview:
         diagnostics: OfferDiagnostics,
     ) -> bool:
         """Разрешает КП только для проверенной верхней версии и объясняет остальные решения."""
-        name = trim_name(listing)
+        name = trim_name(listing) if has_factory_name(listing) else ""
         scope = trim_scope(listing)
         table = self.tables.get(scope, {}) if scope else {}
         key = trim_key(name)
@@ -67,7 +110,8 @@ class TrimReview:
         if rank == TrimRank.LOWER:
             reason = f"Комплектация «{name}» ниже максимальной по каталогу."
         elif not name:
-            reason = "Нужна ручная проверка. В карточке не указана комплектация."
+            reason = "Заводское название не указано. " + self._comparison(listing, scope)
+            reason += " Нужна ручная проверка."
         elif not scope:
             reason = (
                 f"Нужна ручная проверка «{name}». Недостаточно данных о рынке, "
@@ -80,5 +124,7 @@ class TrimReview:
             )
         else:
             reason = f"Нужна ручная проверка «{name}». Каталог не подтвердил максимальный уровень."
+        if seller_claims_maximum(listing):
+            reason = "Максимальная со слов продавца. " + reason
         diagnostics.observe(listing, reason=reason, manual_review=rank == TrimRank.UNKNOWN)
         return False

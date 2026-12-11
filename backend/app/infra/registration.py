@@ -1,21 +1,20 @@
 """Хранит регистрацию и ограничивает отправку писем в PostgreSQL."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.accounts.errors import AccountAlreadyExists, VerificationSendLimit
+from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import AccountIdentity
 from app.accounts.registration import LINK_TTL, RESEND_INTERVAL
 from app.core.security import DUMMY_HASH, hash_password
-from app.infra.models import LoginAttempt, User, UserRole, VerificationSend
+from app.infra.account_mail_quota import lock_mail_quota, reserve_mail_send
+from app.infra.models import LoginAttempt, User, UserRole
 from app.infra.session_tokens import issue_session
-
-_SEND_LOCK = 0x41535445564C
 
 
 class PostgresRegistration:
@@ -28,20 +27,6 @@ class PostgresRegistration:
         """Принимает сессию БД текущего запроса."""
         self.session = session
 
-    async def _reserve_send(
-        self,
-        now: datetime,
-        daily_limit: int,
-    ) -> None:
-        """Учитывает попытку SMTP в скользящем окне под блокировкой отправки."""
-        await self.session.execute(
-            delete(VerificationSend).where(VerificationSend.issued_at <= now - timedelta(days=1)),
-        )
-        count = await self.session.scalar(select(func.count()).select_from(VerificationSend))
-        if count is not None and count >= daily_limit:
-            raise VerificationSendLimit
-        self.session.add(VerificationSend(issued_at=now))
-
     async def issue_link(
         self,
         email: str,
@@ -52,8 +37,7 @@ class PostgresRegistration:
     ) -> AccountIdentity | None:
         """Резервирует попытку, меняет ссылку и при регистрации создаёт аккаунт."""
         async with self.session.begin():
-            # Сериализуем выдачу ссылки и учёт квоты между всеми процессами API.
-            await self.session.execute(select(func.pg_advisory_xact_lock(_SEND_LOCK)))
+            await lock_mail_quota(self.session)
             user = await self.session.scalar(
                 select(User).where(User.email == email).with_for_update()
             )
@@ -80,7 +64,7 @@ class PostgresRegistration:
                 user.verification_issued_at and user.verification_issued_at > now - RESEND_INTERVAL
             ):
                 return None
-            await self._reserve_send(now, daily_limit)
+            await reserve_mail_send(self.session, now, daily_limit)
             user.verification_hash = token_hash
             user.verification_issued_at = now
             return {"id": user.id, "email": user.email}

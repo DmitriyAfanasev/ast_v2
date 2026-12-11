@@ -3,26 +3,19 @@
 from typing import Protocol
 from uuid import UUID
 
-from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
+from app.accounts.models import AccountIdentity, AccountProfile, SessionUser, SignedInAccount
 
 
 class SessionAccounts(Protocol):
     """Проверяет учётные данные и управляет сессиями."""
 
-    async def authenticate(
+    async def sign_in(
         self,
         email: str,
         password: str,
-    ) -> AccountIdentity | None:
-        """Проверяет пароль и возвращает аккаунт, если вход разрешён."""
-        ...
-
-    async def create_session(
-        self,
-        user_id: UUID,
-        old_session: str | None = None,
-    ) -> str:
-        """Создаёт сессию и аннулирует переданную старую сессию."""
+        old_session: str | None,
+    ) -> SignedInAccount | None:
+        """Проверяет пароль и создаёт сессию в одной транзакции."""
         ...
 
     async def get_user(

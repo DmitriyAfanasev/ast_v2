@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, useHistoryClock } from './historyTiming';
-import './workspace.css';
+import Icon from './WorkspaceIcon';
 import './mail.css';
 
 type MailStage = 'classifying' | 'extracting_request' | 'searching' | 'loading_listings'
@@ -30,6 +30,8 @@ const initialDate = () => {
 };
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const receivedFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+const clockFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const statuses: Record<string, string> = {
   pending_processing: 'Ожидает обработки', processing: 'В обработке', queued: 'Ожидает отправки', sending: 'Отправляется',
   sent: 'Ответ отправлен', failed_or_delivery_unknown: 'Нужна проверка',
@@ -95,7 +97,11 @@ function attentionReason(item: MailItem) {
 }
 function displayDate(item: MailItem) {
   if (!item.received_at) return 'Дата не сохранена';
-  return `${item.received_at_source === 'observed' ? 'Обработано ' : 'Получено '}${dateFormatter.format(new Date(item.received_at))}`;
+  const date = new Date(item.received_at);
+  return <time dateTime={item.received_at}>
+    {receivedFormatter.format(date)}{' '}
+    <span>{item.received_at_source === 'observed' ? 'Обработано' : 'Получено'} в {clockFormatter.format(date)}</span>
+  </time>;
 }
 function listingLink(url: string | null) {
   if (!url) return null;
@@ -210,11 +216,41 @@ export default function MailWorkspace() {
   }
 
   return <main className="workspace"><div className="container workspace-inner">
-    <div className="workspace-heading"><div><p className="workspace-kicker"><span/> ДОСТУП АДМИНИСТРАТОРА</p><h1>Почтовые <span>заявки.</span></h1><p>Входящие запросы, ответы и результаты обработки в одном месте.</p></div><a className="workspace-history-link" href="/quote">Мои КП</a></div>
+    <div className="workspace-heading">
+      <h1>Почтовые заявки</h1>
+      <section className="mail-toolbar" aria-label="Период истории">
+        <div className="mail-period">
+          <button aria-pressed={day === initialDate()} onClick={() => changeDay(initialDate())}>Сегодня</button>
+          <button aria-pressed={!day} onClick={() => changeDay('')}>Все даты</button>
+        </div>
+        <input id="mail-day" type="date" aria-label="День получения" value={day} onChange={event => changeDay(event.target.value)}/>
+      </section>
+    </div>
     {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>.</div>}
-    <section className="mail-toolbar" aria-label="Период истории"><div><label htmlFor="mail-day">День получения</label><div className="mail-date-controls"><input id="mail-day" type="date" value={day} onChange={event => changeDay(event.target.value)}/><button className={!day ? 'active' : ''} onClick={() => changeDay('')}>Все даты</button><button onClick={() => changeDay(initialDate())}>Сегодня</button></div><p>Часовой пояс: {timeZone}</p></div><button className="history-refresh" disabled={loading || navigating || sessionExpired} onClick={() => setRevision(value => value + 1)}>↻ Обновить</button></section>
-    <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>БЕЗ КП ИЛИ НА ПРОВЕРКЕ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
-    <section className="mail-history" aria-labelledby="mail-history-title"><div className="history-heading"><div><p className="workspace-overline">ПОЧТА</p><h2 id="mail-history-title">История обращений</h2><p>{day ? 'Письма, полученные за выбранный день.' : 'Все записи, включая перенесённые без даты.'}</p></div></div>
+    <div className="mail-stats" role="group" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}>
+      <div className="work-panel">
+        <span><Icon name="mail"/></span>
+        <div>{day ? 'Заявок за день' : 'Всего заявок'}<strong>{page?.requests ?? '—'}</strong></div>
+      </div>
+      <div className="work-panel">
+        <span><Icon name="send"/></span>
+        <div>Отправлено ответов<strong>{page?.sent ?? '—'}</strong></div>
+      </div>
+      <div className="work-panel">
+        <span><Icon name="alert"/></span>
+        <div>Без КП или на проверке<strong>{page?.needs_attention ?? '—'}</strong></div>
+      </div>
+    </div>
+    <section className="mail-history" aria-labelledby="mail-history-title">
+      <div className="history-heading">
+        <div>
+          <h2 id="mail-history-title">История обращений</h2>
+          <p>{day ? 'Часовой пояс' : 'Все записи, включая письма без даты'} · {timeZone}</p>
+        </div>
+        <button className="history-refresh" disabled={loading || navigating || sessionExpired} onClick={() => setRevision(value => value + 1)}>
+          <Icon name="refresh"/> Обновить
+        </button>
+      </div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
       {retryError && <div className="workspace-notice workspace-notice-error" role="alert">{retryError}</div>}
       {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}
@@ -238,14 +274,14 @@ export default function MailWorkspace() {
             <strong>{noOffer ? 'Результат подбора' : 'Причина'}</strong>
             <div className="mail-review-reason">{reviewReason(reason)}</div>
             {retryable && <button className="mail-retry" onClick={() => void retryRequest(item)} disabled={retryingMessageId !== null || loading || navigating || sessionExpired}>
-              {retryingMessageId === item.message_id ? 'Повторяем поиск…' : '↻ Повторить поиск'}
+              <Icon name="refresh"/>{retryingMessageId === item.message_id ? 'Повторяем поиск…' : 'Повторить поиск'}
             </button>}
           </div>;
           return (
             <details className="mail-entry" key={item.message_id}>
               <summary>
                 <div className="mail-entry-main">
-                  <span className="mail-avatar" aria-hidden="true">✉</span>
+                  <span className="mail-avatar" aria-hidden="true"><Icon name={item.response_has_pdf ? 'document' : 'mail'}/></span>
                   <div>
                     <strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong>
                     <p>{item.sender || 'Отправитель не сохранён'}</p>
@@ -253,9 +289,9 @@ export default function MailWorkspace() {
                   </div>
                 </div>
                 <div className="mail-entry-meta">
-                  <span>{displayDate(item)}</span>
+                  <span className="mail-date">{displayDate(item)}</span>
                   <span className={`status-badge status-${statusClass}`}><span/>{statusLabel}</span>
-                  <span className="mail-chevron" aria-hidden="true">⌄</span>
+                  <span className="mail-chevron" aria-hidden="true"><Icon name="down"/></span>
                 </div>
               </summary>
               <div className="mail-entry-content">
@@ -272,17 +308,17 @@ export default function MailWorkspace() {
                   {item.response_has_pdf && (
                     <p className="mail-attachment">
                       <a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">
-                        {status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}
+                        <Icon name="document"/> {status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}
                       </a>
                     </p>
                   )}
-                  {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer">Открыть объявление</a></p>}
+                  {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a></p>}
                   {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
                 </div>
               </div>
             </details>
           );
-        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true">✉</div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
+        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true"><Icon name="mail"/></div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
         <HistoryPagination page={pageCursors.length} hasNext={Boolean(page?.next_cursor)} disabled={loading || navigating || sessionExpired} onPrevious={() => void loadPage(pageCursors.slice(0, -1))} onNext={() => { if (page?.next_cursor) void loadPage([...pageCursors, page.next_cursor]); }}/>
       </div>
       <p className="history-footnote">Старые записи без даты и классификации не учитываются в количестве заявок за день.</p>

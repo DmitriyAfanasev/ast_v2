@@ -12,12 +12,69 @@ from app.core.security import session_hash
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
+from app.infra.password_recovery import PostgresPasswordReset
 from app.infra.postgres import PostgresQuotes
 from app.infra.registration import PostgresRegistration
 from app.quotes.models import Quote, Status
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
+
+
+async def test_password_reset_revokes_sessions_and_expires() -> None:
+    """Проверяет срок ссылки, квоту, однократное применение и отзыв всех сессий."""
+    url = os.getenv("TEST_AUTH_DATABASE_URL")
+    if not url:
+        pytest.skip("Требуется отдельная тестовая база PostgreSQL")
+    engine = create_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    email = f"{uuid4()}@example.com"
+    password = "original-password"
+    new_password = "new-strong-password"
+    expired, current, pending = (session_hash(uuid4().hex) for _ in range(3))
+
+    async def reset_current() -> bool:
+        """Применяет ссылку в независимой транзакции для проверки конкурентных запросов."""
+        async with sessions() as session:
+            return await PostgresPasswordReset(session).reset_password(current, new_password)
+
+    try:
+        async with sessions() as session:
+            auth = AuthStore(session)
+            reset = PostgresPasswordReset(session)
+            registration = PostgresRegistration(session)
+            user = await auth.create_user(email, password)
+            old_sessions = [await auth.sign_in(email, password, None) for _ in range(2)]
+            assert all(old_sessions)
+            pending_email = f"{uuid4()}@example.com"
+            assert await registration.issue_link(pending_email, pending, create=True, daily_limit=200)
+            assert not await reset.issue_link(pending_email, current, 200)
+            assert not await reset.reset_password(pending, new_password)
+            async with session.begin():
+                used: int = (await session.execute(text(
+                    "SELECT COUNT(*) FROM auth_verification_sends "
+                    "WHERE issued_at > clock_timestamp() - interval '24 hours'",
+                ))).scalar_one()
+            assert await reset.issue_link(email, expired, used + 1)
+            assert not await reset.issue_link(email, current, used + 1)
+            async with session.begin():
+                await session.execute(text(
+                    "UPDATE auth_users SET reset_issued_at = now() - interval '31 minutes' "
+                    "WHERE id = :id",
+                ), {"id": user["id"]})
+            assert not await reset.reset_password(expired, new_password)
+            with pytest.raises(VerificationSendLimit):
+                await reset.issue_link(email, current, used + 1)
+            assert await reset.issue_link(email, current, used + 2)
+            assert sorted(await asyncio.gather(reset_current(), reset_current())) == [False, True]
+            for old in old_sessions:
+                assert old is not None
+                assert await auth.get_user(old.token) is None
+            assert await auth.sign_in(email, password, None) is None
+            signed_in = await auth.sign_in(email, new_password, None)
+            assert signed_in is not None and signed_in.user == user
+    finally:
+        await engine.dispose()
 
 
 async def test_pending_registration_expires_and_confirms_once() -> None:

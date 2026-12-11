@@ -4,7 +4,7 @@ import os
 from typing import Annotated
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 
 from app.accounts.errors import (
     AccountAlreadyExists,
@@ -13,6 +13,11 @@ from app.accounts.errors import (
     VerificationUnavailable,
 )
 from app.accounts.models import AccountProfile, SessionUser
+from app.accounts.password_recovery import (
+    PasswordRecovery,
+    PasswordResetDelivery,
+    PasswordResetMail,
+)
 from app.accounts.ports import AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
 from app.api.dependencies import current_user, same_origin
@@ -24,6 +29,7 @@ from app.api.schemas.auth import (
     ProfileBody,
     ProfileResponse,
     RegistrationBody,
+    ResetPasswordBody,
     SessionUserResponse,
     VerificationAddress,
     VerificationResponse,
@@ -118,6 +124,58 @@ async def confirm_email(
     return VerificationResponse(ok=True)
 
 
+async def _deliver_reset_mail(
+    mail: PasswordResetMail,
+    delivery: PasswordResetDelivery,
+) -> None:
+    """Отправляет письмо после HTTP-ответа; отказ SMTP уже записан отправителем."""
+    try:
+        await mail.send_password_reset(delivery.email, delivery.token)
+    except VerificationUnavailable:
+        return
+
+
+@router.post(
+    "/request-password-reset",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(same_origin)],
+)
+async def request_password_reset(
+    body: VerificationAddress,
+    response: Response,
+    background: BackgroundTasks,
+    recovery: FromDishka[PasswordRecovery],
+) -> VerificationResponse:
+    """Принимает запрос одинаково для известных и неизвестных адресов."""
+    try:
+        delivery = await recovery.prepare(body.email)
+    except VerificationUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Почта временно недоступна. Попробуйте позже.",
+        ) from exc
+    if delivery is not None:
+        background.add_task(_deliver_reset_mail, recovery.mail, delivery)
+    response.headers["Cache-Control"] = "no-store"
+    return VerificationResponse(ok=True)
+
+
+@router.post("/reset-password", dependencies=[Depends(same_origin)])
+async def reset_password(
+    body: ResetPasswordBody,
+    response: Response,
+    recovery: FromDishka[PasswordRecovery],
+) -> VerificationResponse:
+    """Меняет пароль по одноразовой ссылке и завершает прежние сессии аккаунта."""
+    try:
+        await recovery.complete(body.token, body.password)
+    except InvalidVerificationLink as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Ссылка недействительна или уже использована. Запросите новую.",
+        ) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return VerificationResponse(ok=True)
+
+
 @router.post(
     "/login",
     response_model=LoginResponse,
@@ -130,14 +188,13 @@ async def login(
     auth: FromDishka[SessionAccounts],
 ) -> LoginResponse:
     """Проверяет учётные данные и устанавливает cookie новой сессии."""
-    user = await auth.authenticate(body.email, body.password)
-    if not user:
+    signed_in = await auth.sign_in(body.email, body.password, request.cookies.get(COOKIE_NAME))
+    if signed_in is None:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль, либо вход временно ограничен"
         )
-    session = await auth.create_session(user["id"], request.cookies.get(COOKIE_NAME))
-    _set_session_cookie(response, session)
-    return LoginResponse(**user)
+    _set_session_cookie(response, signed_in.token)
+    return LoginResponse(**signed_in.user)
 
 
 @router.get("/me", response_model=SessionUserResponse)

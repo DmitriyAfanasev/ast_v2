@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
 from app.core.config import Settings, get_settings
@@ -13,6 +14,7 @@ from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
+from app.infra.password_recovery import PostgresPasswordReset
 from app.infra.postgres import PostgresQuotes
 from app.infra.registration import PostgresRegistration
 from app.infra.seller_exclusions import PostgresSellerExclusions
@@ -73,6 +75,18 @@ class ApplicationProvider(Provider):
         """Создаёт сценарий регистрации с хранилищем PostgreSQL и отправителем SMTP."""
         return Registration(
             PostgresRegistration(session), SmtpVerificationMail(settings),
+            settings.auth_verification_daily_limit,
+        )
+
+    @provide(scope=Scope.REQUEST)
+    def password_recovery(
+        self,
+        session: AsyncSession,
+        settings: Settings,
+    ) -> PasswordRecovery:
+        """Создаёт сценарий восстановления с хранилищем PostgreSQL и отправителем SMTP."""
+        return PasswordRecovery(
+            PostgresPasswordReset(session), SmtpVerificationMail(settings),
             settings.auth_verification_daily_limit,
         )
 

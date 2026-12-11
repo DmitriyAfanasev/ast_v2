@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from app.accounts.errors import AccountAlreadyExists, VerificationUnavailable
-from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
+from app.accounts.models import AccountIdentity, AccountProfile, SessionUser, SignedInAccount
+from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
 from app.api.main import app
@@ -62,6 +63,19 @@ class MemoryAuth:
     ) -> SessionUser | None:
         """Возвращает профиль тестовой сессии."""
         return self.sessions.get(session)
+
+    async def sign_in(
+        self,
+        email: str,
+        password: str,
+        old_session: str | None,
+    ) -> SignedInAccount | None:
+        """Возвращает сессию для правильного логина и пароля."""
+        user = await self.authenticate(email, password)
+        if user is None:
+            return None
+        token = await self.create_session(user["id"], old_session)
+        return SignedInAccount(user, token)
 
     async def delete_session(
         self,
@@ -313,12 +327,52 @@ async def test_verification_mail_uses_public_site_and_working_sender(
         mail_app_password="test-only",
     )
     token = "T" * 43
-    await SmtpVerificationMail(settings).send_verification("new@example.com", token)
-    assert len(messages) == 1
-    message = messages[0]
-    assert message["From"] == "offers@example.org"
-    assert message["To"] == "new@example.com"
-    assert f"https://auto.example.org/auth?mode=verify#token={token}" in message.get_content()
+    mail = SmtpVerificationMail(settings)
+    await mail.send_verification("new@example.com", token)
+    await mail.send_password_reset("new@example.com", token)
+    assert len(messages) == 2
+    for mode, message in zip(("verify", "reset"), messages, strict=True):
+        assert message["From"] == "offers@example.org"
+        assert message["To"] == "new@example.com"
+        assert f"https://auto.example.org/auth?mode={mode}#token={token}" in message.get_content()
+
+
+async def test_password_reset_routes_do_not_disclose_unknown_address(
+    dishka_overrides: Callable[[dict[type, object]], None],
+) -> None:
+    """Запрашивает письмо с одинаковым ответом и меняет пароль по переданному токену."""
+    send = AsyncMock(side_effect=VerificationUnavailable)
+    issue = AsyncMock(side_effect=[False, True])
+    reset = AsyncMock(side_effect=[True, False])
+    recovery = PasswordRecovery(
+        SimpleNamespace(issue_link=issue, reset_password=reset),
+        SimpleNamespace(ensure_available=lambda: None, send_password_reset=send),
+        80,
+    )
+    dishka_overrides({PasswordRecovery: recovery})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test",
+    ) as client:
+        send_url = "/api/auth/request-password-reset"
+        unknown = await client.post(send_url, json={"email": "other@example.com"})
+        send.assert_not_awaited()
+        known = await client.post(send_url, json={"email": "USER@example.com"})
+        assert known.status_code == unknown.status_code == 202
+        assert known.json() == unknown.json() == {"ok": True}
+        assert known.headers["cache-control"] == "no-store"
+        email, token = send.await_args.args
+        assert email == "user@example.com"
+        issue.assert_awaited_with(email, session_hash(token), 80)
+
+        reset_url = "/api/auth/reset-password"
+        body = {"token": token, "password": "new-strong-password"}
+        foreign = await client.post(reset_url, json=body, headers={"origin": "https://other.example"})
+        assert foreign.status_code == 403
+        reset.assert_not_awaited()
+        changed = await client.post(reset_url, json=body)
+        assert changed.status_code == 200 and "set-cookie" not in changed.headers
+        reset.assert_awaited_once_with(session_hash(token), body["password"])
+        assert (await client.post(reset_url, json=body)).status_code == 400
 
 
 def test_password_hashes_are_salted_and_verified():

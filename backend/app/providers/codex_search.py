@@ -46,6 +46,7 @@ _DETAIL_TIMEOUT = 30
 _DETAIL_CONCURRENCY = 3
 _CATALOG_TIMEOUT = 20
 _AUTO_CATALOG_TIMEOUT = _CATALOG_TIMEOUT + _DETAIL_TIMEOUT
+_DIRECT_TIMEOUT = 75
 _PLATFORM_NAMES = {"auto_ru": "Авто.ру", "drom": "Дром"}
 
 
@@ -147,17 +148,17 @@ def _matches_catalog_search(
     filters: CarSearchFilters,
     indexes: tuple[str, ...],
 ) -> bool:
-    """Проверяет топливо гибрида, а для E-Class также индекс и дату публикации."""
+    """Сверяет топливо, известную дату публикации и запрошенный индекс E-Class."""
     if (
         filters.fuel_type == "petrol" and listing.fuel_type == "hybrid"
         and not matches_fuel(listing, filters)
     ):
         return False
-    if not indexes:
-        return True
-    if e_class_listing_index(listing) not in indexes:
+    if indexes and e_class_listing_index(listing) not in indexes:
         return False
-    if filters.search_recent_days is not None and (listing.source == "drom" or listing.published_at):
+    if filters.search_recent_days is not None and (
+        listing.published_at or (indexes and listing.source == "drom")
+    ):
         return is_recent_publication(listing.published_at, filters.search_recent_days)
     return True
 
@@ -170,7 +171,8 @@ def codex_search_timeout(
     """Возвращает верхнюю границу поиска и проверки карточек в секундах."""
     # Проверка города может разделить загрузку на две группы с неполной последней пачкой.
     detail_batches = (_MAX_RESULTS + _DETAIL_CONCURRENCY - 1) // _DETAIL_CONCURRENCY + 1
-    return variants * (2 * cli_timeout + detail_batches * _DETAIL_TIMEOUT + _AUTO_CATALOG_TIMEOUT) + 5
+    catalog_timeout = max(_DIRECT_TIMEOUT, _AUTO_CATALOG_TIMEOUT)
+    return variants * (2 * cli_timeout + detail_batches * _DETAIL_TIMEOUT + catalog_timeout) + 5
 
 
 class SearchResponse(BaseModel):
@@ -405,14 +407,50 @@ class CodexSearchProvider:
         """Ищет и проверяет карточки для одного набора фильтров."""
         indexes = e_class_search_indexes(filters)
         if indexes:
-            catalog_cards = await self._search_e_class_catalogs(filters, indexes)
-            self._searched_urls.update(
-                listing.source_url for listing in catalog_cards if listing.source_url
-            )
-            if catalog_cards:
-                return catalog_cards
-        raw_urls = await self._discover(filters)
+            cards = await self._search_catalogs(filters, indexes)
+            if cards:
+                self._searched_urls.update(item.source_url for item in cards if item.source_url)
+                return cards
+            return await self._web_cards(filters, indexes, await self._discover(filters))
+        cards, discovery = await asyncio.gather(
+            self._search_catalogs(filters, indexes), self._discover_or_error(filters),
+        )
+        self._searched_urls.update(item.source_url for item in cards if item.source_url)
+        try:
+            if isinstance(discovery, ProviderUnavailable):
+                raise discovery
+            web = await self._web_cards(filters, indexes, discovery)
+        except ProviderUnavailable as error:
+            if not cards:
+                raise
+            log.warning("Codex web search incomplete, using catalogs error=%s", type(error).__name__)
+            return cards
+        return cards + web
+
+    async def _discover_or_error(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[str] | ProviderUnavailable:
+        """Сохраняет сбой поиска ссылок до получения результатов обоих каталогов."""
+        try:
+            return await self._discover(filters)
+        except ProviderUnavailable as error:
+            return error
+
+    async def _web_cards(
+        self,
+        filters: CarSearchFilters,
+        indexes: tuple[str, ...],
+        raw_urls: list[str],
+    ) -> list[CarListing]:
+        """Проверяет ссылки веб-поиска, пропуская уже загруженные в каталогах карточки."""
         urls = self._canonical_links(raw_urls)
+        if raw_urls and not urls:
+            raise CodexSearchError(
+                f"Codex вернул ссылки, всего {len(raw_urls)}. "
+                "Среди них нет прямых ссылок на поддерживаемые объявления.",
+            )
+        urls = [entry for entry in urls if entry[1] not in self._searched_urls]
         needs_evidence = filters.vat_required or photo_color_requirements(filters).interior.requested
         checked = urls[:_MAX_RESULTS // 2] if filters.city else []
         results = await self._load_cards(checked) if checked else []
@@ -432,13 +470,11 @@ class CodexSearchProvider:
                 log.warning("Codex search: additional lookup failed; checking initial URLs")
             else:
                 raw_urls = more_urls + raw_urls if city_retry else raw_urls + more_urls
-                urls = self._canonical_links(raw_urls)
+                urls = [
+                    entry for entry in self._canonical_links(raw_urls)
+                    if entry[1] not in self._searched_urls
+                ]
         log.info("Codex search links: returned=%s valid_unique=%s", len(raw_urls), len(urls))
-        if raw_urls and not urls:
-            raise CodexSearchError(
-                f"Codex вернул ссылки, всего {len(raw_urls)}. "
-                "Среди них нет прямых ссылок на поддерживаемые объявления.",
-            )
         visited = set(checked)
         selected = [entry for entry in urls if entry not in visited][:_MAX_RESULTS - len(checked)]
         self._searched_urls.update(url for _, url in checked + selected)
@@ -479,7 +515,7 @@ class CodexSearchProvider:
             listings.sort(key=lambda listing: not matches_city(listing.city, city))
         return listings[:filters.limit]
 
-    async def _search_e_class_catalogs(
+    async def _search_catalogs(
         self,
         filters: CarSearchFilters,
         indexes: tuple[str, ...],
@@ -498,13 +534,20 @@ class CodexSearchProvider:
                 and bool(settings.auto_ru_browser_profile_path)
             )
             seconds = _AUTO_CATALOG_TIMEOUT if serial else _CATALOG_TIMEOUT
+            query = filters
+            if not indexes:
+                seconds = _DIRECT_TIMEOUT
+                # Берём свежую выдачу. Объём 1998 см³ проверяем как 2,0 л в полной карточке.
+                query = filters.model_copy(update={
+                    "limit": _MAX_RESULTS, "sort_by_price": False, "engine_volume_cm3": None,
+                })
             deadline = asyncio.timeout(seconds)
             try:
                 async with deadline:
-                    listings = await adapter.search(filters)
+                    listings = await adapter.search(query)
                     pending: list[tuple[bool, str]] = []
                     for listing in listings:
-                        badge = e_class_listing_index(listing)
+                        badge = e_class_listing_index(listing) if indexes else None
                         if badge is not None and badge not in indexes:
                             continue
                         if listing.extra.get("details_fetched_at"):
@@ -512,7 +555,8 @@ class CodexSearchProvider:
                         elif listing.source_url:
                             pending.append((badge is None, listing.source_url))
                     pending.sort(key=lambda result: result[0])
-                    links = [(platform, url) for _, url in pending[:_DETAIL_CONCURRENCY]]
+                    limit = _DETAIL_CONCURRENCY if indexes else (5 if serial else _MAX_RESULTS)
+                    links = [(platform, url) for _, url in pending[:limit]]
                     # Один сохраняемый профиль всё равно открывает страницы по очереди.
                     # Сохраняем каждую готовую карточку до истечения общего лимита.
                     if serial:
@@ -521,10 +565,12 @@ class CodexSearchProvider:
                             if isinstance(item, CarListing):
                                 confirmed.append(item)
                     else:
-                        confirmed.extend(
-                            item for item in await self._load_cards(links)
-                            if isinstance(item, CarListing)
-                        )
+                        for start in range(0, len(links), _DETAIL_CONCURRENCY):
+                            batch = links[start:start + _DETAIL_CONCURRENCY]
+                            confirmed.extend(
+                                item for item in await self._load_cards(batch)
+                                if isinstance(item, CarListing)
+                            )
             except (ProviderUnavailable, InvalidListing, TimeoutError, OSError, ValidationError) as exc:
                 log.info(
                     "Codex catalog lookup incomplete: platform=%s reason=%s",
@@ -544,7 +590,7 @@ class CodexSearchProvider:
             search_catalog(self.drom, "drom"),
         )
         log.info(
-            "Codex E-Class catalog search: auto_ru=%s drom=%s", len(results[0]), len(results[1]),
+            "Codex catalog search: auto_ru=%s drom=%s", len(results[0]), len(results[1]),
         )
         return results[0] + results[1]
 

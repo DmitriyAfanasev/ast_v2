@@ -29,6 +29,34 @@ def candidate(number: int, price: int, score: int, vat: VatStatus) -> LeasingCan
     return LeasingCandidate(listing, vat, Decimal(score))
 
 
+@pytest.mark.parametrize(
+    ("engine", "grade", "accepted"),
+    [
+        ("бензин, 2.0 л, гибрид", "", True),
+        ("3.0 л, гибрид", "АИ-95", True),
+        ("дизель, гибрид", "ДТ", False),
+        ("бензин, гибрид", "ДТ", False),
+        ("гибрид", "", False),
+    ],
+)
+def test_petrol_hybrid_needs_consistent_engine_evidence(
+    engine: str,
+    grade: str,
+    accepted: bool,
+) -> None:
+    """Учитывает только подтверждённое топливо и не меняет тип силовой установки."""
+    car = candidate(1, 1_000_000, 0, VatStatus.UNKNOWN).listing
+    car.fuel_type = "hybrid"
+    car.description_original = "В продаже также бензиновые машины"
+    car.extra = {"attributes": {"Двигатель": engine}, "catalog_specs": {"Марка топлива": grade}}
+    filters = CarSearchFilters(fuel_type="petrol")
+    assert matches(car, filters) is accepted
+    assert (score_listing(car, filters) is not None) is accepted
+    assert score_listing(car, CarSearchFilters(fuel_type="hybrid")) is not None
+    assert score_listing(car, CarSearchFilters(fuel_type="diesel")) is None
+    assert car.fuel_type == "hybrid"
+
+
 def test_mileage_default_preserves_explicit_limit() -> None:
     assert apply_mileage_default(CarSearchFilters()).max_mileage_km == 10000
     assert apply_mileage_default(CarSearchFilters(max_mileage_km=15000)).max_mileage_km == 15000

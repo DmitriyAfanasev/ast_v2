@@ -605,7 +605,10 @@ async def test_auto_ru_search_uses_undiscounted_prices_and_recent_filter():
 
 
 @pytest.mark.asyncio
-async def test_search_sends_requested_engine_and_price_sort_to_auto_ru() -> None:
+@pytest.mark.parametrize("exclude_hybrids", [False, True])
+async def test_search_sends_requested_engine_and_price_sort_to_auto_ru(
+    exclude_hybrids: bool,
+) -> None:
     """Проверяет порядок сегментов пути и числовые параметры запроса Auto.ru."""
     urls: list[httpx.URL] = []
 
@@ -623,6 +626,7 @@ async def test_search_sends_requested_engine_and_price_sort_to_auto_ru() -> None
             brand="BMW",
             model="X5",
             fuel_type="petrol",
+            search_request="бензин, без гибридов" if exclude_hybrids else "бензин",
             transmission="automatic",
             engine_volume_cm3=2000,
             power_hp=155,
@@ -630,8 +634,12 @@ async def test_search_sends_requested_engine_and_price_sort_to_auto_ru() -> None
             sort_by_price=True,
         ),
     )
-    assert urls[-1].path == "/rossiya/cars/bmw/x5/all/transmission-automatic/engine-benzin/"
-    assert dict(urls[-1].params) == {
+    path = "/rossiya/cars/bmw/x5/all/transmission-automatic/"
+    assert urls[-1].path == path + ("engine-benzin/" if exclude_hybrids else "")
+    assert urls[-1].params.get_list("engine_group") == (
+        [] if exclude_hybrids else ["GASOLINE", "HYBRID"]
+    )
+    assert dict(urls[-1].params.remove("engine_group")) == {
         "with_discount": "false",
         "sort": "price-asc",
         "displacement_from": "2000",

@@ -4,14 +4,12 @@ from dataclasses import dataclass, field
 
 from app.domain.errors import InvalidListing
 from app.domain.mercedes import e_class_search_indexes
+from app.domain.photo_colors import COLOR_NAMES, PhotoColorRequirements, photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
-_COLORS = {"black": "чёрный", "red": "красный", "grey": "серый", "beige": "бежевый",
-           "brown": "коричневый", "white": "белый", "blue": "синий", "green": "зелёный",
-           "silver": "серебристый", "yellow": "жёлтый", "orange": "оранжевый"}
 _FUELS = {"petrol": "бензин", "diesel": "дизель", "hybrid": "гибрид",
           "electric": "электро", "lpg": "газ"}
 _CRITERIA = {
@@ -74,7 +72,7 @@ def describe_interior_rejection(
     if reason == "interior_color_excluded":
         if not checked_photos:
             return "В объявлении указан запрещённый цвет салона."
-        color = _COLORS.get(photo_color or "")
+        color = COLOR_NAMES.get(photo_color or "")
         return (
             f"По фотографиям салон запрещённого цвета ({color})."
             if color else "По фотографиям салон запрещённого цвета."
@@ -82,6 +80,34 @@ def describe_interior_rejection(
     if checked_photos:
         return "По фотографиям не удалось подтвердить цвет салона."
     return "Цвет салона не подтверждён, снимков для проверки нет."
+
+
+def describe_photo_color_rejection(
+    colors: PhotoColorRequirements,
+    body: str | None,
+    interior: str | None,
+) -> str | None:
+    """Различает несовпадение, прямой запрет и отсутствие подтверждения по снимкам."""
+    for part, rule, observed in (
+        ("кузова", colors.body, body),
+        ("салона", colors.interior, interior),
+    ):
+        if observed is None or rule.accepts(observed):
+            continue
+        actual = COLOR_NAMES.get(observed, observed)
+        if observed in rule.excluded:
+            if part == "салона":
+                return describe_interior_rejection(
+                    "interior_color_excluded", checked_photos=True, photo_color=observed,
+                )
+            return f"По фотографиям кузов запрещённого цвета ({actual})."
+        wanted = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)
+        return f"По фотографиям цвет {part} — {actual}, в заявке — {wanted}."
+    if not colors.body.accepts(body):
+        return "По фотографиям не удалось подтвердить цвет кузова."
+    if not colors.interior.accepts(interior):
+        return "По фотографиям не удалось подтвердить цвет салона."
+    return None
 
 
 @dataclass(frozen=True)
@@ -118,8 +144,16 @@ class OfferDiagnostics:
         elif filters.modification:
             lines.append(f"• Модификация — {filters.modification}")
         if filters.search_colors:
-            colors = " или ".join(_COLORS.get(color, color) for color in filters.search_colors)
+            colors = " или ".join(COLOR_NAMES.get(color, color) for color in filters.search_colors)
             lines.append(f"• Цвет кузова — {colors}")
+        requested = photo_color_requirements(filters)
+        for label, rule in (("кузова", requested.body), ("салона", requested.interior)):
+            if rule.allowed and (label == "салона" or not filters.search_colors):
+                names = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)
+                lines.append(f"• Цвет {label} — {names}")
+            if rule.excluded:
+                names = ", ".join(COLOR_NAMES.get(color, color) for color in rule.excluded)
+                lines.append(f"• Исключены цвета {label} — {names}")
         if filters.fuel_type:
             lines.append(f"• Топливо — {_FUELS.get(filters.fuel_type, filters.fuel_type)}")
         if filters.year_from is not None and filters.year_to is not None:

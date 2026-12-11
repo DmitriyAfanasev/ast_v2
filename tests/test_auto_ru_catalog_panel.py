@@ -78,17 +78,26 @@ def test_auto_ru_access_challenge_detection(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("present", [True, False])
-async def test_all_options_control_extracts_trim_catalog(present):
+@pytest.mark.parametrize(("present", "needs_click"), [(True, False), (True, True), (False, False)])
+async def test_all_options_control_extracts_trim_catalog(
+    present: bool,
+    needs_click: bool,
+) -> None:
+    """Проверяет чтение опций, закрытие клавишей Esc и резервный клик по кнопке."""
     control = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
     options = SimpleNamespace(
         first=SimpleNamespace(wait_for=AsyncMock()),
         all_text_contents=AsyncMock(return_value=["Подогрев сидений", "Климат-контроль"]),
     )
     closer = SimpleNamespace(click=AsyncMock())
-    panel = SimpleNamespace(locator=lambda selector: options, get_by_test_id=lambda key: closer)
+    wait_hidden = AsyncMock(side_effect=PlaywrightTimeoutError("timeout") if needs_click else None)
+    panel = SimpleNamespace(
+        locator=lambda selector: options, get_by_test_id=lambda key: closer,
+        first=SimpleNamespace(wait_for=wait_hidden),
+    )
     page = SimpleNamespace(
         url="https://auto.ru/test",
+        keyboard=SimpleNamespace(press=AsyncMock()),
         locator=lambda selector: panel,
         get_by_role=lambda *args, **kwargs: SimpleNamespace(
             count=AsyncMock(return_value=int(present)), first=control
@@ -97,7 +106,12 @@ async def test_all_options_control_extracts_trim_catalog(present):
     result = await open_equipment_options(page)
     assert result == (["Подогрев сидений", "Климат-контроль"] if present else [])
     assert control.click.await_count == int(present)
-    assert closer.click.await_count == int(present)
+    assert closer.click.await_count == int(needs_click)
+    if present:
+        page.keyboard.press.assert_awaited_once_with("Escape")
+        wait_hidden.assert_awaited_once_with(state="hidden", timeout=1000)
+    else:
+        page.keyboard.press.assert_not_awaited()
 
 
 def make_page():

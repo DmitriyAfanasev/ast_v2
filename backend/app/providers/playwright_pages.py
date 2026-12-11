@@ -14,12 +14,14 @@ from urllib.parse import urlsplit
 from playwright.async_api import (
     BrowserContext,
     BrowserType,
+    Page,
     ProxySettings,
     Response,
     Route,
     async_playwright,
 )
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -32,6 +34,11 @@ from app.providers.browser_profile import lock_browser_profile
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+_STARTUP_TIMEOUT_MS = 10_000
+
+
+class BrowserStartupError(ProviderUnavailable):
+    """Сообщает о сбое до начала обращения к Auto.ru."""
 
 
 async def resolve_static_host() -> str:
@@ -86,10 +93,19 @@ async def auto_ru_browser_context(
     """Открывает временный контекст или заблокированный сохраняемый профиль Auto.ru."""
     if profile_path:
         async with lock_browser_profile(profile_path):
-            context = await chromium.launch_persistent_context(
-                user_data_dir=profile_path, executable_path=executable_path, headless=False,
-                args=args, proxy=proxy, locale="ru-RU", service_workers="block",
-            )
+            try:
+                context = await chromium.launch_persistent_context(
+                    user_data_dir=profile_path, executable_path=executable_path, headless=False,
+                    args=args, proxy=proxy, locale="ru-RU", service_workers="block",
+                    timeout=_STARTUP_TIMEOUT_MS,
+                )
+            except PlaywrightTimeoutError as exc:
+                raise BrowserStartupError(
+                    f"Chromium не запустился за {_STARTUP_TIMEOUT_MS // 1000} с, "
+                    "проверьте блокировку профиля Auto.ru",
+                ) from exc
+            except PlaywrightError as exc:
+                raise BrowserStartupError("Не удалось запустить Chromium с профилем Auto.ru") from exc
             try:
                 yield context
             finally:
@@ -199,7 +215,9 @@ async def open_catalog_specs(page) -> None:
         )
 
 
-async def open_equipment_options(page) -> list[str]:
+async def open_equipment_options(
+    page: Page,
+) -> list[str]:
     """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
@@ -217,7 +235,11 @@ async def open_equipment_options(page) -> list[str]:
             )
         )[:200]
         try:
-            await panel.get_by_test_id("Curtain__closer").click(timeout=5000)
+            await page.keyboard.press("Escape")
+            try:
+                await panel.first.wait_for(state="hidden", timeout=1000)
+            except PlaywrightTimeoutError:
+                await panel.get_by_test_id("Curtain__closer").click(timeout=2000)
         except PlaywrightError:
             log.info("Auto.ru: не удалось закрыть список опций url=%s", page.url)
         log.info("Auto.ru: опции комплектации получены url=%s count=%s", page.url, len(result))

@@ -1,5 +1,6 @@
 """HTTP-схемы входа и сессии."""
 
+import re
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -14,11 +15,10 @@ class LoginBody(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
-class RegistrationBody(BaseModel):
-    """Содержит адрес и пароль для создания пользовательского аккаунта."""
+class VerificationAddress(BaseModel):
+    """Содержит адрес для отправки письма с подтверждением."""
 
     email: str = Field(min_length=3, max_length=254)
-    password: str = Field(min_length=12, max_length=1024)
 
     @field_validator("email")
     @classmethod
@@ -26,14 +26,37 @@ class RegistrationBody(BaseModel):
         cls,
         value: str,
     ) -> str:
-        """Нормализует адрес и отклоняет некорректный формат."""
+        """Принимает один адрес SMTP без имён, комментариев и управляющих символов."""
         value = normalize_email(value)
-        if value.count("@") != 1 or any(char.isspace() for char in value):
-            raise ValueError("Укажите корректный email")
-        local, domain = value.split("@")
-        if not local or not domain or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        local, _, domain = value.partition("@")
+        atom = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        if (
+            len(local) > 64
+            or not re.fullmatch(rf"{atom}(?:\.{atom})*", local)
+            or not re.fullmatch(rf"{label}(?:\.{label})+", domain)
+        ):
             raise ValueError("Укажите корректный email")
         return value
+
+
+class RegistrationBody(VerificationAddress):
+    """Начинает регистрацию; старые клиенты могут передать пароль прежнего формата."""
+
+    password: str | None = Field(default=None, min_length=12, max_length=1024, deprecated=True)
+
+
+class ConfirmEmailBody(BaseModel):
+    """Принимает токен из письма и пароль, заданный владельцем адреса."""
+
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", min_length=43, max_length=43)
+    password: str = Field(min_length=12, max_length=1024)
+
+
+class VerificationResponse(BaseModel):
+    """Подтверждает завершение операции без раскрытия состояния чужого аккаунта."""
+
+    ok: bool
 
 
 class LoginResponse(BaseModel):

@@ -99,7 +99,12 @@ services:
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
+      AUTH_PUBLIC_URL:
+      AUTH_VERIFICATION_DAILY_LIMIT:
       MAIL_ADDRESS:
+      MAIL_APP_PASSWORD: ${MAIL_APP_PASSWORD:?Укажите непустой MAIL_APP_PASSWORD}
+      MAIL_SMTP_HOST:
+      MAIL_SMTP_PORT:
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
     command: ["uv", "run", "--no-sync", "python", "-m", "app.api"]
     volumes:

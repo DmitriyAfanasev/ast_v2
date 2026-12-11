@@ -130,6 +130,9 @@ class CarSearchFilters(Schema):
     search_request: str = Field(default="", exclude=True)
     vat_required: bool = False
     excluded_interior_colors: list[str] = Field(default_factory=list)
+    interior_colors: list[str] = Field(default_factory=list, exclude=True)
+    preferred_body_colors: list[str] = Field(default_factory=list, exclude=True)
+    excluded_body_colors: list[str] = Field(default_factory=list, exclude=True)
     fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
     fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None

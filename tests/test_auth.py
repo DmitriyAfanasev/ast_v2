@@ -1,19 +1,24 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from email.message import EmailMessage
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from app.accounts.errors import AccountAlreadyExists
+from app.accounts.errors import AccountAlreadyExists, VerificationUnavailable
 from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
-from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
+from app.accounts.ports import AccountProfiles, SessionAccounts
+from app.accounts.registration import Registration
 from app.api.main import app
+from app.core.config import Settings
 from app.core.security import hash_password, session_hash, verify_password
+from app.infra.verification_mail import SmtpVerificationMail
 from app.quotes.models import Quote, Status
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from app.quotes.user_ports import UserQuotes
+from app.services.mailbox import Mailbox
 
 
 class MemoryAuth:
@@ -83,18 +88,50 @@ class MemoryRegistration:
     def __init__(self) -> None:
         """Инициализирует пустой список адресов."""
         self.users: dict[str, AccountIdentity] = {}
+        self.pending: dict[str, str] = {}
+        self.sessions: dict[str, SessionUser] = {}
 
-    async def create_user(
+    async def issue_link(
         self,
         email: str,
+        token_hash: str,
+        *,
+        create: bool,
+        daily_limit: int,
+    ) -> AccountIdentity | None:
+        """Выдаёт новую ссылку на ожидающий аккаунт."""
+        if create:
+            if email in self.users:
+                raise AccountAlreadyExists
+            self.users[email] = {"id": uuid4(), "email": email}
+        elif email not in self.pending:
+            return None
+        self.pending[email] = token_hash
+        return self.users[email]
+
+    async def confirm_email(
+        self,
+        token_hash: str,
         password: str,
-    ) -> AccountIdentity:
-        """Создаёт пользователя или сообщает о занятом адресе."""
-        if email in self.users:
-            raise AccountAlreadyExists
-        user: AccountIdentity = {"id": uuid4(), "email": email}
-        self.users[email] = user
-        return user
+        old_session: str | None,
+    ) -> str | None:
+        """Погашает действительную ссылку и заводит сессию в памяти."""
+        for email, expected in self.pending.items():
+            if expected == token_hash:
+                del self.pending[email]
+                if old_session:
+                    self.sessions.pop(old_session, None)
+                session = uuid4().hex
+                self.sessions[session] = {**self.users[email], "roles": ["user"], "permissions": []}
+                return session
+        return None
+
+    async def get_user(
+        self,
+        session: str,
+    ) -> SessionUser | None:
+        """Возвращает владельца выданной ранее сессии."""
+        return self.sessions.get(session)
 
 
 class MemoryProfiles:
@@ -170,9 +207,13 @@ async def test_profile_requires_session_and_updates_only_current_account(
 async def test_registration_validation_duplicates_and_origin(
     dishka_overrides: Callable[[dict[type, object]], None],
 ) -> None:
-    """Проверяет регистрацию, повторный адрес, пароль и источник запроса."""
+    """Проверяет регистрацию, источник запроса и вход сразу после подтверждения."""
     accounts = MemoryRegistration()
-    dishka_overrides({AccountAdministration: accounts})
+    send = AsyncMock()
+    registration = Registration(
+        accounts, SimpleNamespace(ensure_available=lambda: None, send_verification=send), 80,
+    )
+    dishka_overrides({Registration: registration, SessionAccounts: accounts})
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://test"
     ) as client:
@@ -185,6 +226,83 @@ async def test_registration_validation_duplicates_and_origin(
         assert result.json()["email"] == "user@example.com"
         assert result.headers["cache-control"] == "no-store"
         assert (await client.post("/api/auth/register", json=body)).status_code == 409
+        send.assert_awaited_once()
+        email, first_token = send.await_args.args
+        assert email == "user@example.com"
+        assert accounts.pending[email] == session_hash(first_token)
+        assert "set-cookie" not in result.headers
+
+        assert (await client.post("/api/auth/resend-verification", json={"email": "other@example.com"})).status_code == 202
+        send.assert_awaited_once()
+        assert (await client.post("/api/auth/resend-verification", json={"email": email})).status_code == 202
+        _, second_token = send.await_args.args
+        confirm_url = "/api/auth/confirm-email"
+        confirmation = {"token": second_token, "password": "new-strong-password"}
+        assert (await client.post(confirm_url, json={**confirmation, "token": first_token})).status_code == 400
+        assert (await client.post(confirm_url, json=confirmation, headers={"origin": "https://evil"})).status_code == 403
+        assert (await client.get("/api/auth/me")).status_code == 401
+        confirmed = await client.post(confirm_url, json=confirmation)
+        assert confirmed.status_code == 200
+        assert confirmed.json() == {"ok": True}
+        assert confirmed.headers["cache-control"] == "no-store"
+        assert "httponly" in confirmed.headers["set-cookie"].lower()
+        me = await client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert me.json()["id"] == result.json()["id"]
+        replay = await client.post(confirm_url, json=confirmation)
+        assert replay.status_code == 400
+        assert "set-cookie" not in replay.headers
+
+
+async def test_registration_recovers_after_smtp_failure(
+    dishka_overrides: Callable[[dict[type, object]], None],
+) -> None:
+    """Возвращает понятный отказ, сохраняя возможность подтвердить адрес новой ссылкой."""
+    send = AsyncMock(side_effect=VerificationUnavailable)
+    registration = Registration(
+        MemoryRegistration(), SimpleNamespace(ensure_available=lambda: None, send_verification=send), 80,
+    )
+    dishka_overrides({Registration: registration})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test",
+    ) as client:
+        body = {"email": "new@example.com"}
+        assert (await client.post("/api/auth/register", json=body)).status_code == 503
+        send.side_effect = None
+        assert (await client.post("/api/auth/resend-verification", json=body)).status_code == 202
+        _, token = send.await_args.args
+        response = await client.post(
+            "/api/auth/confirm-email", json={"token": token, "password": "new-strong-password"},
+        )
+        assert response.status_code == 200
+
+
+async def test_verification_mail_uses_public_site_and_working_sender(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверяет получателя и ссылку непосредственно в письме, переданном SMTP."""
+    messages: list[EmailMessage] = []
+
+    def capture(
+        mailbox: Mailbox,
+        message: EmailMessage,
+    ) -> None:
+        """Перехватывает готовое письмо перед подключением к SMTP."""
+        messages.append(message)
+
+    monkeypatch.setattr(Mailbox, "send_prepared", capture)
+    settings = Settings(
+        auth_public_url="https://auto.example.org",
+        mail_address="offers@example.org",
+        mail_app_password="test-only",
+    )
+    token = "T" * 43
+    await SmtpVerificationMail(settings).send_verification("new@example.com", token)
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["From"] == "offers@example.org"
+    assert message["To"] == "new@example.com"
+    assert f"https://auto.example.org/auth?mode=verify#token={token}" in message.get_content()
 
 
 def test_password_hashes_are_salted_and_verified():

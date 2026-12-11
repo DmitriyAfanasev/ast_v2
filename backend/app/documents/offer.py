@@ -233,8 +233,10 @@ def _cover_fields(
     interior_color = next(filter(None, interior_colors), "")
     body_color = display_color(listing.color)
     if isinstance(images, ReviewedPhotos):
-        body_color = display_color(listing.color, images.body_color)
-        interior_color = display_color(interior_color, images.interior_color)
+        body_color = display_color(images.verified_body_color or listing.color, images.body_color)
+        interior_color = display_color(
+            images.verified_interior_color or interior_color, images.interior_color,
+        )
     drive = str(attributes.get("Привод") or "").strip()
     drive = drive[:1].upper() + drive[1:]
     model = display_model(listing.model)

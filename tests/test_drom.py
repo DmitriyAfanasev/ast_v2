@@ -8,6 +8,7 @@ from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.providers.drom import DromProvider, append_search_filters
+from app.services.leasing_selection import score_listing
 
 URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
 PHOTO = "https://s12.auto.drom.ru/photo/v2/example/gen600.jpg"
@@ -52,6 +53,44 @@ SEARCH_SPECS = f'''<a href="/toyota/camry/">Camry</a><div data-ftid="bulls-list_
 <div data-ftid="bull_subtitle">2.0 AT Black Edition</div>
 <div data-ftid="component_inline-bull-description">2.0 л (152 л.с.),
 гибрид, вариатор, передний, 8 912 км</div></div>'''
+
+
+async def test_petrol_e300_reaches_detail_and_keeps_hybrid_fuel() -> None:
+    """Догружает гибрид из краткой выдачи и подтверждает бензин по двигателю Дрома."""
+    url = "https://auto.drom.ru/moscow/mercedes-benz/e-class/849430688.html"
+    record = vehicle(
+        brand="Mercedes-Benz", model="E-Class", name="Mercedes-Benz E-Class",
+        vehicleModelDate="2026", datePublished=datetime.now(UTC).isoformat(),
+        offers={**vehicle()["offers"], "url": url},
+    )
+    summary = SEARCH_SPECS.replace(URL, url).replace("2.0 AT Black Edition", "E 300 AT")
+    detail = SPECS.replace("Toyota Camry, 2025", "Mercedes-Benz E-Class, 2026").replace(
+        "</table>",
+        '<tr><th data-ftid="property">Комплектация</th>'
+        '<td data-ftid="value">E 300 AT 4MATIC AMG Line Advanced</td></tr></table>',
+    )
+
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """В сводке виден только гибрид, в таблице также указан бензин."""
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=ld(record) + (detail if str(request.url) == url else summary),
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(handler))
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
+        fuel_type="petrol", year_from=2026, search_recent_days=14, search_colors=["black"],
+    )
+    car, = await provider.search(filters)
+    assert car.source_url == url and car.fuel_type == "hybrid"
+    assert score_listing(car, filters) is not None
+    strict = filters.model_copy(update={"search_request": "Бензин, гибриды не предлагать"})
+    assert await provider.search(strict) == []
+    assert score_listing(car, strict) is None
 
 
 async def test_single_drom_color_uses_canonical_search_path() -> None:

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
+from app.domain.fuel import matches_fuel
 from app.domain.location import matches_city
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -380,17 +381,19 @@ def score_listing(
         tolerance = 50 if filters.engine_volume_cm3 % 100 == 0 else 0
         if volume is None or volume < filters.engine_volume_cm3 - tolerance:
             return None
-    for field in ("fuel_type",):
-        wanted = getattr(filters, field)
-        if wanted and str(getattr(listing, field)).casefold() != str(wanted).casefold():
-            return None
+    if not matches_fuel(listing, filters):
+        return None
     if filters.transmission and not matches_transmission(filters.transmission, listing.transmission):
         return None
     if filters.power_hp is not None and (
         listing.power_hp is None or listing.power_hp < filters.power_hp
     ):
         return None
-    if filters.color and listing.color not in color_alternatives(filters.color):
+    if (
+        filters.color
+        and listing.color not in color_alternatives(filters.color)
+        and (listing.color is not None or not listing.photos)
+    ):
         return None
     if filters.drive:
 

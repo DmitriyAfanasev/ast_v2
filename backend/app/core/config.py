@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -54,9 +54,34 @@ class Settings(BaseSettings):
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
+    auth_public_url: AnyHttpUrl | None = None
+    auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 
     company_contact: str = "AST Auto · demo@example.test"
     search_cache_ttl: int = 300
+
+    @field_validator("auth_public_url", mode="before")
+    @classmethod
+    def empty_public_url(
+        cls,
+        value: object,
+    ) -> object:
+        """Считает пустой адрес отключённой самостоятельной регистрацией."""
+        return None if value == "" else value
+
+    @field_validator("auth_public_url")
+    @classmethod
+    def public_origin_only(
+        cls,
+        value: AnyHttpUrl | None,
+    ) -> AnyHttpUrl | None:
+        """Требует публичный origin сайта для сборки ссылок независимо от HTTP-запроса."""
+        if value is not None and (
+            value.path not in ("", "/") or value.query is not None or value.fragment is not None
+            or value.username is not None or value.password is not None
+        ):
+            raise ValueError("AUTH_PUBLIC_URL должен содержать только схему, домен и порт")
+        return value
 
 
 class RuntimeSettings(BaseSettings):

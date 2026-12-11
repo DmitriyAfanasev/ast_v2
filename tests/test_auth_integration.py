@@ -6,17 +6,72 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from app.accounts.errors import AccountAlreadyExists
+from app.accounts.errors import AccountAlreadyExists, VerificationSendLimit
 from app.accounts.models import AccountProfile
 from app.core.security import session_hash
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.postgres import PostgresQuotes
+from app.infra.registration import PostgresRegistration
 from app.quotes.models import Quote, Status
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
+
+
+async def test_pending_registration_expires_and_confirms_once() -> None:
+    """Проверяет квоту, срок ссылки и однократное подтверждение с ротацией сессии."""
+    url = os.getenv("TEST_AUTH_DATABASE_URL")
+    if not url:
+        pytest.skip("Требуется отдельная тестовая база PostgreSQL")
+    engine = create_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    email = f"{uuid4()}@example.com"
+    password = "strong-password-123"
+    old_token, new_token = (session_hash(uuid4().hex) for _ in range(2))
+
+    async def confirm(
+        old_session: str,
+    ) -> str | None:
+        """Пытается погасить ссылку через отдельное подключение."""
+        async with sessions() as session:
+            return await PostgresRegistration(session).confirm_email(new_token, password, old_session)
+
+    try:
+        async with sessions() as session:
+            registration = PostgresRegistration(session)
+            auth = AuthStore(session)
+            async with session.begin():
+                used: int = (await session.execute(text(
+                    "SELECT COUNT(*) FROM auth_verification_sends "
+                    "WHERE issued_at > clock_timestamp() - interval '24 hours'",
+                ))).scalar_one()
+            user = await registration.issue_link(email, old_token, create=True, daily_limit=used + 1)
+            assert user is not None
+            assert await auth.authenticate(email, password) is None
+            assert await registration.issue_link(email, new_token, create=False, daily_limit=used + 1) is None
+            async with session.begin():
+                await session.execute(text(
+                    "UPDATE auth_users SET verification_issued_at = now() - interval '25 hours' "
+                    "WHERE id = :id",
+                ), {"id": user["id"]})
+            assert await registration.confirm_email(old_token, password, None) is None
+            with pytest.raises(VerificationSendLimit):
+                await registration.issue_link(email, new_token, create=False, daily_limit=used + 1)
+            assert await registration.issue_link(email, new_token, create=False, daily_limit=used + 2) == user
+            assert await registration.confirm_email(old_token, password, None) is None
+            previous_user = await auth.create_user(f"{uuid4()}@example.com", password)
+            old_session = await auth.create_session(previous_user["id"])
+            attempts = await asyncio.gather(confirm(old_session), confirm(old_session))
+            new_sessions = [token for token in attempts if token is not None]
+            assert len(new_sessions) == 1
+            assert await auth.get_user(old_session) is None
+            signed_in = await auth.get_user(new_sessions[0])
+            assert signed_in is not None and signed_in["id"] == user["id"]
+            assert await auth.authenticate(email, password) == user
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

@@ -17,11 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
+from app.domain.fuel import allows_petrol_hybrids, matches_fuel
 from app.domain.location import matches_city, requested_cities
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
+from app.domain.photo_colors import COLOR_NAMES, photo_color_requirements
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import normalize_taxonomy
 from app.llm.codex_cli import CodexClient
 from app.providers.auto_ru import AutoRuProvider, search_query
 from app.providers.base import (
@@ -33,6 +34,7 @@ from app.providers.base import (
 from app.providers.city_routes import city_slug
 from app.providers.drom import DROM_IN_STOCK_PARAMS, DromProvider, append_search_filters
 from app.providers.model_routes import catalog_search_path
+from app.providers.playwright_pages import BrowserStartupError
 from app.providers.search_variants import search_e_class_variants
 from app.quotes.links import resolve_link
 
@@ -43,6 +45,7 @@ _MIN_EVIDENCE_RESULTS = 8
 _DETAIL_TIMEOUT = 30
 _DETAIL_CONCURRENCY = 3
 _CATALOG_TIMEOUT = 20
+_AUTO_CATALOG_TIMEOUT = _CATALOG_TIMEOUT + _DETAIL_TIMEOUT
 _PLATFORM_NAMES = {"auto_ru": "Авто.ру", "drom": "Дром"}
 
 
@@ -63,6 +66,8 @@ def _card_failure_reason(
 ) -> str:
     """Определяет причину по типу и известным признакам сбоя карточки."""
     cause = error.__cause__ or error
+    if isinstance(error, BrowserStartupError):
+        return str(error)
     if isinstance(error, ProviderRequestRejected) and error.status_code is not None:
         return f"площадка отклонила запрос карточки (HTTP {error.status_code})"
     message = str(error) if isinstance(error, ProviderUnavailable) else ""
@@ -141,7 +146,12 @@ def _matches_catalog_search(
     filters: CarSearchFilters,
     indexes: tuple[str, ...],
 ) -> bool:
-    """Проверяет индекс и дату карточки, найденной по каталогу E‑Class."""
+    """Проверяет топливо гибрида, а для E-Class также индекс и дату публикации."""
+    if (
+        filters.fuel_type == "petrol" and listing.fuel_type == "hybrid"
+        and not matches_fuel(listing, filters)
+    ):
+        return False
     if not indexes:
         return True
     if e_class_listing_index(listing) not in indexes:
@@ -159,7 +169,7 @@ def codex_search_timeout(
     """Возвращает верхнюю границу поиска и проверки карточек в секундах."""
     # Проверка города может разделить загрузку на две группы с неполной последней пачкой.
     detail_batches = (_MAX_RESULTS + _DETAIL_CONCURRENCY - 1) // _DETAIL_CONCURRENCY + 1
-    return variants * (2 * cli_timeout + detail_batches * _DETAIL_TIMEOUT + _CATALOG_TIMEOUT) + 5
+    return variants * (2 * cli_timeout + detail_batches * _DETAIL_TIMEOUT + _AUTO_CATALOG_TIMEOUT) + 5
 
 
 class SearchResponse(BaseModel):
@@ -218,6 +228,9 @@ class CodexSearchProvider:
         request = filters.model_dump(mode="json", exclude_none=True)
         request.update({
             "search_colors": filters.search_colors,
+            "interior_colors": filters.interior_colors,
+            "preferred_body_colors": filters.preferred_body_colors,
+            "excluded_body_colors": filters.excluded_body_colors,
             "search_max_mileage_km": filters.search_max_mileage_km,
             "search_recent_days": filters.search_recent_days,
             "search_no_damage": filters.search_no_damage,
@@ -242,6 +255,13 @@ class CodexSearchProvider:
             geographic_search = (
                 "Начни со страниц national_search_pages. Ищи по всем регионам России "
                 "без ограничения по городу. "
+            )
+        fuel_search = ""
+        if filters.fuel_type == "petrol":
+            fuel_search = (
+                "Включай также бензиновые гибриды. Проверяй двигатель и марку топлива. "
+                if allows_petrol_hybrids(filters)
+                else "Ищи только бензиновые машины без гибридной установки. "
             )
         availability_search = ""
         if filters.search_in_stock:
@@ -296,13 +316,16 @@ class CodexSearchProvider:
         if focus_interior:
             model = re.sub(r"\s+[ivx]{1,5}$", "", filters.model or "", flags=re.IGNORECASE)
             identity = " ".join(part for part in (filters.brand, model) if part)
-            excluded = {normalize_taxonomy("color", color) for color in filters.excluded_interior_colors}
+            interior = photo_color_requirements(filters).interior
             colors = [
+                COLOR_NAMES.get(color, color)
+                for color in interior.allowed if color not in interior.excluded
+            ] or [
                 word for color, word in (
                     ("grey", "светло-серый"), ("beige", "бежевый"), ("brown", "коричневый"),
                     ("white", "белый"), ("blue", "синий"),
                 )
-                if color not in excluded
+                if color not in interior.excluded
             ]
             request["search_queries"] = [
                 f"site:{site} {identity} салон {color} {city}".rstrip()
@@ -329,6 +352,7 @@ class CodexSearchProvider:
                     + geographic_search
                     + section_search
                     + modification_search
+                    + fuel_search
                     + availability_search
                     + damage_search
                     + "Сохраняй указанные границы года выпуска и максимального пробега "
@@ -382,7 +406,7 @@ class CodexSearchProvider:
                 return catalog_cards
         raw_urls = await self._discover(filters)
         urls = self._canonical_links(raw_urls)
-        needs_evidence = filters.vat_required or filters.excluded_interior_colors
+        needs_evidence = filters.vat_required or photo_color_requirements(filters).interior.requested
         checked = urls[:_MAX_RESULTS // 2] if filters.city else []
         results = await self._load_cards(checked) if checked else []
         city = filters.city
@@ -461,8 +485,15 @@ class CodexSearchProvider:
         ) -> list[CarListing]:
             """Читает выдачу по семейству и догружает несколько подходящих карточек."""
             confirmed: list[CarListing] = []
+            settings = get_settings()
+            serial = (
+                platform == "auto_ru" and settings.auto_ru_transport == "playwright"
+                and bool(settings.auto_ru_browser_profile_path)
+            )
+            seconds = _AUTO_CATALOG_TIMEOUT if serial else _CATALOG_TIMEOUT
+            deadline = asyncio.timeout(seconds)
             try:
-                async with asyncio.timeout(_CATALOG_TIMEOUT):
+                async with deadline:
                     listings = await adapter.search(filters)
                     pending: list[tuple[bool, str]] = []
                     for listing in listings:
@@ -475,14 +506,24 @@ class CodexSearchProvider:
                             pending.append((badge is None, listing.source_url))
                     pending.sort(key=lambda result: result[0])
                     links = [(platform, url) for _, url in pending[:_DETAIL_CONCURRENCY]]
-                    confirmed.extend(
-                        item for item in await self._load_cards(links)
-                        if isinstance(item, CarListing)
-                    )
+                    # Один сохраняемый профиль всё равно открывает страницы по очереди.
+                    # Сохраняем каждую готовую карточку до истечения общего лимита.
+                    if serial:
+                        for link in links:
+                            item, = await self._load_cards([link])
+                            if isinstance(item, CarListing):
+                                confirmed.append(item)
+                    else:
+                        confirmed.extend(
+                            item for item in await self._load_cards(links)
+                            if isinstance(item, CarListing)
+                        )
             except (ProviderUnavailable, InvalidListing, TimeoutError, OSError, ValidationError) as exc:
                 log.info(
                     "Codex catalog lookup incomplete: platform=%s reason=%s",
-                    platform, _card_failure_reason(exc),
+                    platform,
+                    f"превышено время поиска в каталоге ({seconds} с)"
+                    if deadline.expired() else _card_failure_reason(exc),
                 )
             return [
                 listing for listing in confirmed

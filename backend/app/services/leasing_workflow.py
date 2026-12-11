@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.mercedes import e_class_search_indexes
+from app.domain.photo_colors import photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.taxonomy import color_alternatives
@@ -45,6 +46,7 @@ from app.services.offer_diagnostics import (
     OfferDiagnostics,
     describe_filter_rejection,
     describe_interior_rejection,
+    describe_photo_color_rejection,
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
@@ -94,10 +96,10 @@ class NoPreparedOffer(OfferPreparationError):
 
 
 class CandidatePhotoRejection(Enum):
-    """Различает отсутствие обложки и несоответствие салона."""
+    """Различает отсутствие обложки и неподтверждённое пожелание по цвету."""
 
     COVER = auto()
-    INTERIOR = auto()
+    COLOR = auto()
 
 
 def prioritize_search_results(
@@ -155,8 +157,7 @@ async def _extract_filters(
     if filters.year_from is None and filters.year_to is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request parsed")
-    request_text = text.as_text() if isinstance(text, EmailSearchRequest) else text
-    return filters.model_copy(update={"search_request": request_text})
+    return filters
 
 
 def _marketplace_filters(
@@ -188,6 +189,9 @@ def _marketplace_filters(
         search_request=filters.search_request,
         vat_required=filters.vat_required,
         excluded_interior_colors=filters.excluded_interior_colors,
+        interior_colors=filters.interior_colors,
+        preferred_body_colors=filters.preferred_body_colors,
+        excluded_body_colors=filters.excluded_body_colors,
         search_recent_days=14,
         search_no_damage=True,
         search_in_stock=True,
@@ -768,14 +772,14 @@ async def _render_candidate(
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
 ) -> PreparedOffer | CandidatePhotoRejection:
-    """Проверяет цвет салона и обложку по фото, затем формирует PDF."""
+    """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF."""
     await report_stage(OfferStage.PREPARING_PHOTOS)
-    check_interior = matches_required_evidence(chosen.listing, filters) == "interior_color_unconfirmed"
+    colors = photo_color_requirements(filters)
     try:
         client = photo_client(settings)
-        if check_interior:
+        if colors.requested:
             selected_photos = await prepare_reviewed_photos(
-                chosen.listing.photos, client, excluded_interior_colors=filters.excluded_interior_colors,
+                chosen.listing.photos, client, colors=colors,
             )
         else:
             selected_photos = await prepare_reviewed_photos(chosen.listing.photos, client)
@@ -789,36 +793,21 @@ async def _render_candidate(
             type(exc).__name__,
         )
         raise OfferPreparationError("Не удалось обработать фотографии автомобиля.") from exc
-    if check_interior:
-        photo_color = (
-            selected_photos.verified_interior_color
-            if isinstance(selected_photos, ReviewedPhotos)
-            else None
-        )
-        if refusal := matches_required_evidence(
-            chosen.listing, filters, photo_interior_color=photo_color,
-        ):
-            diagnostics.observe(
-                chosen.listing,
-                reason=describe_interior_rejection(
-                    refusal, checked_photos=True, photo_color=photo_color,
-                ),
-            )
-            log.info(
-                "Leasing candidate source=%s id=%s rejected after photo check: %s",
-                chosen.listing.source,
-                chosen.listing.external_id,
-                refusal,
-            )
-            return CandidatePhotoRejection.INTERIOR
-        if isinstance(selected_photos, ReviewedPhotos):
-            selected_photos.interior_color = photo_color
+    if colors.requested:
+        body = selected_photos.verified_body_color if isinstance(selected_photos, ReviewedPhotos) else None
+        interior = selected_photos.verified_interior_color if isinstance(selected_photos, ReviewedPhotos) else None
+        reason = describe_photo_color_rejection(colors, body, interior)
         log.info(
-            "Leasing candidate source=%s id=%s: interior verified from photos color=%s",
+            "Leasing photo colors source=%s id=%s body=%s interior=%s accepted=%s",
             chosen.listing.source,
             chosen.listing.external_id,
-            photo_color,
+            body,
+            interior,
+            reason is None,
         )
+        if reason:
+            diagnostics.observe(chosen.listing, reason=reason)
+            return CandidatePhotoRejection.COLOR
     log.info(
         "Leasing proposal photos: source=%s available=%s of %s",
         chosen.listing.source,
@@ -899,6 +888,7 @@ async def _select_offer(
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     had_confirmed_candidate = False
+    needs_color_check = photo_color_requirements(filters).requested
     missing_equipment = False
     refreshed: set[tuple[str, str]] = set()
     detail_limit = asyncio.Semaphore(1)
@@ -914,7 +904,7 @@ async def _select_offer(
         )
         if chosen is None:
             break
-        had_confirmed_candidate |= bool(confirmed)
+        had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         identity = (chosen.listing.source, chosen.listing.external_id)
         provider = providers_by_source.get(chosen.listing.source)
         if identity not in refreshed and provider is not None:
@@ -952,6 +942,7 @@ async def _select_offer(
                 chosen.listing.source_url,
             )
             missing_equipment = True
+            had_confirmed_candidate |= bool(confirmed)
             candidates.remove(chosen)
             continue
         offer = await _render_candidate(
@@ -1015,44 +1006,46 @@ async def _prepare_from_results(
         return await _analyze_detail(listing, analysis_client, timeout + 5, analysis_limit)
 
     remaining = details
-    candidates: list[LeasingCandidate] = []
-    while True:
+    colors = photo_color_requirements(filters)
+    while shortlist:
         analyzed = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
-        candidates.extend(_eligible_candidates(analyzed, filters, vat, markup, diagnostics))
-        if (
-            not shortlist or not filters.excluded_interior_colors
-            or any(not matches_required_evidence(item.listing, filters) for item in candidates)
-        ):
-            break
+        candidates = _eligible_candidates(analyzed, filters, vat, markup, diagnostics)
+        log.info(
+            "Leasing search: providers=%s listings=%s details=%s eligible=%s photo_pending=%s",
+            len(results),
+            len(pending),
+            detail_count,
+            len(candidates),
+            len(candidates) if colors.requested else 0,
+        )
         examined = {(listing.source, listing.external_id) for listing in shortlist}
         remaining = [
             listing for listing in remaining
-            if listing is not None and (listing.source, listing.external_id) not in examined
+            if (listing.source, listing.external_id) not in examined
         ]
-        if not remaining:
-            break
+        try:
+            offer = await _select_offer(
+                candidates,
+                {name: result[0] for name, result in results.items()},
+                filters,
+                vat,
+                markup,
+                settings,
+                analyze_detail,
+                report_stage,
+                diagnostics,
+                excluded_sellers,
+            )
+        except NoPreparedOffer:
+            if not colors.requested or not remaining:
+                raise
+            offer = None
+        if offer is not None or not colors.requested:
+            return offer
+        if remaining:
+            await report_stage(OfferStage.ANALYZING_LISTINGS)
         shortlist = _analysis_shortlist(remaining, filters, vat, markup)
-    confirmed_count = sum(not matches_required_evidence(item.listing, filters) for item in candidates)
-    log.info(
-        "Leasing search: providers=%s listings=%s details=%s eligible=%s photo_pending=%s",
-        len(results),
-        len(pending),
-        detail_count,
-        confirmed_count,
-        len(candidates) - confirmed_count,
-    )
-    return await _select_offer(
-        candidates,
-        {name: result[0] for name, result in results.items()},
-        filters,
-        vat,
-        markup,
-        settings,
-        analyze_detail,
-        report_stage,
-        diagnostics,
-        excluded_sellers,
-    )
+    return None
 
 
 async def prepare_offer(
@@ -1084,7 +1077,11 @@ async def prepare_offer(
     offer = await _prepare_from_results(
         results, filters, settings, vat, markup, report_stage, diagnostics, excluded_sellers,
     )
-    if offer is not None or not filters.excluded_interior_colors or "codex" not in results:
+    if (
+        offer is not None
+        or "codex" not in results
+        or not photo_color_requirements(filters).interior.requested
+    ):
         return offer
     provider, _ = results["codex"]
     if not isinstance(provider, SupplementalSearchProvider):

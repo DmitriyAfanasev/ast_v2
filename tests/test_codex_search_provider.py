@@ -1,10 +1,12 @@
 """Проверки поиска Codex и обязательной проверки найденных карточек."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, call
 
 import pytest
+from app.core.config import Settings
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderUnavailable
@@ -12,6 +14,41 @@ from app.providers.codex_search import CodexSearchProvider
 from app.providers.registry import get_provider
 
 URL = "https://auto.ru/cars/used/sale/bmw/x5/1234567890-abcdef12/"
+
+
+async def test_catalog_timeout_retains_completed_auto_ru_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Медленная вторая карточка общего профиля не обнуляет первую проверенную."""
+    settings = Settings(_env_file=None, auto_ru_browser_profile_path="profile")
+    monkeypatch.setattr("app.providers.codex_search.get_settings", lambda: settings)
+    monkeypatch.setattr("app.providers.codex_search._AUTO_CATALOG_TIMEOUT", 0.1)
+    first = CarListing(
+        source="auto_ru", external_id="1234567890-abcdef12", source_url=URL,
+        brand="Mercedes-Benz", model="E-Class", title="Mercedes-Benz E 300",
+        price=9_000_000, currency="RUB", country="RU",
+    )
+    second = first.model_copy(update={"source_url": URL.replace("abcdef12", "abcdef13")})
+
+    async def detail(
+        url: str,
+    ) -> CarListing:
+        """Возвращает первую карточку и ожидает отмены второй."""
+        if url == first.source_url:
+            return first
+        return await asyncio.Future[CarListing]()
+
+    auto = AsyncMock()
+    auto.search.return_value = [first, second]
+    auto.get_listing_by_url.side_effect = detail
+    drom = AsyncMock()
+    drom.search.return_value = []
+    client = AsyncMock()
+    provider = CodexSearchProvider(client=client, auto_ru=auto, drom=drom)
+    filters = CarSearchFilters(brand="Mercedes-Benz", model="E-Class", modification="E 300")
+    assert await provider.search(filters) == [first]
+    assert auto.get_listing_by_url.await_count == 2
+    client.complete_structured.assert_not_awaited()
 
 
 async def test_mercedes_discovery_uses_catalogs_and_checks_the_badge() -> None:

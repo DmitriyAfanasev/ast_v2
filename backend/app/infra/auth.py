@@ -1,6 +1,5 @@
 """Хранение учётных записей, сессий и ролей в PostgreSQL."""
 
-import secrets
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -12,13 +11,13 @@ from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
 from app.core.security import (
     DUMMY_HASH,
-    SESSION_SECONDS,
     hash_password,
     normalize_email,
     session_hash,
     verify_password,
 )
 from app.infra.models import LoginAttempt, Permission, Role, RolePermission, Session, User, UserRole
+from app.infra.session_tokens import issue_session
 
 
 class AuthStore:
@@ -67,6 +66,8 @@ class AuthStore:
                 return None
             user = await self.session.scalar(select(User).where(User.email == email))
             valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
+            if user and not user.email_confirmed:
+                return None
             if not user or not user.active or not valid:
                 if attempts is None:
                     attempts = LoginAttempt(email=email, failures=1, updated_at=now)
@@ -89,22 +90,8 @@ class AuthStore:
         old_session: str | None = None,
     ) -> str:
         """Создаёт сессию и аннулирует старую сессию в одной транзакции."""
-        session = secrets.token_urlsafe(32)
         async with self.session.begin():
-            now = (await self.session.execute(select(func.now()))).scalar_one()
-            await self.session.execute(delete(Session).where(Session.expires_at <= now))
-            if old_session:
-                await self.session.execute(
-                    delete(Session).where(Session.session_hash == session_hash(old_session))
-                )
-            self.session.add(
-                Session(
-                    session_hash=session_hash(session),
-                    user_id=user_id,
-                    expires_at=now + timedelta(seconds=SESSION_SECONDS),
-                )
-            )
-        return session
+            return await issue_session(self.session, user_id, old_session)
 
     async def get_user(
         self,
@@ -123,6 +110,7 @@ class AuthStore:
                             Session.session_hash == session_hash(session),
                             Session.expires_at > func.now(),
                             User.active.is_(True),
+                            User.email_confirmed.is_(True),
                         )
                     )
                 )

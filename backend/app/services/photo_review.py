@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
+from app.domain.photo_colors import ColorRule, PhotoColorRequirements
 from app.domain.taxonomy import COLORS, normalize_taxonomy
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class ReviewedPhotos(list[bytes | None]):
         images: Iterable[bytes | None],
         *,
         body_color: str | None = None,
+        verified_body_color: str | None = None,
         interior_color: str | None = None,
         verified_interior_color: str | None = None,
         diagnostics: dict[str, int] | None = None,
@@ -89,6 +91,7 @@ class ReviewedPhotos(list[bytes | None]):
         """Создаёт список фото и сохраняет необязательные оценки."""
         super().__init__(images)
         self.body_color = body_color
+        self.verified_body_color = verified_body_color
         self.interior_color = interior_color
         self.verified_interior_color = verified_interior_color
         self.diagnostics = diagnostics or {}
@@ -190,20 +193,37 @@ def consensus_color(observations: Iterable[str | None]) -> str | None:
     return color if votes * 2 > counts.total() else None
 
 
-def verified_seat_color(
+def _verified_color(
     reviews: Iterable[PhotoReview],
+    *,
+    interior: bool,
 ) -> str | None:
-    """Подтверждает цвет обивки по двум или более согласованным ракурсам салона."""
+    """Требует хотя бы два согласованных снимка нужной части машины."""
+    views = {"dashboard", "rear_seats"} if interior else {"front", "exterior"}
     colors = [
-        review.interior_color
+        color
         for review in reviews
         if not review.review_failed
         and review.view_certain
-        and review.view in {"dashboard", "rear_seats"}
+        and review.view in views
         and review.view_quality >= 3
-        and review.interior_color is not None
+        and (color := review.interior_color if interior else review.body_color) is not None
     ]
     return colors[0] if len(colors) >= 2 and len(set(colors)) == 1 else None
+
+
+def verified_seat_color(
+    reviews: Iterable[PhotoReview],
+) -> str | None:
+    """Подтверждает обивку по фотографиям переднего и заднего рядов."""
+    return _verified_color(reviews, interior=True)
+
+
+def verified_body_color(
+    reviews: Iterable[PhotoReview],
+) -> str | None:
+    """Подтверждает окраску по внешним ракурсам автомобиля."""
+    return _verified_color(reviews, interior=False)
 
 
 def review_messages(
@@ -746,14 +766,39 @@ async def process_selected_photos(
     return processed, watermark_backups
 
 
+async def _load_photo_batch(
+    urls: list[str],
+    seen: set[bytes],
+) -> list[bytes]:
+    """Загружает уникальные снимки в исходном порядке и запоминает их до обработки."""
+    batch = []
+    for url in urls:
+        image = await asyncio.to_thread(proposal_photo, [url])
+        if image is None or image in seen:
+            continue
+        seen.add(image)
+        try:
+            image = await asyncio.to_thread(remove_drom_watermark, url, image)
+        except (OSError, ValueError, cv2.error):
+            log.warning("Unable to remove the Drom overlay before review", exc_info=True)
+        batch.append(image)
+    return batch
+
+
 async def prepare_reviewed_photos(
     urls: list[str],
     client: ImageReviewer,
     *,
     excluded_interior_colors: Iterable[str] = (),
+    colors: PhotoColorRequirements = PhotoColorRequirements(),
 ) -> ReviewedPhotos:
-    """Выбирает до шести ракурсов после проверки обязательного цвета салона."""
-    excluded = {color for value in excluded_interior_colors if (color := parse_photo_color(value))}
+    """Проверяет цвета до ретуши и отбирает до шести ракурсов для КП."""
+    excluded = tuple(color for value in excluded_interior_colors if (color := parse_photo_color(value)))
+    if excluded:
+        colors = PhotoColorRequirements(
+            colors.body,
+            ColorRule(colors.interior.allowed, colors.interior.excluded + excluded),
+        )
     images: list[bytes] = []
     seen: set[bytes] = set()
     reviews: list[PhotoReview] = []
@@ -763,9 +808,16 @@ async def prepare_reviewed_photos(
     limit = min(len(urls), 30)
     offset = 0
     while True:
-        seat_color = verified_seat_color(reviews) if excluded else None
-        if seat_color is not None and seat_color in excluded:
-            return ReviewedPhotos([], verified_interior_color=seat_color)
+        paint = verified_body_color(reviews) if colors.body.requested else None
+        seats = verified_seat_color(reviews) if colors.interior.requested else None
+        mismatch = (paint is not None and not colors.body.accepts(paint)) or (
+            seats is not None and not colors.interior.accepts(seats)
+        )
+        missing_color = (colors.body.requested and paint is None) or (
+            colors.interior.requested and seats is None
+        )
+        if mismatch or (missing_color and offset >= limit):
+            return ReviewedPhotos([], verified_body_color=paint, verified_interior_color=seats)
         safe_indexes = [
             i
             for i, review in enumerate(reviews)
@@ -781,27 +833,13 @@ async def prepare_reviewed_photos(
                 not any(r.categorized for r in safe) or {"dashboard", "rear_seats", "door"} <= found
             )
         )
-        missing_color = bool(excluded) and seat_color is None
         if offset < limit and (not enough_photos or missing_color):
-            batch = []
-            for url in urls[offset : min(offset + 6, limit)]:
-                image = await asyncio.to_thread(proposal_photo, [url])
-                if image is not None and image not in seen:
-                    seen.add(image)
-                    try:
-                        image = await asyncio.to_thread(remove_drom_watermark, url, image)
-                    except (OSError, ValueError, cv2.error):
-                        log.warning(
-                            "Unable to remove the Drom overlay before review", exc_info=True
-                        )
-                    batch.append(image)
+            batch = await _load_photo_batch(urls[offset : min(offset + 6, limit)], seen)
             offset += 6
             if batch:
                 images.extend(batch)
                 reviews.extend(await review_in_batches(batch, client))
             continue
-        if missing_color:
-            return ReviewedPhotos([])
         chosen = select_photo_indexes(safe_indexes, reviews)
         pending = [i for i in chosen if i is not None and i not in processed]
         if not pending:
@@ -847,9 +885,10 @@ async def prepare_reviewed_photos(
         selected_images = [None]
     return ReviewedPhotos(
         selected_images,
-        body_color=consensus_color(review.body_color for review in reviews),
-        interior_color=consensus_color(review.interior_color for review in reviews),
-        verified_interior_color=verified_seat_color(reviews),
+        body_color=paint or consensus_color(review.body_color for review in reviews),
+        verified_body_color=paint,
+        interior_color=seats or consensus_color(review.interior_color for review in reviews),
+        verified_interior_color=seats,
         diagnostics={
             "photo_urls": len(urls),
             "downloaded_unique": len(images),

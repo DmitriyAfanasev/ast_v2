@@ -9,6 +9,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
+from app.domain.fuel import allows_petrol_hybrids
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.base import (
@@ -73,9 +74,13 @@ def search_section(filters: CarSearchFilters) -> str:
     return "all"
 
 
-def search_suffix(filters: CarSearchFilters) -> str:
+def search_suffix(
+    filters: CarSearchFilters,
+) -> str:
     """Строит сегменты пути категориальных фильтров в требуемом площадкой порядке."""
-    engine_path = ENGINE_PATHS.get(filters.fuel_type or "")
+    engine_path = (
+        None if allows_petrol_hybrids(filters) else ENGINE_PATHS.get(filters.fuel_type or "")
+    )
     transmission_path = TRANSMISSION_PATHS.get(filters.transmission or "")
     body_path = (
         "body-allroad_5_doors"
@@ -88,7 +93,9 @@ def search_suffix(filters: CarSearchFilters) -> str:
     return "/".join(segments) + "/" if segments else ""
 
 
-def search_query(filters: CarSearchFilters) -> str:
+def search_query(
+    filters: CarSearchFilters,
+) -> str:
     """Кодирует query-параметры поиска Auto.ru."""
     params: dict[str, object] = {"with_discount": "false"}
     if filters.sort_by_price:
@@ -99,7 +106,9 @@ def search_query(filters: CarSearchFilters) -> str:
         params["power_from"] = str(filters.power_hp)
     engine = ENGINE_GROUPS.get(filters.fuel_type or "")
     drive = DRIVE_GROUPS.get(filters.drive or "")
-    if engine:
+    if allows_petrol_hybrids(filters):
+        params["engine_group"] = ["GASOLINE", "HYBRID"]
+    elif engine:
         params["engine_group"] = engine
     if drive:
         params["gear_type"] = drive

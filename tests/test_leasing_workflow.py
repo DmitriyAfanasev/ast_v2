@@ -16,6 +16,7 @@ from app.documents.offer import (
     proposal_photos,
     render_offer,
 )
+from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -180,7 +181,9 @@ def test_city_rejections_show_actual_city_or_missing_city() -> None:
 @pytest.mark.parametrize(
     ("interior_text", "photo_color", "selected"),
     [
-        ("Салон: бежевый", None, 5),
+        ("Салон: бежевый", "beige", 5),
+        ("Салон: бежевый", None, None),
+        ("Салон: бежевый", "red", None),
         ("", "beige", 5),
         ("", "red", None),
         ("", None, 6),
@@ -216,6 +219,7 @@ async def test_offer_checks_next_batch_and_verifies_interior(
             "external_id": "6",
             "source_url": "https://example.com/6",
             "description_original": "Салон: бежевый",
+            "photos": ["https://example.com/6.jpg"],
         }))
 
     class Provider:
@@ -265,9 +269,12 @@ async def test_offer_checks_next_batch_and_verifies_interior(
         urls: list[str],
         client: object,
         *,
-        excluded_interior_colors: list[str] | None = None,
+        colors: PhotoColorRequirements,
     ) -> ReviewedPhotos:
         """Возвращает обложку и результат проверки обивки на снимках."""
+        assert colors.interior.excluded == ("black", "red")
+        if urls == ["https://example.com/6.jpg"]:
+            return ReviewedPhotos([b"photo"], verified_interior_color="beige")
         assert urls == ["https://example.com/photo.jpg"]
         return ReviewedPhotos([b"photo"], verified_interior_color=photo_color)
 
@@ -520,10 +527,17 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
 
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
 
-    async def review(urls: list[str], client: object) -> list[bytes | None]:
+    async def review(
+        urls: list[str],
+        client: object,
+        *,
+        colors: PhotoColorRequirements,
+    ) -> ReviewedPhotos:
+        """Подтверждает кузов, сохраняя проверку резервной обложки."""
+        assert colors.body.allowed == ("black",)
         if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
-            return [None, b"gallery"]
-        return [b"fake"]
+            return ReviewedPhotos([None, b"gallery"], verified_body_color="black")
+        return ReviewedPhotos([b"fake"], verified_body_color="black")
 
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
 

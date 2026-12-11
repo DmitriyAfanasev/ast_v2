@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { loadSessionUser, logout, mailHistoryPermission, type SessionUser } from './auth';
+import { loadSessionUser, logout, mailHistoryPermission, profileSetupHash, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
 import MailWorkspace from './MailWorkspace';
+import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
+import SellerExclusions from './SellerExclusions';
 
 type HeaderProps = {
   user: SessionUser | null;
@@ -19,9 +21,10 @@ function Header({ user, onLogout }: HeaderProps) {
         <nav>
           <a className="work-link" href="/quote">{user ? 'Мои КП' : 'Создать КП'}</a>
           {user?.permissions.includes(mailHistoryPermission) && <a className="work-link" href="/mail">Почта</a>}
+          {user?.roles.includes('admin') && <a className="work-link" href="/seller-exclusions">Исключённые продавцы</a>}
           {user ? (
             <>
-              <span className="account-email">{user.email}</span>
+              <a className="profile-link" href="/profile">Профиль</a>
               <button className="button light" onClick={onLogout}>Выйти</button>
             </>
           ) : <a className="button light" href="/auth">Войти　→</a>}
@@ -32,12 +35,13 @@ function Header({ user, onLogout }: HeaderProps) {
 }
 
 type WorkspaceProps = {
-  path: '/mail' | '/quote';
+  path: '/mail' | '/profile' | '/quote' | '/seller-exclusions';
   checking: boolean;
   user: SessionUser | null;
 };
 
 function Workspace({ path, checking, user }: WorkspaceProps) {
+  const [showSetup, setShowSetup] = useState(() => window.location.hash === profileSetupHash);
   if (checking) {
     return <div className="container quote-page">Проверяем сессию…</div>;
   }
@@ -51,7 +55,20 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
     );
   }
   if (path === '/quote') {
-    return <QuoteWorkspace/>;
+    return (
+      <>
+        <QuoteWorkspace/>
+        {showSetup && <ProfileEditor onFinish={() => setShowSetup(false)}/>}
+      </>
+    );
+  }
+  if (path === '/profile') {
+    return <ProfilePage email={user.email}/>;
+  }
+  if (path === '/seller-exclusions') {
+    return user.roles.includes('admin')
+      ? <main className="workspace"><div className="container workspace-inner"><SellerExclusions/></div></main>
+      : <div className="container quote-page"><h1>Доступ ограничен</h1><p>Список продавцов доступен администраторам.</p></div>;
   }
   if (user.permissions.includes(mailHistoryPermission)) {
     return <MailWorkspace/>;
@@ -72,8 +89,14 @@ function App() {
   const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
-    document.title = isAuth ? 'Вход — Автоподбор' : 'Автоподбор ИИ — поиск и КП для лизинга и закупщиков';
-  }, [isAuth]);
+    if (path === '/profile') {
+      document.title = 'Профиль — Автоподбор';
+    } else if (path === '/seller-exclusions') {
+      document.title = 'Исключённые продавцы — Автоподбор';
+    } else {
+      document.title = isAuth ? 'Вход — Автоподбор' : 'Автоподбор ИИ — поиск и КП для лизинга и закупщиков';
+    }
+  }, [isAuth, path]);
 
   useEffect(() => {
     loadSessionUser()
@@ -96,7 +119,7 @@ function App() {
     <>
       <Header user={user} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
-      {path === '/mail' || path === '/quote'
+      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions'
         ? <Workspace path={path} user={user} checking={checking}/>
         : <LandingPage isAuth={isAuth}/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>

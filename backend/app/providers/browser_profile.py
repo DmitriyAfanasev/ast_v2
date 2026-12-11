@@ -1,12 +1,44 @@
 """Межпроцессная блокировка сохраняемого профиля браузера."""
 
 import asyncio
+import logging
+import re
+import socket
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from app.providers.base import ProviderUnavailable
+
+log = logging.getLogger(__name__)
+_WORKER_PROFILE = Path("/data/browser-profiles/auto-ru")
+
+
+def _recover_worker_profile(
+    directory: Path,
+) -> None:
+    """Снимает оставшуюся после смены контейнера блокировку под общим замком воркеров.
+
+    Только штатный том Compose принадлежит исключительно этим воркерам. Произвольный
+    профиль, локальный процесс и неизвестные форматы блокировки оставляем Chromium.
+    """
+    if directory != _WORKER_PROFILE or directory.resolve() != directory:
+        return
+    lock = directory / "SingletonLock"
+    if not lock.is_symlink():
+        return
+    try:
+        owner = re.fullmatch(r"([0-9a-f]{12})-[1-9]\d*", str(lock.readlink()))
+        host = socket.gethostname()
+        if not owner or owner[1] == host or not re.fullmatch(r"[0-9a-f]{12}", host):
+            return
+        lock.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ProviderUnavailable("Не удалось восстановить профиль Auto.ru") from exc
+    log.warning("Auto.ru: снята остаточная блокировка Chromium предыдущего контейнера")
 
 
 @asynccontextmanager
@@ -18,7 +50,7 @@ async def lock_browser_profile(
     """Исключительно занимает профиль; при завершении или отмене освобождает блокировку.
 
     Ожидание ограничено timeout_seconds секундами. SQLite снимает блокировку
-    при аварийном завершении процесса; файлы профиля при этом не удаляются.
+    при аварийном завершении процесса. После захвата восстанавливает штатный профиль.
     """
     directory = Path(profile_path)
     directory.mkdir(parents=True, exist_ok=True)
@@ -36,7 +68,12 @@ async def lock_browser_profile(
                     raise
                 if asyncio.get_running_loop().time() >= deadline:
                     raise ProviderUnavailable("Профиль браузера Auto.ru занят") from exc
-                await asyncio.sleep(0.25)
+                try:
+                    await asyncio.sleep(0.25)
+                except asyncio.CancelledError:
+                    log.warning("Auto.ru: запрос отменён во время ожидания профиля")
+                    raise
+        _recover_worker_profile(directory)
         yield
     finally:
         if acquired:

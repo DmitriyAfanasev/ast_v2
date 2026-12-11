@@ -1,10 +1,13 @@
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from app.core.config import Settings
+from app.core.logging import JsonFormatter, log_context
 from app.documents import offer
 from app.documents.offer import (
     display_model,
@@ -13,18 +16,290 @@ from app.documents.offer import (
     proposal_photos,
     render_offer,
 )
+from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
     OfferPreparationError,
+    _analysis_shortlist,
+    _eligible_candidates,
+    _excluded_location,
+    _prioritize_details,
+    _search_marketplaces,
     prepare_offer,
     prioritize_search_results,
 )
+from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
+
+
+@pytest.mark.parametrize(
+    ("city", "excluded"),
+    [
+        ("Чечня", True), ("Грозный", True), ("ДОНЕЦК", True),
+        ("Луганск", True), ("г. Владикавказ", True), ("Дагестан", True),
+        ("Махачкала", True), ("Москва", False), (None, False),
+    ],
+)
+def test_excluded_locations(city: str | None, excluded: bool) -> None:
+    """Исключает заданные места без отбрасывания неизвестного города."""
+    listing = CarListing(
+        source="drom", external_id="1", brand="BMW", model="X3", price=1,
+        currency="RUB", country="RU", city=city,
+    )
+    assert _excluded_location(listing) is excluded
+
+
+def test_excluded_location_before_loading_and_analysis() -> None:
+    """Не расходует лимиты загрузки и анализа на исключённые местоположения."""
+    listing = CarListing(
+        source="drom", external_id="1", brand="BMW", model="X3", price=1,
+        currency="RUB", country="RU", city="Грозный",
+    )
+    allowed = listing.model_copy(update={"external_id": "2", "city": "Москва"})
+    diagnostics = OfferDiagnostics()
+    assert _prioritize_details({"drom": (None, [listing, allowed])}, CarSearchFilters(), diagnostics) == [
+        (None, allowed),
+    ]
+    assert _analysis_shortlist([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)) == [
+        allowed,
+    ]
+
+
+async def test_provider_failure_logs_safe_reason_and_cause(monkeypatch, caplog):
+    """Диагностика сохраняет причину без текста исключения и данных письма."""
+
+    async def failing_search(name, filters, search_filters):
+        try:
+            raise ValueError("secret from provider")
+        except ValueError as exc:
+            raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
+
+    monkeypatch.setattr("app.services.leasing_workflow._search_provider", failing_search)
+    with caplog.at_level(logging.WARNING), log_context(mail_uid=315):
+        with pytest.raises(OfferPreparationError):
+            await _search_marketplaces(["auto_ru"], CarSearchFilters(), None)
+        record = next(record for record in caplog.records if "exceptions=" in record.getMessage())
+        formatted = JsonFormatter("leasing").format(record)
+    payload = json.loads(formatted)
+    assert payload["mail_uid"] == 315
+    assert "reason=load_or_parse_failed" in payload["message"]
+    assert "ProviderUnavailable -> ValueError" in payload["message"]
+    assert "secret from provider" not in formatted
+
+
+@pytest.mark.parametrize(("known_in_search", "fetches"), [(True, []), (False, ["1"])])
+async def test_offer_skips_excluded_seller(
+    monkeypatch: pytest.MonkeyPatch,
+    known_in_search: bool,
+    fetches: list[str],
+) -> None:
+    """Исключает продавца по данным выдачи или карточки до анализа объявления."""
+    listing = CarListing(
+        source="auto_ru", external_id="1", brand="BMW", model="X3",
+        price=4_000_000, currency="RUB", country="RU",
+    )
+    detail = listing.model_copy(update={"extra": {"seller_organization": "  ТЕСТ   Авто "}})
+    fetched: list[str] = []
+
+    class Marketplace:
+        """Возвращает одну карточку с поэтапным уточнением продавца."""
+
+        async def search(
+            self,
+            filters: CarSearchFilters,
+        ) -> list[CarListing]:
+            """Возвращает выдачу с известным или неизвестным продавцом."""
+            return [detail if known_in_search else listing]
+
+        async def get_listing(
+            self,
+            external_id: str,
+        ) -> CarListing:
+            """Уточняет название организации на странице объявления."""
+            fetched.append(external_id)
+            return detail
+
+    async def extract(
+        request: str,
+        settings: Settings,
+    ) -> CarSearchFilters:
+        """Имитирует извлечение параметров BMW X3 из письма."""
+        return CarSearchFilters(brand="BMW", model="X3")
+
+    monkeypatch.setattr("app.services.leasing_workflow._extract_filters", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: Marketplace())
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "Заявка на BMW X3", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0),
+        excluded_sellers=frozenset({"тест авто"}), diagnostics=diagnostics,
+    )
+    assert result is None
+    assert fetched == fetches
+    assert "Организация продавца исключена из подбора." in diagnostics.summary()
+
+
+@pytest.mark.asyncio
+async def test_city_filter_reaches_each_marketplace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Передаёт город из заявки в штатные поиски площадок и Codex."""
+    providers = {name: AsyncMock() for name in ("drom", "auto_ru", "codex")}
+    for provider in providers.values():
+        provider.search.return_value = []
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
+    filters = CarSearchFilters(brand="Volkswagen", model="Teramont Pro", city="Москва или Самара")
+    await _search_marketplaces(list(providers), filters, None)
+    for provider in providers.values():
+        provider.search.assert_awaited_once()
+        assert provider.search.await_args.args[0].city == filters.city
+
+
+def test_city_rejections_show_actual_city_or_missing_city() -> None:
+    """Показывает в истории город карточки или причину отсутствия подтверждения."""
+    listing = CarListing(
+        source="drom", external_id="1", brand="Volkswagen", model="Teramont Pro",
+        price=6_000_000, currency="RUB", country="RU", city="Мытищи",
+    )
+    missing_city = listing.model_copy(update={"external_id": "2", "city": None})
+    matching = listing.model_copy(update={"external_id": "3", "city": "Санкт-Петербург"})
+    diagnostics = OfferDiagnostics()
+    candidates = _eligible_candidates(
+        [listing, missing_city, matching], CarSearchFilters(city="Москва или СПб"),
+        Decimal("0.22"), Decimal(0), diagnostics,
+    )
+    assert [candidate.listing.external_id for candidate in candidates] == ["3"]
+    assert 'в объявлении указан город «Мытищи», в заявке «Москва или СПб»' in diagnostics.summary()
+    assert 'в объявлении не указан город (в заявке «Москва или СПб»)' in diagnostics.summary()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interior_text", "photo_color", "selected"),
+    [
+        ("Салон: бежевый", "beige", 5),
+        ("Салон: бежевый", None, None),
+        ("Салон: бежевый", "red", None),
+        ("", "beige", 5),
+        ("", "red", None),
+        ("", None, 6),
+        ("Салон: красный", "beige", None),
+    ],
+)
+async def test_offer_checks_next_batch_and_verifies_interior(
+    monkeypatch: pytest.MonkeyPatch,
+    interior_text: str,
+    photo_color: str | None,
+    selected: int | None,
+) -> None:
+    """Готовит КП по шестой карточке только с разрешённым цветом салона."""
+    listings = [
+        CarListing(
+            source="auto_ru",
+            external_id=str(index),
+            brand="Porsche",
+            model="Cayenne",
+            year=2025,
+            price=10_000_000 + index,
+            currency="RUB",
+            country="RU",
+            description_original=interior_text if index == 5 else "Цена с НДС\nСалон: чёрный",
+            equipment=["Подогрев сидений"],
+            source_url=f"https://example.com/{index}",
+            photos=["https://example.com/photo.jpg"] if index == 5 else [],
+        )
+        for index in range(6)
+    ]
+    if selected == 6:
+        listings.append(listings[5].model_copy(update={
+            "external_id": "6",
+            "source_url": "https://example.com/6",
+            "description_original": "Салон: бежевый",
+            "photos": ["https://example.com/6.jpg"],
+        }))
+
+    class Provider:
+        """Возвращает найденные карточки как источник Codex."""
+
+        async def search(
+            self,
+            filters: CarSearchFilters,
+        ) -> list[CarListing]:
+            """Возвращает шесть карточек в порядке цены."""
+            assert filters.search_in_stock and filters.search_no_damage
+            return listings[:6]
+
+        async def search_additional(
+            self,
+            filters: CarSearchFilters,
+        ) -> list[CarListing]:
+            """Возвращает седьмую карточку после исчерпания исходной выдачи."""
+            assert filters.search_in_stock and filters.search_no_damage
+            return listings[6:]
+
+        async def get_listing(
+            self,
+            listing_id: str,
+        ) -> CarListing:
+            """Возвращает карточку по идентификатору."""
+            return listings[int(listing_id)]
+
+    async def extract(
+        text: str,
+        client: object,
+    ) -> CarSearchFilters:
+        """Задаёт обязательные условия сделки и цвета салона."""
+        return CarSearchFilters(
+            brand="Porsche", model="Cayenne", year_from=2025,
+            vat_required=True, excluded_interior_colors=["black", "red"],
+        )
+
+    async def analyze(
+        listing: CarListing,
+        client: object,
+    ) -> tuple[CarListing, VatStatus]:
+        """Возвращает сведения карточки без вызова модели."""
+        return listing, VatStatus.INCLUDED
+
+    async def review(
+        urls: list[str],
+        client: object,
+        *,
+        colors: PhotoColorRequirements,
+    ) -> ReviewedPhotos:
+        """Возвращает обложку и результат проверки обивки на снимках."""
+        assert colors.interior.excluded == ("black", "red")
+        if urls == ["https://example.com/6.jpg"]:
+            return ReviewedPhotos([b"photo"], verified_interior_color="beige")
+        assert urls == ["https://example.com/photo.jpg"]
+        return ReviewedPhotos([b"photo"], verified_interior_color=photo_color)
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer",
+        lambda candidate, total, images: str(total).encode(),
+    )
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "Заявка на Porsche", Settings(enabled_providers="codex"), Decimal("0.22"), Decimal(0),
+        diagnostics=diagnostics,
+    )
+    if selected is not None:
+        assert result is not None
+        assert result.listing_url == f"https://example.com/{selected}"
+        assert result.pdf == b"12200006.10"
+    else:
+        assert result is None
+    if photo_color == "red":
+        assert "Авто.ру № 5" in diagnostics.summary()
+        assert "По фотографиям салон запрещённого цвета (красный)." in diagnostics.summary()
 
 
 @pytest.mark.asyncio
@@ -32,8 +307,8 @@ from pypdf import PdfReader
     ("failure", "reason"),
     [
         (TimeoutError("internal detail"), "не ответила вовремя"),
-        (ProviderAccessRestricted("internal detail"), "CAPTCHA"),
-        (ProviderUnavailable("internal detail"), "площадка недоступна"),
+        (ProviderAccessRestricted("internal detail"), "площадка ограничила доступ"),
+        (ProviderUnavailable("internal detail"), "ошибка поиска на площадке"),
     ],
 )
 async def test_provider_search_failure_has_safe_reason(monkeypatch, failure, reason):
@@ -252,10 +527,17 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
 
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
 
-    async def review(urls: list[str], client: object) -> list[bytes | None]:
+    async def review(
+        urls: list[str],
+        client: object,
+        *,
+        colors: PhotoColorRequirements,
+    ) -> ReviewedPhotos:
+        """Подтверждает кузов, сохраняя проверку резервной обложки."""
+        assert colors.body.allowed == ("black",)
         if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
-            return [None, b"gallery"]
-        return [b"fake"]
+            return ReviewedPhotos([None, b"gallery"], verified_body_color="black")
+        return ReviewedPhotos([b"fake"], verified_body_color="black")
 
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
 
@@ -283,7 +565,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
     pdf = await run()
     assert len(analyzed) == 5
     assert pdf is not None
-    assert pdf.pdf == (b"1200000.00" if missing_cheapest else b"1100000.00")
+    assert pdf.pdf == (b"1464000.00" if missing_cheapest else b"1342000.00")
     assert pdf.listing_url == (
         "https://example.com/0" if missing_cheapest else "https://example.com/5"
     )
@@ -429,7 +711,8 @@ async def test_new_car_mileage_limit(
     assert (result is not None) is eligible
 
 
-def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
+def test_offer_has_key_vehicle_fields_on_one_page() -> None:
+    """Сохраняет характеристики автомобиля на обложке и пропускает приложение."""
     listing = CarListing(
         source="test",
         external_id="1",
@@ -451,14 +734,12 @@ def test_offer_has_catalog_specs_and_known_vehicle_fields() -> None:
         [sample_photo()],
     )
     pages = PdfReader(BytesIO(pdf)).pages
-    assert len(pages) == 2
+    assert len(pages) == 1
     cover = pages[0].extract_text()
-    appendix = pages[1].extract_text()
     assert "Premium M Sport" in cover and "внедорожник" in cover
     assert "Привод Полный" in " ".join(cover.split())
     assert "Руль" not in cover and "левый" not in cover
-    assert "Колёсная база" in appendix and "2975 мм" in appendix and "Клиренс" in appendix
-    assert "каталога площадки" in appendix
+    assert "Колёсная база" not in cover and "Клиренс" not in cover
 
 
 def test_offer_features_city_new_condition_and_complete_equipment() -> None:
@@ -572,17 +853,18 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
         Decimal(14150000),
         [image.getvalue(), None, image.getvalue(), second.getvalue()],
     )
-    cover = PdfReader(BytesIO(pdf)).pages[0].extract_text()
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert len(pages) == 1
+    cover = pages[0].extract_text()
     assert "РФЕкатеринбург" in "".join(cover.split()) and "Город" not in cover
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
-    assert "Автодоводчики дверей" in cover and "M Sport" in cover
-    assert "Электропривод багажника" in cover and "Ассистент движения по полосе" in cover
-    assert "Дополнительная опция для проверки переноса" not in cover
-    assert any(
-        "Дополнительная опция для проверки переноса" in page.extract_text()
-        for page in PdfReader(BytesIO(pdf)).pages[1:]
-    )
+    assert "Автодоводчики дверей" in cover and "Панорамная стеклянная крыша" in cover
+    assert "Ассистент движения по полосе" in " ".join(cover.split())
+    assert "Расчётная цена с НДС" in " ".join(cover.split())
+    assert "НДС в объявлении не подтверждён" not in " ".join(cover.split())
+    assert "НДС требует подтверждения" not in " ".join(cover.split())
+    assert "Дополнительная опция для проверки переноса" in " ".join(cover.split())
     assert "Условия" not in cover and "Черновик" not in cover
     assert "Действительно до" not in cover and "1.0.0-rc3" not in cover
     assert rendered_html[0].count("<ul>") == 2
@@ -616,7 +898,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def extract(text: str, client: object) -> CarSearchFilters:
-        return CarSearchFilters(brand="Audi", model="A8", color="black", budget_rub=100)
+        return CarSearchFilters(brand="Audi", model="A8", color="black", budget_rub=302)
 
     class Provider:
         async def search(self, filters: CarSearchFilters) -> list[CarListing]:
@@ -656,15 +938,15 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
     with caplog.at_level(logging.INFO, logger="app.services.leasing_workflow"):
         result = await prepare_offer(
-            "Audi A8", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0)
+            "Audi A8", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(50)
         )
     assert result is None
     assert "id=wrong-color" in caplog.text
     assert "rejected: ['color']" in caplog.text
     assert "id=over-budget" in caplog.text
     assert "score=0" in caplog.text
-    assert "final_price=200.00 eligible=False" in caplog.text
-    assert "budget=100" not in caplog.text
+    assert "final_price=305.00 eligible=False" in caplog.text
+    assert "budget=302" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -712,14 +994,38 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
 
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
-    await prepare_offer("текст", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0))
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "текст",
+        Settings(enabled_providers="auto_ru"),
+        Decimal("0.22"),
+        Decimal(0),
+        diagnostics=diagnostics,
+    )
+    assert result is None
     assert seen[0].year_from == (
         datetime.now().year if year_from is None and year_to is None else year_from
     )
     assert seen[0].year_to == year_to
     assert seen[0].search_recent_days == 14
+    assert seen[0].search_max_mileage_km == 10_000
+    assert seen[0].vehicle_condition is None
+    assert seen[0].city is None
     assert seen[0].search_no_damage is True
     assert seen[0].search_in_stock is True
+    summary = diagnostics.summary()
+    assert "Поиск по запросу «Audi A8»" in summary
+    assert "Раздел площадок — «Все»" in summary
+    assert "География — все регионы России" in summary
+    if year_to is None:
+        assert f"Год выпуска — от {year_from or datetime.now().year}" in summary
+    else:
+        assert f"Год выпуска — до {year_to}" in summary
+    assert "Пробег — до 10 000 км" in summary
+    assert "Период публикации — последние 14 дн." in summary
+    assert "Наличие — в наличии, непроданные" in summary
+    assert "Состояние — не битые" in summary
+    assert summary.endswith("Подходящих вариантов не найдено.")
 
 
 @pytest.mark.asyncio

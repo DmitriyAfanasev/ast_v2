@@ -10,7 +10,7 @@ from sqlalchemy.orm import aliased
 
 from app.domain.errors import InvalidInput
 from app.infra.models import MailMessage, MailPendingOutgoing
-from app.mail.models import MailHistoryEntry, MailHistoryPage
+from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage
 
 
 def day_bounds(
@@ -61,6 +61,7 @@ async def history(
                             "failed_or_delivery_unknown",
                             "invalid_message",
                             "classification_uncertain",
+                            NO_OFFER_STATUS,
                         ]
                     ),
                     p.state == "unknown",

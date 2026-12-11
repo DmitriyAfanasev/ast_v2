@@ -1,0 +1,32 @@
+"""Выдача токенов HTTP-сессий в транзакции PostgreSQL."""
+
+import secrets
+from datetime import timedelta
+from uuid import UUID
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import SESSION_SECONDS, session_hash
+from app.infra.models import Session
+
+
+async def issue_session(
+    db: AsyncSession,
+    user_id: UUID,
+    old_session: str | None,
+) -> str:
+    """Записывает сессию и аннулирует старую в транзакции вызывающей стороны."""
+    token = secrets.token_urlsafe(32)
+    now = (await db.execute(select(func.now()))).scalar_one()
+    await db.execute(delete(Session).where(Session.expires_at <= now))
+    if old_session:
+        await db.execute(delete(Session).where(Session.session_hash == session_hash(old_session)))
+    db.add(
+        Session(
+            session_hash=session_hash(token),
+            user_id=user_id,
+            expires_at=now + timedelta(seconds=SESSION_SECONDS),
+        ),
+    )
+    return token

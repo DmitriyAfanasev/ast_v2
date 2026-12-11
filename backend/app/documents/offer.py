@@ -4,24 +4,27 @@ import io
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
-from weasyprint.document import Document
 
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
+from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
 from app.domain.taxonomy import normalize_taxonomy
-from app.services.leasing_selection import LeasingCandidate, VatStatus
+from app.quotes.models import QuoteBranding
+from app.services.leasing_selection import LeasingCandidate
 from app.services.photo_review import ReviewedPhotos
 
 STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
+MAX_PRINTED_FEATURES = 16
 COLOR_LABELS = {
     "black": "Чёрный",
     "white": "Белый",
@@ -64,7 +67,7 @@ def _is_drive_type(
 def proposal_features(
     listing: CarListing,
 ) -> list[str]:
-    """Выбирает подтверждённое оснащение для первой страницы КП."""
+    """Выбирает до шестнадцати коротких ключевых позиций оснащения для КП."""
     result: list[str] = []
     technical = re.compile(
         r"подвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
@@ -106,7 +109,8 @@ def proposal_features(
         r"подогрев.*сиден|обогрев.*сиден|сиден\w*.*подогрев",
         r"автодоводчик|доводчик",
         r"адаптивн.*круиз",
-        r"слеп\w*\s+зон|blind\s*spot|смен\w*\s+полос|удержани\w*\s+полос|помощ\w*.*полос",
+        r"слеп\w*\s+зон|blind\s*spot|смен\w*\s+полос|удержани\w*\s+полос|"
+        r"ассистент\w*\s+движени\w*\s+по\s+полос|помощ\w*.*полос",
         r"памят\w*.*(?:сиден|сидень|настроек)|(?:сиден\w*|сидень\w*).*памят",
         r"бесключев\w*|комфортн\w*\s+доступ|ключ\w*.*(?:доступ|запуск)",
         r"проекцион.*дисплей|проекц\w*\s+на\s+лобов",
@@ -124,7 +128,7 @@ def proposal_features(
                 result.append(item)
                 break
     result.extend(item for item in items if len(item) <= 100 and item not in result)
-    return result[:12]
+    return result[:MAX_PRINTED_FEATURES]
 
 
 def display_trim(
@@ -196,10 +200,9 @@ def _gallery(
 
 
 def _price_fields(
-    candidate: LeasingCandidate,
     total: Decimal,
     fixed_price: bool,
-) -> tuple[str, str, str]:
+) -> tuple[str, str]:
     """Форматирует цену и подписи о НДС для выбранного способа расчёта."""
     if fixed_price:
         rubles, kopecks = f"{total:,.2f}".split(".")
@@ -207,13 +210,10 @@ def _price_fields(
         if kopecks != "00":
             price += f",{kopecks}"
         price_note = ""
-        brand_subtitle = ""
     else:
         price = f"{total:,.0f}".replace(",", " ")
-        vat_known = candidate.vat != VatStatus.UNKNOWN
-        price_note = "Расчётная цена с НДС" if vat_known else "НДС в объявлении не подтверждён"
-        brand_subtitle = "Авто с НДС" if vat_known else "НДС требует подтверждения"
-    return price, price_note, brand_subtitle
+        price_note = "Расчётная цена с НДС"
+    return price, price_note
 
 
 def _cover_fields(
@@ -221,7 +221,6 @@ def _cover_fields(
     images: list[bytes | None] | None,
     price: str,
     price_note: str,
-    brand_subtitle: str,
 ) -> dict[str, object]:
     """Готовит поля автомобиля и условий предложения для шаблона обложки."""
     listing = candidate.listing
@@ -234,8 +233,10 @@ def _cover_fields(
     interior_color = next(filter(None, interior_colors), "")
     body_color = display_color(listing.color)
     if isinstance(images, ReviewedPhotos):
-        body_color = display_color(listing.color, images.body_color)
-        interior_color = display_color(interior_color, images.interior_color)
+        body_color = display_color(images.verified_body_color or listing.color, images.body_color)
+        interior_color = display_color(
+            images.verified_interior_color or interior_color, images.interior_color,
+        )
     drive = str(attributes.get("Привод") or "").strip()
     drive = drive[:1].upper() + drive[1:]
     model = display_model(listing.model)
@@ -309,39 +310,56 @@ def _cover_fields(
                 if value
             )
             or "Не указан",
-            "BRAND_SUBTITLE": brand_subtitle,
+            "BRAND_SUBTITLE": "",
             "QUOTE_ID": "Предварительное",
             "DATE": datetime.now().strftime("%d.%m.%Y"),
             "COMPANY_NAME": "АСТ",
             "PHOTO_CAPTION": "Фото из объявления, принадлежность автомобилю не подтверждена",
-            "COMPANY_DETAILS": "",
-            "CONTACT_LINE": "",
-            "WHY_1_TITLE": "Наличие",
-            "WHY_1_TEXT": listing.city or "Не подтверждено",
-            "WHY_2_TITLE": "НДС",
-            "WHY_2_TEXT": (
-                "Включён в цену"
-                if candidate.vat == VatStatus.INCLUDED
-                else "Требует подтверждения"
-                if candidate.vat == VatStatus.UNKNOWN
-                else "Без НДС в объявлении"
-            ),
-            "WHY_3_TITLE": "Состояние",
-            "WHY_3_TEXT": (
-                "Новый"
-                if listing.extra.get("vehicle_condition") == "new"
-                else str(attributes.get("Состояние") or "Не указано")
-            ),
-            "WHY_4_TITLE": "Условия",
-            "WHY_4_TEXT": "По согласованию",
         }
     )
     return data
 
 
-def _cover_template() -> str:
+@dataclass(frozen=True)
+class ContactPart:
+    """Хранит видимый текст и необязательную ссылку для подписи КП."""
+
+    value: str
+    href: str | None = None
+
+
+def _contact_parts(
+    contacts: QuoteContacts | None,
+) -> list[ContactPart]:
+    """Собирает имя, номер для звонка и адрес для письма в порядке печати."""
+    parts: list[ContactPart] = []
+    if contacts is None:
+        return parts
+    if contacts.manager_name:
+        parts.append(ContactPart(contacts.manager_name))
+    if contacts.manager_phone:
+        number = re.sub(r"[^+0-9]", "", contacts.manager_phone)
+        display = contacts.manager_phone
+        if match := re.fullmatch(r"(?:\+?7|8)([0-9]{3})([0-9]{3})([0-9]{2})([0-9]{2})", number):
+            area, prefix, first, last = match.groups()
+            display = f"+7 {area} {prefix}-{first}-{last}"
+            number = f"+7{area}{prefix}{first}{last}"
+        parts.append(ContactPart(display, f"tel:{number}"))
+    if contacts.manager_email:
+        email = quote(contacts.manager_email, safe="@")
+        parts.append(ContactPart(contacts.manager_email, f"mailto:{email}"))
+    return parts
+
+
+def _cover_template(
+    branding: QuoteBranding = QuoteBranding.AST,
+) -> str:
     """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее."""
     source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
+    if branding == QuoteBranding.ANONYMOUS:
+        source = source.replace("КП АСТ —", "Коммерческое предложение —")
+        source = source.replace('<div class="brand"><img class="logo" src="../assets/ast-logo.png" alt="АСТ"><div class="t"><b>АСТ</b><span>{{BRAND_SUBTITLE}}</span></div></div>', '<div class="brand"></div>')
+        source = source.replace('<div class="site">avtonds<i>.</i>ru</div>', "")
     for index in range(1, 6):
         key = f"PHOTO_{index}"
         tag = '<img src="{{' + key + '}}" alt="{{PHOTO_CAPTION}}">'
@@ -353,7 +371,12 @@ def _cover_template() -> str:
     )
     source = source.replace('</div><div class="cols">', '</div>{% endif %}<div class="cols">', 1)
     source = source.replace(
-        " · {{COMPANY_DETAILS}}", "{% if COMPANY_DETAILS %} · {{COMPANY_DETAILS}}{% endif %}"
+        " · {{COMPANY_DETAILS}}<br>{{CONTACT_LINE}}",
+        "{% if contact_parts %}{% if COMPANY_NAME %} · Автомобили с НДС<br>{% endif %}"
+        '<span class="offer-contact">{% for part in contact_parts %}'
+        "{% if not loop.first %} · {% endif %}"
+        '{% if part.href %}<a href="{{ part.href }}">{{ part.value }}</a>'
+        "{% else %}{{ part.value }}{% endif %}{% endfor %}</span>{% endif %}",
     )
     source = source.replace(
         "{{MILEAGE}}<small>км</small>", "{{MILEAGE}}<small>{{MILEAGE_UNIT}}</small>"
@@ -416,6 +439,8 @@ def _cover_html(
     features: list[str],
     fixed_price: bool,
     price: str,
+    branding: QuoteBranding = QuoteBranding.AST,
+    contacts: QuoteContacts | None = None,
 ) -> str:
     """Заполняет обложку и применяет печатную раскладку."""
     for index, key in enumerate(
@@ -433,9 +458,26 @@ def _cover_html(
     equipment_columns = [column for column in (features[:split], features[split:]) if column]
     if not equipment_columns:
         equipment_columns = [["Оснащение требует уточнения"]]
-    html = template.from_string(_cover_template()).render(
-        **data, equipment_columns=equipment_columns
+    contact_parts = _contact_parts(contacts)
+    html = template.from_string(_cover_template(branding)).render(
+        **data, equipment_columns=equipment_columns, contact_parts=contact_parts,
     )
+    extended_equipment_styles = (
+        ".hero,.hero img{height:98mm}"
+        ".gal img{height:24mm}"
+        ".equipment-lists{gap:3mm}"
+        ".equipment-lists ul+ul{padding-left:3mm}"
+        ".equipment-lists li{font-size:8pt;line-height:1.16;padding:.45mm 0 .45mm 3mm}"
+        ".equipment-lists li::before{top:1.3mm;width:1.2mm;height:1.2mm}"
+        if len(features) > 8 else ""
+    )
+    long_equipment_styles = (
+        ".gal img{height:20mm}"
+        ".equipment{padding-top:3.3mm;padding-bottom:3.3mm}"
+        ".equipment-lists li{font-size:7.6pt;line-height:1.12;padding-top:.3mm;padding-bottom:.3mm}"
+        if sum(map(len, features)) > MAX_PRINTED_FEATURES * 65 else ""
+    )
+    contact_styles = _contact_styles(contact_parts)
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
     html = html.replace(
@@ -451,11 +493,31 @@ def _cover_html(
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"
         ".equipment-lists ul+ul{border-left:1px solid var(--line);padding-left:4mm}"
+        + extended_equipment_styles
+        + long_equipment_styles
+        + contact_styles
         + (".price .v{font-size:19pt}" if fixed_price and len(price) > 12 else "")
         + "</style>",
         1,
     )
     return html
+
+
+def _contact_styles(
+    parts: list[ContactPart],
+) -> str:
+    """Резервирует место внизу PDF с учётом длины адресов."""
+    if not parts:
+        return ""
+    extra_lines = len(" · ".join(part.value for part in parts)) // 72
+    footer_height = 17 + 3.8 * extra_lines
+    hero_height = max(68, 94 - 3.8 * extra_lines)
+    return (
+        f".hero,.hero img{{height:{hero_height:g}mm}}.gal img{{height:20mm}}"
+        f"footer{{height:{footer_height:g}mm;gap:4mm}}"
+        "footer .c{min-width:0;flex:1;color:#d5d9df;font-size:8pt;overflow-wrap:anywhere}"
+        "footer .site{flex:none}.offer-contact a{color:inherit;text-decoration:none}"
+    )
 
 
 def _asset_fetcher(
@@ -493,118 +555,26 @@ def _asset_fetcher(
     return local_fetch
 
 
-def _append_specs(
-    document: Document,
-    listing: CarListing,
-) -> Document:
-    """Добавляет характеристики модификации на отдельных страницах."""
-    specs = listing.extra.get("catalog_specs")
-    if isinstance(specs, dict) and specs:
-        # A separate document avoids the fixed A4 cover's overflow clipping the appendix.
-        rows = [
-            (str(k)[:150], str(v)[:500])
-            for k, v in specs.items()
-            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
-        ][:100]
-        if rows:
-            appendix_template = Environment(autoescape=True).from_string("""<!doctype html>
-                <html lang="ru"><head><meta charset="utf-8"><style>
-                @page { size: A4; margin: 15mm; }
-                body { font-family: sans-serif; font-size: 9pt; color: #111318; }
-                h1 { font-size: 17pt; margin: 0 0 4mm; }
-                p { color: #5b626b; margin: 0 0 6mm; }
-                table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-                tr { break-inside: avoid; } td { border-bottom: 1px solid #dadde2;
-                padding: 2mm; vertical-align: top; overflow-wrap: anywhere; }
-                .name { color: #5b626b; width: 27%; } .value { width: 23%; }
-                </style></head><body><h1>Характеристики модификации</h1>
-                <p>Данные каталога площадки; характеристики конкретного автомобиля
-                требуют подтверждения.</p><table>
-                {% for left, right in pairs %}<tr><td class="name">{{ left[0] }}</td>
-                <td class="value">{{ left[1] }}</td>{% if right %}
-                <td class="name">{{ right[0] }}</td><td class="value">{{ right[1] }}</td>
-                {% else %}<td></td><td></td>{% endif %}</tr>{% endfor %}</table></body></html>""")
-            split = (len(rows) + 1) // 2
-            pairs = [
-                (row, rows[i + split] if i + split < len(rows) else None)
-                for i, row in enumerate(rows[:split])
-            ]
-            appendix = HTML(string=appendix_template.render(pairs=pairs)).render()
-            document = document.copy(document.pages + appendix.pages)
-    return document
-
-
-def _append_equipment(
-    document: Document,
-    listing: CarListing,
-    features: list[str],
-) -> Document:
-    """Добавляет оставшееся оснащение с указанием происхождения данных."""
-    catalog_equipment = listing.extra.get("catalog_equipment")
-    catalog_items = (
-        [item for item in catalog_equipment if isinstance(item, str) and item.strip()]
-        if isinstance(catalog_equipment, list)
-        else []
-    )
-    # Show each option only once, keeping catalogue provenance for the remainder.
-    shown = {" ".join(item.removesuffix(" (по каталогу)").split()).casefold() for item in features}
-
-    def remaining(
-        items: list[str],
-    ) -> list[str]:
-        """Выбирает ещё не показанные позиции в исходном порядке."""
-        result = []
-        for item in items:
-            value = " ".join(item.split())
-            key = value.casefold()
-            if value and not _is_drive_type(value) and key not in shown:
-                shown.add(key)
-                result.append(value)
-        return result
-
-    remaining_equipment = remaining(listing.equipment)
-    remaining_catalog = remaining(catalog_items)
-    if remaining_equipment or remaining_catalog:
-        equipment_template = Environment(
-            autoescape=True
-        ).from_string("""<!doctype html>
-            <html lang="ru"><head><meta charset="utf-8"><style>
-            @page { size: A4; margin: 15mm; }
-            body { font-family: sans-serif; font-size: 9pt; color: #111318; }
-            h1 { font-size: 17pt; margin: 0 0 4mm; }
-            li { padding: 1.4mm 0; break-inside: avoid; }
-            </style></head><body><h1>Дополнительное оснащение</h1>
-            {% if equipment %}<ul>{% for item in equipment %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
-            {% if catalog %}<h2>Оснащение по каталогу комплектации</h2>
-            <p>Оснащение конкретного автомобиля требует подтверждения.</p>
-            <ul>{% for item in catalog %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}</body></html>""")
-        appendix = HTML(
-            string=equipment_template.render(
-                equipment=remaining_equipment, catalog=remaining_catalog
-            )
-        ).render()
-        document = document.copy(document.pages + appendix.pages)
-    return document
-
-
 def render_offer(
     candidate: LeasingCandidate,
     total: Decimal,
     images: list[bytes | None] | None = None,
     *,
     fixed_price: bool = False,
+    branding: QuoteBranding = QuoteBranding.AST,
+    contacts: QuoteContacts | None = None,
 ) -> bytes:
-    """Формирует PDF из проверенных фото, карточки автомобиля и локального стандарта."""
+    """Формирует PDF с автомобилем, оснащением и указанными контактами."""
     listing = candidate.listing
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
-    price, price_note, subtitle = _price_fields(candidate, total, fixed_price)
-    fields = _cover_fields(candidate, images, price, price_note, subtitle)
+    price, price_note = _price_fields(total, fixed_price)
+    fields = _cover_fields(candidate, images, price, price_note)
+    if branding == QuoteBranding.ANONYMOUS:
+        fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)
-    html = _cover_html(listing, fields, gallery, features, fixed_price, price)
-    document = HTML(
+    html = _cover_html(listing, fields, gallery, features, fixed_price, price, branding, contacts)
+    return HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",
         url_fetcher=_asset_fetcher(gallery),
-    ).render()
-    document = _append_specs(document, listing)
-    return _append_equipment(document, listing, features).write_pdf()
+    ).write_pdf()

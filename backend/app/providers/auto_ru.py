@@ -9,6 +9,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
+from app.domain.fuel import allows_petrol_hybrids
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.base import (
@@ -17,8 +18,12 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
-from app.providers.model_routes import find_model_route
+from app.providers.browser_diagnostics import log_search_request
+from app.providers.city_routes import search_city_pages
+from app.providers.empty_search import is_empty_search
+from app.providers.model_routes import catalog_model_path, catalog_search_path, find_model_route
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
+from app.providers.search_variants import search_e_class_variants
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -48,13 +53,16 @@ STEERING_GROUPS = {
 }
 
 
-def build_brand_path(filters: CarSearchFilters) -> tuple[str, str]:
-    """Возвращает базовый адрес площадки и адрес страницы марки."""
+def build_brand_path(
+    filters: CarSearchFilters,
+    base_path: str = BASE_PATH,
+) -> tuple[str, str]:
+    """Возвращает базовый адрес выдачи и адрес страницы марки."""
     brand = (filters.make or "").casefold()
     brand_slug = brand.replace("-", "_")
     if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
-        return BASE_PATH, BASE_PATH + brand_slug + "/"
-    return BASE_PATH, BASE_PATH
+        return base_path, base_path + brand_slug + "/"
+    return base_path, base_path
 
 
 def search_section(filters: CarSearchFilters) -> str:
@@ -66,9 +74,13 @@ def search_section(filters: CarSearchFilters) -> str:
     return "all"
 
 
-def search_suffix(filters: CarSearchFilters) -> str:
+def search_suffix(
+    filters: CarSearchFilters,
+) -> str:
     """Строит сегменты пути категориальных фильтров в требуемом площадкой порядке."""
-    engine_path = ENGINE_PATHS.get(filters.fuel_type or "")
+    engine_path = (
+        None if allows_petrol_hybrids(filters) else ENGINE_PATHS.get(filters.fuel_type or "")
+    )
     transmission_path = TRANSMISSION_PATHS.get(filters.transmission or "")
     body_path = (
         "body-allroad_5_doors"
@@ -81,20 +93,22 @@ def search_suffix(filters: CarSearchFilters) -> str:
     return "/".join(segments) + "/" if segments else ""
 
 
-def search_query(filters: CarSearchFilters) -> str:
+def search_query(
+    filters: CarSearchFilters,
+) -> str:
     """Кодирует query-параметры поиска Auto.ru."""
     params: dict[str, object] = {"with_discount": "false"}
     if filters.sort_by_price:
         params["sort"] = "price-asc"
     if filters.engine_volume_cm3:
-        params["displacement_from"] = max(0, filters.engine_volume_cm3 - 100)
-        params["displacement_to"] = filters.engine_volume_cm3 + 100
+        params["displacement_from"] = filters.engine_volume_cm3
     if filters.power_hp is not None:
         params["power_from"] = str(filters.power_hp)
-        params["power_to"] = str(filters.power_hp)
     engine = ENGINE_GROUPS.get(filters.fuel_type or "")
     drive = DRIVE_GROUPS.get(filters.drive or "")
-    if engine:
+    if allows_petrol_hybrids(filters):
+        params["engine_group"] = ["GASOLINE", "HYBRID"]
+    elif engine:
         params["engine_group"] = engine
     if drive:
         params["gear_type"] = drive
@@ -133,14 +147,22 @@ class AutoRuProvider:
 
     async def fetch_listings(self, url: str) -> list[CarListing]:
         """Загружает страницу через Playwright, Selenium или HTTP и разбирает карточки."""
+        is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
+        if is_search:
+            log_search_request("auto_ru", url)
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
             try:
-                page = await self._visible_browser.load(url)
-                listings = self._parse_listings(
-                    page.html if isinstance(page, AutoRuPage) else page,
-                    page_url=url,
-                    catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
-                )
+                listings: list[CarListing] = []
+
+                def validate(page: AutoRuPage) -> None:
+                    """Разбирает страницу до закрытия браузера для диагностики ошибок."""
+                    listings.extend(
+                        self._parse_listings(
+                            page.html, page_url=url, catalog_specs=page.catalog_specs,
+                        )
+                    )
+
+                page = await self._visible_browser.load(url, validate=validate)
                 if isinstance(page, AutoRuPage) and page.catalog_equipment:
                     for listing in listings:
                         if listing.source_url == url:
@@ -150,8 +172,14 @@ class AutoRuProvider:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
-                html = await self._browser.load(url)
-                return self._parse_listings(html, page_url=url)
+                selenium_listings: list[CarListing] = []
+
+                def validate_html(html: str) -> None:
+                    """Разбирает HTML до закрытия браузера для диагностики ошибок."""
+                    selenium_listings.extend(self._parse_listings(html, page_url=url))
+
+                await self._browser.load(url, validate=validate_html)
+                return selenium_listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
         try:
@@ -216,6 +244,12 @@ class AutoRuProvider:
     ) -> list[CarListing]:
         """Разбирает HTML и запоминает ссылки и характеристики карточек."""
         self._search_html = html
+        path = urlsplit(page_url).path if page_url else ""
+        if not re.search(r"/cars/(?:new/group|used/sale)/", path) and is_empty_search(
+            html, provider="auto_ru"
+        ):
+            log.info("Auto.ru search page recognized as empty")
+            return []
         listings = parse_auto_ru_html(html, page_url=page_url)
         for listing in listings:
             if catalog_specs and listing.source_url == page_url:
@@ -240,13 +274,37 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        # Without an explicit country region Auto.ru can silently choose a city
-        # based on the browser's location, hiding listings from other regions.
-        base_path, brand_path = build_brand_path(filters)
+        listings = await search_e_class_variants(filters, self._search_variant)
+        if filters.sort_by_price:
+            listings.sort(key=lambda listing: listing.price)
+        return listings[: filters.limit]
+
+    async def _search_variant(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Читает выдачу Авто.ру для одного набора условий."""
+        return await search_city_pages(filters, "auto_ru", self._search_city)
+
+    async def _search_city(
+        self,
+        filters: CarSearchFilters,
+        slug: str | None,
+    ) -> list[CarListing]:
+        """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
+        base_path, brand_path = build_brand_path(
+            filters, f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
+        )
         path = brand_path
         brand_slug = (filters.make or "").casefold().replace("-", "_")
         brand_listings = None
-        if filters.model and brand_path != base_path:
+        if route := catalog_search_path(filters, "auto_ru"):
+            path = base_path + route + "/"
+            brand_path = base_path + route.split("/", 1)[0] + "/"
+            family = catalog_model_path(filters.brand, filters.model, "auto_ru")
+            if family is not None and family != route:
+                brand_path = base_path + family + "/"
+        elif filters.model and brand_path != base_path:
             brand_listings = await self.fetch_listings(brand_path + "all/")
             route = find_model_route(
                 self._search_html, brand=brand_slug, model=filters.model, provider="auto_ru"
@@ -277,12 +335,21 @@ class AutoRuProvider:
                 if brand_listings is not None and section == "all" and not query
                 else await self.fetch_listings(brand_search_path + query)
             )
-        if filters.sort_by_price:
-            listings.sort(key=lambda listing: listing.price)
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
-        return [
+        matched = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
-        ][: filters.limit]
+        ]
+        log.info(
+            "Auto.ru search parsed=%s matched=%s returned=%s",
+            len(listings), len(matched), min(len(matched), filters.limit),
+        )
+        for listing in listings:
+            if listing not in matched:
+                log.info(
+                    "Auto.ru search candidate excluded id=%s transmission=%s",
+                    listing.external_id, listing.transmission,
+                )
+        return matched
 
     async def get_listing_by_url(self, url: str) -> CarListing:
         """Проверяет ссылку и импортирует конкретное объявление."""

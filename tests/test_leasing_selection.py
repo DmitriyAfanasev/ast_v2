@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.providers.base import matches
 from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
@@ -28,6 +29,34 @@ def candidate(number: int, price: int, score: int, vat: VatStatus) -> LeasingCan
     return LeasingCandidate(listing, vat, Decimal(score))
 
 
+@pytest.mark.parametrize(
+    ("engine", "grade", "accepted"),
+    [
+        ("бензин, 2.0 л, гибрид", "", True),
+        ("3.0 л, гибрид", "АИ-95", True),
+        ("дизель, гибрид", "ДТ", False),
+        ("бензин, гибрид", "ДТ", False),
+        ("гибрид", "", False),
+    ],
+)
+def test_petrol_hybrid_needs_consistent_engine_evidence(
+    engine: str,
+    grade: str,
+    accepted: bool,
+) -> None:
+    """Учитывает только подтверждённое топливо и не меняет тип силовой установки."""
+    car = candidate(1, 1_000_000, 0, VatStatus.UNKNOWN).listing
+    car.fuel_type = "hybrid"
+    car.description_original = "В продаже также бензиновые машины"
+    car.extra = {"attributes": {"Двигатель": engine}, "catalog_specs": {"Марка топлива": grade}}
+    filters = CarSearchFilters(fuel_type="petrol")
+    assert matches(car, filters) is accepted
+    assert (score_listing(car, filters) is not None) is accepted
+    assert score_listing(car, CarSearchFilters(fuel_type="hybrid")) is not None
+    assert score_listing(car, CarSearchFilters(fuel_type="diesel")) is None
+    assert car.fuel_type == "hybrid"
+
+
 def test_mileage_default_preserves_explicit_limit() -> None:
     assert apply_mileage_default(CarSearchFilters()).max_mileage_km == 10000
     assert apply_mileage_default(CarSearchFilters(max_mileage_km=15000)).max_mileage_km == 15000
@@ -37,9 +66,9 @@ def test_price_and_unknown_vat() -> None:
     included = candidate(1, 2_000_000, 1, VatStatus.INCLUDED)
     excluded = candidate(2, 2_000_000, 1, VatStatus.EXCLUDED)
     assert final_price(included, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
-    assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_640_000)
+    assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
-    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
+    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
 
 
 def test_vat_label_in_listing_attributes() -> None:
@@ -69,7 +98,7 @@ def test_price_explicitly_excludes_vat_with_accounting_wording() -> None:
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
         Decimal(200000),
-    ) == Decimal("18351160.00")
+    ) == Decimal("18395160.00")
     assert (
         listing_vat(
             listing.model_copy(
@@ -257,6 +286,33 @@ def test_model_badge_matching_is_independent_of_brand() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "model", "title", "attributes"),
+    [
+        ("auto_ru", "gle_klasse", "Mercedes-Benz GLE 450 d II (V167) Рестайлинг 2", {}),
+        ("drom", "GLE-Class", "Mercedes-Benz GLE-Class", {"Поколение": "2 поколение, 2 рестайлинг"}),
+    ],
+)
+def test_gle_restyling_matches_platform_model_and_generation(
+    source: str,
+    model: str,
+    title: str,
+    attributes: dict[str, str],
+) -> None:
+    """Принимает GLE со вторым рестайлингом на обеих площадках."""
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
+        "source": source, "brand": "Mercedes-Benz", "model": model,
+        "title": title, "year": 2026, "extra": {"attributes": attributes},
+    })
+    filters = CarSearchFilters(brand="Mercedes-Benz", model="GLE рестайлинг", year_from=2026)
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing, filters.model_copy(update={"restyling": 2})) is not None
+    assert score_listing(listing, filters.model_copy(update={"restyling": 1})) is None
+    assert score_listing(listing.model_copy(update={"model": "GLE Coupe"}), filters) is None
+    without_restyling = listing.model_copy(update={"title": "Mercedes-Benz GLE", "extra": {}})
+    assert score_listing(without_restyling, filters) is None
+
+
 def test_minimum_year_is_a_requirement_not_a_preference() -> None:
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing
     filters = CarSearchFilters(year_from=2025)
@@ -299,6 +355,20 @@ def test_score_and_vat() -> None:
         == VatStatus.UNKNOWN
     )
     assert score_listing(listing.model_copy(update={"mileage_km": 10001}), filters) is None
+
+
+def test_requested_power_is_minimum() -> None:
+    """При заданной мощности подходят автомобили не слабее указанного значения."""
+    listing = candidate(1, 2_000_000, 1, VatStatus.UNKNOWN).listing
+    filters = CarSearchFilters(power_hp=200)
+    assert score_listing(listing.model_copy(update={"power_hp": 200}), filters) is not None
+    assert score_listing(listing.model_copy(update={"power_hp": 220}), filters) is not None
+    assert score_listing(listing.model_copy(update={"power_hp": 199}), filters) is None
+    assert score_listing(listing.model_copy(update={"power_hp": None}), filters) is None
+    assert matches(listing.model_copy(update={"power_hp": 220}), filters)
+    assert not matches(listing.model_copy(update={"power_hp": 199}), filters)
+    assert matches(listing.model_copy(update={"power_hp": None}), filters, allow_missing=True)
+    assert not matches(listing.model_copy(update={"power_hp": None}), filters)
 
 
 def test_missing_facts_are_rejected_only_when_required() -> None:
@@ -356,14 +426,25 @@ def test_russian_automatic_transmission_matches_listing() -> None:
     filters = CarSearchFilters(transmission="автоматическая")
     assert score_listing(listing, filters) is not None
     assert score_listing(listing.model_copy(update={"transmission": "manual"}), filters) is None
+    robot = listing.model_copy(update={"transmission": "robot"})
+    assert score_listing(robot, filters) is not None
+    assert matches(robot, filters)
+    assert score_listing(listing, CarSearchFilters(transmission="robot")) is None
+    assert score_listing(robot, CarSearchFilters(transmission="robot")) is not None
 
 
-def test_rounded_engine_displacement_can_match_request() -> None:
+def test_engine_displacement_uses_requested_minimum() -> None:
+    """Объём не ниже заданного подходит, меньший и неизвестный отклоняются."""
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"extra": {"engine_volume_display": "3,0 л"}}
     )
-    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2993)) is not None
-    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2000)) is None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=3000)) is not None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=2000)) is not None
+    assert score_listing(listing, CarSearchFilters(engine_volume_cm3=3001)) is None
+    minimum = CarSearchFilters(engine_volume_cm3=3000)
+    assert score_listing(listing.model_copy(update={"extra": {}}), minimum) is None
+    assert matches(listing.model_copy(update={"engine_volume_cm3": 3500}), minimum)
+    assert not matches(listing.model_copy(update={"engine_volume_cm3": 2999}), minimum)
 
 
 def test_bmw_x3_long_name_requires_matching_badge_and_generation() -> None:
@@ -457,3 +538,38 @@ def test_auto_ru_model_slug_matches_requested_model():
     )
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-5")) is not None
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-50")) is None
+@pytest.mark.parametrize(
+    ("model", "title", "trim", "matches"),
+    [
+        ("E-Class", "Mercedes-Benz E-Class", "E 300 AT 4MATIC", True),
+        ("e_klasse", "Mercedes-Benz Е-Класс 350 VI", "", True),
+        ("E-Class", "Mercedes-Benz E-Class", "Mercedes-Benz E-Класс VI (W214) 300 2.0 AT", True),
+        ("E-Class", "Mercedes-Benz E-Class", "E 200 AT", False),
+        ("E-Class", "Mercedes-Benz E-Class", "E 300e AT", False),
+        ("E-Class", "Mercedes-Benz E-Класс 300 VI", "E 300 de AT", False),
+        ("E-Class", "Mercedes-Benz E-Class", "", False),
+    ],
+)
+def test_e_class_requires_structured_badge_confirmation(
+    model: str,
+    title: str,
+    trim: str,
+    matches: bool,
+) -> None:
+    """Проверяет допустимые индексы по карточке и игнорирует упоминание в описании."""
+    listing = CarListing(
+        source="drom",
+        external_id="example",
+        country="RU",
+        brand="Mercedes-Benz",
+        model=model,
+        title=title,
+        price=9_000_000,
+        currency="RUB",
+        description_original="Сравним с E 300. Цена 300.",
+        extra={"equipment_display": trim},
+    )
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
+    )
+    assert (score_listing(listing, filters) is not None) is matches

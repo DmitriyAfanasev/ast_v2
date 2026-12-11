@@ -28,6 +28,7 @@ x-worker-environment: &worker-environment
   AUTO_RU_BROWSER_PROFILE_PATH: ${AUTO_RU_BROWSER_PROFILE_PATH-/data/browser-profiles/auto-ru}
   BROWSER_HEADLESS:
   BROWSER_EXECUTABLE_PATH:
+  BROWSER_ERROR_SCREENSHOT_DIR: /data/browser-errors
   LEASING_MARKUP_RUB:
   LEASING_VAT_RATE:
   HTTP_PROXY:
@@ -58,6 +59,7 @@ services:
       - documents:${STORAGE_PATH:-/data/documents}
       - codex_auth:/home/ast/.codex
       - auto_ru_browser_profile:/data/browser-profiles
+      - ./artifacts/browser-errors:/data/browser-errors
     depends_on:
       postgres: {condition: service_healthy}
     restart: on-failure
@@ -97,7 +99,12 @@ services:
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
+      AUTH_PUBLIC_URL:
+      AUTH_VERIFICATION_DAILY_LIMIT:
       MAIL_ADDRESS:
+      MAIL_APP_PASSWORD: ${MAIL_APP_PASSWORD:?Укажите непустой MAIL_APP_PASSWORD}
+      MAIL_SMTP_HOST:
+      MAIL_SMTP_PORT:
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
     command: ["uv", "run", "--no-sync", "python", "-m", "app.api"]
     volumes:
@@ -127,6 +134,7 @@ services:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
       - codex_auth:/home/ast/.codex
       - auto_ru_browser_profile:/data/browser-profiles
+      - ./artifacts/browser-errors:/data/browser-errors
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -144,6 +152,12 @@ services:
   dozzle:
     image: amir20/dozzle:v11.4.1
     logging: *log-rotation
+    environment:
+      DOZZLE_BASE: ${DOZZLE_BASE:-/}
+      DOZZLE_FILTER: label=com.docker.compose.project=ast-leasing
+      DOZZLE_DISABLE_SETUP_WIZARD: "true"
+      DOZZLE_ENABLE_ACTIONS: "false"
+      DOZZLE_ENABLE_SHELL: "false"
     ports:
       - "127.0.0.1:${DOZZLE_PORT:-8081}:8080"
     volumes:

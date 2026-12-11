@@ -7,11 +7,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.quotes.models import QuoteStage, Status
+from app.api.schemas.quote_contacts import QuoteContactsFields
+from app.quotes.models import QuoteBranding, QuoteStage, Status
 
 
 class CreateQuote(BaseModel):
-    """Содержит ссылку и необязательную ручную цену для новой заявки."""
+    """Содержит ссылку, цену, оснащение и контакты для новой заявки."""
 
     url: str = Field(min_length=1, max_length=4096, description="Прямая HTTPS-ссылка на объявление")
     manual_price_rub: Decimal | None = Field(
@@ -23,7 +24,9 @@ class CreateQuote(BaseModel):
         description="Итоговая цена в рублях без автоматического расчёта",
     )
 
+    branding: QuoteBranding = QuoteBranding.AST
     equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(default_factory=list, max_length=100)
+    contacts: QuoteContactsFields | None = None
 
 
 class QuoteResponse(BaseModel):
@@ -42,6 +45,7 @@ class QuoteResponse(BaseModel):
     vehicle_model: str | None = None
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
+    branding: QuoteBranding = QuoteBranding.AST
     processing_stage: QuoteStage | None = None
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None
@@ -53,3 +57,10 @@ class QuoteHistoryResponse(BaseModel):
 
     items: list[QuoteResponse]
     next_cursor: UUID | None
+
+
+class QuoteQuotaResponse(BaseModel):
+    """Сообщает дневной лимит и остаток запросов на формирование КП."""
+
+    limit: int
+    remaining: int

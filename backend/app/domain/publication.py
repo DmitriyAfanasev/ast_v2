@@ -79,6 +79,18 @@ def publication_date_iso(
     return published.isoformat() if published is not None else None
 
 
+def is_recent_publication(
+    value: str | datetime | None,
+    days: int,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Проверяет подтверждённую дату публикации за указанное число дней."""
+    now = now or datetime.now(UTC)
+    published = parse_publication_date(value, now=now)
+    return published is not None and now - timedelta(days=days) <= published <= now
+
+
 def publication_bucket(value: str | datetime | None, *, now: datetime | None = None) -> str:
     """Относит публикацию к ``recent`` (не старше 30 дней), ``older`` или ``unknown``."""
     now = now or datetime.now(UTC)

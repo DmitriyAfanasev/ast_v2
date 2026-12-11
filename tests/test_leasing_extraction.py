@@ -1,7 +1,25 @@
 import json
 
 import pytest
+from app.domain.fuel import allows_petrol_hybrids
 from app.llm.leasing import MailKind, classify_mail, extract_request
+
+
+@pytest.mark.parametrize(
+    ("model", "restyling"),
+    [("GLE рестайлинг", "any"), ("GLE новый ристалинг", "any"), ("GLE 2-й рестайлинг", 2)],
+)
+async def test_extract_separates_restyling_from_the_model(
+    model: str,
+    restyling: str | int,
+) -> None:
+    """Исправляет наблюдаемый ответ модели, сохраняя запрошенный рестайлинг."""
+    filters = await extract_request(
+        f"Здравствуйте, хочу Mercedes-Benz {model}",
+        Client({"brand": "Mercedes-Benz", "model": model}),
+    )
+    assert filters.model == "GLE"
+    assert filters.restyling == restyling
 
 
 class Client:
@@ -10,6 +28,69 @@ class Client:
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         return json.dumps(self.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "modification", "expected"),
+    [
+        ("Mercedes-Benz Е 300", "Е 300", None, "E 300"),
+        ("Mercedes-Benz E350", "E-Class", "350", "E 350"),
+        ("Mercedes-Benz E 300 или E 350", "E300", "300", "E 300 или E 350"),
+        ("Mercedes-Benz E 300e", "E300e", None, None),
+    ],
+)
+async def test_extract_mercedes_e_class_and_requested_variants(
+    text: str,
+    model: str,
+    modification: str | None,
+    expected: str | None,
+) -> None:
+    """Сохраняет оба допустимых индекса и отличает E 300e от E 300."""
+    filters = await extract_request(
+        text,
+        Client({"brand": "Mercedes-Benz", "model": model, "modification": modification}),
+    )
+    assert filters.model == ("E-Class" if expected else "E300E")
+    assert filters.modification == expected
+
+
+@pytest.mark.parametrize(
+    ("request_text", "allowed"),
+    [
+        ("бензин, новый в наличии", True),
+        ("бензин, гибриды не исключаю", True),
+        ("не только бензин, можно гибрид", True),
+        ("не только   бензин, можно гибрид", True),
+        ("только бензиновые гибриды", True),
+        ("бензин, не нужен гибрид", False),
+        ("бензин, не рассматриваем гибриды", False),
+        ("бензин без гибридов", False),
+        ("бензин, не гибрид", False),
+        ("бензин, гибриды не рассматриваем", False),
+        ("бензин, исключить гибриды", False),
+        ("только бензин", False),
+    ],
+)
+async def test_petrol_hybrid_exclusions_survive_extraction(
+    request_text: str,
+    allowed: bool,
+) -> None:
+    """Проверяет исходный запрет, даже если модель вернула только тип топлива."""
+    filters = await extract_request(
+        f"Mercedes-Benz E 300 {request_text}",
+        Client({"brand": "Mercedes-Benz", "model": "E-Class", "fuel_type": "petrol"}),
+    )
+    assert allows_petrol_hybrids(filters) is allowed
+
+
+@pytest.mark.parametrize("gearbox", ["Коробка робот", "КПП: DSG", "коробка роботизированная"])
+async def test_explicit_robot_overrides_wrong_automatic_from_model(gearbox: str) -> None:
+    """Явный робот не превращается в общий фильтр автоматических коробок."""
+    filters = await extract_request(
+        f"Porsche Panamera, {gearbox}",
+        Client({"brand": "Porsche", "model": "Panamera", "transmission": "automatic"}),
+    )
+    assert filters.transmission == "robot"
 
 
 @pytest.mark.asyncio

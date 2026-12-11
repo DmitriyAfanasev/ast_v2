@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from app.providers.base import ProviderUnavailable
 from app.providers.browser_profile import lock_browser_profile
-from app.providers.playwright_pages import auto_ru_browser_context
+from app.providers.playwright_pages import BrowserStartupError, auto_ru_browser_context
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 
@@ -34,6 +35,55 @@ async def test_profile_lock_serializes_and_releases_after_cancellation(tmp_path:
     with pytest.raises(asyncio.CancelledError):
         await task
     async with lock_browser_profile(path, timeout_seconds=0):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="SingletonLock используется в Linux")
+async def test_container_lock_recovery_is_exclusive_and_scoped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Снимает только чужую контейнерную ссылку под замком штатного тома."""
+    directory = tmp_path / "profile"
+    directory.mkdir()
+    link = directory / "SingletonLock"
+    link.symlink_to("6f2996fa1ad1-7963")
+    monkeypatch.setattr("app.providers.browser_profile.socket.gethostname", lambda: "1557f25d892f")
+    async with lock_browser_profile(str(directory)):
+        assert link.is_symlink()
+        monkeypatch.setattr("app.providers.browser_profile._WORKER_PROFILE", directory)
+        with pytest.raises(ProviderUnavailable, match="занят"):
+            async with lock_browser_profile(str(directory), timeout_seconds=0):
+                pytest.fail("Профиль занят")
+        assert link.is_symlink()
+    async with lock_browser_profile(str(directory)):
+        assert not link.is_symlink()
+    for owner in ("1557f25d892f-812", "other-host-123", "unexpected"):
+        link.symlink_to(owner)
+        async with lock_browser_profile(str(directory)):
+            assert link.is_symlink()
+        link.unlink()
+    link.write_text("данные", encoding="utf-8")
+    async with lock_browser_profile(str(directory)):
+        assert link.read_text(encoding="utf-8") == "данные"
+
+
+async def test_browser_launch_timeout_is_distinct_from_page_timeout(
+    tmp_path: Path,
+) -> None:
+    """Прерывает зависший запуск до дедлайна каталога и освобождает профиль."""
+    chromium = MagicMock()
+    chromium.launch_persistent_context = AsyncMock(side_effect=PlaywrightTimeoutError("timeout"))
+    profile = str(tmp_path / "profile")
+    with pytest.raises(BrowserStartupError, match="Chromium не запустился") as error:
+        async with auto_ru_browser_context(
+            chromium, executable_path="chromium", args=[], proxy=None, profile_path=profile,
+        ):
+            pytest.fail("Браузер не был запущен")
+    assert isinstance(error.value.__cause__, PlaywrightTimeoutError)
+    assert 0 < chromium.launch_persistent_context.await_args.kwargs["timeout"] < 20_000
+    async with lock_browser_profile(profile, timeout_seconds=0):
         pass
 
 

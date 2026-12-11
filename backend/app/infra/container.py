@@ -6,12 +6,17 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.accounts.ports import AccountAdministration, SessionAccounts
+from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
+from app.accounts.registration import Registration
 from app.core.config import Settings, get_settings
+from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
 from app.infra.postgres import PostgresQuotes
+from app.infra.registration import PostgresRegistration
+from app.infra.seller_exclusions import PostgresSellerExclusions
+from app.infra.verification_mail import SmtpVerificationMail
 from app.mail.history import PostgresMailHistory
 from app.mail.ports import MailHistory, MailRetries
 from app.mail.store import MailStore
@@ -24,9 +29,18 @@ class ApplicationProvider(Provider):
 
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)
+    account_profiles = alias(source=AuthStore, provides=AccountProfiles)
     user_quotes = alias(source=PostgresQuotes, provides=UserQuotes)
     quote_files = alias(source=LocalFiles, provides=Files)
     mail_retries = alias(source=MailStore, provides=MailRetries)
+
+    @provide(scope=Scope.APP)
+    def seller_exclusions(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> SellerExclusions:
+        """Создаёт адаптер списка продавцов с отдельной сессией на операцию."""
+        return PostgresSellerExclusions(session_factory)
 
     @provide(scope=Scope.APP)
     async def engine(self) -> AsyncIterator[AsyncEngine]:
@@ -49,6 +63,18 @@ class ApplicationProvider(Provider):
         """Выдаёт сессию БД на время запроса или задания."""
         async with session_factory() as session:
             yield session
+
+    @provide(scope=Scope.REQUEST)
+    def registration(
+        self,
+        session: AsyncSession,
+        settings: Settings,
+    ) -> Registration:
+        """Создаёт сценарий регистрации с хранилищем PostgreSQL и отправителем SMTP."""
+        return Registration(
+            PostgresRegistration(session), SmtpVerificationMail(settings),
+            settings.auth_verification_daily_limit,
+        )
 
     @provide(scope=Scope.REQUEST)
     def quotes(self, session: AsyncSession) -> PostgresQuotes:

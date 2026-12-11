@@ -1,12 +1,14 @@
 import json
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
-from app.providers.drom import DromProvider
+from app.providers.drom import DromProvider, append_search_filters
+from app.services.leasing_selection import score_listing
 
 URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
 PHOTO = "https://s12.auto.drom.ru/photo/v2/example/gen600.jpg"
@@ -51,6 +53,123 @@ SEARCH_SPECS = f'''<a href="/toyota/camry/">Camry</a><div data-ftid="bulls-list_
 <div data-ftid="bull_subtitle">2.0 AT Black Edition</div>
 <div data-ftid="component_inline-bull-description">2.0 л (152 л.с.),
 гибрид, вариатор, передний, 8 912 км</div></div>'''
+
+
+async def test_petrol_e300_reaches_detail_and_keeps_hybrid_fuel() -> None:
+    """Догружает гибрид из краткой выдачи и подтверждает бензин по двигателю Дрома."""
+    url = "https://auto.drom.ru/moscow/mercedes-benz/e-class/849430688.html"
+    record = vehicle(
+        brand="Mercedes-Benz", model="E-Class", name="Mercedes-Benz E-Class",
+        vehicleModelDate="2026", datePublished=datetime.now(UTC).isoformat(),
+        offers={**vehicle()["offers"], "url": url},
+    )
+    summary = SEARCH_SPECS.replace(URL, url).replace("2.0 AT Black Edition", "E 300 AT")
+    detail = SPECS.replace("Toyota Camry, 2025", "Mercedes-Benz E-Class, 2026").replace(
+        "</table>",
+        '<tr><th data-ftid="property">Комплектация</th>'
+        '<td data-ftid="value">E 300 AT 4MATIC AMG Line Advanced</td></tr></table>',
+    )
+
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """В сводке виден только гибрид, в таблице также указан бензин."""
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=ld(record) + (detail if str(request.url) == url else summary),
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(handler))
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
+        fuel_type="petrol", year_from=2026, search_recent_days=14, search_colors=["black"],
+    )
+    car, = await provider.search(filters)
+    assert car.source_url == url and car.fuel_type == "hybrid"
+    assert score_listing(car, filters) is not None
+    strict = filters.model_copy(update={"search_request": "Бензин, гибриды не предлагать"})
+    assert await provider.search(strict) == []
+    assert score_listing(car, strict) is None
+
+
+async def test_single_drom_color_uses_canonical_search_path() -> None:
+    """Запрашивает страницу с цветом в пути, сохраняя фильтры письма Mercedes."""
+    requests: list[httpx.Request] = []
+
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """Имитирует редирект при старом URL и штатную пустую выдачу на каноническом."""
+        requests.append(request)
+        if "colorid[]" in request.url.params:
+            return httpx.Response(301, headers={
+                "Location": "/mercedes-benz/e-class/benzin/color-black/",
+            })
+        return httpx.Response(
+            200,
+            text="<h1>По заданным условиям не найдено ни одного объявления</h1>",
+            headers={"content-type": "text/html"},
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(handler))
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="E-Class",
+        modification="E 300 или E 350",
+        fuel_type="petrol",
+        search_colors=["black"],
+        search_in_stock=True,
+        search_no_damage=True,
+        search_max_mileage_km=10_000,
+        year_from=2026,
+    )
+    assert await provider.search(filters) == []
+    assert len(requests) == 2
+    for request in requests:
+        assert request.url.path == "/mercedes-benz/e-class/benzin/color-black/"
+        assert dict(request.url.params) == {
+            "whereabouts[]": "0", "unsold": "1", "damaged": "2",
+            "minyear": "2026", "maxprobeg": "10000",
+        }
+
+
+@pytest.mark.parametrize(
+    "banner",
+    [
+        '<div data-ftid="prevent_sold-title">Автомобиль снят с продажи</div>',
+        '<div data-ftid="prevent_sold_archived-title">Автомобиль снят с продажи</div>',
+        '<div data-ftid="bulletin-location-banner">Услуга покупки и привоза авто</div>',
+    ],
+)
+async def test_search_in_stock_excludes_unavailable_detail(
+    banner: str,
+) -> None:
+    """Исключает недоступную машину после загрузки страницы, даже если она есть в выдаче."""
+
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """Возвращает одну карточку выдачи и её детальную страницу с отметкой площадки."""
+        return httpx.Response(
+            200,
+            text=ld(vehicle()) + (banner if request.url.path.endswith(".html") else ""),
+            headers={"content-type": "text/html"},
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(handler))
+    assert await provider.search(CarSearchFilters(search_in_stock=True)) == []
+    assert (await provider.get_listing_by_url(URL)).source_url == URL
+
+
+def test_detail_reads_drom_seller_from_profile_link() -> None:
+    """Связывает публичное название продавца со ссылкой на его карточку."""
+    seller = (
+        '<a href="/example-dealer/">Тестовый автосалон</a>'
+        '<a href="/example-dealer/">Смотреть карточку продавца</a>'
+    )
+    (car,) = parse_drom_html(ld(vehicle()) + SPECS + seller, page_url=URL)
+    assert car.extra["seller_organization"] == "Тестовый автосалон"
 
 
 def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin():
@@ -237,6 +356,38 @@ async def test_provider_searches_the_requested_year_page():
         CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020)
     )
     assert calls[1] == "https://auto.drom.ru/toyota/camry/year-2020/"
+
+
+@pytest.mark.asyncio
+async def test_provider_keeps_city_on_model_and_year_routes() -> None:
+    """Запрашивает городскую страницу модели и отсеивает соседние города."""
+    paths: list[str] = []
+    summary = SEARCH_SPECS.replace('href="/toyota/camry/"', 'href="/novosibirsk/toyota/camry/"').replace(
+        'data-ftid="bull_subtitle"', 'data-ftid="bull_location"',
+    ).replace("2.0 AT Black Edition", "Новосибирск")
+    other_url = URL.replace("novosibirsk", "berdsk").replace("116283061", "116283062")
+    other = vehicle(offers={"url": other_url, "price": 3000000, "priceCurrency": "RUB"})
+
+    def reply(
+        request: httpx.Request,
+    ) -> httpx.Response:
+        """Отдаёт карточки города и ближайшего населённого пункта."""
+        paths.append(request.url.path)
+        body = (
+            SPECS + '<div data-ftid="city"><span data-ftid="value">Новосибирск</span></div>'
+            if request.url.path.endswith(".html")
+            else summary + ld(other) + summary.replace(URL, other_url).replace("Новосибирск", "Бердск")
+        )
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=ld(vehicle()) + body)
+
+    provider = DromProvider(transport=httpx.MockTransport(reply))
+    result = await provider.search(
+        CarSearchFilters(brand="Toyota", model="Camry", city="Новосибирск", year_from=2025),
+    )
+    assert paths == [
+        "/novosibirsk/toyota/", "/novosibirsk/toyota/camry/", urlsplit(URL).path,
+    ]
+    assert [listing.city for listing in result] == ["Новосибирск"]
 
 
 async def test_year_search_follows_only_advertised_pagination():
@@ -533,15 +684,23 @@ async def test_search_sends_requested_engine_and_price_sort_to_drom():
             sort_by_price=True,
         )
     )
-    from urllib.parse import parse_qs, urlsplit
-
     search_url = next(url for url in calls if "/benzin/" in url)
     query = parse_qs(urlsplit(search_url).query)
-    assert query["transmission[]"] == ["2", "5"]
-    assert query["minpower"] == query["maxpower"] == ["155"]
-    assert query["mv"] == ["1.9"] and query["xv"] == ["2.1"]
+    assert query["transmission[]"] == ["2", "3", "4", "5"]
+    assert query["minpower"] == ["155"] and "maxpower" not in query
+    assert query["mv"] == ["2.0"] and "xv" not in query
     assert query["privod"] == ["1"] and query["maxprobeg"] == ["10000"]
     assert query["order"] == ["price"]
+
+
+def test_robot_filter_uses_only_robot_code() -> None:
+    """Явный запрос робота передаёт Дрому только код роботизированной коробки."""
+    url, _ = append_search_filters(
+        CarSearchFilters(transmission="robot"),
+        "https://auto.drom.ru/porsche/panamera/",
+        "https://auto.drom.ru/porsche/",
+    )
+    assert parse_qs(urlsplit(url).query)["transmission[]"] == ["4"]
 
 
 @pytest.mark.parametrize("restricted", [False, True])

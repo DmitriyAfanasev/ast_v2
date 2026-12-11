@@ -20,13 +20,14 @@ from app.infra.models import (
     MailPendingReadFlag,
     MailPendingSentCopy,
 )
-from app.mail.models import MailRetryResult
+from app.mail.models import NO_OFFER_STATUS, MailRetryResult
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
 DELIVERY_UNKNOWN = (
     "Почтовый сервер не подтвердил отправку ответа. Проверьте доставку перед повторной отправкой."
 )
+_LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущей выборке объявлений не найден."
 
 
 def search_end() -> ColumnElement[datetime | None]:
@@ -198,7 +199,7 @@ class MailStore:
                     MailMessage.message_id == message_id,
                     MailMessage.validity == cursor.validity,
                     MailMessage.category == "request",
-                    MailMessage.status == "failed_or_delivery_unknown",
+                    MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
                     MailMessage.request_text.is_not(None),
                     MailMessage.request_text != "",
                     ~has_outgoing,
@@ -391,14 +392,14 @@ class MailStore:
             )
 
     async def claim_outgoing(self, message_id: str) -> RowMapping | None:
-        """Захватывает исходящее письмо перед попыткой SMTP."""
+        """Захватывает письмо для SMTP или закрывает старый ответ об отсутствии КП."""
         async with self.session.begin():
             stmt = update(MailPendingOutgoing).where(
                 *self.message_filter(MailPendingOutgoing, message_id),
                 MailPendingOutgoing.state == "queued",
                 MailPendingOutgoing.next_attempt <= func.now(),
             )
-            return (
+            entry = (
                 (
                     await self.session.execute(
                         stmt.values(state="sending").returning(
@@ -413,6 +414,40 @@ class MailStore:
                 .mappings()
                 .first()
             )
+            if entry is not None and await self._cancel_legacy_empty_reply(message_id):
+                return None
+            return entry
+
+    async def _cancel_legacy_empty_reply(
+        self,
+        message_id: str,
+    ) -> bool:
+        """Переносит ещё не отправленный ответ без КП в историю для проверки."""
+        cancelled = await self.session.scalar(
+            update(MailMessage)
+            .where(
+                *self.message_filter(MailMessage, message_id),
+                MailMessage.status == "queued",
+                MailMessage.category == "request",
+                MailMessage.response_has_pdf.is_(False),
+                MailMessage.response_text.startswith(_LEGACY_EMPTY_REPLY, autoescape=True),
+            )
+            .values(
+                status=NO_OFFER_STATUS,
+                processing_error="Ранее поиск завершился без КП. Повторите поиск, чтобы увидеть причины.",
+                response_text=None,
+                response_has_pdf=None,
+                updated_at=func.now(),
+            )
+            .returning(MailMessage.message_id)
+        )
+        if cancelled is None:
+            return False
+        await self.session.execute(delete(MailPendingOutgoing).where(
+            *self.message_filter(MailPendingOutgoing, message_id),
+            MailPendingOutgoing.state == "sending",
+        ))
+        return True
 
     async def retry_outgoing(self, message_id: str, attempts: int, delay: int) -> None:
         """Возвращает письмо в очередь после отказа до отправки."""

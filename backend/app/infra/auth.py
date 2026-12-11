@@ -1,24 +1,23 @@
 """Хранение учётных записей, сессий и ролей в PostgreSQL."""
 
-import secrets
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.errors import AccountAlreadyExists
-from app.accounts.models import AccountIdentity, SessionUser
+from app.accounts.models import AccountIdentity, AccountProfile, SessionUser
 from app.core.security import (
     DUMMY_HASH,
-    SESSION_SECONDS,
     hash_password,
     normalize_email,
     session_hash,
     verify_password,
 )
 from app.infra.models import LoginAttempt, Permission, Role, RolePermission, Session, User, UserRole
+from app.infra.session_tokens import issue_session
 
 
 class AuthStore:
@@ -67,6 +66,8 @@ class AuthStore:
                 return None
             user = await self.session.scalar(select(User).where(User.email == email))
             valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
+            if user and not user.email_confirmed:
+                return None
             if not user or not user.active or not valid:
                 if attempts is None:
                     attempts = LoginAttempt(email=email, failures=1, updated_at=now)
@@ -89,22 +90,8 @@ class AuthStore:
         old_session: str | None = None,
     ) -> str:
         """Создаёт сессию и аннулирует старую сессию в одной транзакции."""
-        session = secrets.token_urlsafe(32)
         async with self.session.begin():
-            now = (await self.session.execute(select(func.now()))).scalar_one()
-            await self.session.execute(delete(Session).where(Session.expires_at <= now))
-            if old_session:
-                await self.session.execute(
-                    delete(Session).where(Session.session_hash == session_hash(old_session))
-                )
-            self.session.add(
-                Session(
-                    session_hash=session_hash(session),
-                    user_id=user_id,
-                    expires_at=now + timedelta(seconds=SESSION_SECONDS),
-                )
-            )
-        return session
+            return await issue_session(self.session, user_id, old_session)
 
     async def get_user(
         self,
@@ -123,6 +110,7 @@ class AuthStore:
                             Session.session_hash == session_hash(session),
                             Session.expires_at > func.now(),
                             User.active.is_(True),
+                            User.email_confirmed.is_(True),
                         )
                     )
                 )
@@ -154,6 +142,55 @@ class AuthStore:
                 "roles": list(roles),
                 "permissions": list(permissions),
             }
+
+    async def get_profile(
+        self,
+        user_id: UUID,
+    ) -> AccountProfile | None:
+        """Читает имя и контакты, если аккаунт ещё активен."""
+        async with self.session.begin():
+            row = (await self.session.execute(
+                select(
+                    User.first_name,
+                    User.last_name,
+                    User.middle_name,
+                    User.phone,
+                    User.telegram,
+                    User.max_contact,
+                ).where(User.id == user_id, User.active.is_(True)),
+            )).one_or_none()
+            if row is None:
+                return None
+            return AccountProfile(
+                first_name=row.first_name,
+                last_name=row.last_name,
+                middle_name=row.middle_name,
+                phone=row.phone,
+                telegram=row.telegram,
+                max_contact=row.max_contact,
+            )
+
+    async def save_profile(
+        self,
+        user_id: UUID,
+        profile: AccountProfile,
+    ) -> AccountProfile | None:
+        """Обновляет личные данные активного аккаунта."""
+        async with self.session.begin():
+            saved_user = await self.session.scalar(
+                update(User)
+                .where(User.id == user_id, User.active.is_(True))
+                .values(
+                    first_name=profile.first_name,
+                    last_name=profile.last_name,
+                    middle_name=profile.middle_name,
+                    phone=profile.phone,
+                    telegram=profile.telegram,
+                    max_contact=profile.max_contact,
+                )
+                .returning(User.id),
+            )
+            return profile if saved_user is not None else None
 
     async def set_role(
         self,

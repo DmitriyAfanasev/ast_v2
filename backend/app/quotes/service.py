@@ -43,6 +43,8 @@ class QuoteService:
                 quote.platform,
                 manual_price_rub=quote.manual_price_rub,
                 equipment=quote.equipment,
+                branding=quote.branding,
+                contacts=quote.contacts,
                 report_stage=report_stage,
             )
             if not prepared.content.startswith(b"%PDF-"):

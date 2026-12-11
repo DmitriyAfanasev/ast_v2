@@ -1,10 +1,12 @@
 """Загрузчик Auto.ru через видимый браузер с новой временной сессией."""
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+import socket
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -12,12 +14,14 @@ from urllib.parse import urlsplit
 from playwright.async_api import (
     BrowserContext,
     BrowserType,
+    Page,
     ProxySettings,
     Response,
     Route,
     async_playwright,
 )
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -25,10 +29,56 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_diagnostics import screenshot_path
 from app.providers.browser_profile import lock_browser_profile
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
+_STARTUP_TIMEOUT_MS = 10_000
+
+
+class BrowserStartupError(ProviderUnavailable):
+    """Сообщает о сбое до начала обращения к Auto.ru."""
+
+
+async def resolve_static_host() -> str:
+    """Возвращает проверенный публичный IP сервера скриптов Auto.ru."""
+    try:
+        records = await asyncio.get_running_loop().getaddrinfo(
+            "st.avto.ru", 443, type=socket.SOCK_STREAM,
+        )
+        addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+    except (OSError, ValueError) as exc:
+        raise ProviderUnavailable("Auto.ru: не удалось определить адрес статических ресурсов") from exc
+    if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
+        raise ProviderUnavailable("Auto.ru: недопустимый адрес статических ресурсов")
+    return str(addresses[0])
+
+
+def allowed_pinned_request(
+    url: str,
+    method: str,
+    resource_type: str,
+) -> bool:
+    """Разрешает запросы к площадке и загрузку её публичных скриптов и стилей."""
+    parts = urlsplit(url)
+    try:
+        return (
+            parts.scheme == "https"
+            and parts.port in (None, 443)
+            and not parts.username
+            and not parts.password
+            and (
+                parts.hostname == "auto.ru"
+                or (
+                    parts.hostname == "st.avto.ru"
+                    and method == "GET"
+                    and resource_type in {"script", "stylesheet"}
+                )
+            )
+        )
+    except ValueError:
+        return False
 
 
 @asynccontextmanager
@@ -43,10 +93,19 @@ async def auto_ru_browser_context(
     """Открывает временный контекст или заблокированный сохраняемый профиль Auto.ru."""
     if profile_path:
         async with lock_browser_profile(profile_path):
-            context = await chromium.launch_persistent_context(
-                user_data_dir=profile_path, executable_path=executable_path, headless=False,
-                args=args, proxy=proxy, locale="ru-RU", service_workers="block",
-            )
+            try:
+                context = await chromium.launch_persistent_context(
+                    user_data_dir=profile_path, executable_path=executable_path, headless=False,
+                    args=args, proxy=proxy, locale="ru-RU", service_workers="block",
+                    timeout=_STARTUP_TIMEOUT_MS,
+                )
+            except PlaywrightTimeoutError as exc:
+                raise BrowserStartupError(
+                    f"Chromium не запустился за {_STARTUP_TIMEOUT_MS // 1000} с, "
+                    "проверьте блокировку профиля Auto.ru",
+                ) from exc
+            except PlaywrightError as exc:
+                raise BrowserStartupError("Не удалось запустить Chromium с профилем Auto.ru") from exc
             try:
                 yield context
             finally:
@@ -156,7 +215,9 @@ async def open_catalog_specs(page) -> None:
         )
 
 
-async def open_equipment_options(page) -> list[str]:
+async def open_equipment_options(
+    page: Page,
+) -> list[str]:
     """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
@@ -174,7 +235,11 @@ async def open_equipment_options(page) -> list[str]:
             )
         )[:200]
         try:
-            await panel.get_by_test_id("Curtain__closer").click(timeout=5000)
+            await page.keyboard.press("Escape")
+            try:
+                await panel.first.wait_for(state="hidden", timeout=1000)
+            except PlaywrightTimeoutError:
+                await panel.get_by_test_id("Curtain__closer").click(timeout=2000)
         except PlaywrightError:
             log.info("Auto.ru: не удалось закрыть список опций url=%s", page.url)
         log.info("Auto.ru: опции комплектации получены url=%s count=%s", page.url, len(result))
@@ -195,7 +260,12 @@ class VisibleAutoRuLoader:
         """Запоминает необязательный проверенный IP."""
         self.pinned_ip = pinned_ip
 
-    async def load(self, url: str) -> AutoRuPage:
+    async def load(
+        self,
+        url: str,
+        *,
+        validate: Callable[[AutoRuPage], None] | None = None,
+    ) -> AutoRuPage:
         """Открывает страницу и возвращает HTML с характеристиками каталога."""
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
@@ -205,8 +275,11 @@ class VisibleAutoRuLoader:
                 args = ["--no-sandbox", "--disable-dev-shm-usage"]
                 if self.pinned_ip:
                     address = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
+                    static_ip = await resolve_static_host()
+                    static_address = f"[{static_ip}]" if ":" in static_ip else static_ip
                     args += [
-                        f"--host-resolver-rules=MAP auto.ru {address}, MAP * ~NOTFOUND",
+                        f"--host-resolver-rules=MAP auto.ru {address}, "
+                        f"MAP st.avto.ru {static_address}, MAP * ~NOTFOUND",
                         "--no-proxy-server",
                         "--disable-quic",
                         "--disable-webrtc",
@@ -227,7 +300,14 @@ class VisibleAutoRuLoader:
                 ) as context:
                     pending: set[asyncio.Task] = set()
                     try:
-                        return await self._load_page(context, guard, url, pending)
+                        try:
+                            result = await self._load_page(context, guard, url, pending)
+                            if validate is not None:
+                                validate(result)
+                            return result
+                        except Exception:
+                            await self._save_error_screenshot(context)
+                            raise
                     finally:
                         for task in pending:
                             task.cancel()
@@ -235,6 +315,29 @@ class VisibleAutoRuLoader:
                             await asyncio.gather(*pending, return_exceptions=True)
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+
+    async def _save_error_screenshot(
+        self,
+        context: BrowserContext,
+    ) -> None:
+        """Сохраняет открытый экран при сбое, не подменяя исходное исключение."""
+        if not context.pages:
+            return
+        path = screenshot_path("auto_ru-error")
+        if path is None:
+            return
+        page = context.pages[-1]
+        try:
+            filters = page.get_by_text("Все фильтры", exact=True).first
+            if await filters.is_visible():
+                await filters.click(timeout=2000)
+        except PlaywrightError as exc:
+            log.warning("Browser error screenshot filters unavailable: %s", type(exc).__name__)
+        try:
+            await page.screenshot(path=str(path), timeout=5000, full_page=True)
+            log.info("Browser error screenshot saved: %s", path.name)
+        except (PlaywrightError, OSError) as exc:
+            log.warning("Browser error screenshot failed: %s", type(exc).__name__)
 
     async def _load_page(
         self,
@@ -289,19 +392,10 @@ class VisibleAutoRuLoader:
         if self.pinned_ip:
 
             async def restrict_request(route: Route) -> None:
-                """Пропускает только публичные HTTPS-запросы к Auto.ru, остальные блокирует."""
-                parts = urlsplit(route.request.url)
-                try:
-                    allowed = (
-                        parts.scheme == "https"
-                        and parts.hostname == "auto.ru"
-                        and parts.port in (None, 443)
-                        and not parts.username
-                        and not parts.password
-                    )
-                except ValueError:
-                    allowed = False
-                if allowed:
+                """Ограничивает запросы браузера проверенными адресами и типами ресурсов."""
+                if allowed_pinned_request(
+                    route.request.url, route.request.method, route.request.resource_type,
+                ):
                     await route.continue_()
                 else:
                     await route.abort()
@@ -312,8 +406,10 @@ class VisibleAutoRuLoader:
         guard._check_url(page.url)
         status = response.status if response else None
         title = await page.title()
-        if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
+        if is_access_challenge(title, page.url):
             raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
+        if status in {401, 403, 429, 439}:
+            raise ProviderAccessRestricted(f"Auto.ru ограничил доступ (HTTP {status})")
         if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(
                 f"Auto.ru отклонил запрос (HTTP {status})", status_code=status

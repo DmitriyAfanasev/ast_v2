@@ -1,9 +1,14 @@
 import re
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
+from app.domain.fuel import matches_fuel
+from app.domain.listing_data import is_out_of_stock
+from app.domain.location import matches_city
+from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import matches_transmission
 from app.pricing.engine import PricingEngine
 
 
@@ -44,28 +49,77 @@ class Provider(Protocol):
         ...
 
 
-def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
+@runtime_checkable
+class SupplementalSearchProvider(Protocol):
+    """Описывает поиск новых карточек после исчерпания исходной выдачи."""
+
+    async def search_additional(
+        self,
+        filters: CarSearchFilters,
+    ) -> list[CarListing]:
+        """Возвращает только дополнительные проверенные карточки."""
+        ...
+
+
+def matches_stock(
+    listing: CarListing,
+    filters: CarSearchFilters,
+) -> bool:
+    """Исключает карточки, которые площадка пометила как недоступные, при поиске в наличии."""
+    return not filters.search_in_stock or not is_out_of_stock(listing)
+
+
+def matches(
+    listing: CarListing,
+    filters: CarSearchFilters,
+    *,
+    allow_missing: bool = False,
+) -> bool:
     """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
+    if not matches_stock(listing, filters) or not matches_fuel(
+        listing, filters, allow_missing=allow_missing,
+    ):
+        return False
     for field in (
         "make",
         "model",
-        "fuel",
-        "transmission",
         "color",
-        "engine_volume_cm3",
-        "power_hp",
     ):
         wanted = getattr(filters, field)
         actual = getattr(listing, field)
         if actual is None and allow_missing:
             continue
         if field == "model" and wanted and actual:
+            if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):
+                continue
             if re.sub(r"[\s_-]+", "", str(wanted).casefold()) == re.sub(
                 r"[\s_-]+", "", str(actual).casefold()
             ):
                 continue
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
+    if filters.city and not (
+        (not listing.city and allow_missing) or matches_city(listing.city, filters.city)
+    ):
+        return False
+    if filters.transmission and not (
+        (listing.transmission is None and allow_missing)
+        or matches_transmission(filters.transmission, listing.transmission)
+    ):
+        return False
+    if filters.power_hp is not None and (
+        (listing.power_hp is None and not allow_missing)
+        or (listing.power_hp is not None and listing.power_hp < filters.power_hp)
+    ):
+        return False
+    if filters.engine_volume_cm3 is not None and (
+        (listing.engine_volume_cm3 is None and not allow_missing)
+        or (
+            listing.engine_volume_cm3 is not None
+            and listing.engine_volume_cm3 < filters.engine_volume_cm3
+        )
+    ):
+        return False
     if filters.countries and listing.country not in filters.countries:
         return False
     if filters.currency and listing.currency != filters.currency:

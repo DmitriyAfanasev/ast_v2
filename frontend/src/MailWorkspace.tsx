@@ -33,6 +33,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 
 const statuses: Record<string, string> = {
   pending_processing: 'Ожидает обработки', processing: 'В обработке', queued: 'Ожидает отправки', sending: 'Отправляется',
   sent: 'Ответ отправлен', failed_or_delivery_unknown: 'Нужна проверка',
+  no_offer: 'Поиск завершён',
   classification_uncertain: 'Тип не определён', invalid_message: 'Ошибка чтения', ignored_other: 'Не заявка',
 };
 const stageLabels: Record<MailStage, string> = {
@@ -45,7 +46,7 @@ const stageLabels: Record<MailStage, string> = {
   creating_pdf: 'Создаём PDF',
   preparing_reply: 'Готовим ответ',
 };
-const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром' };
+const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', codex: 'Codex' };
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };
@@ -87,7 +88,7 @@ function statusFor(item: MailItem) {
 function attentionReason(item: MailItem) {
   if (item.processing_error) return item.processing_error;
   if (item.outgoing_state === 'unknown') return 'Почтовый сервер не подтвердил отправку ответа.';
-  if (['failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(item.status)) {
+  if (['no_offer', 'failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(item.status)) {
     return 'Причина для этой записи не сохранена.';
   }
   return null;
@@ -100,6 +101,13 @@ function listingLink(url: string | null) {
   if (!url) return null;
   try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : null; }
   catch { return null; }
+}
+
+function reviewReason(reason: string) {
+  return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru)\/[^\s,]+)/g).map((part, index) => {
+    const url = index % 2 === 1 ? listingLink(part) : null;
+    return url ? <a key={index} href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a> : part;
+  });
 }
 
 export default function MailWorkspace() {
@@ -205,7 +213,7 @@ export default function MailWorkspace() {
     <div className="workspace-heading"><div><p className="workspace-kicker"><span/> ДОСТУП АДМИНИСТРАТОРА</p><h1>Почтовые <span>заявки.</span></h1><p>Входящие запросы, ответы и результаты обработки в одном месте.</p></div><a className="workspace-history-link" href="/quote">Мои КП</a></div>
     {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>.</div>}
     <section className="mail-toolbar" aria-label="Период истории"><div><label htmlFor="mail-day">День получения</label><div className="mail-date-controls"><input id="mail-day" type="date" value={day} onChange={event => changeDay(event.target.value)}/><button className={!day ? 'active' : ''} onClick={() => changeDay('')}>Все даты</button><button onClick={() => changeDay(initialDate())}>Сегодня</button></div><p>Часовой пояс: {timeZone}</p></div><button className="history-refresh" disabled={loading || navigating || sessionExpired} onClick={() => setRevision(value => value + 1)}>↻ Обновить</button></section>
-    <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>ТРЕБУЮТ ПРОВЕРКИ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
+    <div className="mail-stats" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}><div><span>ЗАЯВОК {day ? 'ЗА ДЕНЬ' : 'ВСЕГО'}</span><strong>{page?.requests ?? '—'}</strong></div><div><span>НА ЭТИ ЗАЯВКИ ОТВЕЧЕНО</span><strong>{page?.sent ?? '—'}</strong></div><div><span>БЕЗ КП ИЛИ НА ПРОВЕРКЕ</span><strong>{page?.needs_attention ?? '—'}</strong></div></div>
     <section className="mail-history" aria-labelledby="mail-history-title"><div className="history-heading"><div><p className="workspace-overline">ПОЧТА</p><h2 id="mail-history-title">История обращений</h2><p>{day ? 'Письма, полученные за выбранный день.' : 'Все записи, включая перенесённые без даты.'}</p></div></div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
       {retryError && <div className="workspace-notice workspace-notice-error" role="alert">{retryError}</div>}
@@ -214,12 +222,25 @@ export default function MailWorkspace() {
         {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <div className="mail-list">{page.items.map(item => {
           const status = statusFor(item);
           const reason = attentionReason(item);
+          const noOffer = status === 'no_offer';
           const statusLabel = item.outgoing_state === 'unknown' ? 'Доставка не подтверждена'
             : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
             : statuses[status] ?? status;
-          const statusClass = status === 'sent' ? 'ready' : status === 'failed_or_delivery_unknown' || status === 'invalid_message' || status === 'classification_uncertain' ? 'failed' : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
+          const statusClass = status === 'sent' ? 'ready'
+            : noOffer ? 'search-complete'
+            : ['failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(status) ? 'failed'
+            : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
           const listing = listingLink(item.listing_url);
           const providers = item.status !== 'processing' ? providerProgress(item) : '';
+          const retryable = (noOffer || status === 'failed_or_delivery_unknown')
+            && item.category === 'request' && !item.outgoing_state;
+          const review = reason && <div className={`workspace-notice ${noOffer ? 'mail-review' : 'workspace-notice-error'}`}>
+            <strong>{noOffer ? 'Результат подбора' : 'Причина'}</strong>
+            <div className="mail-review-reason">{reviewReason(reason)}</div>
+            {retryable && <button className="mail-retry" onClick={() => void retryRequest(item)} disabled={retryingMessageId !== null || loading || navigating || sessionExpired}>
+              {retryingMessageId === item.message_id ? 'Повторяем поиск…' : '↻ Повторить поиск'}
+            </button>}
+          </div>;
           return (
             <details className="mail-entry" key={item.message_id}>
               <summary>
@@ -238,19 +259,16 @@ export default function MailWorkspace() {
                 </div>
               </summary>
               <div className="mail-entry-content">
+                {noOffer && review}
                 <div>
-                  {reason && <div className="workspace-notice workspace-notice-error"><strong>Причина</strong><div>{reason}</div>
-                    {status === 'failed_or_delivery_unknown' && item.category === 'request' && !item.outgoing_state && <button className="mail-retry" onClick={() => void retryRequest(item)} disabled={retryingMessageId !== null || loading || navigating || sessionExpired}>
-                      {retryingMessageId === item.message_id ? 'Повторяем поиск…' : '↻ Повторить поиск'}
-                    </button>}
-                  </div>}
+                  {!noOffer && review}
                   {providers && <p className="mail-provider-result">{providers}</p>}
                   <h3>Текст обращения</h3>
                   <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>
                 </div>
                 <div>
-                  <h3>{status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3>
-                  <p className="mail-message">{item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>
+                  <h3>{noOffer ? 'Ответ клиенту' : status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3>
+                  <p className="mail-message">{noOffer ? 'Ответ не отправлялся.' : item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>
                   {item.response_has_pdf && (
                     <p className="mail-attachment">
                       <a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">

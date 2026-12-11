@@ -1,0 +1,219 @@
+"""Сводка решений по объявлениям для сотрудника, обрабатывающего заявку."""
+
+from dataclasses import dataclass, field
+
+from app.domain.errors import InvalidListing
+from app.domain.mercedes import e_class_search_indexes
+from app.domain.photo_colors import COLOR_NAMES, PhotoColorRequirements, photo_color_requirements
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.urls import validate_public_url
+
+_SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
+_LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
+_FUELS = {"petrol": "бензин", "diesel": "дизель", "hybrid": "гибрид",
+          "electric": "электро", "lpg": "газ"}
+_CRITERIA = {
+    "brand": "другая марка",
+    "model": "другая модель или не подтверждено поколение",
+    "restyling": "не подтверждён запрошенный рестайлинг",
+    "modification": "не подтверждена нужная модификация",
+    "trim": "не подтверждена нужная комплектация",
+    "city": "другой город или город не указан",
+    "year_from": "год ниже требуемого или не указан",
+    "year_to": "год выше требуемого или не указан",
+    "engine_volume_cm3": "не подходит объём двигателя",
+    "fuel_type": "другой тип топлива или тип не указан",
+    "transmission": "другая коробка передач или коробка не указана",
+    "drive": "другой привод или привод не указан",
+    "body_type": "другой кузов или кузов не указан",
+    "steering_wheel": "не подходит расположение руля",
+    "color": "не подходит цвет кузова",
+    "power_hp": "не подходит мощность двигателя",
+    "vehicle_condition": "не подходит состояние автомобиля",
+    "max_mileage_km": "пробег выше заданного",
+}
+
+
+def describe_filter_rejection(
+    reasons: list[str],
+    *,
+    listing_city: str | None = None,
+    requested_city: str | None = None,
+) -> str:
+    """Переводит коды проверки фильтров в короткие объяснения для админки."""
+    messages = []
+    for reason in reasons:
+        if reason == "demonstration=True":
+            messages.append("демонстрационная карточка")
+        elif reason.startswith("currency="):
+            messages.append("цена указана не в рублях")
+        elif reason.startswith("price="):
+            messages.append("нет положительной цены")
+        elif reason == "city" and requested_city:
+            messages.append(
+                f"в объявлении указан город «{listing_city}», в заявке «{requested_city}»"
+                if listing_city
+                else f"в объявлении не указан город (в заявке «{requested_city}»)"
+            )
+        elif reason in _CRITERIA:
+            messages.append(_CRITERIA[reason])
+    return "Не соответствует заявке: " + ", ".join(messages) if messages else (
+        "Не удалось подтвердить соответствие параметрам заявки."
+    )
+
+
+def describe_interior_rejection(
+    reason: str,
+    *,
+    checked_photos: bool = False,
+    photo_color: str | None = None,
+) -> str:
+    """Различает запрещённый цвет салона и отсутствие подтверждения."""
+    if reason == "interior_color_excluded":
+        if not checked_photos:
+            return "В объявлении указан запрещённый цвет салона."
+        color = COLOR_NAMES.get(photo_color or "")
+        return (
+            f"По фотографиям салон запрещённого цвета ({color})."
+            if color else "По фотографиям салон запрещённого цвета."
+        )
+    if checked_photos:
+        return "По фотографиям не удалось подтвердить цвет салона."
+    return "Цвет салона не подтверждён, снимков для проверки нет."
+
+
+def describe_photo_color_rejection(
+    colors: PhotoColorRequirements,
+    body: str | None,
+    interior: str | None,
+) -> str | None:
+    """Различает несовпадение, прямой запрет и отсутствие подтверждения по снимкам."""
+    for part, rule, observed in (
+        ("кузова", colors.body, body),
+        ("салона", colors.interior, interior),
+    ):
+        if observed is None or rule.accepts(observed):
+            continue
+        actual = COLOR_NAMES.get(observed, observed)
+        if observed in rule.excluded:
+            if part == "салона":
+                return describe_interior_rejection(
+                    "interior_color_excluded", checked_photos=True, photo_color=observed,
+                )
+            return f"По фотографиям кузов запрещённого цвета ({actual})."
+        wanted = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)
+        return f"По фотографиям цвет {part} — {actual}, в заявке — {wanted}."
+    if not colors.body.accepts(body):
+        return "По фотографиям не удалось подтвердить цвет кузова."
+    if not colors.interior.accepts(interior):
+        return "По фотографиям не удалось подтвердить цвет салона."
+    return None
+
+
+@dataclass(frozen=True)
+class ListingDecision:
+    """Хранит видимое обозначение объявления и причину, по которой не подготовлено КП."""
+
+    caption: str
+    reason: str | None = None
+
+
+@dataclass
+class OfferDiagnostics:
+    """Собирает решения по объявлениям одного поиска без записи в базу."""
+
+    _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
+    _search_lines: tuple[str, ...] = ()
+
+    def record_search(
+        self,
+        filters: CarSearchFilters,
+    ) -> None:
+        """Запоминает параметры, с которыми начался поиск по площадкам."""
+        query = " ".join(part for part in (filters.brand, filters.model) if part)
+        regions = filters.city or "все регионы России"
+        lines = [
+            f"Поиск по запросу «{query}»" if query else "Параметры поиска",
+            "• Раздел площадок — «Все»",
+            f"• География — {regions}",
+        ]
+        indexes = e_class_search_indexes(filters)
+        if len(indexes) > 1:
+            variants = ", ".join(f"E {index}" for index in indexes)
+            lines.append(f"• Отдельные поиски — {variants}")
+        elif filters.modification:
+            lines.append(f"• Модификация — {filters.modification}")
+        if filters.search_colors:
+            colors = " или ".join(COLOR_NAMES.get(color, color) for color in filters.search_colors)
+            lines.append(f"• Цвет кузова — {colors}")
+        requested = photo_color_requirements(filters)
+        for label, rule in (("кузова", requested.body), ("салона", requested.interior)):
+            if rule.allowed and (label == "салона" or not filters.search_colors):
+                names = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)
+                lines.append(f"• Цвет {label} — {names}")
+            if rule.excluded:
+                names = ", ".join(COLOR_NAMES.get(color, color) for color in rule.excluded)
+                lines.append(f"• Исключены цвета {label} — {names}")
+        if filters.fuel_type:
+            lines.append(f"• Топливо — {_FUELS.get(filters.fuel_type, filters.fuel_type)}")
+        if filters.year_from is not None and filters.year_to is not None:
+            year = (
+                str(filters.year_from)
+                if filters.year_from == filters.year_to
+                else f"{filters.year_from}–{filters.year_to}"
+            )
+            lines.append(f"• Год выпуска — {year}")
+        elif filters.year_from is not None:
+            lines.append(f"• Год выпуска — от {filters.year_from}")
+        elif filters.year_to is not None:
+            lines.append(f"• Год выпуска — до {filters.year_to}")
+        if filters.search_max_mileage_km is not None:
+            mileage = f"{filters.search_max_mileage_km:,}".replace(",", " ")
+            lines.append(f"• Пробег — до {mileage} км")
+        if filters.search_recent_days is not None:
+            lines.append(f"• Период публикации — последние {filters.search_recent_days} дн.")
+        if filters.search_in_stock:
+            lines.append("• Наличие — в наличии, непроданные")
+        if filters.search_no_damage:
+            lines.append("• Состояние — не битые")
+        self._search_lines = tuple(lines)
+
+    def observe(
+        self,
+        listing: CarListing,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Добавляет найденную карточку или сохраняет последнюю причину отказа."""
+        key = (listing.source, listing.external_id)
+        if reason is None and key in self._entries:
+            return
+        vehicle = " ".join((listing.title or f"{listing.brand} {listing.model}").split())[:140]
+        source = _SOURCES.get(listing.source, listing.source)
+        reference = f"№ {listing.external_id}"
+        if listing.source_url:
+            try:
+                reference = validate_public_url(listing.source_url, _LISTING_HOSTS)
+            except InvalidListing:
+                pass
+        caption = f"{vehicle}, {source} {reference}"
+        if listing.price > 0 and listing.currency == "RUB":
+            price = f"{listing.price:,.0f}".replace(",", " ")
+            caption += f", {price} ₽"
+        self._entries[key] = ListingDecision(caption, reason)
+
+    def summary(
+        self,
+        message: str | None = None,
+    ) -> str:
+        """Формирует текст для истории заявок и различает пустую выборку и отказы."""
+        lines = [*self._search_lines, ""] if self._search_lines and message is None else []
+        lines.append(message or "Подходящих вариантов не найдено.")
+        if not self._entries:
+            return "\n".join(lines)
+        lines.append(f"Найдено карточек: {len(self._entries)}.")
+        lines.extend(
+            f"• {entry.caption} — {entry.reason or 'Карточка не дошла до окончательного отбора.'}"
+            for entry in self._entries.values()
+        )
+        return "\n".join(lines)

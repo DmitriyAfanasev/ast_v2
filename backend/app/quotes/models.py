@@ -6,6 +6,8 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
+from app.domain.quote_contacts import QuoteContacts
+
 
 class Status(StrEnum):
     """Описывает состояние заявки."""
@@ -14,6 +16,13 @@ class Status(StrEnum):
     PROCESSING = "processing"
     READY = "ready"
     FAILED = "failed"
+
+
+class QuoteBranding(StrEnum):
+    """Определяет оформление предложения."""
+
+    AST = "ast"
+    ANONYMOUS = "anonymous"
 
 
 class QuoteStage(StrEnum):
@@ -44,10 +53,12 @@ class Quote:
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
     equipment: list[str] | None = None
+    branding: QuoteBranding = QuoteBranding.AST
     processing_stage: QuoteStage | None = None
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None
     processing_finished_at: datetime | None = None
+    contacts: QuoteContacts | None = None
 
 
 @dataclass(frozen=True)

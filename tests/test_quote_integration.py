@@ -29,7 +29,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     class Processor:
         prices = []
 
-        async def prepare(self, url, platform, *, manual_price_rub=None, report_stage=None):
+        async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, branding="ast", report_stage=None, contacts=None):
             Processor.prices.append((url, manual_price_rub))
             await report_stage(QuoteStage.PREPARING_PHOTOS)
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))

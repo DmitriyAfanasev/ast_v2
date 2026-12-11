@@ -1,6 +1,46 @@
 """Shared listing/filter vocabulary; unknown values stay visible, never guessed."""
 
 import re
+from typing import Literal
+
+type Restyling = Literal["any"] | int
+
+_RESTYLING_MARKER = re.compile(
+    r"(?<!\w)(?:(?P<before>[1-9])(?:[-‑–]?(?:й|ый|ой))?\s+)?"
+    r"(?:рестайлинг|ристайлинг|ристалинг|ресталинг|рестайл|фейслифт(?:инг)?|facelift)\b"
+    r"(?:(?:\s*[-–:]\s*|\s+)(?P<after>[1-9])(?:[-‑–]?(?:й|ый|ой))?(?!\w))?",
+    re.IGNORECASE,
+)
+
+
+def _restyling_value(
+    marker: re.Match[str],
+) -> Restyling:
+    """Возвращает номер рестайлинга или отмечает наличие без номера."""
+    number = marker["after"] or marker["before"]
+    return int(number) if number else "any"
+
+
+def restyling_from_label(
+    label: str,
+) -> Restyling | None:
+    """Распознаёт рестайлинг в заголовке объявления или поле поколения."""
+    marker = _RESTYLING_MARKER.search(label)
+    return _restyling_value(marker) if marker else None
+
+
+def split_model_restyling(
+    model: str,
+) -> tuple[str, Restyling | None]:
+    """Отделяет обозначение рестайлинга в конце названия модели."""
+    label = model.strip().rstrip(".")
+    for marker in _RESTYLING_MARKER.finditer(label):
+        if marker.end() == len(label):
+            family = re.sub(r"[\s,-]+(?:новый|последний)\s*$", "", label[:marker.start()], flags=re.I)
+            family = family.rstrip(" ,-")
+            if family:
+                return family, _restyling_value(marker)
+    return model, None
 
 COLORS = {
     "black": ("black", "schwarz", "черный", "чёрный", "검정", "검정색", "검은색", "블랙", "흑색"),
@@ -64,6 +104,20 @@ TABLES = {
     "transmission": TRANSMISSIONS,
     "drive": DRIVES,
 }
+
+
+def matches_transmission(
+    requested: str,
+    actual: str | None,
+) -> bool:
+    """Сопоставляет автоматическую группу и конкретные типы коробок передач."""
+    if actual is None:
+        return False
+    wanted = normalize_taxonomy("transmission", requested)
+    found = normalize_taxonomy("transmission", actual)
+    if wanted == "automatic":
+        return found in {"automatic", "robot", "cvt"}
+    return wanted == found
 
 
 def color_alternatives(value: str | None) -> list[str]:

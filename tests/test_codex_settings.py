@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
+from app.llm.codex_cli import CodexClient
 from app.llm.leasing import leasing_client, photo_client
 
 
@@ -48,3 +50,49 @@ def test_codex_models_default_by_task():
         "gpt-6.1-terra",
         "medium",
     )
+
+
+@pytest.mark.asyncio
+async def test_codex_editor_only_reads_and_cleans_its_own_output(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Использует UUID события запуска для чтения и очистки результата одного сеанса."""
+    image_root = tmp_path / "generated_images"
+    thread_id = str(uuid4())
+    own_folder = image_root / thread_id
+    another_job = image_root / str(uuid4())
+    another_job.mkdir(parents=True)
+    (another_job / "result.png").write_bytes(b"other image")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+
+    class Process:
+        """Имитирует завершение процесса CLI."""
+
+        returncode = 0
+
+        async def communicate(
+            self,
+            prompt: bytes,
+        ) -> tuple[bytes, bytes]:
+            """Подтверждает передачу инструкции через stdin."""
+            assert prompt == b"remove sign"
+            return b"", b""
+
+    async def create_process(
+        *args: str,
+        **kwargs,
+    ) -> Process:
+        """Создаёт результат в папке потока и пишет идентификатор в событие."""
+        assert args[args.index("--sandbox") + 1] == "read-only"
+        assert args[args.index("--disable") + 1] == "shell_tool"
+        assert Path(args[args.index("--image") + 1]).read_bytes() == b"original image"
+        own_folder.mkdir()
+        (own_folder / "result.png").write_bytes(b"edited image")
+        kwargs["stdout"].write(json.dumps({"type": "thread.started", "thread_id": thread_id}).encode())
+        return Process()
+
+    monkeypatch.setattr("app.llm.codex_cli.asyncio.create_subprocess_exec", create_process)
+    assert await CodexClient().edit_image("remove sign", b"original image") == b"edited image"
+    assert not own_folder.exists()
+    assert (another_job / "result.png").read_bytes() == b"other image"

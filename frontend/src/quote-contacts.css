@@ -1,0 +1,25 @@
+.quote-contact-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.quote-contact-fields label:first-child {
+  grid-column: 1 / -1;
+}
+
+.quote-contact-fields input {
+  display: block;
+  margin-top: 6px;
+}
+
+.quote-contact-preview-note {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 650px) {
+  .quote-contact-fields {
+    grid-template-columns: 1fr;
+  }
+}

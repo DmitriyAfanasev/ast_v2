@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { confirmEmail, login, register, resendVerification } from './auth';
+import { confirmEmail, login, profileSetupHash, register, resendVerification } from './auth';
 
 type Mode = 'login' | 'register' | 'resend' | 'verify';
 
@@ -48,7 +48,7 @@ export default function LoginSection() {
           return;
         }
         await confirmEmail(token, password);
-        window.location.replace('/quote');
+        window.location.replace(`/quote${profileSetupHash}`);
       } else if (mode === 'register') {
         await register(email);
         switchMode('resend', 'Письмо отправлено. Проверьте входящие и папку «Спам».');

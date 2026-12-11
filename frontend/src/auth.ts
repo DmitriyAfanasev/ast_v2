@@ -20,6 +20,7 @@ export type AccountProfile = {
 };
 
 export const mailHistoryPermission = 'mail.history.read';
+export const profileSetupHash = '#complete-profile';
 
 export function login(credentials: { email: FormDataEntryValue | null; password: FormDataEntryValue | null }) {
   return request<LoginResponse>('/api/auth/login', {

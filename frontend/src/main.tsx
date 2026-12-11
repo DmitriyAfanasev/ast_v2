@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { loadSessionUser, logout, mailHistoryPermission, type SessionUser } from './auth';
+import { loadSessionUser, logout, mailHistoryPermission, profileSetupHash, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
 import MailWorkspace from './MailWorkspace';
-import ProfilePage from './ProfilePage';
+import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
 import SellerExclusions from './SellerExclusions';
 
@@ -41,6 +41,7 @@ type WorkspaceProps = {
 };
 
 function Workspace({ path, checking, user }: WorkspaceProps) {
+  const [showSetup, setShowSetup] = useState(() => window.location.hash === profileSetupHash);
   if (checking) {
     return <div className="container quote-page">Проверяем сессию…</div>;
   }
@@ -54,7 +55,12 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
     );
   }
   if (path === '/quote') {
-    return <QuoteWorkspace/>;
+    return (
+      <>
+        <QuoteWorkspace/>
+        {showSetup && <ProfileEditor onFinish={() => setShowSetup(false)}/>}
+      </>
+    );
   }
   if (path === '/profile') {
     return <ProfilePage email={user.email}/>;

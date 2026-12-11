@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from dishka import AsyncContainer, make_async_container
+from dishka import AsyncContainer, Provider, Scope, make_async_container
 from faststream import FastStream
 from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
@@ -28,6 +28,7 @@ from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
 from app.infra.postgres import PostgresQuotes
 from app.infra.redis_adapters import StreamQueue
+from app.providers.avito import AvitoProvider
 from app.quotes.ports import Files, ListingProcessor
 from app.quotes.service import QuoteService
 
@@ -200,7 +201,9 @@ def require_worker() -> QuoteWorker:
 @asynccontextmanager
 async def lifespan() -> AsyncIterator[None]:
     """Создаёт общие ресурсы воркера и освобождает их при остановке."""
-    container = make_async_container(ApplicationProvider())
+    adapters = Provider()
+    adapters.provide(AvitoProvider, scope=Scope.APP)
+    container = make_async_container(ApplicationProvider(), adapters)
     try:
         queue = StreamQueue(broker, runtime.queue_stream)
         redis = Redis.from_url(runtime.queue_url)
@@ -214,7 +217,7 @@ async def lifespan() -> AsyncIterator[None]:
                     raise
             worker = QuoteWorker(
                 container=container,
-                processor=DirectListingProcessor(),
+                processor=DirectListingProcessor(avito=await container.get(AvitoProvider)),
                 files=LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes")),
                 queue=queue,
                 redis=redis,

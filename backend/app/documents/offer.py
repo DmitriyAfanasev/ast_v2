@@ -18,8 +18,8 @@ from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
-from app.domain.taxonomy import normalize_taxonomy
-from app.quotes.models import QuoteBranding
+from app.domain.taxonomy import normalize_brand, normalize_taxonomy
+from app.quotes.models import QuoteBranding, VehicleInfo
 from app.services.leasing_selection import LeasingCandidate
 from app.services.photo_review import ReviewedPhotos
 
@@ -135,7 +135,7 @@ def display_trim(
     value: object,
 ) -> str:
     """Возвращает название комплектации, исключая счётчик опций."""
-    text = " ".join(str(value or "").split())
+    text = " ".join(str(value or "").replace("_", " ").split())
     if re.fullmatch(r"\d+\s+опци(?:я|и|й)", text, re.IGNORECASE):
         return ""
     return text
@@ -145,10 +145,50 @@ def display_model(
     value: str,
 ) -> str:
     """Преобразует код модели площадки в название для печати."""
-    value = value.strip().replace("_", "-")
-    if value.islower() and (re.fullmatch(r"[a-z]+-?\d+[a-z0-9-]*", value) or re.fullmatch(r"[a-z]{2}", value)):
+    value = value.strip()
+    if re.fullmatch(r"[A-Za-z]{1,3}_\d+[A-Za-z0-9-]*", value):
+        value = value.replace("_", "-")
+    value = " ".join(value.replace("_", " ").split())
+    if re.fullmatch(r"[a-z]+-?\d+[a-z0-9-]*|[a-z]{2}|dbx", value):
         return value.upper()
-    return value
+    return value.title() if value.islower() and "-" not in value else value
+
+
+def _name_pattern(
+    value: str,
+) -> str:
+    """Разрешает в заголовке пробел или дефис между частями кода площадки."""
+    return r"[\s-]+".join(re.escape(part) for part in re.split(r"[\s_-]+", value))
+
+
+def display_vehicle(
+    listing: CarListing,
+) -> VehicleInfo:
+    """Берёт написание из заголовка только при совпадении марки и модели с карточкой."""
+    make = listing.brand
+    model = listing.model
+    attributes = listing.extra.get("attributes")
+    heading = attributes.get("Заголовок") if isinstance(attributes, dict) else None
+    pattern = re.compile(
+        rf"(?<!\w)({_name_pattern(make)})\s+({_name_pattern(model)})(?!\w)",
+        re.IGNORECASE,
+    )
+    for title in (heading, listing.title):
+        if not isinstance(title, str):
+            continue
+        match = pattern.search(" ".join(title.split()))
+        if match:
+            if make.islower() or "_" in make:
+                make = match[1]
+            if model.islower() or "_" in model or (model.isupper() and not match[2].islower()):
+                model = match[2]
+            break
+    if "_" in make:
+        make = " ".join(part.title() if part.islower() else part for part in make.split("_"))
+    make = normalize_brand(make) or make
+    if make.islower():
+        make = make.upper() if len(make) <= 3 else make.title()
+    return VehicleInfo(make, display_model(model), listing.year)
 
 
 def hero_trim(
@@ -239,7 +279,7 @@ def _cover_fields(
         )
     drive = str(attributes.get("Привод") or "").strip()
     drive = drive[:1].upper() + drive[1:]
-    model = display_model(listing.model)
+    vehicle = display_vehicle(listing)
     trim = display_trim(listing.extra.get("equipment_display"))
     is_new_without_mileage = (
         listing.mileage_km in (None, 0) and listing.extra.get("vehicle_condition") == "new"
@@ -254,10 +294,8 @@ def _cover_fields(
     data.update({key: "—" for key in data})
     data.update(
         {
-            "MAKE": (listing.brand.upper() if len(listing.brand) <= 3 else listing.brand.title())
-            if listing.brand.islower()
-            else listing.brand,
-            "MODEL_MAIN": model,
+            "MAKE": vehicle.make,
+            "MODEL_MAIN": vehicle.model,
             "MODEL_SUFFIX": "",
             "YEAR": str(listing.year or "—"),
             "MILEAGE": (
@@ -277,7 +315,7 @@ def _cover_fields(
             "PRICE_LABEL": "Предварительная цена",
             "PRICE_INCLUDES": price_note,
             "TRIM": trim,
-            "HERO_TRIM": hero_trim(model, trim),
+            "HERO_TRIM": hero_trim(vehicle.model, trim),
             "FUEL_DRIVE": f"{fuel} · {drive}" if drive else fuel,
             "BODY_TYPE": str(attributes.get("Кузов") or "").strip(),
             "INTERIOR_COLOR": interior_color,
@@ -441,7 +479,6 @@ def _cover_template(
 
 
 def _cover_html(
-    listing: CarListing,
     data: dict[str, object],
     images: list[bytes],
     features: list[str],
@@ -486,12 +523,13 @@ def _cover_html(
         if sum(map(len, features)) > MAX_PRINTED_FEATURES * 65 else ""
     )
     contact_styles = _contact_styles(contact_parts)
+    model_length = len(str(data["MODEL_MAIN"]))
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
     html = html.replace(
         "</style>",
         ".hx{width:48mm}.chips{display:block}"
-        f".hx .model{{font-size:{45 if len(listing.model) <= 4 else 30 if len(listing.model) <= 9 else 23}pt}}"
+        f".hx .model{{font-size:{45 if model_length <= 4 else 30 if model_length <= 9 else 23}pt}}"
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
         ".st .k.mileage-new{font-size:13pt}"
         ".city-stat .k{line-height:1.2;overflow-wrap:anywhere}"
@@ -583,7 +621,7 @@ def render_offer(
     if branding == QuoteBranding.ANONYMOUS:
         fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)
-    html = _cover_html(listing, fields, gallery, features, fixed_price, price, branding, contacts)
+    html = _cover_html(fields, gallery, features, fixed_price, price, branding, contacts)
     return HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",

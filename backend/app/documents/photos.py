@@ -4,6 +4,7 @@ import ipaddress
 import socket
 from io import BytesIO
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image, ImageOps
@@ -39,7 +40,9 @@ def download_photo(url: str, deadline: float) -> bytes:
     return bytes(data)
 
 
-def proposal_photo(urls: list[str]) -> bytes | None:
+def proposal_photo(
+    urls: list[str],
+) -> bytes | None:
     """Возвращает первую пригодную фотографию объявления."""
     deadline = monotonic() + 8
     for url in urls[:3]:
@@ -49,6 +52,10 @@ def proposal_photo(urls: list[str]) -> bytes | None:
             content = download_photo(url, deadline)
             with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as image:
                 if image.width * image.height > 20_000_000:
+                    continue
+                # В галерее Авито миниатюры 150×110 соседствуют с полноразмерными кадрами.
+                host = urlsplit(url).hostname or ""
+                if host.endswith((".avito.st", ".avito.ru")) and max(image.size) < 400:
                     continue
                 image.thumbnail((1400, 1000))
                 jpeg = BytesIO()

@@ -7,6 +7,7 @@ from app.services.leasing_selection import (
     LeasingCandidate,
     VatStatus,
     apply_mileage_default,
+    explicit_price_vat,
     final_price,
     listing_vat,
     score_listing,
@@ -69,6 +70,24 @@ def test_price_and_unknown_vat() -> None:
     assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
     assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "quote"),
+    [
+        ("Цeна укaзанa c НДС 22%", VatStatus.INCLUDED, "Цeна укaзанa c НДС"),
+        ("Цeна укaзанa бeз HДC", VatStatus.EXCLUDED, "Цeна укaзанa бeз HДC"),
+        ("Вoзможна цeна c НДС", VatStatus.UNKNOWN, ""),
+        ("Цена с НДС. Цeна бeз HДC по запросу", VatStatus.UNKNOWN, ""),
+    ],
+)
+def test_vat_with_mixed_alphabets(
+    text: str,
+    expected: VatStatus,
+    quote: str,
+) -> None:
+    """Смешанные алфавиты не скрывают оговорки и не меняют исходную цитату."""
+    assert explicit_price_vat(text) == (expected, quote)
 
 
 def test_vat_label_in_listing_attributes() -> None:

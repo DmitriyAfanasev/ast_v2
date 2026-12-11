@@ -13,6 +13,7 @@ dependencies = [
     "opencv-python-headless>=4.11,<5",
     "selenium>=4.26,<5",
     "playwright>=1.49,<2",
+    "scrapling[fetchers]>=0.5.2,<0.6",
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
     "faststream[redis]>=0.5,<0.7",
@@ -30,9 +31,6 @@ dev = [
     "pypdf>=5,<7",
     "ruff>=0.9,<1",
     "mypy>=1.15,<2",
-]
-scrapling = [
-    "scrapling[fetchers]>=0.5.2,<0.6",
 ]
 
 [tool.pytest.ini_options]

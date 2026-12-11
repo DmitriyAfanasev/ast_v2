@@ -38,7 +38,7 @@ const stageLabels: Record<QuoteStage, string> = {
   creating_pdf: 'Создание PDF',
   saving_pdf: 'Сохранение PDF',
 };
-const platformLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром' };
+const platformLabels: Record<string, string> = { auto_ru: 'Авто.ру', avito: 'Авито', drom: 'Дром' };
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
 const timeFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const isActive = (quote: Quote) => quote.status === 'queued' || quote.status === 'processing';
@@ -301,7 +301,7 @@ export default function QuoteWorkspace() {
           <form onSubmit={createQuote}>
             <div className="url-heading">
               <label htmlFor="quote-url">Ссылка на объявление</label>
-              <span>Авто.ру или Дром</span>
+              <span>Авто.ру, Авито или Дром</span>
             </div>
             <div className="workspace-input"><Icon name="link"/><input id="quote-url" type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="Вставьте ссылку на автомобиль"/></div>
             <fieldset className="quote-branding" disabled={creating}>

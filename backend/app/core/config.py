@@ -1,6 +1,7 @@
 """Типизированные параметры приложения и инфраструктуры."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
@@ -25,6 +26,11 @@ class Settings(BaseSettings):
     auto_ru_proxy_username: str = ""
     auto_ru_proxy_password: SecretStr = SecretStr("")
     auto_ru_browser_profile_path: str = ""
+    avito_proxy_server: str = ""
+    avito_proxy_username: str = ""
+    avito_proxy_password: SecretStr = SecretStr("")
+    avito_browser_profile_path: Path = Path.home() / ".cache" / "ast-leasing" / "avito-profile"
+    avito_wayland: bool = False
     mobile_api_username: str = ""
     mobile_api_password: str = ""
     mobile_enabled: bool = Field(

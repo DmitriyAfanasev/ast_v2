@@ -1,11 +1,60 @@
-"""Проверяет формирование запросов и проверку ссылок Avito."""
+"""Проверяет обработку прямых ссылок и карточек Авито без доступа к сети."""
 
+import os
+from decimal import Decimal
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from app.cli.avito_verify import wait_for_listing
+from app.core.config import Settings
+from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarSearchFilters
-from app.parsers.avito import build_search_url, validate_listing_url
+from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
+from app.providers.avito import AvitoAccessRestricted, AvitoProvider
+from app.providers.base import (
+    ProviderRequestRejected,
+    ProviderUnavailable,
+)
+from app.providers.codex_search import CodexSearchProvider
+from app.quotes.links import resolve_link
+from patchright.sync_api import Route
+from PIL import Image
+from pydantic import SecretStr
+from scrapling import Selector
+from scrapling.engines.toolbelt.custom import Response
+
+URL = "https://www.avito.ru/moskva/avtomobili/aston_martin_dbx_4.0_at_2026_8219686430"
+PHOTO = "https://10.img.avito.st/image/1/car"
+CARD = f"""
+<html><head>
+<link rel="canonical" href="{URL}">
+<meta property="product:price:amount" content="43046600">
+<meta property="product:price:currency" content="RUB">
+</head><body>
+<h1 data-marker="item-view/title-info">Aston Martin DBX 4.0 AT, 2026&nbsp;</h1>
+<span data-marker="item-view/item-price">43&nbsp;046&nbsp;600 ₽</span>
+<div data-marker="item-view/main-gallery">
+  <img src="{PHOTO}" alt="Новый Aston Martin DBX 4.0 AT, 2026, цена 43046600 руб., Москва">
+  <img src="{PHOTO}"><img src="https://img.avito.st.example.org/x">
+  <img src="http://10.img.avito.st/image/unsafe">
+</div>
+<div data-marker="item-view/item-params"><ul>
+  <li><span>Год выпуска:</span> 2026</li><li>Модификация: 4.0 AT (707 л.с.)</li>
+  <li>Объём двигателя: 4 л</li><li>Тип двигателя: Бензин</li>
+  <li>Коробка передач: Автомат</li><li>Привод: Полный</li>
+  <li>Цвет: Зелёный</li><li>Тип кузова: Внедорожник 5-дверный</li>
+  <li>VIN или номер кузова: скрыто</li>
+</ul></div>
+<div data-marker="item-view/item-description">
+  <p>Цена с НДС.</p><p>Комплектация:</p><p>• Обогрев руля</p><p>seller@example.org</p>
+</div>
+<div data-marker="item"><img src="https://10.img.avito.st/image/other"></div>
+</body></html>
+"""
 
 
 def test_search_encodes_brand_and_model() -> None:
@@ -22,3 +71,309 @@ def test_listing_url_drops_tracking_and_validates_host() -> None:
     )
     with pytest.raises(InvalidListing):
         validate_listing_url("https://example.com/moskva/avtomobili/bmw_x5_123456789")
+
+
+@pytest.mark.parametrize("host", ["www.avito.ru", "m.avito.ru", "avito.ru"])
+def test_direct_car_link(
+    host: str,
+) -> None:
+    """Сохраняет точку в объёме двигателя и удаляет контекст до постановки в очередь."""
+    url = URL.replace("www.avito.ru", host) + "/?context=x&utm_source=y#gallery"
+    assert resolve_link(url) == ("avito", URL)
+    assert CodexSearchProvider._canonical_links([url]) == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        URL.replace("https:", "http:"),
+        URL.replace("www.avito.ru", "avito.ru.example.org"),
+        URL.replace("www.avito.ru", "user@www.avito.ru"),
+        URL.replace("avtomobili", "zapchasti"),
+        URL.replace("4.0", "4/../0"),
+        "https://www.avito.ru/rossiya/avtomobili?q=dbx",
+    ],
+)
+def test_rejects_non_car_links(
+    url: str,
+) -> None:
+    """Отсекает выдачу, другие категории и недопустимые адреса."""
+    with pytest.raises(InvalidListing):
+        resolve_link(url)
+
+
+def test_visible_vehicle_facts() -> None:
+    """Разбирает составную марку, цену, параметры и только галерею выбранной машины."""
+    car = parse_avito_listing(Selector(CARD), page_url=URL)
+    assert (car.brand, car.model, car.year) == ("Aston Martin", "DBX", 2026)
+    assert (car.external_id, car.source_url, car.source) == ("8219686430", URL, "avito")
+    assert (car.price, car.currency) == (Decimal("43046600"), "RUB")
+    assert (car.power_hp, car.transmission, car.fuel_type) == (707, "automatic", "petrol")
+    assert car.color == "green"
+    assert car.extra["engine_volume_display"] == "4 л"
+    attrs = car.extra["attributes"]
+    assert isinstance(attrs, dict) and attrs["Кузов"] == "Внедорожник 5-дверный"
+    assert "VIN или номер кузова" not in attrs
+    assert car.photos == [PHOTO]
+    assert car.city == "Москва" and car.extra["vehicle_condition"] == "new"
+    assert car.equipment == ["Обогрев руля"]
+    assert "seller@example.org" not in car.description_original
+
+
+def test_address_takes_precedence_over_subway_and_gallery_caption() -> None:
+    """Город берётся из адреса, даже если заголовок дополнен значком состояния."""
+    html = CARD.replace("</h1>", "<span>Новый</span></h1>").replace(
+        "</body>",
+        """
+        <div id="item-view-address"><div><h2>Расположение</h2>
+          <div><div><span>Московская область, г. Химки, ул. Кирова, 10</span>
+          <div><span>Ховрино</span> 10 мин.</div></div></div>
+        </div></div></body>
+        """,
+    )
+    car = parse_avito_listing(Selector(html), page_url=URL)
+    assert car.city == "Химки"
+    assert car.extra["vehicle_condition"] == "new"
+
+
+def test_slide_urls_are_validated_and_deduplicated() -> None:
+    """Ссылки из живой галереи проверяются так же, как ссылки из разметки."""
+    car = parse_avito_listing(
+        Selector(CARD),
+        page_url=URL,
+        gallery_urls=[PHOTO, PHOTO, "http://10.img.avito.st/bad", "https://img.avito.st.evil/x"],
+    )
+    assert car.photos == [PHOTO]
+
+
+def test_avito_thumbnail_is_not_a_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Миниатюра из галереи не подменяет крупное фото на обложке."""
+    data = BytesIO()
+    Image.new("RGB", (150, 110)).save(data, "JPEG")
+    monkeypatch.setattr("app.documents.photos.download_photo", lambda *_: data.getvalue())
+    assert proposal_photo([PHOTO]) is None
+    data = BytesIO()
+    Image.new("RGB", (920, 690)).save(data, "JPEG")
+    assert proposal_photo([PHOTO])
+
+
+def test_wrong_card_and_missing_facts_are_rejected() -> None:
+    """Не выдаёт КП по другой карточке и не угадывает автомобиль по адресу."""
+    with pytest.raises(InvalidListing):
+        parse_avito_listing(Selector(CARD.replace("8219686430", "8219686431")), page_url=URL)
+    with pytest.raises(InvalidListing):
+        parse_avito_listing(Selector("<h1>Похожие объявления</h1>"), page_url=URL)
+
+
+def test_monthly_payment_is_not_a_car_price() -> None:
+    """Сохраняет возможность ручной цены без подстановки кредитного платежа."""
+    page = Selector(
+        '<h1>BMW X5, 2021</h1><span data-marker="item-view/item-price">35 000 ₽/мес.</span>'
+    )
+    assert parse_avito_listing(page, page_url=URL).price == 0
+
+
+def test_unconditional_price_and_odometer() -> None:
+    """Использует полную цену и отличает пробег электромобиля от запаса хода."""
+    page = Selector("""
+        <h1>BYD Seal, 2024, 12 300 км</h1>
+        <div data-marker="item-view/item-price-container">
+          <span data-marker="item-view/item-price">3 000 000 ₽</span>
+          <div>Цена без скидки</div><span>3 500 000 ₽</span>
+        </div>
+        <div data-marker="item-view/item-params"><ul><li>Запас хода: 550 км</li></ul></div>
+    """)
+    car = parse_avito_listing(page, page_url=URL)
+    assert car.mileage_km == 12300
+    assert car.price == Decimal("3500000")
+
+
+def test_structured_vehicle_data() -> None:
+    """Принимает микроразметку нужной карточки и игнорирует вложенный список рекомендаций."""
+    page = Selector("""
+        <script type="application/ld+json">
+        {"@graph": [
+          {"@type": "ItemList", "itemListElement": [{"@type":"Car","name":"BMW X5"}]},
+          {"@type": "Car", "brand": {"name": "Aston Martin"}, "model": "DBX",
+           "vehicleModelDate": "2026", "offers": {"price": 43046600, "priceCurrency": "RUB"},
+           "mileageFromOdometer": {"value": 150, "unitCode": "KMT"}}
+        ]}
+        </script>
+    """)
+    car = parse_avito_listing(page, page_url=URL)
+    assert (car.brand, car.model, car.year, car.mileage_km) == ("Aston Martin", "DBX", 2026, 150)
+    assert car.price == Decimal("43046600")
+
+
+def _session(
+    monkeypatch: pytest.MonkeyPatch,
+    html: str,
+    status: int = 200,
+) -> MagicMock:
+    """Подменяет только браузер, оставляя настоящий ответ и селекторы Scrapling."""
+    factory = MagicMock()
+    session = factory.return_value.__enter__.return_value
+    session.fetch.return_value = Response(URL, html, status, "", {}, {}, {})
+    monkeypatch.setattr("app.providers.avito.StealthySession", factory)
+    return factory
+
+
+async def test_profile_and_proxy_reused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Передаёт один профиль и прокси двум загрузкам и закрывает каждую сессию."""
+    factory = _session(monkeypatch, CARD)
+    settings = Settings(
+        avito_proxy_server="http://proxy.example.org:8080",
+        avito_proxy_username="user",
+        avito_proxy_password=SecretStr("test"),
+        avito_browser_profile_path=tmp_path,
+    )
+    provider = AvitoProvider(settings)
+    for _ in range(2):
+        car = await provider.get_listing_by_url(URL + "?context=x")
+        assert car.source_url == URL
+    for call in factory.call_args_list:
+        assert call.kwargs["user_data_dir"] == str(tmp_path)
+        assert call.kwargs["proxy"] == {
+            "server": settings.avito_proxy_server,
+            "username": "user",
+            "password": "test",
+        }
+        assert call.kwargs["retries"] == 1
+    assert factory.return_value.__exit__.call_count == 2
+    factory.return_value.__enter__.return_value.fetch.assert_called_with(URL)
+
+
+async def test_manual_check_waits_for_card_in_worker_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Проверка ждёт карточку в открытой вкладке, даже когда ресурсы ещё загружаются."""
+    factory = _session(monkeypatch, "<title>Доступ ограничен</title>", 429)
+    session = factory.return_value.__enter__.return_value
+    tab = session.context.new_page.return_value
+    tab.url = URL
+    tab.content.return_value = CARD
+    settings = Settings(
+        avito_proxy_server="",
+        avito_browser_profile_path=tmp_path,
+        avito_wayland=True,
+    )
+    provider = AvitoProvider(settings)
+    car = await provider.get_listing_by_url(URL + "?context=x", manual_check=wait_for_listing)
+    assert car.model == "DBX"
+    assert factory.call_args.kwargs["headless"] is False
+    assert factory.call_args.kwargs["user_data_dir"] == str(tmp_path)
+    assert factory.call_args.kwargs["extra_flags"] == ["--ozone-platform=wayland"]
+    tab.goto.assert_called_once_with(URL, wait_until="commit", timeout=45_000)
+    tab.locator.return_value.first.wait_for.assert_called_once_with(
+        state="visible", timeout=180_000
+    )
+    session.fetch.assert_not_called()
+    factory.return_value.__exit__.assert_called_once()
+
+
+async def test_manual_check_rejects_another_page(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Переход на другое объявление не подтверждает доступ к исходному автомобилю."""
+    factory = _session(monkeypatch, CARD)
+    tab = factory.return_value.__enter__.return_value.context.new_page.return_value
+    tab.url = URL.replace("8219686430", "8219686431")
+    settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path)
+    with pytest.raises(InvalidListing, match="другая карточка"):
+        await AvitoProvider(settings).get_listing_by_url(URL, manual_check=wait_for_listing)
+    tab.content.assert_not_called()
+    factory.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("status", "html", "error"),
+    [
+        (429, "<h1>Ограничение</h1>", AvitoAccessRestricted),
+        (439, "<h1>Нужна небольшая проверка браузера</h1>", AvitoAccessRestricted),
+        (200, "<title>Доступ ограничен: проблема с IP</title>", AvitoAccessRestricted),
+        (404, "<h1>Не найдено</h1>", ProviderRequestRejected),
+        (503, "<h1>Сервис недоступен</h1>", ProviderUnavailable),
+    ],
+)
+async def test_browser_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status: int,
+    html: str,
+    error: type[ProviderUnavailable],
+) -> None:
+    """Различает запрет, удаление и временный отказ до разбора характеристик."""
+    factory = _session(monkeypatch, html, status)
+    provider = AvitoProvider(Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path))
+    with pytest.raises(error) as failure:
+        await provider.get_listing_by_url(URL)
+    assert type(failure.value) is error
+    if isinstance(failure.value, AvitoAccessRestricted):
+        assert failure.value.status_code == status
+    factory.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_PROFILE_CHROMIUM"), reason="Нужен тестовый Chromium")
+async def test_scrapling_persistent_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Два запуска Chromium видят одну сессию и все кадры динамической галереи."""
+    monkeypatch.setenv("SCRAPLING_EXECUTABLE_PATH", os.environ["TEST_PROFILE_CHROMIUM"])
+    cookies = []
+    gallery = f"""
+        <ul role="listbox"></ul>
+        <div id="gallery-slider"><img src="{PHOTO}0"></div>
+        <script>
+        const list = document.querySelector('[role="listbox"]');
+        for (let i = 0; i < 8; i++) {{
+            const option = document.createElement('li');
+            option.setAttribute('role', 'option');
+            option.setAttribute('aria-selected', String(i === 0));
+            option.innerHTML = '<button><img src="{PHOTO}-thumb' + i + '"></button>';
+            option.querySelector('button').onclick = () => {{
+                list.querySelector('[aria-selected=true]').setAttribute('aria-selected', 'false');
+                option.setAttribute('aria-selected', 'true');
+                document.querySelector('#gallery-slider img').src = '{PHOTO}' + i;
+            }};
+            list.append(option);
+        }}
+        </script>
+    """
+    html = CARD.replace(
+        '<div data-marker="item-view/main-gallery">',
+        '<div data-marker="item-view/main-gallery">' + gallery,
+    )
+
+    def serve(
+        route: Route,
+        url: str,
+    ) -> None:
+        """Отвечает только на запрос объявления, без сетевого обращения к Авито."""
+        if route.request.url != url:
+            route.abort()
+            return
+        cookies.append(route.request.header_value("cookie") or "")
+        route.fulfill(
+            status=200,
+            content_type="text/html; charset=utf-8",
+            headers={"Set-Cookie": "profile_test=saved; Max-Age=600; Path=/; Secure"},
+            body=html,
+        )
+
+    monkeypatch.setattr("app.providers.avito._route_request", serve)
+    provider = AvitoProvider(
+        Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path, browser_headless=True),
+    )
+    for _ in range(2):
+        car = await provider.get_listing_by_url(URL)
+        assert car.model == "DBX"
+        assert car.photos == [f"{PHOTO}{i}" for i in range(8)]
+    assert cookies == ["", "profile_test=saved"]

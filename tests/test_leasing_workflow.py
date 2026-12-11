@@ -11,6 +11,7 @@ from app.core.logging import JsonFormatter, log_context
 from app.documents import offer
 from app.documents.offer import (
     display_model,
+    display_vehicle,
     hero_trim,
     proposal_features,
     proposal_photos,
@@ -19,6 +20,7 @@ from app.documents.offer import (
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
+from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
@@ -1087,6 +1089,70 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
     assert "id=bad-photo url=https://example.com/2 rejected: no verified front photo" in caplog.text
     assert "'downloaded_unique': 0" in caplog.text
     assert "listings filtered by the marketplace are not individually visible" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("brand", "model", "title", "expected"),
+    [
+        ("aston_martin", "dbx", "", ("Aston Martin", "DBX")),
+        ("Aston_Martin", "dbx", "Aston Martin DBX707", ("Aston Martin", "DBX")),
+        ("land_rover", "range_rover_sport", "", ("Land Rover", "Range Rover Sport")),
+        ("rolls_royce", "ghost", "Новый Rolls-Royce Ghost II", ("Rolls-Royce", "Ghost")),
+        ("mazda", "cx_5", "Mazda CX-5, 2024", ("Mazda", "CX-5")),
+        ("BMW", "ix", "BMW iX xDrive50", ("BMW", "iX")),
+        ("BMW", "ix3", "BMW iX3, 2026", ("BMW", "iX3")),
+        ("BMW", "iX", "BMW ix", ("BMW", "iX")),
+        ("audi", "e_tron", "Audi e-tron 55", ("Audi", "e-tron")),
+        ("Kia", "rio", "Kia Rio, 2020", ("Kia", "Rio")),
+        ("Toyota", "land_cruiser_300", "", ("Toyota", "Land Cruiser 300")),
+    ],
+)
+def test_vehicle_name_for_print(
+    brand: str,
+    model: str,
+    title: str,
+    expected: tuple[str, str],
+) -> None:
+    """Сохраняет фирменный регистр и разделители без переноса чужой модификации."""
+    listing = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand=brand,
+        model=model,
+        title=title,
+        price=100,
+        currency="RUB",
+        country="RU",
+    )
+    vehicle = display_vehicle(listing)
+    assert (vehicle.make, vehicle.model) == expected
+
+
+def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
+    """Печатает название из карточки дважды, оставляя исходные коды для поиска."""
+    url = (
+        "https://auto.ru/cars/new/group/aston_martin/dbx/"
+        "24083480/24083482/1133747465-96acc877/"
+    )
+    html = f"""
+        <h1 class="CardHead__title">Aston Martin DBX S I, 2026</h1>
+        <script type="application/ld+json">
+        {{"@type":"Offer","url":"{url}","price":43046600,"priceCurrency":"RUB"}}
+        </script>
+    """
+    (listing,) = parse_auto_ru_html(html, page_url=url)
+    listing.extra["equipment_display"] = "DBX S"
+    pdf = render_offer(
+        LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
+        Decimal(43246600),
+        [sample_photo()],
+    )
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert len(pages) == 1
+    text = "".join(pages[0].extract_text().split())
+    assert text.count("AstonMartinDBX") == 2
+    assert "Aston_Martin" not in text and "dbx" not in text
+    assert (listing.brand, listing.model) == ("aston_martin", "dbx")
 
 
 def test_model_slug_and_empty_equipment_are_presentable():

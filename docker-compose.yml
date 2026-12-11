@@ -129,6 +129,11 @@ services:
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
       QUOTE_WORKER_CONCURRENCY:
       QUOTE_PENDING_IDLE_MS:
+      AVITO_PROXY_SERVER:
+      AVITO_PROXY_USERNAME:
+      AVITO_PROXY_PASSWORD:
+      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+      SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}

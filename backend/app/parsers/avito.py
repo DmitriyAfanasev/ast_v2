@@ -1,20 +1,38 @@
-"""Проверка ссылок и адресов поиска объявлений Avito."""
+"""Проверка ссылок и разбор публичной страницы автомобиля на Авито."""
 
+import json
 import re
+from collections.abc import Sequence
+from decimal import Decimal
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
+from pydantic import JsonValue, ValidationError
+from scrapling import Selector
+
 from app.domain.errors import InvalidListing
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import split_brand_model
 from app.domain.urls import validate_public_url
+from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
+from app.parsers.location import parse_city
+from app.parsers.normalization import parse_price
 
 BASE_URL = "https://www.avito.ru"
+MAX_PHOTOS = 30
+LISTING_HOSTS = frozenset({"www.avito.ru", "avito.ru", "m.avito.ru"})
+_PATH = re.compile(
+    r"/[a-z0-9_-]+/avtomobili/[a-z0-9_-]+(?:\.[a-z0-9_-]+)*_[0-9]{6,12}",
+    re.I | re.ASCII,
+)
 
 
 def build_search_url(
     filters: CarSearchFilters,
 ) -> str:
     """Составляет поисковый запрос по марке и модели без неподтверждённых фильтров."""
-    identity = " ".join(part.strip() for part in (filters.brand, filters.model) if part and part.strip())
+    identity = " ".join(
+        part.strip() for part in (filters.brand, filters.model) if part and part.strip()
+    )
     if not identity:
         raise InvalidListing("Для поиска Avito нужна марка или модель")
     return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
@@ -24,10 +42,285 @@ def validate_listing_url(
     value: str,
 ) -> str:
     """Возвращает каноническую ссылку на автомобиль Avito или отклоняет её."""
-    absolute = urljoin(BASE_URL, value)
+    absolute = urljoin(BASE_URL, value) if value.startswith("/") else value
     parts = urlsplit(validate_public_url(absolute))
-    if parts.hostname not in {"www.avito.ru", "avito.ru"}:
+    if parts.hostname not in LISTING_HOSTS:
         raise InvalidListing("Нужна ссылка на автомобиль Avito")
-    if not re.fullmatch(r"/[a-z0-9_-]+/avtomobili/[a-z0-9_-]+_\d+", parts.path, re.I):
+    path = parts.path.removesuffix("/")
+    if not _PATH.fullmatch(path):
         raise InvalidListing("Некорректная ссылка на автомобиль Avito")
-    return urlunsplit(("https", "www.avito.ru", parts.path, "", ""))
+    return urlunsplit(("https", "www.avito.ru", path, "", ""))
+
+
+def _value(
+    page: Selector,
+    selector: str,
+) -> str:
+    """Читает значение микроразметки или видимый текст одного поля."""
+    tag = page.css(selector).first
+    if tag is None:
+        return ""
+    return " ".join((tag.attrib.get("content") or tag.get_all_text(" ", strip=True)).split())
+
+
+def _attributes(
+    page: Selector,
+) -> dict[str, str]:
+    """Собирает подписанные характеристики автомобиля из блока параметров."""
+    attributes = {}
+    for row in page.css('[data-marker="item-view/item-params"] li'):
+        text = " ".join(row.get_all_text(" ", strip=True).split())
+        key, separator, value = text.partition(":")
+        if key.strip() in {"VIN или номер кузова", "VIN", "Госномер"}:
+            continue
+        if separator and key.strip() and value.strip():
+            attributes[key.strip()] = mask_contacts(value.strip())
+    if "Тип кузова" in attributes:
+        attributes.setdefault("Кузов", attributes["Тип кузова"])
+    return attributes
+
+
+def _product(
+    page: Selector,
+    item_id: str,
+) -> dict[str, JsonValue]:
+    """Ищет основную карточку JSON-LD, исключая вложенные подборки других машин."""
+    candidates = []
+    mismatched = False
+    for raw in page.css('script[type="application/ld+json"]::text').getall():
+        try:
+            document = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        nodes = document.get("@graph", document) if isinstance(document, dict) else document
+        for node in nodes if isinstance(nodes, list) else [nodes]:
+            if not isinstance(node, dict) or node.get("@type") not in ("Product", "Car", "Vehicle"):
+                continue
+            offer = node.get("offers")
+            url = node.get("url") or (offer.get("url") if isinstance(offer, dict) else None)
+            if isinstance(url, str):
+                try:
+                    canonical = validate_listing_url(url)
+                except InvalidListing:
+                    continue
+                if canonical.endswith("_" + item_id):
+                    return node
+                mismatched = True
+            else:
+                candidates.append(node)
+    if mismatched:
+        raise InvalidListing("Авито вернуло другое объявление")
+    return candidates[0] if len(candidates) == 1 else {}
+
+
+def _name(
+    value: JsonValue,
+) -> str:
+    """Извлекает строковое имя марки или модели из JSON-LD."""
+    if isinstance(value, dict):
+        value = value.get("name")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _identity(
+    attrs: dict[str, str],
+    product: dict[str, JsonValue],
+    title: str,
+) -> tuple[str, str]:
+    """Отделяет название автомобиля от объёма двигателя, коробки, года и пробега."""
+    brand = attrs.get("Марка") or _name(product.get("brand"))
+    model = attrs.get("Модель") or _name(product.get("model"))
+    label = re.split(
+        r",\s*(?:19|20)\d{2}\b|\s+(?:\d+[.,]\d+\w*\s+)?(?:AT|MT|AMT|CVT|DCT|АТ|МТ)\b",
+        title,
+        maxsplit=1,
+        flags=re.I,
+    )[0].strip()
+    if not brand and model and label.casefold().endswith(" " + model.casefold()):
+        brand = label[: -len(model)].strip()
+    if not brand and label.casefold().startswith("aston martin "):
+        brand = "Aston Martin"
+    if brand:
+        if not model and label.casefold().startswith(brand.casefold() + " "):
+            model = label[len(brand) :].strip()
+    else:
+        brand, tail = split_brand_model(label)
+        if not tail and label != title:
+            brand, _, tail = label.partition(" ")
+        model = model or tail or ""
+    if not brand or not model or brand.casefold() == model.casefold():
+        raise InvalidListing("Авито не вернуло марку или модель")
+    return brand, model
+
+
+def _price(
+    page: Selector,
+    offer: dict[str, JsonValue],
+) -> tuple[Decimal, str]:
+    """Читает цену карточки без ежемесячных платежей. Ноль оставляет ручной расчёт."""
+    container = _value(page, '[data-marker="item-view/item-price-container"]')
+    full_price = re.search(r"Цена без скидки\s*:?\s*(\d[\d ]*)\s*₽", container, re.I)
+    if full_price:
+        return parse_price(full_price[1], "RUB", country="RU")
+    if "без скидки" in container.casefold():
+        return Decimal(0), "RUB"
+    price = (
+        _value(page, '[data-marker="item-view/item-price"] [itemprop="price"]')
+        or _value(page, 'meta[property="product:price:amount"], head meta[itemprop="price"]')
+        or offer.get("price")
+        or _value(page, '[data-marker="item-view/item-price"]')
+    )
+    currency = _value(
+        page,
+        'meta[property="product:price:currency"], head meta[itemprop="priceCurrency"], '
+        '[data-marker="item-view/item-price-container"] [itemprop="priceCurrency"]',
+    )
+    currency = currency or _name(offer.get("priceCurrency")) or "RUB"
+    if not re.fullmatch(r"[\d\s.,]{1,24}(?:\s*(?:₽|руб\.?|RUB))?", str(price), re.I):
+        return Decimal(0), "RUB"
+    try:
+        return parse_price(price, currency, country="RU")
+    except InvalidListing:
+        return Decimal(0), "RUB"
+
+
+def _city(
+    page: Selector,
+) -> str | None:
+    """Читает адрес карточки отдельно от станций метро и пунктов доставки."""
+    address = page.xpath(
+        '//*[@id="item-view-address"]//h2/following-sibling::*[1]//text()[normalize-space()]',
+    ).get()
+    return (
+        parse_city(_value(page, '[itemprop="addressLocality"]'))
+        or parse_city(address)
+        or parse_city(_value(page, '[data-marker="delivery/location"]'))
+    )
+
+
+def _photos(
+    page: Selector,
+    images: JsonValue,
+    gallery_urls: Sequence[str],
+) -> list[str]:
+    """Выбирает до 30 уникальных HTTPS-фотографий с серверов изображений Авито."""
+    urls = list(gallery_urls)
+    for image in images if isinstance(images, list) else [images]:
+        if isinstance(image, dict):
+            image = image.get("contentUrl") or image.get("url")
+        if isinstance(image, str):
+            urls.append(image)
+    gallery = '[data-marker="item-view/main-gallery"]'
+    slides = page.css(f"{gallery} #gallery-slider img[src]")
+    if not slides:
+        slides = page.css(f'{gallery} img, [data-marker^="image-preview"] img')
+    other_images = page.css(
+        '[data-marker^="image-frame"] img, meta[property="og:image"], meta[itemprop="image"]',
+    )
+    for tag in [*slides, *other_images]:
+        attrs = tag.attrib
+        urls.append(str(attrs.get("content") or attrs.get("data-src") or attrs.get("src") or ""))
+    photos: list[str] = []
+    for raw in urls:
+        try:
+            url = validate_public_url("https:" + raw if raw.startswith("//") else raw)
+        except InvalidListing:
+            continue
+        if re.fullmatch(r"(?:[a-z0-9-]+\.)*img\.avito\.(?:st|ru)", urlsplit(url).hostname or ""):
+            if url not in photos:
+                photos.append(url)
+            if len(photos) == MAX_PHOTOS:
+                break
+    return photos
+
+
+def parse_avito_listing(
+    page: Selector,
+    *,
+    page_url: str,
+    gallery_urls: Sequence[str] = (),
+) -> CarListing:
+    """Разбирает одну карточку и отклоняет несовпадающий номер объявления."""
+    url = validate_listing_url(page_url)
+    item_id = url.rsplit("_", 1)[1]
+    for tag in page.css('link[rel="canonical"][href], meta[property="og:url"][content]'):
+        reference = str(tag.attrib.get("href") or tag.attrib.get("content"))
+        if not validate_listing_url(reference).endswith("_" + item_id):
+            raise InvalidListing("Авито вернуло другое объявление")
+    product = _product(page, item_id)
+    raw_offer = product.get("offers")
+    offer = raw_offer if isinstance(raw_offer, dict) else {}
+    attrs = _attributes(page)
+    title = (
+        _value(page, '[data-marker="item-view/title-info"]')
+        or _value(page, "h1")
+        or _name(product.get("name"))
+    )
+    brand, model = _identity(attrs, product, title)
+    price, currency = _price(page, offer)
+    description = page.css(
+        '[data-marker="item-view/item-description"], [data-marker="item-description/text"], '
+        '[data-marker="item-description/html"], div[itemprop="description"]',
+    ).first
+    text = mask_contacts(
+        description.get_all_text("\n", strip=True)
+        if description
+        else _name(product.get("description")),
+    )
+    facts = extract_vehicle_facts("\n".join(f"{key} {value}" for key, value in attrs.items()))
+    # В характеристиках электромобиля километры также указывают запас хода.
+    facts.pop("mileage_km", None)
+    distance_km = re.fullmatch(r"(\d[\d ]{0,12})\s*км", attrs.get("Пробег", ""), re.I)
+    if not distance_km:
+        distance_km = re.search(r",\s*(\d[\d ]{0,12})\s*км\b", title)
+    if distance_km:
+        facts["mileage_km"] = int(distance_km[1].replace(" ", ""))
+    year = re.search(r",\s*((?:19|20)\d{2})\b", title)
+    if year:
+        facts.setdefault("year", int(year[1]))
+    model_date = str(product.get("vehicleModelDate") or product.get("productionDate") or "")
+    if re.fullmatch(r"(?:19|20)\d{2}(?:-\d{2}-\d{2})?", model_date):
+        facts.setdefault("year", int(model_date[:4]))
+    mileage = product.get("mileageFromOdometer")
+    if isinstance(mileage, dict) and mileage.get("unitCode") == "KMT":
+        distance = str(mileage.get("value"))
+        if re.fullmatch(r"\d{1,9}", distance):
+            facts.setdefault("mileage_km", int(distance))
+    extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
+    caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
+    caption = " ".join(caption.split())
+    city = _city(page)
+    vehicle_title = title.removesuffix(" Новый")
+    if vehicle_title and vehicle_title in caption:
+        if caption.startswith("Новый "):
+            extra["vehicle_condition"] = "new"
+        if not city and (location := re.search(r"руб\.,\s*(.+)$", caption)):
+            city = parse_city(location[1])
+    if trim := attrs.get("Комплектация"):
+        extra["equipment_display"] = trim
+    liters = attrs.get("Объём двигателя") or attrs.get("Объем двигателя", "")
+    if volume := re.search(r"(\d+(?:[.,]\d+)?)\s*л\b", liters):
+        extra["engine_volume_display"] = volume[1].replace(".", ",") + " л"
+    try:
+        return CarListing.model_validate(
+            {
+                "source": "avito",
+                "external_id": item_id,
+                "source_url": url,
+                "title": title,
+                "brand": brand,
+                "model": model,
+                "country": "RU",
+                "city": city,
+                "price": price,
+                "currency": currency,
+                "color": attrs.get("Цвет") or _name(product.get("color")) or None,
+                "description_original": text,
+                "equipment": extract_seller_equipment(text.splitlines()),
+                "photos": _photos(page, product.get("image"), gallery_urls),
+                "extra": extra,
+                **facts,
+            },
+        )
+    except ValidationError as exc:
+        raise InvalidListing("Авито вернуло некорректные данные автомобиля") from exc

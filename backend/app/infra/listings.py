@@ -11,11 +11,14 @@ import httpx
 
 from app.core.config import get_settings
 from app.documents.offer import render_offer
+from app.domain.errors import InvalidListing
 from app.domain.quote_contacts import QuoteContacts
+from app.domain.schemas import CarListing
 from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
 from app.providers.auto_ru import AutoRuProvider
+from app.providers.avito import AvitoAccessRestricted, AvitoProvider
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
@@ -61,22 +64,27 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 class DirectListingProcessor:
     """Готовит КП по прямой ссылке с проверкой адреса и цены."""
 
-    async def prepare(
+    def __init__(
         self,
-        url: str,
-        platform: str,
         *,
-        manual_price_rub: Decimal | None = None,
-        equipment: list[str] | None = None,
-        branding: QuoteBranding = QuoteBranding.AST,
-        contacts: QuoteContacts | None = None,
-        report_stage: ReportStage | None = None,
-    ) -> PreparedQuote:
-        """Загружает объявление, анализирует его и формирует PDF."""
-        actual_platform, canonical = resolve_link(url)
-        if actual_platform != platform:
-            raise QuoteError("Площадка ссылки не совпадает с заявкой")
+        avito: AvitoProvider | None = None,
+    ) -> None:
+        """Принимает адаптер Авито без запуска браузера для остальных площадок."""
+        self._avito = avito
+
+    async def _load_listing(
+        self,
+        canonical: str,
+        platform: str,
+    ) -> CarListing:
+        """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
         try:
+            if platform == "avito":
+                provider_avito = self._avito or AvitoProvider(get_settings())
+                try:
+                    return await provider_avito.get_listing_by_url(canonical)
+                except InvalidListing as exc:
+                    raise QuoteError("Не удалось подтвердить данные автомобиля на Авито") from exc
             if platform == "auto_ru":
                 records = await asyncio.get_running_loop().getaddrinfo(
                     "auto.ru", 443, type=socket.SOCK_STREAM
@@ -96,11 +104,21 @@ class DirectListingProcessor:
                     raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
                 if isinstance(page, AutoRuPage) and page.catalog_equipment:
                     listing.extra["catalog_equipment"] = [*page.catalog_equipment]
-            else:
-                drom_provider = DromProvider(transport=PinnedTransport())
-                listing = await drom_provider.get_listing_by_url(canonical)
+                return listing
+            drom_provider = DromProvider(transport=PinnedTransport())
+            return await drom_provider.get_listing_by_url(canonical)
         except OSError as exc:
             raise QuoteError("Не удалось определить адрес площадки", temporary=True) from exc
+        except AvitoAccessRestricted as exc:
+            if exc.status_code == 429:
+                raise QuoteError(
+                    "Авито временно ограничило запросы с адреса сервера (HTTP 429). "
+                    "Повторите позже из истории.",
+                ) from exc
+            raise QuoteError(
+                "Авито запросило проверку браузера или CAPTCHA. "
+                "Повторите после восстановления доступа на сервере.",
+            ) from exc
         except ProviderAccessRestricted as exc:
             raise QuoteError("Площадка ограничила доступ или запросила CAPTCHA") from exc
         except ProviderRequestRejected as exc:
@@ -110,6 +128,23 @@ class DirectListingProcessor:
                 "Не удалось получить объявление: площадка недоступна или ограничила доступ",
                 temporary=True,
             ) from exc
+
+    async def prepare(
+        self,
+        url: str,
+        platform: str,
+        *,
+        manual_price_rub: Decimal | None = None,
+        equipment: list[str] | None = None,
+        branding: QuoteBranding = QuoteBranding.AST,
+        contacts: QuoteContacts | None = None,
+        report_stage: ReportStage | None = None,
+    ) -> PreparedQuote:
+        """Загружает объявление, анализирует его и формирует PDF."""
+        actual_platform, canonical = resolve_link(url)
+        if actual_platform != platform:
+            raise QuoteError("Площадка ссылки не совпадает с заявкой")
+        listing = await self._load_listing(canonical, platform)
         if not listing.brand or not listing.model:
             raise QuoteError("В объявлении недостаточно данных об автомобиле")
         if manual_price_rub is None and (listing.price <= 0 or listing.currency != "RUB"):

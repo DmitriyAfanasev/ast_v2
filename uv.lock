@@ -82,6 +82,7 @@ dependencies = [
     { name = "playwright" },
     { name = "pydantic-settings" },
     { name = "redis" },
+    { name = "scrapling", extra = ["fetchers"] },
     { name = "selenium" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
@@ -95,9 +96,6 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
-]
-scrapling = [
-    { name = "scrapling", extra = ["fetchers"] },
 ]
 
 [package.metadata]
@@ -116,6 +114,7 @@ requires-dist = [
     { name = "playwright", specifier = ">=1.49,<2" },
     { name = "pydantic-settings", specifier = ">=2.7,<3" },
     { name = "redis", specifier = ">=5,<7" },
+    { name = "scrapling", extras = ["fetchers"], specifier = ">=0.5.2,<0.6" },
     { name = "selenium", specifier = ">=4.26,<5" },
     { name = "sqlalchemy", specifier = ">=2.0,<3" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
@@ -130,7 +129,6 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.25,<2" },
     { name = "ruff", specifier = ">=0.9,<1" },
 ]
-scrapling = [{ name = "scrapling", extras = ["fetchers"], specifier = ">=0.5.2,<0.6" }]
 
 [[package]]
 name = "asyncpg"

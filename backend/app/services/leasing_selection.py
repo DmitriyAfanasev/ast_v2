@@ -29,6 +29,8 @@ class VatStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+# Сохраняем позиции букв для дословной цитаты из описания продавца.
+_VAT_LETTERS = str.maketrans("ёЁacekopxyABCEHKMOPTX", "еЕасекорхуАВСЕНКМОРТХ")
 _PRICE = r"(?:цена|цены|стоимость)"
 _INCLUDED_PRICE = re.compile(
     rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?с\s+(?:полным\s+)?ндс\b"
@@ -69,7 +71,7 @@ def explicit_price_vat(
     has_sale_badge: bool = False,
 ) -> tuple[VatStatus, str]:
     """Распознаёт только прямые и не оговорённые утверждения о цене в объявлении."""
-    text = source.replace("ё", "е").replace("Ё", "Е")
+    text = source.translate(_VAT_LETTERS)
     found: list[tuple[VatStatus, re.Match[str]]] = []
     patterns = [
         (VatStatus.INCLUDED, _INCLUDED_PRICE),
@@ -166,7 +168,7 @@ def listing_vat(listing: CarListing) -> VatStatus:
     if price_status == VatStatus.EXCLUDED:
         return VatStatus.UNKNOWN if label_included else price_status
     # A qualifying or conflicting statement must not be overridden by a badge.
-    if re.search(r"\bндс\b", text, re.IGNORECASE):
+    if re.search(r"\bндс\b", text.translate(_VAT_LETTERS), re.IGNORECASE):
         return VatStatus.UNKNOWN
     if label_included:
         return VatStatus.INCLUDED

@@ -34,7 +34,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             await report_stage(QuoteStage.PREPARING_PHOTOS)
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
-    monkeypatch.setattr(worker, "DirectListingProcessor", Processor)
+    monkeypatch.setattr(worker, "DirectListingProcessor", lambda **kwargs: Processor())
     pool = await asyncpg.create_pool(DB)
     engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
     session = AsyncSession(engine, expire_on_commit=False)

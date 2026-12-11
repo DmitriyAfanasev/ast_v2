@@ -13,6 +13,7 @@ from app.providers.base import ProviderUnavailable
 
 log = logging.getLogger(__name__)
 _WORKER_PROFILE = Path("/data/browser-profiles/auto-ru")
+_AVITO_PROFILE = Path("/data/browser-profiles/avito")
 
 
 def _recover_worker_profile(
@@ -23,7 +24,7 @@ def _recover_worker_profile(
     Только штатный том Compose принадлежит исключительно этим воркерам. Произвольный
     профиль, локальный процесс и неизвестные форматы блокировки оставляем Chromium.
     """
-    if directory != _WORKER_PROFILE or directory.resolve() != directory:
+    if directory not in {_WORKER_PROFILE, _AVITO_PROFILE} or directory.resolve() != directory:
         return
     lock = directory / "SingletonLock"
     if not lock.is_symlink():
@@ -37,8 +38,8 @@ def _recover_worker_profile(
     except FileNotFoundError:
         return
     except OSError as exc:
-        raise ProviderUnavailable("Не удалось восстановить профиль Auto.ru") from exc
-    log.warning("Auto.ru: снята остаточная блокировка Chromium предыдущего контейнера")
+        raise ProviderUnavailable("Не удалось восстановить профиль браузера") from exc
+    log.warning("Снята остаточная блокировка Chromium предыдущего контейнера")
 
 
 @asynccontextmanager
@@ -67,11 +68,11 @@ async def lock_browser_profile(
                 if getattr(exc, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                     raise
                 if asyncio.get_running_loop().time() >= deadline:
-                    raise ProviderUnavailable("Профиль браузера Auto.ru занят") from exc
+                    raise ProviderUnavailable("Профиль браузера занят") from exc
                 try:
                     await asyncio.sleep(0.25)
                 except asyncio.CancelledError:
-                    log.warning("Auto.ru: запрос отменён во время ожидания профиля")
+                    log.warning("Запрос отменён во время ожидания профиля")
                     raise
         _recover_worker_profile(directory)
         yield

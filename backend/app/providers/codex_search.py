@@ -647,7 +647,7 @@ class CodexSearchProvider:
                 platform, canonical = resolve_link(url)
             except InvalidListing:
                 continue
-            if canonical not in seen:
+            if platform in _PLATFORM_NAMES and canonical not in seen:
                 seen.add(canonical)
                 urls.append((platform, canonical))
         return urls

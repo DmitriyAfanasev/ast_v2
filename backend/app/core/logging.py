@@ -76,9 +76,9 @@ def configure_logging(service: str) -> None:
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     logging.getLogger("fontTools").setLevel(logging.WARNING)
 
-    # FastStream installs standalone application and subscriber handlers.
+    # Убираем дублирующие обработчики библиотек, печатающие необработанные URL.
     for name in tuple(logging.Logger.manager.loggerDict):
-        if name == "faststream" or name.startswith("faststream."):
+        if name in {"faststream", "scrapling"} or name.startswith(("faststream.", "scrapling.")):
             logger = logging.getLogger(name)
             logger.handlers.clear()
             logger.propagate = True

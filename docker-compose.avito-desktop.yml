@@ -1,0 +1,23 @@
+# Только для ручного запуска в Docker Desktop с WSLg. Порты наружу не открываются.
+services:
+  avito_verify:
+    image: ${COMPOSE_PROJECT_NAME:-ast-leasing}-quote_worker
+    pull_policy: never
+    init: true
+    entrypoint: ["/app/.venv/bin/python", "-m", "app.cli.avito_verify"]
+    environment:
+      AVITO_PROXY_SERVER:
+      AVITO_PROXY_USERNAME:
+      AVITO_PROXY_PASSWORD:
+      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+      SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
+      AVITO_WAYLAND: "true"
+      WAYLAND_DISPLAY: /tmp/ast-avito-wayland
+    volumes:
+      - auto_ru_browser_profile:/data/browser-profiles
+      - type: bind
+        source: /run/desktop/mnt/host/wslg/runtime-dir/wayland-0
+        target: /tmp/ast-avito-wayland
+        read_only: true
+        bind:
+          create_host_path: false

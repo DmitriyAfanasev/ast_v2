@@ -5,6 +5,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.accounts.profile_fields import (
+    normalize_max_contact,
+    normalize_name,
+    normalize_phone,
+    normalize_telegram,
+)
 from app.core.security import normalize_email
 
 
@@ -106,6 +112,42 @@ class ProfileBody(ProfileResponse):
         if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("Укажите контакт или имя в одной строке")
         return value or None
+
+    @field_validator("first_name", "last_name", "middle_name")
+    @classmethod
+    def validate_name(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        """Проверяет каждую часть ФИО перед сохранением."""
+        return normalize_name(value)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        """Приводит введённый телефон к международному формату."""
+        return normalize_phone(value)
+
+    @field_validator("telegram")
+    @classmethod
+    def validate_telegram(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        """Сохраняет только имя пользователя Telegram."""
+        return normalize_telegram(value)
+
+    @field_validator("max_contact")
+    @classmethod
+    def validate_max_contact(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        """Сохраняет только имя пользователя MAX."""
+        return normalize_max_contact(value)
 
 
 class LogoutResponse(BaseModel):

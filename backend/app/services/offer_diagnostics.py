@@ -15,6 +15,7 @@ _FUELS = {"petrol": "бензин", "diesel": "дизель", "hybrid": "гиб�
 _CRITERIA = {
     "brand": "другая марка",
     "model": "другая модель или не подтверждено поколение",
+    "generation_code": "не подтверждён запрошенный индекс поколения",
     "restyling": "не подтверждён запрошенный рестайлинг",
     "modification": "не подтверждена нужная модификация",
     "trim": "не подтверждена нужная комплектация",
@@ -116,6 +117,7 @@ class ListingDecision:
 
     caption: str
     reason: str | None = None
+    manual_review: bool = False
 
 
 @dataclass
@@ -138,6 +140,17 @@ class OfferDiagnostics:
             f"• География — {regions}",
         ]
         indexes = e_class_search_indexes(filters)
+        if filters.generation_code:
+            lines.append(f"• Поколение — {filters.generation_code}")
+        if filters.restyling:
+            number = "" if filters.restyling == "any" else f" № {filters.restyling}"
+            lines.append(f"• Рестайлинг{number} обязателен")
+        if filters.engine_volume_cm3:
+            lines.append(f"• Объём двигателя — {filters.engine_volume_cm3} см³")
+        if filters.trim:
+            lines.append(f"• Название комплектации — {filters.trim}")
+        if filters.trim_level == "maximum":
+            lines.append("• Комплектация — максимальная для данного рынка и двигателя")
         if len(indexes) > 1:
             variants = ", ".join(f"E {index}" for index in indexes)
             lines.append(f"• Отдельные поиски — {variants}")
@@ -183,6 +196,7 @@ class OfferDiagnostics:
         listing: CarListing,
         *,
         reason: str | None = None,
+        manual_review: bool = False,
     ) -> None:
         """Добавляет найденную карточку или сохраняет последнюю причину отказа."""
         key = (listing.source, listing.external_id)
@@ -200,7 +214,7 @@ class OfferDiagnostics:
         if listing.price > 0 and listing.currency == "RUB":
             price = f"{listing.price:,.0f}".replace(",", " ")
             caption += f", {price} ₽"
-        self._entries[key] = ListingDecision(caption, reason)
+        self._entries[key] = ListingDecision(caption, reason, manual_review)
 
     def summary(
         self,
@@ -208,12 +222,16 @@ class OfferDiagnostics:
     ) -> str:
         """Формирует текст для истории заявок и различает пустую выборку и отказы."""
         lines = [*self._search_lines, ""] if self._search_lines and message is None else []
-        lines.append(message or "Подходящих вариантов не найдено.")
+        pending = sum(entry.manual_review for entry in self._entries.values())
+        if message or not pending:
+            lines.append(message or "Подходящих вариантов не найдено.")
+        if pending:
+            lines.append(f"Карточек для ручной проверки комплектации — {pending}.")
         if not self._entries:
             return "\n".join(lines)
         lines.append(f"Найдено карточек: {len(self._entries)}.")
         lines.extend(
             f"• {entry.caption} — {entry.reason or 'Карточка не дошла до окончательного отбора.'}"
-            for entry in self._entries.values()
+            for entry in sorted(self._entries.values(), key=lambda item: not item.manual_review)
         )
         return "\n".join(lines)

@@ -233,9 +233,20 @@ def test_offer_branding_in_pdf(branding: QuoteBranding) -> None:
         branding=branding,
     )
     reader = PdfReader(BytesIO(pdf))
-    text = " ".join(page.extract_text() for page in reader.pages)
+    assert len(reader.pages) == 1
+    page = reader.pages[0]
+    text = " ".join(page.extract_text().split())
+    assert "Предварительное ·" in text
+    assert "№" not in text
     assert ("АСТ" in text) == (branding == QuoteBranding.AST)
-    assert ("avtonds" in text) == (branding == QuoteBranding.AST)
+    links = {link.get_object()["/A"]["/URI"] for link in page.get("/Annots", [])}
+    if branding == QuoteBranding.AST:
+        assert text.count("avtonds.ru") == 2
+        assert "zakaz@avtonds.ru" in text
+        assert links == {"mailto:zakaz@avtonds.ru"}
+    else:
+        assert "avtonds" not in text
+        assert links == set()
     assert ("АСТ" in str(reader.metadata)) == (branding == QuoteBranding.AST)
     assert "Контакт" not in text
 
@@ -294,6 +305,8 @@ def test_offer_has_clickable_contacts_below_equipment(
     assert ("avtonds" in text) == (branding == QuoteBranding.AST)
     links = [annot.get_object() for annot in page.get("/Annots", []) if "/A" in annot.get_object()]
     expected_links = set()
+    if branding == QuoteBranding.AST:
+        expected_links.add("mailto:zakaz@avtonds.ru")
     if phone:
         expected_links.add("tel:+79000000000")
     if email:

@@ -52,6 +52,18 @@
   margin-top: 6px;
 }
 
+.profile-fields input[aria-invalid="true"] {
+  border-color: #ae2930;
+}
+
+.profile-field-error {
+  display: block;
+  margin-top: 4px;
+  color: #ae2930;
+  font-size: 13px;
+  font-weight: 400;
+}
+
 .profile-link {
   font-size: 14px;
 }

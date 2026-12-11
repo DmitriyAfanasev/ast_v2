@@ -17,6 +17,8 @@ from app.domain.taxonomy import (
     normalize_taxonomy,
     restyling_from_label,
 )
+from app.domain.trim import trim_name
+from app.domain.vehicle_request import camry_generation, engine_volume, generation_labels
 
 
 class VatStatus(StrEnum):
@@ -296,13 +298,7 @@ def _matches_restyling(
     wanted: Restyling,
 ) -> bool:
     """Сверяет рестайлинг по названию карточки и данным о поколении."""
-    labels = [listing.title, listing.model]
-    attributes = listing.extra.get("attributes")
-    if isinstance(attributes, dict):
-        labels.extend(
-            value for key in ("Поколение", "Заголовок")
-            if isinstance(value := attributes.get(key), str)
-        )
+    labels = generation_labels(listing)
     stated = {value for label in labels if (value := restyling_from_label(label)) is not None}
     if wanted == "any":
         return bool(stated)
@@ -328,7 +324,11 @@ def score_listing(
     if indexes:
         if e_class_listing_index(listing) not in indexes:
             return None
-    elif filters.model and not _matches_model(listing, filters.model, filters.modification):
+    elif filters.model and not _matches_model(listing, filters.model, filters.modification) and not (
+        filters.generation_code and camry_generation(listing) == filters.generation_code
+    ):
+        return None
+    if filters.generation_code and camry_generation(listing) != filters.generation_code:
         return None
     if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
         return None
@@ -354,11 +354,7 @@ def score_listing(
         ):
             return None
     if filters.trim:
-        attributes = listing.extra.get("attributes")
-        actual_trim = (
-            str(attributes.get("Комплектация", "")) if isinstance(attributes, dict) else ""
-        )
-        actual_trim = actual_trim or str(listing.extra.get("equipment_display", ""))
+        actual_trim = trim_name(listing)
         requested_trim = re.sub(r"[^\w]+", "", filters.trim.casefold().replace("ё", "е"))
         actual_trim = re.sub(r"[^\w]+", "", actual_trim.casefold().replace("ё", "е"))
         requested_trim = requested_trim.removeprefix("комплектация")
@@ -372,14 +368,18 @@ def score_listing(
     if filters.year_to is not None and (listing.year is None or listing.year > filters.year_to):
         return None
     if filters.engine_volume_cm3 is not None:
-        volume = listing.engine_volume_cm3
-        if volume is None:
-            display = str(listing.extra.get("engine_volume_display", ""))
-            match = re.fullmatch(r"(\d+[.,]\d+)\s*л", display)
-            if match:
-                volume = int(Decimal(match[1].replace(",", ".")) * 1000)
+        volume = engine_volume(listing)
         tolerance = 50 if filters.engine_volume_cm3 % 100 == 0 else 0
         if volume is None or volume < filters.engine_volume_cm3 - tolerance:
+            return None
+        if (
+            filters.trim_level == "maximum"
+            and volume > filters.engine_volume_cm3 + tolerance
+            and not re.search(
+                r"\b(?:от|не менее|минимум)\s*(?:\d(?:[.,]\d+)?\s*л\b|\d{3,5}\s*см)",
+                filters.search_request, re.I,
+            )
+        ):
             return None
     if not matches_fuel(listing, filters):
         return None

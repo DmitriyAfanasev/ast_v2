@@ -10,6 +10,7 @@ from app.domain.mercedes import normalize_e_class_request
 from app.domain.photo_colors import complete_color_request
 from app.domain.schemas import CarSearchFilters
 from app.domain.taxonomy import normalize_taxonomy
+from app.domain.vehicle_request import normalize_vehicle_request
 from app.llm.codex_cli import CodexClient, CompletionClient
 
 _MAX_MAIL_BODY_LENGTH = 30000
@@ -173,6 +174,8 @@ async def extract_request(
                     "dashboard, stitching, dealer names or unrelated words. Omit unrestricted colors. "
                     "Keep explicitly requested generations and model variants in model "
                     "(for example, 'Cayenne Coupe III'). "
+                    "For Camry 75/85 or кузов 75/85 use model Camry, restyling 'any'. "
+                    "Do not put the generation code in body_type, modification or trim. "
                     "Keep facelift wording out of model. For 'GLE новый рестайлинг' "
                     "or a misspelling like 'GLE новый ристалинг', use model GLE and "
                     "restyling 'any'; for an explicitly numbered facelift use its integer. "
@@ -182,6 +185,8 @@ async def extract_request(
                     "'E 300' or 'E 350'. If both are acceptable, use 'E 300 или E 350'. "
                     "Put a trim/package name such as "
                     "'Базовая', 'Ultra' or 'M Sport' in trim, never in modification. "
+                    "For максимальная, топовая or полный фарш leave trim empty unless "
+                    "a specific trim is also named. Never guess its name. "
                     "Omit unknown values. Convert thousands of km and liters to km and cm3. "
                     "Hard requirements go into their named fields; explicitly optional wishes "
                     "go into preferences as a single string, not hard requirement fields. "
@@ -193,6 +198,7 @@ async def extract_request(
                     "or rear-wheel drive. "
                     "Use transmission values automatic, manual, cvt or robot, and fuel values "
                     "petrol, diesel, electric, hybrid or lpg. "
+                    "An explicitly required ГИБРИД (including 2 л, ГИБРИД) is hybrid. "
                     "For petrol including petrol hybrids use petrol. If the customer explicitly "
                     "rules out hybrids, keep 'без гибридов' in preferences. Never infer this "
                     "exclusion from a request for petrol alone. "
@@ -287,5 +293,6 @@ async def extract_request(
     if not filters.brand or not filters.model:
         raise ValueError("Brand and model are required")
     filters.search_request = text
+    normalize_vehicle_request(filters)
     complete_color_request(filters)
     return normalize_e_class_request(filters, text)

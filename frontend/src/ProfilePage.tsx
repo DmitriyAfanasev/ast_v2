@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
 import { loadProfile, saveProfile, type AccountProfile } from './auth';
+import PhoneInput from './PhoneInput';
 import './profile.css';
 
 type Field = {
@@ -16,10 +17,26 @@ const fields: Field[] = [
   { name: 'last_name', label: 'Фамилия', maxLength: 80, autoComplete: 'family-name' },
   { name: 'first_name', label: 'Имя', maxLength: 80, autoComplete: 'given-name' },
   { name: 'middle_name', label: 'Отчество', maxLength: 80, autoComplete: 'additional-name' },
-  { name: 'phone', label: 'Номер телефона', maxLength: 32, type: 'tel', autoComplete: 'tel' },
-  { name: 'telegram', label: 'Telegram', maxLength: 160, placeholder: '@username или ссылка' },
-  { name: 'max_contact', label: 'MAX', maxLength: 256, placeholder: 'Имя пользователя или ссылка' },
+  { name: 'phone', label: 'Номер телефона', maxLength: 32, type: 'tel', autoComplete: 'tel', placeholder: '+7 (999) 123-45-67' },
+  { name: 'telegram', label: 'Telegram', maxLength: 160, placeholder: '@username' },
+  { name: 'max_contact', label: 'MAX', maxLength: 256, placeholder: '@username' },
 ];
+
+type FieldErrors = Partial<Record<keyof AccountProfile, string>>;
+
+function profileFieldErrors(error: unknown): FieldErrors {
+  if (!(error instanceof ApiError) || error.status !== 422 || !Array.isArray(error.detail)) return {};
+  const errors: FieldErrors = {};
+  for (const { name } of fields) {
+    const issue = error.detail.find(item => Array.isArray(item?.loc) && item.loc[0] === 'body' && item.loc[1] === name);
+    if (typeof issue?.msg === 'string') {
+      errors[name] = issue.type === 'value_error'
+        ? issue.msg.replace(/^Value error, /, '')
+        : 'Проверьте значение этого поля.';
+    }
+  }
+  return errors;
+}
 
 function profileError(error: unknown, fallback: string) {
   return error instanceof ApiError && error.status === 401
@@ -32,6 +49,7 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
   const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -58,13 +76,18 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
     if (!profile || saving) return;
     setSaving(true);
     setError('');
+    setFieldErrors({});
     setSaved(false);
     try {
       setProfile(await saveProfile(profile));
       setSaved(true);
       onFinish?.();
     } catch (error) {
-      setError(profileError(error, 'Не удалось сохранить профиль. Попробуйте ещё раз.'));
+      const invalid = profileFieldErrors(error);
+      setFieldErrors(invalid);
+      if (!Object.keys(invalid).length) {
+        setError(profileError(error, 'Не удалось сохранить профиль. Попробуйте ещё раз.'));
+      }
     } finally {
       setSaving(false);
     }
@@ -76,20 +99,32 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
         <fieldset disabled={saving}>
           {!onFinish && <legend>Имя и контакты</legend>}
           <div className="profile-fields">
-            {fields.map(({ name, label, ...input }) => (
-              <label key={name}>
-                {label}
-                <input
-                  {...input}
-                  name={name}
-                  value={profile[name] ?? ''}
-                  onChange={event => {
-                    setProfile({ ...profile, [name]: event.target.value });
-                    setSaved(false);
-                  }}
-                />
-              </label>
-            ))}
+            {fields.map(({ name, label, ...input }) => {
+              const invalid = fieldErrors[name];
+              const props = {
+                ...input,
+                name,
+                'aria-invalid': Boolean(invalid),
+                'aria-describedby': invalid ? `profile-${name}-error` : undefined,
+                value: profile[name] ?? '',
+              };
+              function change(value: string) {
+                setProfile(current => current && { ...current, [name]: value });
+                setFieldErrors(current => ({ ...current, [name]: undefined }));
+                setSaved(false);
+              }
+              return (
+                <label key={name}>
+                  {label}
+                  {name === 'phone'
+                    ? <PhoneInput {...props} onValueChange={change}/>
+                    : <input {...props} onChange={event => change(event.target.value)}/>}
+                  {invalid && (
+                    <span className="profile-field-error" id={`profile-${name}-error`} role="alert">{invalid}</span>
+                  )}
+                </label>
+              );
+            })}
           </div>
         </fieldset>
       )}

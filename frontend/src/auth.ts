@@ -54,6 +54,22 @@ export function confirmEmail(token: string, password: FormDataEntryValue | null)
   });
 }
 
+export function requestPasswordReset(email: string) {
+  return request<{ ok: boolean }>('/api/auth/request-password-reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPassword(token: string, password: FormDataEntryValue | null) {
+  return request<{ ok: boolean }>('/api/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password }),
+  });
+}
+
 export function loadSessionUser() {
   return request<SessionUser>('/api/auth/me');
 }

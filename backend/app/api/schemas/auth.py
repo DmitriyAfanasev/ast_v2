@@ -59,6 +59,10 @@ class ConfirmEmailBody(BaseModel):
     password: str = Field(min_length=12, max_length=1024)
 
 
+class ResetPasswordBody(ConfirmEmailBody):
+    """Передаёт токен восстановления и новый пароль."""
+
+
 class VerificationResponse(BaseModel):
     """Подтверждает завершение операции без раскрытия состояния чужого аккаунта."""
 

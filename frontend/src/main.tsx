@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { loadSessionUser, logout, mailHistoryPermission, profileSetupHash, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
+import LoginSection from './LoginSection';
 import MailWorkspace from './MailWorkspace';
 import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
@@ -10,16 +11,21 @@ import SellerExclusions from './SellerExclusions';
 
 type HeaderProps = {
   user: SessionUser | null;
+  isAuth: boolean;
   onLogout: () => void;
 };
 
-function Header({ user, onLogout }: HeaderProps) {
+function Header({ user, isAuth, onLogout }: HeaderProps) {
   return (
     <header>
       <div className="container header">
         <a className="logo" href="/">Автоподбор<span>.ИИ</span></a>
-        <nav>
-          <a className="work-link" href="/quote">{user ? 'Мои КП' : 'Создать КП'}</a>
+        {isAuth ? (
+          <nav aria-label="Навигация">
+            <a className="button light" href="/">На главную</a>
+          </nav>
+        ) : <nav>
+          {user && <a className="work-link" href="/quote">Мои КП</a>}
           {user?.permissions.includes(mailHistoryPermission) && <a className="work-link" href="/mail">Почта</a>}
           {user?.roles.includes('admin') && <a className="work-link" href="/seller-exclusions">Исключённые продавцы</a>}
           {user ? (
@@ -28,7 +34,7 @@ function Header({ user, onLogout }: HeaderProps) {
               <button className="button light" onClick={onLogout}>Выйти</button>
             </>
           ) : <a className="button light" href="/auth">Войти　→</a>}
-        </nav>
+        </nav>}
       </div>
     </header>
   );
@@ -117,11 +123,11 @@ function App() {
 
   return (
     <>
-      <Header user={user} onLogout={endSession}/>
+      <Header user={user} isAuth={isAuth} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
       {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions'
         ? <Workspace path={path} user={user} checking={checking}/>
-        : <LandingPage isAuth={isAuth}/>}
+        : isAuth ? <LoginSection/> : <LandingPage/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>
     </>
   );

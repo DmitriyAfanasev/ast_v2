@@ -1,5 +1,5 @@
 import Demo from './Demo';
-import LoginSection from './LoginSection';
+import './entry.css';
 
 const features = [
   {
@@ -20,9 +20,9 @@ const features = [
 ];
 
 const benefits = [
-  '30 поисков в день на менеджера',
-  'Ваша ссылка или поисковый запрос',
-  'Регистрация на сайте',
+  '25 запросов на КП в день',
+  'Поиск по ссылке или описанию',
+  'Фирменное или обезличенное КП',
 ];
 
 function Hero() {
@@ -80,10 +80,10 @@ function Audience() {
           </div>
         </div>
       </section>
-      <div className="benefits">
-        <div className="container">
-          {benefits.map(benefit => <div key={benefit}><span>✓</span> {benefit}</div>)}
-        </div>
+      <div className="landing-benefits">
+        <ul className="container">
+          {benefits.map(benefit => <li key={benefit}><span aria-hidden="true">✓</span>{benefit}</li>)}
+        </ul>
       </div>
     </>
   );
@@ -91,30 +91,31 @@ function Audience() {
 
 function Access() {
   return (
-    <section className="access" id="access">
-      <div className="container access-grid">
+    <section className="access-section" id="access" aria-labelledby="access-title">
+      <div className="container access-panel">
         <div>
-          <p className="eyebrow">СЛЕДУЮЩИЙ ЗАПРОС — УЖЕ В СЕРВИСЕ</p>
-          <h2>Получите доступ к Автоподбору ИИ.</h2>
-          <p>Создайте учётную запись и приступайте к работе.</p>
+          <h2 id="access-title">Создайте первое КП</h2>
+          <p>Зарегистрируйтесь, чтобы подобрать автомобиль и&nbsp;подготовить предложение с&nbsp;НДС.</p>
         </div>
-        <div>
-          <a className="button orange" href="/auth?mode=register">Зарегистрироваться</a>
-          <a className="form-link" href="/auth">У меня есть логин — войти</a>
+        <div className="access-actions">
+          <a className="entry-primary" href="/auth?mode=register">
+            Зарегистрироваться <span aria-hidden="true">→</span>
+          </a>
+          <a className="access-sign-in" href="/auth">Уже есть аккаунт? <strong>Войти</strong></a>
         </div>
       </div>
     </section>
   );
 }
 
-export default function LandingPage({ isAuth }: { isAuth: boolean }) {
+export default function LandingPage() {
   return (
     <main>
-      {isAuth ? <LoginSection/> : <Hero/>}
+      <Hero/>
       <Features/>
       <Demo/>
       <Audience/>
-      {!isAuth && <Access/>}
+      <Access/>
     </main>
   );
 }

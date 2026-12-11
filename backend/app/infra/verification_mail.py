@@ -1,11 +1,13 @@
-"""Отправляет письмо подтверждения через SMTP рабочего ящика."""
+"""Отправляет письма для учётных записей через рабочий SMTP."""
 
 import asyncio
 import logging
 from email.message import EmailMessage
 from email.utils import make_msgid
+from typing import Literal
 
 from app.accounts.errors import VerificationUnavailable
+from app.accounts.password_recovery import RESET_TTL_MINUTES
 from app.accounts.registration import LINK_TTL_HOURS
 from app.core.config import Settings
 from app.services.mailbox import Mailbox, RetryableSendError
@@ -37,25 +39,59 @@ class SmtpVerificationMail:
         email: str,
         token: str,
     ) -> None:
-        """Отправляет отдельное письмо со ссылкой, действительной 24 часа."""
-        self.ensure_available()
-        mailbox = Mailbox.from_settings(self.settings)
-        url = f"{str(self.settings.auth_public_url).rstrip('/')}/auth?mode=verify#token={token}"
-        message = EmailMessage()
-        message["From"] = mailbox.settings.address
-        message["To"] = email
-        message["Subject"] = "Подтвердите почту — Автоподбор ИИ"
-        message["Message-ID"] = make_msgid()
-        message.set_content(
+        """Отправляет письмо подтверждения со ссылкой на 24 часа."""
+        url = self._link("verify", token)
+        await self._send(
+            email,
+            "Подтвердите почту — Автоподбор ИИ",
             "Чтобы подтвердить адрес и задать пароль, откройте ссылку:\n\n"
             f"{url}\n\n"
             f"Ссылка действует {LINK_TTL_HOURS} часа. Если вы не регистрировались, проигнорируйте письмо.",
         )
+
+    async def send_password_reset(
+        self,
+        email: str,
+        token: str,
+    ) -> None:
+        """Отправляет письмо для восстановления пароля со ссылкой на 30 минут."""
+        url = self._link("reset", token)
+        await self._send(
+            email,
+            "Восстановление пароля — Автоподбор ИИ",
+            "Чтобы задать новый пароль, откройте ссылку:\n\n"
+            f"{url}\n\n"
+            f"Ссылка действует {RESET_TTL_MINUTES} минут. Если вы не запрашивали новый пароль, проигнорируйте письмо.",
+        )
+
+    def _link(
+        self,
+        mode: Literal["verify", "reset"],
+        token: str,
+    ) -> str:
+        """Подставляет настроенный адрес сайта и держит токен во фрагменте ссылки."""
+        self.ensure_available()
+        return f"{str(self.settings.auth_public_url).rstrip('/')}/auth?mode={mode}#token={token}"
+
+    async def _send(
+        self,
+        email: str,
+        subject: str,
+        body: str,
+    ) -> None:
+        """Формирует письмо и переводит отказ SMTP в ошибку отправки аккаунта."""
+        mailbox = Mailbox.from_settings(self.settings)
+        message = EmailMessage()
+        message["From"] = mailbox.settings.address
+        message["To"] = email
+        message["Subject"] = subject
+        message["Message-ID"] = make_msgid()
+        message.set_content(body)
         try:
             await asyncio.to_thread(mailbox.send_prepared, message)
         except (OSError, RetryableSendError) as exc:
             log.warning(
-                "Сбой SMTP при отправке подтверждения",
+                "Сбой SMTP при отправке письма для аккаунта",
                 extra={
                     "event_fields": {"smtp_error": type(exc).__name__},
                 },

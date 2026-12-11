@@ -24,6 +24,8 @@ class User(Base):
     email_confirmed: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     verification_hash: Mapped[str | None] = mapped_column(Text, unique=True)
     verification_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reset_token_hash: Mapped[str | None] = mapped_column(Text, unique=True)
+    reset_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     first_name: Mapped[str | None] = mapped_column(Text)
     last_name: Mapped[str | None] = mapped_column(Text)

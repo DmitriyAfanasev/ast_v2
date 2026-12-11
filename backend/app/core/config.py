@@ -66,7 +66,7 @@ class Settings(BaseSettings):
         cls,
         value: object,
     ) -> object:
-        """Считает пустой адрес отключённой самостоятельной регистрацией."""
+        """Пустой адрес отключает отправку писем регистрации и восстановления."""
         return None if value == "" else value
 
     @field_validator("auth_public_url")

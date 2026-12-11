@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
 import { loadProfile, saveProfile, type AccountProfile } from './auth';
+import Icon from './WorkspaceIcon';
 import PhoneInput from './PhoneInput';
 import './profile.css';
 
@@ -13,13 +14,17 @@ type Field = {
   placeholder?: string;
 };
 
-const fields: Field[] = [
-  { name: 'last_name', label: 'Фамилия', maxLength: 80, autoComplete: 'family-name' },
-  { name: 'first_name', label: 'Имя', maxLength: 80, autoComplete: 'given-name' },
-  { name: 'middle_name', label: 'Отчество', maxLength: 80, autoComplete: 'additional-name' },
-  { name: 'phone', label: 'Номер телефона', maxLength: 32, type: 'tel', autoComplete: 'tel', placeholder: '+7 (999) 123-45-67' },
-  { name: 'telegram', label: 'Telegram', maxLength: 160, placeholder: '@username' },
-  { name: 'max_contact', label: 'MAX', maxLength: 256, placeholder: '@username' },
+const sections: { title: string; fields: Field[] }[] = [
+  { title: 'Личные данные', fields: [
+    { name: 'last_name', label: 'Фамилия', maxLength: 80, autoComplete: 'family-name' },
+    { name: 'first_name', label: 'Имя', maxLength: 80, autoComplete: 'given-name' },
+    { name: 'middle_name', label: 'Отчество', maxLength: 80, autoComplete: 'additional-name' },
+  ] },
+  { title: 'Контакты', fields: [
+    { name: 'phone', label: 'Номер телефона', maxLength: 32, type: 'tel', autoComplete: 'tel', placeholder: '+7 (999) 123-45-67' },
+    { name: 'telegram', label: 'Telegram', maxLength: 160, placeholder: '@username' },
+    { name: 'max_contact', label: 'MAX', maxLength: 256, placeholder: '@username' },
+  ] },
 ];
 
 type FieldErrors = Partial<Record<keyof AccountProfile, string>>;
@@ -27,7 +32,7 @@ type FieldErrors = Partial<Record<keyof AccountProfile, string>>;
 function profileFieldErrors(error: unknown): FieldErrors {
   if (!(error instanceof ApiError) || error.status !== 422 || !Array.isArray(error.detail)) return {};
   const errors: FieldErrors = {};
-  for (const { name } of fields) {
+  for (const { name } of sections.flatMap(section => section.fields)) {
     const issue = error.detail.find(item => Array.isArray(item?.loc) && item.loc[0] === 'body' && item.loc[1] === name);
     if (typeof issue?.msg === 'string') {
       errors[name] = issue.type === 'value_error'
@@ -95,9 +100,9 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
 
   const editor = (
     <form className="profile-form" onSubmit={submit}>
-      {profile && (
-        <fieldset disabled={saving}>
-          {!onFinish && <legend>Имя и контакты</legend>}
+      {profile && sections.map(({ title, fields }) => (
+        <fieldset disabled={saving} key={title}>
+          <legend>{title}</legend>
           <div className="profile-fields">
             {fields.map(({ name, label, ...input }) => {
               const invalid = fieldErrors[name];
@@ -127,10 +132,11 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
             })}
           </div>
         </fieldset>
-      )}
+      ))}
       {!profile && !error && <p role="status">Загружаем профиль…</p>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="profile-actions">
+        {saved && !onFinish && <p role="status"><Icon name="check"/> Профиль сохранён.</p>}
         {profile && (
           <button type="submit" className="button orange" disabled={saving}>
             {saving ? 'Сохраняем…' : 'Сохранить'}
@@ -142,7 +148,6 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
           </button>
         )}
       </div>
-      {saved && !onFinish && <p role="status">Профиль сохранён.</p>}
     </form>
   );
 
@@ -170,11 +175,17 @@ export function ProfileEditor({ onFinish }: { onFinish?: () => void }) {
 
 export default function ProfilePage({ email }: { email: string }) {
   return (
-    <main className="container quote-page profile-page">
-      <a className="profile-back" href="/quote">← Мои КП</a>
-      <h1>Профиль</h1>
-      <p className="profile-email">{email}</p>
-      <ProfileEditor/>
+    <main className="workspace profile-page">
+      <div className="container workspace-inner">
+        <div className="workspace-heading"><h1>Профиль</h1></div>
+        <div className="work-panel">
+          <div className="profile-identity">
+            <span aria-hidden="true">{email[0]?.toUpperCase()}</span>
+            <div><p>Почта для входа</p><strong>{email}</strong></div>
+          </div>
+          <ProfileEditor/>
+        </div>
+      </div>
     </main>
   );
 }

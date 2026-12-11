@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import './workspace.css';
+import Icon from './WorkspaceIcon';
 import { loadSessionUser, logout, mailHistoryPermission, profileSetupHash, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
 import LoginSection from './LoginSection';
@@ -16,25 +18,38 @@ type HeaderProps = {
 };
 
 function Header({ user, isAuth, onLogout }: HeaderProps) {
+  const path = window.location.pathname;
+  const active = (href: string) => path === href ? 'page' : undefined;
+  if (user && !isAuth) {
+    return (
+      <header className="work-header">
+        <div className="container header">
+          <a className="logo" href="/">Автоподбор<span>.ИИ</span></a>
+          <nav aria-label="Разделы кабинета">
+            <a href="/quote" aria-current={active('/quote')}><Icon name="document"/>Мои КП</a>
+            {user.permissions.includes(mailHistoryPermission) &&
+              <a href="/mail" aria-current={active('/mail')}><Icon name="mail"/>Почта</a>}
+            {user.roles.includes('admin') &&
+              <a href="/seller-exclusions" aria-current={active('/seller-exclusions')} aria-label="Исключённые продавцы">
+                <Icon name="exclude"/><span><span className="nav-prefix">Исключённые </span>продавцы</span>
+              </a>}
+          </nav>
+          <div className="account-nav">
+            <a href="/profile" aria-current={active('/profile')}><Icon name="user"/>Профиль</a>
+            <button type="button" onClick={onLogout} aria-label="Выйти" title="Выйти"><Icon name="logout"/></button>
+          </div>
+        </div>
+      </header>
+    );
+  }
   return (
     <header>
       <div className="container header">
         <a className="logo" href="/">Автоподбор<span>.ИИ</span></a>
-        {isAuth ? (
-          <nav aria-label="Навигация">
-            <a className="button light" href="/">На главную</a>
-          </nav>
-        ) : <nav>
-          {user && <a className="work-link" href="/quote">Мои КП</a>}
-          {user?.permissions.includes(mailHistoryPermission) && <a className="work-link" href="/mail">Почта</a>}
-          {user?.roles.includes('admin') && <a className="work-link" href="/seller-exclusions">Исключённые продавцы</a>}
-          {user ? (
-            <>
-              <a className="profile-link" href="/profile">Профиль</a>
-              <button className="button light" onClick={onLogout}>Выйти</button>
-            </>
-          ) : <a className="button light" href="/auth">Войти　→</a>}
-        </nav>}
+        <nav aria-label="Навигация">
+          {isAuth ? <a className="button light" href="/">На главную</a>
+            : <a className="button light" href="/auth">Войти　→</a>}
+        </nav>
       </div>
     </header>
   );
@@ -49,11 +64,11 @@ type WorkspaceProps = {
 function Workspace({ path, checking, user }: WorkspaceProps) {
   const [showSetup, setShowSetup] = useState(() => window.location.hash === profileSetupHash);
   if (checking) {
-    return <div className="container quote-page">Проверяем сессию…</div>;
+    return <div className="container quote-page access-message">Проверяем сессию…</div>;
   }
   if (!user) {
     return (
-      <div className="container quote-page">
+      <div className="container quote-page access-message">
         <h1>Требуется вход</h1>
         {path === '/quote' && <p>Войдите, чтобы создать коммерческое предложение.</p>}
         <a className="button orange" href="/auth">Войти</a>
@@ -74,13 +89,13 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
   if (path === '/seller-exclusions') {
     return user.roles.includes('admin')
       ? <main className="workspace"><div className="container workspace-inner"><SellerExclusions/></div></main>
-      : <div className="container quote-page"><h1>Доступ ограничен</h1><p>Список продавцов доступен администраторам.</p></div>;
+      : <div className="container quote-page access-message"><h1>Доступ ограничен</h1><p>Список продавцов доступен администраторам.</p></div>;
   }
   if (user.permissions.includes(mailHistoryPermission)) {
     return <MailWorkspace/>;
   }
   return (
-    <div className="container quote-page">
+    <div className="container quote-page access-message">
       <h1>Доступ ограничен</h1>
       <p>Почтовая история доступна администраторам.</p>
     </div>
@@ -95,7 +110,11 @@ function App() {
   const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
-    if (path === '/profile') {
+    if (path === '/quote') {
+      document.title = 'Мои КП — Автоподбор';
+    } else if (path === '/mail') {
+      document.title = 'Почтовые заявки — Автоподбор';
+    } else if (path === '/profile') {
       document.title = 'Профиль — Автоподбор';
     } else if (path === '/seller-exclusions') {
       document.title = 'Исключённые продавцы — Автоподбор';

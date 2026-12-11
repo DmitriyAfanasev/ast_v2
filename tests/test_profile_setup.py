@@ -141,7 +141,9 @@ async def test_guest_navigation_and_password_recovery() -> None:
         if url.hostname != "ast.test":
             await route.abort()
         elif url.path in {"/api/auth/request-password-reset", "/api/auth/reset-password"}:
-            writes.append((url.path, request.post_data_json))
+            payload = request.post_data_json
+            assert isinstance(payload, dict)
+            writes.append((url.path, payload))
             code = 202 if url.path.endswith("/request-password-reset") else 200
             await route.fulfill(status=code, json={"ok": True})
         elif url.path == "/api/auth/me":
@@ -185,5 +187,77 @@ async def test_guest_navigation_and_password_recovery() -> None:
                 ("/api/auth/request-password-reset", {"email": email}),
                 ("/api/auth/reset-password", {"token": token, "password": expected_password}),
             ]
+        finally:
+            await browser.close()
+
+
+async def test_mobile_workspace_navigation_and_seller_search() -> None:
+    """Проверяет узкий экран, смену образца КП и поиск продавца без обращения к рабочей базе."""
+    executable = os.getenv("TEST_PROFILE_CHROMIUM")
+    if not executable or not (DIST / "index.html").is_file():
+        pytest.skip("Нужны TEST_PROFILE_CHROMIUM и сборка npm run build из frontend")
+    responses = {
+        "/api/auth/me": {
+            "id": "test",
+            "email": "demo@example.org",
+            "roles": ["admin"],
+            "permissions": ["mail.history.read"],
+        },
+        "/api/quotes": {"items": [], "next_cursor": None},
+        "/api/quotes/quota": {"limit": 25, "remaining": 10},
+        "/api/mail/requests": {
+            "items": [{"message_id": "test", "subject": "Подбор", "status": "sent"}],
+            "next_cursor": None,
+            "requests": 1,
+            "sent": 1,
+            "needs_attention": 0,
+        },
+        "/api/mail/seller-exclusions": [
+            {"id": "north", "name": "Автоцентр Север"},
+            {"id": "south", "name": "Автоцентр Юг"},
+        ],
+    }
+
+    async def respond(
+        route: Route,
+    ) -> None:
+        """Отдаёт статические файлы и разрешает только чтение тестовых данных."""
+        url = urlsplit(route.request.url)
+        if url.hostname != "ast.test" or route.request.method != "GET":
+            await route.abort()
+        elif url.path in responses:
+            await route.fulfill(json=responses[url.path])
+        elif url.path.startswith("/assets/") or url.path == "/auto-business-hero.png":
+            await route.fulfill(path=DIST / url.path.lstrip("/"))
+        elif url.path in {"/quote", "/mail", "/seller-exclusions"}:
+            await route.fulfill(path=DIST / "index.html")
+        else:
+            await route.abort()
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=executable)
+        try:
+            page = await browser.new_page(viewport={"width": 320, "height": 640})
+            await page.route("**/*", respond)
+            await page.goto(ORIGIN + "/quote")
+            await page.get_by_role("button", name="Пример оформления").click()
+            sample = page.locator("#sample-page")
+            await expect(sample).to_be_visible()
+            await expect(sample).to_contain_text("zakaz@avtonds.ru")
+            await page.get_by_text("Обезличенное", exact=True).click()
+            await expect(sample).not_to_contain_text("avtonds.ru")
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.get_by_role("link", name="Почта", exact=True).click()
+            await page.get_by_text("Подбор", exact=True).click()
+            await expect(page.get_by_text("Отправленный ответ")).to_be_visible()
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.get_by_role("link", name="Исключённые продавцы").click()
+            await page.get_by_role("searchbox").fill("СЕВЕР")
+            await expect(page.get_by_role("listitem")).to_have_count(1)
+            await page.get_by_role("button", name="Изменить Автоцентр Север").click()
+            name = page.get_by_label("Изменить название продавца")
+            await expect(name).to_be_focused()
+            await expect(name).to_have_value("Автоцентр Север")
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         finally:
             await browser.close()

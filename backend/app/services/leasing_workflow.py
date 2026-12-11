@@ -1018,11 +1018,17 @@ async def _prepare_from_results(
     timeout = max(settings.codex_timeout_seconds, 90)
     analysis_client = leasing_client(settings.model_copy(update={"codex_timeout_seconds": timeout}))
     analysis_limit = asyncio.Semaphore(3)
+    generation = CarSearchFilters(
+        generation_code=filters.generation_code, restyling=filters.restyling,
+    )
 
     async def analyze_detail(
         listing: CarListing,
     ) -> CarListing:
         """Анализирует карточку с общим для запроса лимитом параллелизма."""
+        # Анализ текста не меняет заводской индекс и рестайлинг из карточки площадки.
+        if (generation.generation_code or generation.restyling) and score_listing(listing, generation) is None:
+            return listing
         return await _analyze_detail(listing, analysis_client, timeout + 5, analysis_limit)
 
     remaining = details

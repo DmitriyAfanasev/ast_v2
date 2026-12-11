@@ -356,10 +356,18 @@ def _cover_template(
 ) -> str:
     """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее."""
     source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
+    source = source.replace("<b>№ {{QUOTE_ID}} · {{DATE}}</b>", "<b>{{QUOTE_ID}} · {{DATE}}</b>")
+    site = '<div class="site">avtonds<i>.</i>ru</div>'
     if branding == QuoteBranding.ANONYMOUS:
         source = source.replace("КП АСТ —", "Коммерческое предложение —")
         source = source.replace('<div class="brand"><img class="logo" src="../assets/ast-logo.png" alt="АСТ"><div class="t"><b>АСТ</b><span>{{BRAND_SUBTITLE}}</span></div></div>', '<div class="brand"></div>')
-        source = source.replace('<div class="site">avtonds<i>.</i>ru</div>', "")
+        source = source.replace(site, "")
+    else:
+        source = source.replace(
+            site,
+            '<div class="site">avtonds<i>.</i>ru'
+            '<a class="site-email" href="mailto:zakaz@avtonds.ru">zakaz@avtonds.ru</a></div>',
+        )
     for index in range(1, 6):
         key = f"PHOTO_{index}"
         tag = '<img src="{{' + key + '}}" alt="{{PHOTO_CAPTION}}">'
@@ -493,6 +501,9 @@ def _cover_html(
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"
         ".equipment-lists ul+ul{border-left:1px solid var(--line);padding-left:4mm}"
+        "footer .site{text-align:right;line-height:1.15}"
+        "footer .site-email{display:block;margin-top:1mm;color:#d5d9df;font-size:8pt;"
+        "font-weight:400;letter-spacing:0;text-decoration:none}"
         + extended_equipment_styles
         + long_equipment_styles
         + contact_styles

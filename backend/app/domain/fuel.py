@@ -18,6 +18,28 @@ _PETROL = re.compile(r"\b(?:бензин\w*|petrol|gasoline|аи[\s-]?(?:80|92|9
 _DIESEL = re.compile(r"\b(?:дизел\w*|diesel|дт)\b", re.I)
 
 
+def requires_hybrid(
+    text: str,
+) -> bool:
+    """Распознаёт обязательный гибрид отдельно от разрешений и альтернатив."""
+    if _EXCLUDE_HYBRIDS.search(" ".join(text.split())):
+        return False
+    for match in re.finditer(r"\b(?:гибрид(?:ный|ная|ное|ную)?|hybrid|phev|hev)\b", text, re.I):
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(
+            r"(?:\b(?:или|либо|можно|допустим\w*|желательно|предпочтительно|возможно|"
+            r"включая|также|необязательно|в том числе|в\s*т\.?\s*ч\.?|не|без|кроме)|/)"
+            r"\s*(?:и\s+)?(?:бензинов\w*\s+)?$"
+            r"|\b(?:бензин|дизель)\s*[,/]\s*$", before, re.I,
+        ) or re.match(
+            r"\s*(?:/|или\b|либо\b|допустим\w*|можно|тоже\b|подойд\w*|необязател\w*|не\b|"
+            r",\s*(?:бензин|дизель)\b)", after, re.I,
+        ):
+            continue
+        return True
+    return False
+
+
 def allows_petrol_hybrids(
     filters: CarSearchFilters,
 ) -> bool:

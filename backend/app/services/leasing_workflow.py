@@ -50,6 +50,7 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
+from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
 RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
@@ -170,6 +171,8 @@ def _marketplace_filters(
         modification=filters.modification if e_class_search_indexes(filters) else None,
         city=filters.city,
         restyling=filters.restyling,
+        generation_code=filters.generation_code,
+        trim_level=filters.trim_level,
         countries=["RU"],
         limit=100,
         sort_by_price=True,
@@ -462,6 +465,8 @@ async def _load_detail(
     provider: Provider,
     listing: CarListing,
     semaphore: asyncio.Semaphore,
+    *,
+    fresh_only: bool = False,
 ) -> CarListing | None:
     """Загружает карточку с повтором и сверяет её идентичность перед объединением."""
     try:
@@ -497,6 +502,8 @@ async def _load_detail(
                 detail.external_id,
             )
             return None
+        if fresh_only:
+            return detail
         return CarListing.model_validate(
             merge_listing_data(listing.model_dump(mode="json"), detail.model_dump(mode="json"))
         )
@@ -616,6 +623,7 @@ async def _analyze_detail(
 FILTER_CRITERIA = (
     "brand",
     "model",
+    "generation_code",
     "restyling",
     "modification",
     "trim",
@@ -849,7 +857,10 @@ async def _refresh_candidate(
     excluded_sellers: frozenset[str],
 ) -> LeasingCandidate | None:
     """Перепроверяет параметры объявления и сохраняет причины отсева."""
-    fresh = await _load_detail(provider, listing, semaphore)
+    # При исчезновении обозначения версии старые данные не должны подтверждать максимум.
+    fresh = await _load_detail(
+        provider, listing, semaphore, fresh_only=filters.trim_level == "maximum",
+    )
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
         return None
@@ -885,6 +896,7 @@ async def _select_offer(
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str],
+    trim_review: TrimReview | None,
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     had_confirmed_candidate = False
@@ -904,7 +916,8 @@ async def _select_offer(
         )
         if chosen is None:
             break
-        had_confirmed_candidate |= bool(confirmed) and not needs_color_check
+        if trim_review is None:
+            had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         identity = (chosen.listing.source, chosen.listing.external_id)
         provider = providers_by_source.get(chosen.listing.source)
         if identity not in refreshed and provider is not None:
@@ -923,6 +936,12 @@ async def _select_offer(
                 else:
                     diagnostics.observe(updated.listing, reason="После обновления цена превысила бюджет.")
             continue
+        if trim_review:
+            await trim_review.load([chosen.listing])
+            if not trim_review.confirmed(chosen.listing, diagnostics):
+                candidates.remove(chosen)
+                continue
+            had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         log.info(
             "Leasing selected source=%s id=%s score=%s final_price=%s",
             chosen.listing.source,
@@ -970,6 +989,7 @@ async def _prepare_from_results(
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str],
+    trim_review: TrimReview | None,
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
     await report_stage(OfferStage.LOADING_LISTINGS)
@@ -1007,9 +1027,15 @@ async def _prepare_from_results(
 
     remaining = details
     colors = photo_color_requirements(filters)
+    check_batches = colors.requested or trim_review is not None
     while shortlist:
         analyzed = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
         candidates = _eligible_candidates(analyzed, filters, vat, markup, diagnostics)
+        if trim_review:
+            await trim_review.load([item.listing for item in candidates])
+            candidates = [
+                item for item in candidates if trim_review.confirmed(item.listing, diagnostics)
+            ]
         log.info(
             "Leasing search: providers=%s listings=%s details=%s eligible=%s photo_pending=%s",
             len(results),
@@ -1035,12 +1061,13 @@ async def _prepare_from_results(
                 report_stage,
                 diagnostics,
                 excluded_sellers,
+                trim_review,
             )
         except NoPreparedOffer:
-            if not colors.requested or not remaining:
+            if not check_batches or not remaining:
                 raise
             offer = None
-        if offer is not None or not colors.requested:
+        if offer is not None or not check_batches:
             return offer
         if remaining:
             await report_stage(OfferStage.ANALYZING_LISTINGS)
@@ -1057,6 +1084,7 @@ async def prepare_offer(
     report_progress: ReportProgress | None = None,
     diagnostics: OfferDiagnostics | None = None,
     excluded_sellers: frozenset[str] = frozenset(),
+    trim_catalog: TrimCatalog | None = None,
 ) -> PreparedOffer | None:
     """Готовит КП по исходной выборке или дополнительно ищет салон нужного цвета."""
 
@@ -1071,11 +1099,13 @@ async def prepare_offer(
     if diagnostics is None:
         diagnostics = OfferDiagnostics()
     filters = await _extract_filters(text, settings)
+    trim_review = TrimReview(trim_catalog) if filters.trim_level == "maximum" else None
     results = await _search_marketplaces(
         _provider_names(settings), filters, report_progress, diagnostics=diagnostics,
     )
     offer = await _prepare_from_results(
         results, filters, settings, vat, markup, report_stage, diagnostics, excluded_sellers,
+        trim_review,
     )
     if (
         offer is not None
@@ -1098,5 +1128,5 @@ async def prepare_offer(
         return None
     return await _prepare_from_results(
         {"codex": (provider, new_listings)}, filters, settings, vat, markup, report_stage, diagnostics,
-        excluded_sellers,
+        excluded_sellers, trim_review,
     )

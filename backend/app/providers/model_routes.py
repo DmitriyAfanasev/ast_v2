@@ -29,6 +29,8 @@ def catalog_search_path(
     provider: Literal["auto_ru", "drom"],
 ) -> str | None:
     """Выбирает маршрут одного индекса на Авто.ру либо маршрут семейства."""
+    if filters.generation_code and filters.brand == "Toyota" and filters.model == "Camry":
+        return "toyota/camry"
     indexes = e_class_search_indexes(filters)
     if provider == "auto_ru" and len(indexes) == 1:
         if path := AUTO_RU_E_CLASS_INDEXES.get(indexes[0]):

@@ -95,6 +95,8 @@ class CarSearchFilters(Schema):
     brand: str | None = Field(default=None, validation_alias=AliasChoices("brand", "make"))
     make = property(lambda self: self.brand)
     model: str | None = None
+    generation_code: Literal["XV70", "XV80"] | None = Field(default=None, exclude=True)
+    trim_level: Literal["maximum"] | None = Field(default=None, exclude=True)
     restyling: Literal["any"] | Annotated[int, Field(ge=1, le=9)] | None = None
     city: str | None = Field(default=None, max_length=200)
     modification: str | None = Field(default=None, max_length=100)

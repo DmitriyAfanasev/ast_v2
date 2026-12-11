@@ -23,14 +23,16 @@ from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
-from app.llm.codex_cli import CompletionClient
+from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.store import ClaimedMail, MailStore
+from app.providers.trim_catalog import DromTrimCatalog
 from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
 from app.services.mailbox import Mailbox, RetryableSendError
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
+from app.services.trim_review import TrimCatalog
 
 log = logging.getLogger("app.mail.worker")
 MAX_TRANSIENT_RETRY_SECONDS = 300
@@ -51,6 +53,7 @@ class MailProcessing:
     pricing: MailPricing
     classifier: CompletionClient
     seller_exclusions: SellerExclusions | None = None
+    trim_catalog: TrimCatalog | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -76,6 +79,13 @@ class MailWorkerProvider(Provider):
             MailPricing.model_validate({}),
             leasing_client(settings),
             seller_exclusions,
+            DromTrimCatalog(CodexClient(
+                settings.codex_executable,
+                settings.codex_timeout_seconds,
+                model=settings.codex_text_model,
+                reasoning_effort=settings.codex_text_reasoning_effort,
+                web_search=True,
+            )),
         )
 
 
@@ -209,6 +219,7 @@ async def process_message(
                 report_progress=report_progress,
                 diagnostics=diagnostics,
                 excluded_sellers=excluded_sellers,
+                trim_catalog=processing.trim_catalog,
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(claim, NO_OFFER_STATUS, processing_error=diagnostics.summary())

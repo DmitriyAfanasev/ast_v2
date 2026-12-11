@@ -1,0 +1,245 @@
+"""Регрессии по заявке Camry и автоматическому подтверждению уровня комплектации."""
+
+import json
+from dataclasses import replace
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+from app.core.config import Settings
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.trim import TrimRank, TrimScope
+from app.llm.leasing import EmailSearchRequest, extract_request
+from app.providers.codex_search import _search_pages
+from app.providers.trim_catalog import DromTrimCatalog, parse_trim_table
+from app.services import leasing_workflow as workflow
+from app.services.leasing_selection import score_listing
+from app.services.offer_diagnostics import OfferDiagnostics
+from app.services.trim_review import TrimReview
+
+REQUEST = EmailSearchRequest(
+    subject="Camry",
+    body=(
+        "Toyota Camry , кузов 85 , рест\nгод: 2026\nмотор — 2 л. , ГИБРИД\n"
+        "цвет кузова – черный\nкомплектация — максимальная"
+    ),
+)
+TITLE = "Toyota Camry IX (XV80) China Market Рестайлинг, 2026"
+
+
+def _car(
+    name: str,
+    index: int = 1,
+) -> CarListing:
+    """Создаёт карточку с обозначениями Авто.ру и округлённым объёмом."""
+    return CarListing(
+        source="auto_ru", external_id=str(index), brand="Toyota", model="camry",
+        title=TITLE, year=2026, fuel_type="hybrid", price=Decimal(4_750_000 + index),
+        color="black", currency="RUB", country="RU", mileage_km=50,
+        extra={"engine_volume_display": "2,0 л", "attributes": {"Комплектация": name}},
+        equipment=["Климат-контроль"],
+    )
+
+
+async def _filters() -> CarSearchFilters:
+    """Воспроизводит ошибочный ответ модели из письма с индексом кузова."""
+    client = AsyncMock()
+    client.complete.return_value = json.dumps({
+        "brand": "Toyota", "model": "Camry 85", "body_type": "85", "modification": "85",
+        "year_from": 2026, "trim": "максимальная", "fuel_type": "petrol", "color": "чёрный",
+    })
+    return await extract_request(REQUEST, client)
+
+
+async def test_camry_request_and_generation() -> None:
+    """Сохраняет поколение отдельно от модели и отсеивает неверные двигатель и рестайлинг."""
+    filters = await _filters()
+    search = workflow._marketplace_filters(filters)
+    assert (search.brand, search.model, search.generation_code) == ("Toyota", "Camry", "XV80")
+    assert search.restyling == "any" and search.trim_level == "maximum"
+    assert filters.trim is filters.body_type is filters.modification is None
+    assert (search.fuel_type, search.engine_volume_cm3) == ("hybrid", 2000)
+    assert all("toyota/camry/" in url for url in _search_pages(search))
+    car = _car("Premium")
+    assert score_listing(car, filters) is not None
+    for changes, reason in (
+        ({"title": TITLE.replace("XV80", "XV70")}, "generation_code"),
+        ({"title": "Toyota Camry Рестайлинг"}, "generation_code"),
+        ({"title": TITLE.replace("Рестайлинг", "")}, "restyling"),
+        ({"fuel_type": "petrol"}, "fuel_type"),
+        ({"engine_volume_cm3": 2487}, "engine_volume_cm3"),
+    ):
+        wrong = car.model_copy(update=changes)
+        assert score_listing(wrong, filters) is None
+        assert workflow._rejection_reasons(wrong, filters) == [reason]
+
+
+@pytest.mark.parametrize(
+    ("text", "maximum", "fuel"),
+    [
+        ("топовая комплектация, гибрид", True, "hybrid"),
+        ("полный фарш, бензин или гибрид", True, "petrol"),
+        ("желательно максимальная комплектация, можно гибрид", False, "petrol"),
+        ("не максимальная, бензин без гибридов", False, "petrol"),
+        ("максимальная цена 4 млн, бензин", False, "petrol"),
+        ("максимальная комплектация не обязательна, бензин", False, "petrol"),
+    ],
+)
+async def test_level_is_separate_from_named_trim(
+    text: str,
+    maximum: bool,
+    fuel: str,
+) -> None:
+    """Сохраняет явно названную версию и различает обязательные и желательные признаки."""
+    client = AsyncMock()
+    client.complete.return_value = json.dumps({
+        "brand": "BMW", "model": "X3", "trim": "M Sport", "fuel_type": "petrol",
+    })
+    filters = await extract_request(f"BMW X3 M Sport, {text}", client)
+    assert filters.trim == "M Sport" and bool(filters.trim_level) == maximum
+    assert filters.fuel_type == fuel
+
+
+async def test_camry_75_and_unrelated_numbers() -> None:
+    """Отличает разговорный индекс от пробега и заводского обозначения AXVH85."""
+    client = AsyncMock()
+    client.complete.return_value = '{"brand":"Toyota","model":"Camry"}'
+    filters = await extract_request("Toyota Camry 75", client)
+    assert (filters.generation_code, filters.restyling) == ("XV70", "any")
+    for text in ("Camry 85 тыс. км", "Camry AXVH85", "Camry пробег 85 000 км"):
+        assert (await extract_request(text, client)).generation_code is None
+
+
+async def test_camry_manual_review_and_confirmed_level() -> None:
+    """Проверяет границы справочника и точное совпадение полного имени версии."""
+    review = TrimReview(None)
+    diagnostics = OfferDiagnostics()
+    await review.load([_car("Premium")])
+    for name in ("HG Premium", "Premium", "2.0HG CVT Premium"):
+        assert review.confirmed(_car(name), diagnostics)
+    for name in ("Sports Plus", "Premium Plus", "Premium+", "", "максимальная", "Elite"):
+        assert not review.confirmed(_car(name), diagnostics)
+    assert "ниже максимальной" in diagnostics.summary()
+    for changes in ({"title": "Toyota Camry (XV80) рестайлинг"}, {"year": 2027}, {"fuel_type": "petrol"}):
+        assert not review.confirmed(_car("Premium").model_copy(update=changes), diagnostics)
+
+
+@pytest.mark.parametrize("changed", [None, "Sports Plus", ""])
+async def test_ambiguous_cards_stay_in_history_without_an_offer(
+    monkeypatch: pytest.MonkeyPatch,
+    changed: str | None,
+) -> None:
+    """Не выпускает КП для Sports Plus, в том числе после изменения при перепроверке."""
+    filters = await _filters()
+    provider = AsyncMock()
+    cards = [_car("Sports Plus", i) for i in (1, 2)]
+    provider.search.return_value = cards
+    provider.get_listing.side_effect = (
+        [_car("Premium"), cards[1], _car(changed)] if changed is not None else cards
+    )
+    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
+    render = AsyncMock()
+    monkeypatch.setattr(workflow, "_render_candidate", render)
+    diagnostics = OfferDiagnostics()
+    result = await workflow.prepare_offer(
+        REQUEST, Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0), diagnostics=diagnostics,
+    )
+    assert result is None
+    render.assert_not_awaited()
+    summary = diagnostics.summary()
+    assert "Карточек для ручной проверки комплектации — 2" in summary
+    assert "Подходящих вариантов не найдено" not in summary
+    assert summary.count("Нужна ручная проверка «Sports Plus»") == (1 if changed == "" else 2)
+    assert "Поколение — XV80" in summary and "Топливо — гибрид" in summary
+    assert "другая модель" not in summary
+
+
+async def test_confirmed_trim_in_next_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Доходит до шестой карточки после пяти дешёвых комплектаций без подтверждения."""
+    filters = (await _filters()).model_copy(update={"color": None, "search_request": ""})
+    cards = [_car("Elite", i) for i in range(5)] + [_car("HG Premium", 5)]
+    provider = AsyncMock()
+    provider.search.return_value = cards
+    provider.get_listing.side_effect = [*cards, cards[-1]]
+    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
+    monkeypatch.setattr(workflow, "proposal_features", lambda _: ["Климат-контроль"])
+    render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))
+    monkeypatch.setattr(workflow, "_render_candidate", render)
+    result = await workflow.prepare_offer(
+        REQUEST, Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0),
+    )
+    assert result and result.pdf == b"pdf"
+    assert render.await_args and render.await_args.args[0].listing.external_id == "5"
+
+
+SCOPE = TrimScope("BMW", "X3", 2024, "G01", True, "Китай", "petrol", 1998)
+HTML = """
+<h1>BMW X3 рестайлинг, G01</h1><p>Рынок сбыта: Китай.</p>
+<table>
+<tr><td>2.0 л, бензин <a href="/catalog/bmw/engine/b48/">B48</a></td></tr>
+<tr><td><a href="/catalog/bmw/x3/1/">2.0 AT Pro</a><span>Максимальная</span></td>
+<td>08.2022 - 09.2024</td></tr>
+<tr><td><a href="/catalog/bmw/x3/2/">Sport</a><span>Предмаксимальная</span></td>
+<td>08.2022 - н.в.</td></tr>
+<tr><td>2.0 л, бензин, гибрид</td></tr>
+<tr><td><a href="/catalog/bmw/x3/3/">Sport</a><span>Максимальная</span></td>
+<td>08.2022 - н.в.</td></tr>
+</table>
+"""
+
+
+def test_catalog_requires_matching_scope_and_exact_rank() -> None:
+    """Не переносит уровень с другого рынка, года, поколения или двигателя."""
+    table = parse_trim_table(HTML, SCOPE)
+    assert table["pro"] == TrimRank.MAXIMUM and table["sport"] == TrimRank.LOWER
+    for other in (
+        replace(SCOPE, market="Япония"), replace(SCOPE, generation="G45"),
+        replace(SCOPE, year=2021), replace(SCOPE, volume_cm3=3000), replace(SCOPE, facelift=False),
+    ):
+        assert not parse_trim_table(HTML, other)
+
+
+async def test_only_verified_catalog_pages_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Исключает посторонние ссылки, неподтверждённые ответы модели и сбои каталога."""
+    client = AsyncMock()
+    catalog = DromTrimCatalog(client)
+    load = AsyncMock(return_value=HTML)
+    monkeypatch.setattr("app.providers.trim_catalog._load_page", load)
+    for url in ("https://example.com/", "https://www.drom.ru/catalog/bmw/x3/g_2021_123/"):
+        client.complete_structured.return_value = json.dumps({"pages": [{"index": 0, "url": url}]})
+        result = await catalog.lookup([SCOPE])
+        if "example" in url:
+            assert not result
+            load.assert_not_awaited()
+        else:
+            assert result[SCOPE]["pro"] == TrimRank.MAXIMUM
+            load.assert_awaited_once()
+    client.complete_structured.side_effect = TimeoutError()
+    assert not await catalog.lookup([SCOPE])
+
+
+async def test_catalog_is_shared_by_scope_and_only_for_named_versions() -> None:
+    """Группирует одинаковые версии разных продавцов и сверяет названия с одной таблицей."""
+    catalog = AsyncMock()
+    catalog.lookup.return_value = {SCOPE: {"pro": TrimRank.MAXIMUM, "sport": TrimRank.LOWER}}
+    review = TrimReview(catalog)
+    diagnostics = OfferDiagnostics()
+    cars = [
+        _car(name, index).model_copy(update={
+            "brand": "BMW", "model": "X3", "year": 2024, "engine_volume_cm3": 1998,
+            "title": "BMW X3 (G01) China Market Рестайлинг", "fuel_type": "petrol",
+        })
+        for index, name in enumerate(("", "Pro", "Sport", "Pro Plus"))
+    ]
+    await review.load(cars[:1])
+    catalog.lookup.assert_not_awaited()
+    await review.load(cars)
+    await review.load(cars[1:])
+    catalog.lookup.assert_awaited_once_with([SCOPE])
+    assert [review.confirmed(car, diagnostics) for car in cars] == [False, True, False, False]

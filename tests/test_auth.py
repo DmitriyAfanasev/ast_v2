@@ -182,11 +182,11 @@ async def test_profile_requires_session_and_updates_only_current_account(
         assert (await client.get(path)).json()["phone"] is None
         body = {
             "first_name": " Иван ",
-            "last_name": "Иванов",
+            "last_name": "Иванов-Петров",
             "middle_name": "Иванович",
-            "phone": "+7 (123) 456-78-90",
-            "telegram": "@ivan",
-            "max_contact": "https://max.ru/ivan",
+            "phone": "8 (999) 123-45-67",
+            "telegram": "ivan_petrov",
+            "max_contact": "@ivan_petrov",
         }
         assert (
             await client.put(path, json=body, headers={"origin": "https://evil.example"})
@@ -197,7 +197,23 @@ async def test_profile_requires_session_and_updates_only_current_account(
         assert (await client.put(path, json={**body, "quote_contacts": template})).status_code == 422
         result = await client.put(path, json=body)
         assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
-        assert (await client.get(path)).json() == {**body, "first_name": "Иван"}
+        saved = {
+            **body,
+            "first_name": "Иван",
+            "phone": "+79991234567",
+            "telegram": "@ivan_petrov",
+            "max_contact": "@ivan_petrov",
+        }
+        assert result.json() == saved
+        assert (await client.get(path)).json() == saved
+        rejected = await client.put(path, json={
+            "first_name": "Иван1", "last_name": "Петр٢ов", "middle_name": "Иванович3",
+            "phone": "+7abc1234567890", "telegram": "https://t.me/ivan_petrov",
+            "max_contact": "max.ru/ivan_petrov",
+        })
+        assert rejected.status_code == 422
+        assert {issue["loc"][1] for issue in rejected.json()["detail"]} == set(saved)
+        assert (await client.get(path)).json() == saved
         cleared = await client.put(path, json={**body, "telegram": " "})
         assert cleared.json()["telegram"] is None
         assert profiles.data[other_id] == other_profile

@@ -152,6 +152,12 @@ services:
   dozzle:
     image: amir20/dozzle:v11.4.1
     logging: *log-rotation
+    environment:
+      DOZZLE_BASE: ${DOZZLE_BASE:-/}
+      DOZZLE_FILTER: label=com.docker.compose.project=ast-leasing
+      DOZZLE_DISABLE_SETUP_WIZARD: "true"
+      DOZZLE_ENABLE_ACTIONS: "false"
+      DOZZLE_ENABLE_SHELL: "false"
     ports:
       - "127.0.0.1:${DOZZLE_PORT:-8081}:8080"
     volumes:

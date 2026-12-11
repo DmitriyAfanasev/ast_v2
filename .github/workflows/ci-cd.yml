@@ -1,19 +1,25 @@
 name: CI and deployment
 on:
   pull_request:
-  # Временно отключён автоматический запуск при push в main.
-  # push:
-  #   branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: production-deploy
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
       postgres:
         image: postgres:16
         env:
@@ -26,6 +32,9 @@ jobs:
     env:
       QUOTE_DATABASE_URL: postgresql+asyncpg://postgres@127.0.0.1:5432/postgres
       TEST_AUTH_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      TEST_MAIL_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      TEST_QUOTE_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      TEST_QUOTE_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -38,12 +47,19 @@ jobs:
       - run: uv run ruff check backend/app tests
       - run: uv run mypy
       - run: uv run alembic upgrade head
-      - run: uv run pytest -q
       - run: npm ci --prefix frontend && npm run build --prefix frontend
+      # Воркер создаёт подключение при импорте. Тест задаёт свою очередь до импорта.
+      - run: uv run pytest -q -rs tests/test_quote_integration.py
+      - name: Run application and browser tests
+        run: |
+          export TEST_PROFILE_CHROMIUM="$(command -v google-chrome)"
+          test -x "$TEST_PROFILE_CHROMIUM"
+          xvfb-run -a uv run pytest -q -rs --ignore=tests/test_quote_integration.py
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
     steps:
       - name: Deploy verified commit
@@ -52,19 +68,15 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           DEPLOY_COMMIT: ${{ github.sha }}
         run: |
-          set -eu
-          case "$DEPLOY_PATH" in
-            /*) ;;
-            *) echo 'DEPLOY_PATH должен быть абсолютным путём' >&2; exit 1 ;;
-          esac
-          case "$DEPLOY_PATH" in
-            *[!a-zA-Z0-9_./-]*) echo 'Недопустимый символ в DEPLOY_PATH' >&2; exit 1 ;;
-          esac
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "cd '$DEPLOY_PATH' && git fetch --no-tags origin main && git show ${DEPLOY_COMMIT}:scripts/deploy.sh | bash -s -- ${DEPLOY_COMMIT}"
+          set -euo pipefail
+          umask 077
+          key_dir=$(mktemp -d)
+          trap 'rm -f "$key_dir/key" "$key_dir/known_hosts"; rmdir "$key_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          ssh -i "$key_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=30 \
+            "$DEPLOY_USER@$DEPLOY_HOST" "$DEPLOY_COMMIT"

@@ -15,11 +15,18 @@ for worker in leasing quote_worker; do
   if grep -Fxq "$worker" <<< "$running"; then workers+=("$worker"); fi
 done
 
+docker compose config -q
 docker compose build api frontend "${workers[@]}"
+docker compose up -d --wait --no-recreate postgres redis
+backup_dir=/var/backups/ast-leasing
+install -d -m 700 "$backup_dir"
+backup="$backup_dir/$(date -u +%Y%m%dT%H%M%SZ)-$commit.dump"
+docker compose exec -T postgres sh -ec 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$backup"
+docker compose exec -T postgres pg_restore --list < "$backup" > /dev/null
 if ((${#workers[@]})); then docker compose stop "${workers[@]}"; fi
-docker compose up -d --wait postgres
-docker compose run --rm --no-deps api uv run --no-sync alembic upgrade head
-docker compose up -d --wait --no-deps api frontend
-if ((${#workers[@]})); then docker compose up -d --no-deps "${workers[@]}"; fi
+docker compose run -T --rm --no-deps api uv run --no-sync alembic upgrade head
+docker compose up -d --wait --no-deps api
+docker compose up -d --wait --no-deps frontend "${workers[@]}"
 frontend_address=$(docker compose port frontend 80)
 curl --fail --silent --show-error --output /dev/null "http://${frontend_address}/"
+curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "http://${frontend_address}/openapi.json"

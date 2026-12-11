@@ -1,0 +1,17 @@
+#!/bin/bash
+# Устанавливается администратором в /usr/local/sbin, вне рабочего дерева Git.
+set -Eeuo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+IFS= read -r commit
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'Некорректный SHA' >&2; exit 1; }
+cd /opt/ast-leasing-git
+exec 9>/run/lock/ast-leasing-deploy.lock
+flock -n 9 || { echo 'Уже идёт деплой' >&2; exit 1; }
+git fetch --no-tags origin main
+test "$(git rev-parse origin/main)" = "$commit" || { echo 'Ожидается текущий main' >&2; exit 1; }
+# Не запускать старую схему деплоя до первого слияния изменений CI/CD.
+git cat-file -e "$commit:scripts/production-deploy"
+script=$(mktemp /run/ast-leasing-deploy.XXXXXXXX)
+trap 'rm -f "$script"' EXIT
+git show "$commit:scripts/deploy.sh" > "$script"
+bash "$script" "$commit" </dev/null

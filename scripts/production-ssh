@@ -1,0 +1,5 @@
+#!/bin/bash
+# Единственная команда для выделенного ключа GitHub Actions.
+set -euo pipefail
+[[ ${SSH_ORIGINAL_COMMAND:-} =~ ^[0-9a-f]{40}$ ]] || { echo 'Ожидается SHA' >&2; exit 1; }
+printf '%s\n' "$SSH_ORIGINAL_COMMAND" | sudo -n /usr/local/sbin/ast-leasing-deploy

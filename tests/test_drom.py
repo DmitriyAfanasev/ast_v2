@@ -193,6 +193,25 @@ def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin()
     assert not car.demonstration
 
 
+def test_drom_gallery_accepts_unnumbered_photo_host() -> None:
+    """Сохраняет фото с s.auto.drom.ru и отбрасывает похожие посторонние домены."""
+    cover = PHOTO.replace("s12.", "s.")
+    full_size = cover.replace("gen600", "gen1200")
+    markup = ld(vehicle(image={"@type": "ImageObject", "url": cover}))
+    gallery = f"""
+    <div data-ftid="bull-page_bull-gallery_thumbnails">
+      <a href="{full_size}">Фото</a>
+      <a href="https://s.auto.drom.ru.example.org/photo.jpg">Стороннее фото</a>
+      <a href="https://s.drom.ru/photo.jpg">Другой домен</a>
+      <a href="{PHOTO}">Второе фото</a>
+      <a href="{full_size}">Дубликат</a>
+    </div>"""
+    (summary,) = parse_drom_html(markup)
+    (detail,) = parse_drom_html(markup + gallery, page_url=URL)
+    assert summary.photos == [cover]
+    assert detail.photos == [full_size, PHOTO]
+
+
 def test_search_card_keeps_the_listed_trim():
     (car,) = parse_drom_html(ld(vehicle()) + SEARCH_SPECS)
     assert car.extra["equipment_display"] == "2.0 AT Black Edition"

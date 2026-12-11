@@ -68,9 +68,11 @@ def _photos(images: Any) -> list[str]:
             url = validate_public_url(url)
         except ValueError:
             continue
-        if re.fullmatch(r"s\d+\.(?:auto\.)?drom\.ru", urlsplit(url).hostname or ""):
-            if url not in result:
-                result.append(url)
+        host = urlsplit(url).hostname or ""
+        if host != "s.auto.drom.ru" and not re.fullmatch(r"s\d+\.(?:auto\.)?drom\.ru", host):
+            continue
+        if url not in result:
+            result.append(url)
     return result[:30]
 
 

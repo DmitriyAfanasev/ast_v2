@@ -144,6 +144,8 @@ class DirectListingProcessor:
                 Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
             )
         photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
+        if not photos or not photos[0]:
+            raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")
         if report_stage is not None:
             await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(

@@ -3,6 +3,7 @@ import socket
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 from app.api.main import app
 from app.documents.offer import proposal_features
 from app.domain.quote_contacts import QuoteContacts
+from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor, resolve_link
 from app.providers.playwright_pages import AutoRuPage
@@ -314,13 +316,43 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("photos", [[], [None, b"interior"]])
+async def test_direct_quote_reports_missing_cover_before_rendering(
+    monkeypatch: pytest.MonkeyPatch,
+    photos: list[bytes | None],
+) -> None:
+    """Возвращает понятный отказ, если галерея пуста или для обложки нет подходящего фото."""
+    listing = CarListing(
+        source="drom",
+        external_id="12345678",
+        brand="Toyota",
+        model="Camry",
+        price=Decimal(1_000_000),
+        currency="RUB",
+        country="RU",
+    )
+    provider = Mock(get_listing_by_url=AsyncMock(return_value=listing))
+    render = Mock()
+    monkeypatch.setattr("app.infra.listings.DromProvider", Mock(return_value=provider))
+    monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
+    monkeypatch.setattr("app.infra.listings.photo_client", Mock())
+    monkeypatch.setattr("app.infra.listings.analyze_listing", AsyncMock(return_value=(listing, None)))
+    monkeypatch.setattr("app.infra.listings.prepare_reviewed_photos", AsyncMock(return_value=photos))
+    monkeypatch.setattr("app.infra.listings.render_offer", render)
+    with pytest.raises(QuoteError, match="основное фото") as error:
+        await DirectListingProcessor().prepare(
+            "https://auto.drom.ru/toyota/camry/12345678.html",
+            "drom",
+        )
+    assert not error.value.temporary
+    render.assert_not_called()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("analysis_fails", [False, True])
 async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch, analysis_fails
 ):
-    from app.domain.schemas import CarListing
-    from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
 
     listing = CarListing(
@@ -358,7 +390,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
 
     async def photos(*args):
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
-        return []
+        return [b"cover"]
 
     def render(candidate, price, images, *, fixed_price, branding, contacts):
         assert stages[-1] == QuoteStage.CREATING_PDF
@@ -439,7 +471,7 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
 
     async def photos(*args):
         """Исключает загрузку фотографий в проверке."""
-        return []
+        return [b"cover"]
 
     def render(candidate, price, images, *, fixed_price, branding, contacts):
         """Проверяет опцию в данных, используемых шаблоном КП."""
@@ -519,8 +551,6 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
 async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     monkeypatch, description, manual_price, expected_vat, expected_price
 ):
-    from app.domain.schemas import CarListing
-    from app.infra.listings import DirectListingProcessor
     from app.services.leasing_selection import VatStatus
 
     listing = CarListing(
@@ -546,7 +576,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
         raise TimeoutError("temporary")
 
     async def photos(*args):
-        return []
+        return [b"cover"]
 
     def render(candidate, price, images, *, fixed_price, branding, contacts):
         assert fixed_price == (manual_price is not None)

@@ -64,19 +64,11 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 class DirectListingProcessor:
     """Готовит КП по прямой ссылке с проверкой адреса и цены."""
 
-    def __init__(
-        self,
-        *,
-        avito: AvitoProvider | None = None,
-    ) -> None:
+    def __init__(self, *, avito: AvitoProvider | None = None) -> None:
         """Принимает адаптер Авито без запуска браузера для остальных площадок."""
         self._avito = avito
 
-    async def _load_listing(
-        self,
-        canonical: str,
-        platform: str,
-    ) -> CarListing:
+    async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
         try:
             if platform == "avito":
@@ -172,7 +164,11 @@ class DirectListingProcessor:
                     await normalize_equipment(combined, leasing_client(get_settings()))
                 )
             except Exception:
-                log.warning("Equipment normalization failed for %s; using original options", platform, exc_info=True)
+                log.warning(
+                    "Equipment normalization failed for %s; using original options",
+                    platform,
+                    exc_info=True,
+                )
             listing = listing.model_copy(update={"equipment": combined})
         if report_stage is not None:
             await report_stage(QuoteStage.PREPARING_PHOTOS)
@@ -190,7 +186,11 @@ class DirectListingProcessor:
         if report_stage is not None:
             await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(
-            render_offer, candidate, price, photos, fixed_price=manual_price_rub is not None,
+            render_offer,
+            candidate,
+            price,
+            photos,
+            fixed_price=manual_price_rub is not None,
             branding=branding,
             contacts=contacts,
         )

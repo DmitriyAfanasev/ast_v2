@@ -59,8 +59,11 @@ async def test_petrol_e300_reaches_detail_and_keeps_hybrid_fuel() -> None:
     """Догружает гибрид из краткой выдачи и подтверждает бензин по двигателю Дрома."""
     url = "https://auto.drom.ru/moscow/mercedes-benz/e-class/849430688.html"
     record = vehicle(
-        brand="Mercedes-Benz", model="E-Class", name="Mercedes-Benz E-Class",
-        vehicleModelDate="2026", datePublished=datetime.now(UTC).isoformat(),
+        brand="Mercedes-Benz",
+        model="E-Class",
+        name="Mercedes-Benz E-Class",
+        vehicleModelDate="2026",
+        datePublished=datetime.now(UTC).isoformat(),
         offers={**vehicle()["offers"], "url": url},
     )
     summary = SEARCH_SPECS.replace(URL, url).replace("2.0 AT Black Edition", "E 300 AT")
@@ -70,9 +73,7 @@ async def test_petrol_e300_reaches_detail_and_keeps_hybrid_fuel() -> None:
         '<td data-ftid="value">E 300 AT 4MATIC AMG Line Advanced</td></tr></table>',
     )
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         """В сводке виден только гибрид, в таблице также указан бензин."""
         return httpx.Response(
             200,
@@ -82,10 +83,15 @@ async def test_petrol_e300_reaches_detail_and_keeps_hybrid_fuel() -> None:
 
     provider = DromProvider(transport=httpx.MockTransport(handler))
     filters = CarSearchFilters(
-        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
-        fuel_type="petrol", year_from=2026, search_recent_days=14, search_colors=["black"],
+        brand="Mercedes-Benz",
+        model="E-Class",
+        modification="E 300 или E 350",
+        fuel_type="petrol",
+        year_from=2026,
+        search_recent_days=14,
+        search_colors=["black"],
     )
-    car, = await provider.search(filters)
+    (car,) = await provider.search(filters)
     assert car.source_url == url and car.fuel_type == "hybrid"
     assert score_listing(car, filters) is not None
     strict = filters.model_copy(update={"search_request": "Бензин, гибриды не предлагать"})
@@ -97,15 +103,16 @@ async def test_single_drom_color_uses_canonical_search_path() -> None:
     """Запрашивает страницу с цветом в пути, сохраняя фильтры письма Mercedes."""
     requests: list[httpx.Request] = []
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         """Имитирует редирект при старом URL и штатную пустую выдачу на каноническом."""
         requests.append(request)
         if "colorid[]" in request.url.params:
-            return httpx.Response(301, headers={
-                "Location": "/mercedes-benz/e-class/benzin/color-black/",
-            })
+            return httpx.Response(
+                301,
+                headers={
+                    "Location": "/mercedes-benz/e-class/benzin/color-black/",
+                },
+            )
         return httpx.Response(
             200,
             text="<h1>По заданным условиям не найдено ни одного объявления</h1>",
@@ -129,8 +136,11 @@ async def test_single_drom_color_uses_canonical_search_path() -> None:
     for request in requests:
         assert request.url.path == "/mercedes-benz/e-class/benzin/color-black/"
         assert dict(request.url.params) == {
-            "whereabouts[]": "0", "unsold": "1", "damaged": "2",
-            "minyear": "2026", "maxprobeg": "10000",
+            "whereabouts[]": "0",
+            "unsold": "1",
+            "damaged": "2",
+            "minyear": "2026",
+            "maxprobeg": "10000",
         }
 
 
@@ -142,14 +152,10 @@ async def test_single_drom_color_uses_canonical_search_path() -> None:
         '<div data-ftid="bulletin-location-banner">Услуга покупки и привоза авто</div>',
     ],
 )
-async def test_search_in_stock_excludes_unavailable_detail(
-    banner: str,
-) -> None:
+async def test_search_in_stock_excludes_unavailable_detail(banner: str) -> None:
     """Исключает недоступную машину после загрузки страницы, даже если она есть в выдаче."""
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         """Возвращает одну карточку выдачи и её детальную страницу с отметкой площадки."""
         return httpx.Response(
             200,
@@ -381,21 +387,26 @@ async def test_provider_searches_the_requested_year_page():
 async def test_provider_keeps_city_on_model_and_year_routes() -> None:
     """Запрашивает городскую страницу модели и отсеивает соседние города."""
     paths: list[str] = []
-    summary = SEARCH_SPECS.replace('href="/toyota/camry/"', 'href="/novosibirsk/toyota/camry/"').replace(
-        'data-ftid="bull_subtitle"', 'data-ftid="bull_location"',
-    ).replace("2.0 AT Black Edition", "Новосибирск")
+    summary = (
+        SEARCH_SPECS.replace('href="/toyota/camry/"', 'href="/novosibirsk/toyota/camry/"')
+        .replace(
+            'data-ftid="bull_subtitle"',
+            'data-ftid="bull_location"',
+        )
+        .replace("2.0 AT Black Edition", "Новосибирск")
+    )
     other_url = URL.replace("novosibirsk", "berdsk").replace("116283061", "116283062")
     other = vehicle(offers={"url": other_url, "price": 3000000, "priceCurrency": "RUB"})
 
-    def reply(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def reply(request: httpx.Request) -> httpx.Response:
         """Отдаёт карточки города и ближайшего населённого пункта."""
         paths.append(request.url.path)
         body = (
             SPECS + '<div data-ftid="city"><span data-ftid="value">Новосибирск</span></div>'
             if request.url.path.endswith(".html")
-            else summary + ld(other) + summary.replace(URL, other_url).replace("Новосибирск", "Бердск")
+            else summary
+            + ld(other)
+            + summary.replace(URL, other_url).replace("Новосибирск", "Бердск")
         )
         return httpx.Response(200, headers={"content-type": "text/html"}, text=ld(vehicle()) + body)
 
@@ -404,7 +415,9 @@ async def test_provider_keeps_city_on_model_and_year_routes() -> None:
         CarSearchFilters(brand="Toyota", model="Camry", city="Новосибирск", year_from=2025),
     )
     assert paths == [
-        "/novosibirsk/toyota/", "/novosibirsk/toyota/camry/", urlsplit(URL).path,
+        "/novosibirsk/toyota/",
+        "/novosibirsk/toyota/camry/",
+        urlsplit(URL).path,
     ]
     assert [listing.city for listing in result] == ["Новосибирск"]
 

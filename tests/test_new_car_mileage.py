@@ -192,7 +192,10 @@ async def test_workflow_accepts_car_with_unknown_mileage_without_new_label(monke
     ],
 )
 async def test_damage_filter_is_sent_with_year_and_mileage(
-    provider, damage_key, damage_value, monkeypatch
+    provider,
+    damage_key,
+    damage_value,
+    monkeypatch,
 ):
     requests = []
 

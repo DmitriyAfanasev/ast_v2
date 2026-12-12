@@ -16,10 +16,7 @@ from app.infra.models import LoginAttempt, Session, User
 class PostgresPasswordReset:
     """Хранит хеш ссылки и отзывает сессии при смене пароля."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-    ) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         """Принимает сессию БД текущего запроса."""
         self.session = session
 
@@ -49,11 +46,7 @@ class PostgresPasswordReset:
             user.reset_issued_at = now
             return True
 
-    async def reset_password(
-        self,
-        token_hash: str,
-        password: str,
-    ) -> bool:
+    async def reset_password(self, token_hash: str, password: str) -> bool:
         """В одной транзакции погашает ссылку, меняет пароль и завершает сессии."""
         async with self.session.begin():
             user = await self.session.scalar(

@@ -9,11 +9,7 @@ from app.accounts.ports import AccountAdministration
 from app.infra.container import ApplicationProvider
 
 
-async def update(
-    action: str,
-    email: str,
-    role: str,
-) -> None:
+async def update(action: str, email: str, role: str) -> None:
     """Назначает или отзывает роль через адаптер текущей сессии БД."""
     container = make_async_container(ApplicationProvider())
     try:

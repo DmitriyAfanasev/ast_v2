@@ -20,8 +20,13 @@ from PIL import Image, ImageDraw
 def test_seat_color_requires_agreeing_interior_views() -> None:
     """Проверяет обивку по салону и исключает конфликт и оценки кузова."""
     front = PhotoReview(
-        cover=False, cover_certain=True, uncertain=False, regions=[],
-        view="dashboard", view_certain=True, interior_color="beige",
+        cover=False,
+        cover_certain=True,
+        uncertain=False,
+        regions=[],
+        view="dashboard",
+        view_certain=True,
+        interior_color="beige",
     )
     rear = replace(front, view="rear_seats")
     exterior = replace(front, view="exterior", interior_color="black")
@@ -31,14 +36,17 @@ def test_seat_color_requires_agreeing_interior_views() -> None:
 
 
 @pytest.mark.asyncio
-async def test_excluded_seat_color_skips_photo_retouch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_excluded_seat_color_skips_photo_retouch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Отклоняет красный салон по двум ракурсам до ретуши и подготовки галереи."""
     images = {"front": photo("red"), "rear": photo("darkred")}
     review = PhotoReview(
-        cover=False, cover_certain=True, uncertain=False, regions=[],
-        view="dashboard", view_certain=True, interior_color="red",
+        cover=False,
+        cover_certain=True,
+        uncertain=False,
+        regions=[],
+        view="dashboard",
+        view_certain=True,
+        interior_color="red",
     )
     retouch = AsyncMock()
     monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: images[urls[0]])
@@ -47,7 +55,9 @@ async def test_excluded_seat_color_skips_photo_retouch(
         AsyncMock(return_value=[review, replace(review, view="rear_seats")]),
     )
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
-    result = await prepare_reviewed_photos(["front", "rear"], AsyncMock(), excluded_interior_colors=["red"])
+    result = await prepare_reviewed_photos(
+        ["front", "rear"], AsyncMock(), excluded_interior_colors=["red"]
+    )
     assert result == [] and result.verified_interior_color == "red"
     retouch.assert_not_called()
 
@@ -558,13 +568,24 @@ async def test_photo_with_large_dealer_sign_is_excluded_when_retouch_fails(
     """Исключает обложку, если маска вывески больше безопасного размера."""
     original = photo("red")
     monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
-    review = AsyncMock(return_value=json.dumps({
-        "photos": [{
-            "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
-            "regions": [], "text_unsafe": False, "dealer_brand_visible": True,
-            "text_regions": [[[100, 100], [900, 100], [900, 400], [100, 400]]],
-        }],
-    }))
+    review = AsyncMock(
+        return_value=json.dumps(
+            {
+                "photos": [
+                    {
+                        "index": 0,
+                        "cover": True,
+                        "cover_certain": True,
+                        "uncertain": False,
+                        "regions": [],
+                        "text_unsafe": False,
+                        "dealer_brand_visible": True,
+                        "text_regions": [[[100, 100], [900, 100], [900, 400], [100, 400]]],
+                    }
+                ],
+            }
+        )
+    )
     client = AsyncMock()
     client.run = review
     assert await prepare_reviewed_photos(["0"], client) == [None]
@@ -574,8 +595,13 @@ async def test_photo_with_large_dealer_sign_is_excluded_when_retouch_fails(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     (
-        "same_vehicle", "remaining_brand", "has_safe_regions", "local_residual",
-        "agent_residual", "initial_cover", "accepted",
+        "same_vehicle",
+        "remaining_brand",
+        "has_safe_regions",
+        "local_residual",
+        "agent_residual",
+        "initial_cover",
+        "accepted",
     ),
     [
         (True, False, True, False, False, True, True),
@@ -607,21 +633,13 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
         calls = 0
         edited_checks = 0
 
-        async def edit_image(
-            self,
-            prompt: str,
-            image: bytes,
-        ) -> bytes:
+        async def edit_image(self, prompt: str, image: bytes) -> bytes:
             """Возвращает только тестовый результат ретуши."""
             assert image == original and "preserve" in prompt.casefold()
             self.calls += 1
             return edited
 
-        async def run(
-            self,
-            messages: list[dict[str, str]],
-            images: list[bytes],
-        ) -> str:
+        async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
             """Возвращает результат проверки кадра или сравнения двух версий."""
             if len(images) == 2:
                 assert images[0] == original and images[1] != original
@@ -637,17 +655,27 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
             unremoved = remaining_brand or small_residue or (local_residual and not self.calls)
             regions = (
                 [[[400, 400], [600, 400], [600, 600], [400, 600]]]
-                if has_safe_regions and not final else []
+                if has_safe_regions and not final
+                else []
             )
             if small_residue:
                 regions = [[[650, 200], [680, 200], [680, 260], [650, 260]]]
-            return json.dumps({"photos": [{
-                "index": 0, "cover": final or initial_cover,
-                "cover_certain": final or initial_cover, "uncertain": False,
-                "regions": [], "text_unsafe": not final and not local_residual,
-                "dealer_brand_visible": unremoved if final else True,
-                "text_regions": regions,
-            }]})
+            return json.dumps(
+                {
+                    "photos": [
+                        {
+                            "index": 0,
+                            "cover": final or initial_cover,
+                            "cover_certain": final or initial_cover,
+                            "uncertain": False,
+                            "regions": [],
+                            "text_unsafe": not final and not local_residual,
+                            "dealer_brand_visible": unremoved if final else True,
+                            "text_regions": regions,
+                        }
+                    ]
+                }
+            )
 
     editor = Editor()
     result = await prepare_reviewed_photos(["0"], editor)
@@ -875,16 +903,20 @@ async def test_gallery_cover_requires_explicit_exterior_choice(
 ) -> None:
     """Проверяет выбор из очищенной галереи без салона, отклонённых кадров и дублей."""
     photos = [photo(color) for color in ("red", "green", "blue")]
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+    )
     other = PhotoReview(False, True, False, [], categorized=True, view_certain=True)
     dashboard = replace(other, view="dashboard")
     cover = replace(other, cover=True, view="front")
     monkeypatch.setattr(
         "app.services.photo_review.review_in_batches",
-        AsyncMock(side_effect=[
-            [other, cover, dashboard],
-            [replace(cover, uncertain=True), other, dashboard],
-        ]),
+        AsyncMock(
+            side_effect=[
+                [other, cover, dashboard],
+                [replace(cover, uncertain=True), other, dashboard],
+            ]
+        ),
     )
     client = AsyncMock()
     client.run.return_value = json.dumps({"index": selection})

@@ -44,10 +44,7 @@ COLOR_PATHS = {"black": "color-black", "white": "color-white"}
 DROM_IN_STOCK_PARAMS = {"whereabouts[]": "0", "unsold": "1"}
 
 
-def build_brand_path(
-    filters: CarSearchFilters,
-    base_url: str = BASE_URL,
-) -> tuple[str, str]:
+def build_brand_path(filters: CarSearchFilters, base_url: str = BASE_URL) -> tuple[str, str]:
     """Возвращает начальный путь марки и её нормализованное имя."""
     brand = (filters.brand or "").casefold().replace(" ", "_")
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
@@ -55,11 +52,7 @@ def build_brand_path(
     return base_url, brand
 
 
-def append_search_filters(
-    filters: CarSearchFilters,
-    path: str,
-    brand_path: str,
-) -> tuple[str, str]:
+def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str) -> tuple[str, str]:
     """Добавляет категориальные фильтры и сортировку к пути модели и марки."""
     if filters.fuel_type in FUEL_PATHS:
         path += FUEL_PATHS[filters.fuel_type] + "/"
@@ -203,7 +196,13 @@ class DromProvider:
                 f"Не удалось загрузить или разобрать публичный HTML Drom ({type(exc).__name__})"
             ) from exc
 
-    def _parse_listings(self, html: str, url: str, *, detail: bool) -> list[CarListing]:
+    def _parse_listings(
+        self,
+        html: str,
+        url: str,
+        *,
+        detail: bool,
+    ) -> list[CarListing]:
         """Разбирает HTML и запоминает ссылки и пагинацию."""
         if not detail and is_empty_search(html, provider="drom"):
             self._search_html = html
@@ -251,25 +250,19 @@ class DromProvider:
         )
         return candidates[: filters.limit]
 
-    async def _search_variant(
-        self,
-        filters: CarSearchFilters,
-    ) -> list[CarListing]:
+    async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
         """Читает выдачу по одному набору условий и проверяет период публикации."""
         candidates = await search_city_pages(filters, "drom", self._search_city)
         if e_class_search_indexes(filters) and filters.search_recent_days is not None:
             now = datetime.now(UTC)
             candidates = [
-                listing for listing in candidates
+                listing
+                for listing in candidates
                 if is_recent_publication(listing.published_at, filters.search_recent_days, now=now)
             ]
         return candidates
 
-    async def _search_city(
-        self,
-        filters: CarSearchFilters,
-        slug: str | None,
-    ) -> list[CarListing]:
+    async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Читает выдачу одного города, включая доступные страницы и подробности."""
         base_url = f"{BASE_URL}{slug}/" if slug else BASE_URL
         path, brand = build_brand_path(filters, base_url)
@@ -291,7 +284,8 @@ class DromProvider:
         try:
             listings = (
                 brand_listings
-                if path == brand_path and brand_listings is not None
+                if path == brand_path
+                and brand_listings is not None
                 and (not slug or path == base_url + brand + "/")
                 else await self._fetch(path)
             )
@@ -372,7 +366,8 @@ class DromProvider:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         return [
-            listing for listing in candidates
+            listing
+            for listing in candidates
             if matches(listing, local_filters, allow_missing=True)
             and (not indexes or e_class_listing_index(listing) in indexes)
         ]

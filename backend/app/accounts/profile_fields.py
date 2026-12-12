@@ -11,9 +11,7 @@ _TELEGRAM_NAME = re.compile(r"[a-z][a-z0-9_]{2,30}[a-z0-9]", re.IGNORECASE | re.
 _MAX_NAME = re.compile(r"[a-z][a-z0-9_]{2,63}", re.IGNORECASE | re.ASCII)
 
 
-def normalize_name(
-    value: str | None,
-) -> str | None:
+def normalize_name(value: str | None) -> str | None:
     """Сохраняет буквы, составные имена и фамилии; цифры отклоняет."""
     if not value:
         return None
@@ -26,9 +24,7 @@ def normalize_name(
     return name
 
 
-def normalize_phone(
-    value: str | None,
-) -> str | None:
+def normalize_phone(value: str | None) -> str | None:
     """Возвращает номер в виде +цифры; для российского номера добавляет код +7."""
     if not value:
         return None
@@ -43,15 +39,14 @@ def normalize_phone(
             digits = f"7{digits[1:]}"
         else:
             raise InvalidInput(error)
-    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits) or (digits.startswith("7") and len(digits) != 11):
+    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits) or (
+        digits.startswith("7") and len(digits) != 11
+    ):
         raise InvalidInput(error)
     return f"+{digits}"
 
 
-def _normalize_username(
-    value: str | None,
-    pattern: Pattern[str],
-) -> str | None:
+def _normalize_username(value: str | None, pattern: Pattern[str]) -> str | None:
     """Проверяет имя пользователя и добавляет @ при необходимости."""
     if not value:
         return None
@@ -61,15 +56,11 @@ def _normalize_username(
     return f"@{name}"
 
 
-def normalize_telegram(
-    value: str | None,
-) -> str | None:
+def normalize_telegram(value: str | None) -> str | None:
     """Приводит имя пользователя Telegram к виду @username."""
     return _normalize_username(value, _TELEGRAM_NAME)
 
 
-def normalize_max_contact(
-    value: str | None,
-) -> str | None:
+def normalize_max_contact(value: str | None) -> str | None:
     """Приводит имя пользователя MAX к виду @username."""
     return _normalize_username(value, _MAX_NAME)

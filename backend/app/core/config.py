@@ -71,23 +71,20 @@ class Settings(BaseSettings):
 
     @field_validator("auth_public_url", mode="before")
     @classmethod
-    def empty_public_url(
-        cls,
-        value: object,
-    ) -> object:
+    def empty_public_url(cls, value: object) -> object:
         """Пустой адрес отключает отправку писем регистрации и восстановления."""
         return None if value == "" else value
 
     @field_validator("auth_public_url")
     @classmethod
-    def public_origin_only(
-        cls,
-        value: AnyHttpUrl | None,
-    ) -> AnyHttpUrl | None:
+    def public_origin_only(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
         """Требует публичный origin сайта для сборки ссылок независимо от HTTP-запроса."""
         if value is not None and (
-            value.path not in ("", "/") or value.query is not None or value.fragment is not None
-            or value.username is not None or value.password is not None
+            value.path not in ("", "/")
+            or value.query is not None
+            or value.fragment is not None
+            or value.username is not None
+            or value.password is not None
         ):
             raise ValueError("AUTH_PUBLIC_URL должен содержать только схему, домен и порт")
         return value

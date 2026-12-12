@@ -38,7 +38,13 @@ async def test_playwright_saves_page_before_context_closes_on_parse_error(
         async def click(self, *, timeout: int) -> None:
             self.expanded = True
 
-        async def screenshot(self, *, path: str, timeout: int, full_page: bool) -> None:
+        async def screenshot(
+            self,
+            *,
+            path: str,
+            timeout: int,
+            full_page: bool,
+        ) -> None:
             assert not closed
             assert self.expanded and full_page
             Path(path).write_bytes(b"screenshot")
@@ -89,7 +95,13 @@ async def test_playwright_screenshot_failure_preserves_original_error(
         async def is_visible(self) -> bool:
             return False
 
-        async def screenshot(self, *, path: str, timeout: int, full_page: bool) -> None:
+        async def screenshot(
+            self,
+            *,
+            path: str,
+            timeout: int,
+            full_page: bool,
+        ) -> None:
             raise OSError("disk error")
 
     await VisibleAutoRuLoader()._save_error_screenshot(SimpleNamespace(pages=[Page()]))
@@ -112,7 +124,13 @@ async def test_successful_search_does_not_save_screenshot(
         async def is_visible(self) -> bool:
             return False
 
-        async def screenshot(self, *, path: str, timeout: int, full_page: bool) -> None:
+        async def screenshot(
+            self,
+            *,
+            path: str,
+            timeout: int,
+            full_page: bool,
+        ) -> None:
             Path(path).write_bytes(b"screenshot")
 
     @asynccontextmanager
@@ -165,10 +183,22 @@ def test_selenium_saves_before_quit_when_parsing_fails(
             return {"frameTree": {"frame": {"id": "frame"}}} if name == "Page.getFrameTree" else {}
 
         def get_log(self, name: str) -> list[dict]:
-            return [{"message": json.dumps({"message": {
-                "method": "Network.responseReceived",
-                "params": {"type": "Document", "frameId": "frame", "response": {"status": 200}},
-            }})}]
+            return [
+                {
+                    "message": json.dumps(
+                        {
+                            "message": {
+                                "method": "Network.responseReceived",
+                                "params": {
+                                    "type": "Document",
+                                    "frameId": "frame",
+                                    "response": {"status": 200},
+                                },
+                            }
+                        }
+                    )
+                }
+            ]
 
         def save_screenshot(self, path: str) -> bool:
             assert not self.closed
@@ -187,7 +217,8 @@ def test_selenium_saves_before_quit_when_parsing_fails(
 
     with pytest.raises(InvalidListing):
         SeleniumPageLoader(host="auto.drom.ru", label="Drom")._load(
-            "https://auto.drom.ru/", validate=reject_html,
+            "https://auto.drom.ru/",
+            validate=reject_html,
         )
     assert driver.closed
     assert len(list(tmp_path.glob("drom-*.png"))) == 1

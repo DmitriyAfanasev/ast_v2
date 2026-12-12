@@ -71,25 +71,21 @@ async def test_codex_editor_only_reads_and_cleans_its_own_output(
 
         returncode = 0
 
-        async def communicate(
-            self,
-            prompt: bytes,
-        ) -> tuple[bytes, bytes]:
+        async def communicate(self, prompt: bytes) -> tuple[bytes, bytes]:
             """Подтверждает передачу инструкции через stdin."""
             assert prompt == b"remove sign"
             return b"", b""
 
-    async def create_process(
-        *args: str,
-        **kwargs,
-    ) -> Process:
+    async def create_process(*args: str, **kwargs) -> Process:
         """Создаёт результат в папке потока и пишет идентификатор в событие."""
         assert args[args.index("--sandbox") + 1] == "read-only"
         assert args[args.index("--disable") + 1] == "shell_tool"
         assert Path(args[args.index("--image") + 1]).read_bytes() == b"original image"
         own_folder.mkdir()
         (own_folder / "result.png").write_bytes(b"edited image")
-        kwargs["stdout"].write(json.dumps({"type": "thread.started", "thread_id": thread_id}).encode())
+        kwargs["stdout"].write(
+            json.dumps({"type": "thread.started", "thread_id": thread_id}).encode()
+        )
         return Process()
 
     monkeypatch.setattr("app.llm.codex_cli.asyncio.create_subprocess_exec", create_process)

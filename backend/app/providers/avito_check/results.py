@@ -36,11 +36,7 @@ class ManualCheckTimeout(InvalidListing):
     """Пользователь не открыл карточку за отведённое время."""
 
 
-def wait_for_manual_check(
-    page: Page,
-    *,
-    timeout_seconds: int,
-) -> None:
+def wait_for_manual_check(page: Page, *, timeout_seconds: int) -> None:
     """Ждёт появления карточки в текущей вкладке после действий пользователя."""
     log.info(
         "Пройдите проверку Авито в открытом окне в течение %s с",
@@ -71,11 +67,7 @@ class CheckStatistics:
 
     counts: Counter[CheckResult] = field(default_factory=Counter)
 
-    def record(
-        self,
-        mode: CheckMode,
-        result: CheckResult,
-    ) -> None:
+    def record(self, mode: CheckMode, result: CheckResult) -> None:
         """Пишет одно итоговое событие на этап без адреса, cookies и содержимого страницы."""
         self.counts[result] += 1
         passed = self.counts[CheckResult.SUCCESS]
@@ -95,10 +87,7 @@ class CheckStatistics:
         )
 
     @contextmanager
-    def track(
-        self,
-        mode: CheckMode,
-    ) -> Iterator[CheckProgress]:
+    def track(self, mode: CheckMode) -> Iterator[CheckProgress]:
         """Учитывает успех после разбора карточки и сохраняет исходные исключения."""
         progress = CheckProgress(mode)
         try:

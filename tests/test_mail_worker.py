@@ -78,7 +78,12 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
                 ClaimedMail(incoming(remaining.popleft()), validity, uuid4()) if remaining else None
             )
 
-    async def process_message(store, _mailbox, claim, _processing):
+    async def process_message(
+        store,
+        _mailbox,
+        claim,
+        _processing,
+    ):
         nonlocal peak
         assert store.session not in active_sessions
         active_sessions.add(store.session)
@@ -98,9 +103,7 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mail_search_uses_subject_and_body(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(
         incoming(11),
@@ -155,9 +158,7 @@ async def test_mail_stores_card_check_failures_from_both_search_attempts(
     auto_ru = AsyncMock()
     drom = AsyncMock()
 
-    async def stalled_card(
-        _url: str,
-    ) -> CarListing:
+    async def stalled_card(_url: str) -> CarListing:
         """Имитирует загрузку, которая прерывается по общему времени проверки."""
         return await asyncio.Future[CarListing]()
 
@@ -219,16 +220,17 @@ async def test_mail_without_offer_is_saved_and_never_queued(
         AsyncMock(),
     )
     listing = CarListing(
-        source="auto_ru", external_id="1160908875-599c34e3", brand="Porsche",
-        model="Cayenne", country="RU", currency="RUB", price=16_500_000,
+        source="auto_ru",
+        external_id="1160908875-599c34e3",
+        brand="Porsche",
+        model="Cayenne",
+        country="RU",
+        currency="RUB",
+        price=16_500_000,
         source_url="https://auto.ru/cars/used/sale/porsche/cayenne/1160908875-599c34e3/",
     )
 
-    async def no_offer(
-        *args: object,
-        diagnostics: OfferDiagnostics,
-        **kwargs: object,
-    ) -> None:
+    async def no_offer(*args: object, diagnostics: OfferDiagnostics, **kwargs: object) -> None:
         """Передаёт воркеру объяснение отказа по салону."""
         diagnostics.observe(listing, reason="По фотографиям салон запрещённого цвета (чёрный).")
         if blocked_during_preparation:
@@ -253,7 +255,8 @@ async def test_mail_without_offer_is_saved_and_never_queued(
             assert old_claim is not None and old_claim.message.message_id == legacy.message_id
             await store.set_category(old_claim, "request")
             await store.queue_reply(
-                old_claim, b"saved mail",
+                old_claim,
+                b"saved mail",
                 "Подходящий автомобиль по текущей выборке объявлений не найден.\n\nИсходная заявка:",
                 None,
             )

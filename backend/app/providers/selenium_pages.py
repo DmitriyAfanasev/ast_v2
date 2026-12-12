@@ -33,12 +33,7 @@ class SeleniumPageLoader:
         self.host = host
         self.label = label
 
-    def _load(
-        self,
-        url: str,
-        *,
-        validate: Callable[[str], None] | None = None,
-    ) -> str:
+    def _load(self, url: str, *, validate: Callable[[str], None] | None = None) -> str:
         """Открывает страницу и возвращает её HTML или причину отказа."""
         self._check_url(url)
         options = webdriver.ChromeOptions()
@@ -134,10 +129,7 @@ class SeleniumPageLoader:
             if driver is not None:
                 driver.quit()
 
-    def _save_error_screenshot(
-        self,
-        driver: webdriver.Chrome,
-    ) -> None:
+    def _save_error_screenshot(self, driver: webdriver.Chrome) -> None:
         """Сохраняет экран при сбое, не подменяя исходное исключение."""
         provider = "drom" if self.host == "auto.drom.ru" else "auto_ru"
         path = screenshot_path(f"{provider}-error")
@@ -161,11 +153,6 @@ class SeleniumPageLoader:
         ):
             raise ProviderUnavailable(f"{self.label}: недопустимый адрес страницы")
 
-    async def load(
-        self,
-        url: str,
-        *,
-        validate: Callable[[str], None] | None = None,
-    ) -> str:
+    async def load(self, url: str, *, validate: Callable[[str], None] | None = None) -> str:
         """Выполняет загрузку Selenium в отдельном потоке."""
         return await asyncio.to_thread(self._load, url, validate=validate)

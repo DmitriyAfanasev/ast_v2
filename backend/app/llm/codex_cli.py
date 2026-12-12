@@ -21,10 +21,7 @@ def _codex_environment() -> dict[str, str]:
     }
 
 
-def _image_session_directory(
-    events: BinaryIO,
-    image_root: Path,
-) -> Path | None:
+def _image_session_directory(events: BinaryIO, image_root: Path) -> Path | None:
     """Находит папку изображений по UUID потока, полученному от CLI."""
     events.seek(0)
     for line in events.read(64_000).splitlines():
@@ -37,14 +34,14 @@ def _image_session_directory(
     return None
 
 
-def _read_edited_image(
-    folder: Path,
-) -> bytes:
+def _read_edited_image(folder: Path) -> bytes:
     """Читает единственный растровый результат ограниченного размера."""
     pictures = [
-        path for path in folder.iterdir()
+        path
+        for path in folder.iterdir()
         if path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}
-        and not path.is_symlink() and path.is_file()
+        and not path.is_symlink()
+        and path.is_file()
     ]
     if len(pictures) != 1:
         raise ValueError("Codex did not return exactly one edited image")
@@ -58,10 +55,7 @@ def _read_edited_image(
 class CompletionClient(Protocol):
     """Описывает текстовый клиент модели."""
 
-    async def complete(
-        self,
-        messages: list[dict[str, str]],
-    ) -> str:
+    async def complete(self, messages: list[dict[str, str]]) -> str:
         """Возвращает текст ответа на сообщения."""
         ...
 
@@ -93,11 +87,7 @@ class CodexClient:
         """Возвращает структурированный JSON-ответ модели."""
         return await self.run(messages, [], schema=schema)
 
-    async def edit_image(
-        self,
-        prompt: str,
-        image: bytes,
-    ) -> bytes:
+    async def edit_image(self, prompt: str, image: bytes) -> bytes:
         """Редактирует вложение встроенным инструментом и убирает файлы своего сеанса."""
         if not image or len(image) > 6_000_000:
             raise ValueError("Invalid image input")
@@ -108,25 +98,44 @@ class CodexClient:
             attachment = Path(directory) / "photo.jpg"
             attachment.write_bytes(image)
             args = [
-                self.executable, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-                "--sandbox", "read-only", "--json", "--enable", "image_generation",
-                "--disable", "shell_tool", "--config", 'web_search="disabled"',
-                "--cd", directory, "--image", str(attachment),
+                self.executable,
+                "exec",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--json",
+                "--enable",
+                "image_generation",
+                "--disable",
+                "shell_tool",
+                "--config",
+                'web_search="disabled"',
+                "--cd",
+                directory,
+                "--image",
+                str(attachment),
             ]
             if self.model:
                 args.extend(["--model", self.model])
             args.append("-")
             with (Path(directory) / "events.jsonl").open("w+b") as events:
                 process = await asyncio.create_subprocess_exec(
-                    *args, stdin=asyncio.subprocess.PIPE, stdout=events,
-                    stderr=asyncio.subprocess.DEVNULL, env=env,
+                    *args,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=events,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env=env,
                 )
                 try:
                     await self._communicate(process, prompt)
                     folder = _image_session_directory(events, image_root)
                     if (
-                        process.returncode != 0 or folder is None
-                        or folder.is_symlink() or not folder.is_dir()
+                        process.returncode != 0
+                        or folder is None
+                        or folder.is_symlink()
+                        or not folder.is_dir()
                     ):
                         raise RuntimeError("Codex did not produce an edited image")
                     return _read_edited_image(folder)
@@ -135,11 +144,7 @@ class CodexClient:
                     if folder is not None and not folder.is_symlink() and folder.is_dir():
                         shutil.rmtree(folder)
 
-    async def _communicate(
-        self,
-        process: asyncio.subprocess.Process,
-        prompt: str,
-    ) -> None:
+    async def _communicate(self, process: asyncio.subprocess.Process, prompt: str) -> None:
         """Передаёт инструкцию и останавливает CLI при отмене или истечении времени."""
         try:
             await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
@@ -153,7 +158,11 @@ class CodexClient:
             raise
 
     async def run(
-        self, messages: list[dict[str, str]], images: list[bytes], *, schema: dict | None = None,
+        self,
+        messages: list[dict[str, str]],
+        images: list[bytes],
+        *,
+        schema: dict | None = None,
     ) -> str:
         """Передаёт изображения и инструкцию модели и возвращает ответ."""
         if len(images) > 16 or any(len(image) > 6_000_000 for image in images):

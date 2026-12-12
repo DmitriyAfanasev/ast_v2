@@ -44,11 +44,7 @@ class VerificationMail(Protocol):
         """Проверяет наличие настроек отправки без подключения к почте."""
         ...
 
-    async def send_verification(
-        self,
-        email: str,
-        token: str,
-    ) -> None:
+    async def send_verification(self, email: str, token: str) -> None:
         """Отправляет письмо или сообщает о сбое отправки."""
         ...
 
@@ -67,12 +63,7 @@ class Registration:
         self.mail = mail
         self.daily_limit = daily_limit
 
-    async def send_link(
-        self,
-        email: str,
-        *,
-        create: bool,
-    ) -> AccountIdentity | None:
+    async def send_link(self, email: str, *, create: bool) -> AccountIdentity | None:
         """Записывает ссылку перед отправкой, чтобы сбой SMTP допускал повтор."""
         self.mail.ensure_available()
         token = secrets.token_urlsafe(32)
@@ -94,7 +85,9 @@ class Registration:
     ) -> str:
         """Создаёт сессию только вместе с подтверждением действующей ссылки."""
         session = await self.accounts.confirm_email(
-            sha256(token.encode()).hexdigest(), password, old_session,
+            sha256(token.encode()).hexdigest(),
+            password,
+            old_session,
         )
         if session is None:
             raise InvalidVerificationLink

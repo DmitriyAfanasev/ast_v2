@@ -39,10 +39,7 @@ from app.core.security import COOKIE_NAME, SESSION_SECONDS
 router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=DishkaRoute)
 
 
-def _set_session_cookie(
-    response: Response,
-    session: str,
-) -> None:
+def _set_session_cookie(response: Response, session: str) -> None:
     """Устанавливает cookie сессии и запрещает кеширование ответа."""
     response.set_cookie(
         COOKIE_NAME,
@@ -72,13 +69,17 @@ async def register(
         user = await registration.send_link(body.email, create=True)
     except AccountAlreadyExists as exc:
         raise HTTPException(
-            status.HTTP_409_CONFLICT, "Для этого адреса уже есть аккаунт. Войдите или запросите новую ссылку.",
+            status.HTTP_409_CONFLICT,
+            "Для этого адреса уже есть аккаунт. Войдите или запросите новую ссылку.",
         ) from exc
     except VerificationSendLimit as exc:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Попробуйте запросить ссылку позже.") from exc
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Попробуйте запросить ссылку позже."
+        ) from exc
     except VerificationUnavailable as exc:
         raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Не удалось отправить письмо. Запросите новую ссылку позже.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Не удалось отправить письмо. Запросите новую ссылку позже.",
         ) from exc
     assert user is not None
     response.headers["Cache-Control"] = "no-store"
@@ -99,9 +100,13 @@ async def resend_verification(
     try:
         await registration.send_link(body.email, create=False)
     except VerificationSendLimit as exc:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Попробуйте запросить ссылку позже.") from exc
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Попробуйте запросить ссылку позже."
+        ) from exc
     except VerificationUnavailable as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Не удалось отправить письмо. Попробуйте позже.") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Не удалось отправить письмо. Попробуйте позже."
+        ) from exc
     response.headers["Cache-Control"] = "no-store"
     return VerificationResponse(ok=True)
 
@@ -115,19 +120,19 @@ async def confirm_email(
 ) -> VerificationResponse:
     """Подтверждает адрес, задаёт пароль и авторизует владельца ссылки."""
     try:
-        session = await registration.confirm(body.token, body.password, request.cookies.get(COOKIE_NAME))
+        session = await registration.confirm(
+            body.token, body.password, request.cookies.get(COOKIE_NAME)
+        )
     except InvalidVerificationLink as exc:
         raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "Ссылка недействительна или уже использована. Запросите новую ссылку.",
+            status.HTTP_400_BAD_REQUEST,
+            "Ссылка недействительна или уже использована. Запросите новую ссылку.",
         ) from exc
     _set_session_cookie(response, session)
     return VerificationResponse(ok=True)
 
 
-async def _deliver_reset_mail(
-    mail: PasswordResetMail,
-    delivery: PasswordResetDelivery,
-) -> None:
+async def _deliver_reset_mail(mail: PasswordResetMail, delivery: PasswordResetDelivery) -> None:
     """Отправляет письмо после HTTP-ответа; отказ SMTP уже записан отправителем."""
     try:
         await mail.send_password_reset(delivery.email, delivery.token)
@@ -151,7 +156,8 @@ async def request_password_reset(
         delivery = await recovery.prepare(body.email)
     except VerificationUnavailable as exc:
         raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "Почта временно недоступна. Попробуйте позже.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Почта временно недоступна. Попробуйте позже.",
         ) from exc
     if delivery is not None:
         background.add_task(_deliver_reset_mail, recovery.mail, delivery)
@@ -170,7 +176,8 @@ async def reset_password(
         await recovery.complete(body.token, body.password)
     except InvalidVerificationLink as exc:
         raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "Ссылка недействительна или уже использована. Запросите новую.",
+            status.HTTP_400_BAD_REQUEST,
+            "Ссылка недействительна или уже использована. Запросите новую.",
         ) from exc
     response.headers["Cache-Control"] = "no-store"
     return VerificationResponse(ok=True)

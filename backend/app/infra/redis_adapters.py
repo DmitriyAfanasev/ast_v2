@@ -35,7 +35,12 @@ class RedisCache:
         except RedisError:
             return None
 
-    async def set(self, key: str, value: bytes, ttl: int) -> None:
+    async def set(
+        self,
+        key: str,
+        value: bytes,
+        ttl: int,
+    ) -> None:
         """Пишет значение с TTL и скрывает временные ошибки Redis."""
         try:
             await self.client.set(self.prefix + key, value, ex=ttl)

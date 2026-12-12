@@ -18,17 +18,11 @@ class SessionAccounts(Protocol):
         """Проверяет пароль и создаёт сессию в одной транзакции."""
         ...
 
-    async def get_user(
-        self,
-        session: str,
-    ) -> SessionUser | None:
+    async def get_user(self, session: str) -> SessionUser | None:
         """Возвращает активного пользователя действующей сессии."""
         ...
 
-    async def delete_session(
-        self,
-        session: str,
-    ) -> None:
+    async def delete_session(self, session: str) -> None:
         """Аннулирует сессию, если она существует."""
         ...
 
@@ -36,18 +30,11 @@ class SessionAccounts(Protocol):
 class AccountProfiles(Protocol):
     """Читает и сохраняет контакты активного аккаунта."""
 
-    async def get_profile(
-        self,
-        user_id: UUID,
-    ) -> AccountProfile | None:
+    async def get_profile(self, user_id: UUID) -> AccountProfile | None:
         """Возвращает профиль, если аккаунт существует и активен."""
         ...
 
-    async def save_profile(
-        self,
-        user_id: UUID,
-        profile: AccountProfile,
-    ) -> AccountProfile | None:
+    async def save_profile(self, user_id: UUID, profile: AccountProfile) -> AccountProfile | None:
         """Заменяет личные поля и возвращает сохранённый профиль активного аккаунта."""
         ...
 
@@ -55,11 +42,7 @@ class AccountProfiles(Protocol):
 class AccountAdministration(Protocol):
     """Создаёт учётные записи и управляет назначением ролей."""
 
-    async def create_user(
-        self,
-        email: str,
-        password: str,
-    ) -> AccountIdentity:
+    async def create_user(self, email: str, password: str) -> AccountIdentity:
         """Создаёт учётную запись с ролью пользователя."""
         ...
 

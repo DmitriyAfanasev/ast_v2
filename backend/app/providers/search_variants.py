@@ -31,7 +31,9 @@ async def search_e_class_variants(
                 first_error = error
             log.warning("Mercedes-Benz E-Class variant lookup failed: index=%s", index)
             continue
-        log.info("Mercedes-Benz E-Class variant search completed: index=%s found=%s", index, len(found))
+        log.info(
+            "Mercedes-Benz E-Class variant search completed: index=%s found=%s", index, len(found)
+        )
         for listing in found:
             listings.setdefault((listing.source, listing.external_id), listing)
     if not listings and first_error is not None:

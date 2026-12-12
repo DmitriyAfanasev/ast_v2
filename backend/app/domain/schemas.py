@@ -76,10 +76,7 @@ class CarSearchFilters(Schema):
 
     @model_validator(mode="before")
     @classmethod
-    def separate_restyling(
-        cls,
-        values: Any,
-    ) -> Any:
+    def separate_restyling(cls, values: Any) -> Any:
         """Переносит приписанный модели рестайлинг в отдельное условие поиска."""
         if not isinstance(values, dict) or not isinstance(model := values.get("model"), str):
             return values

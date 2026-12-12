@@ -54,16 +54,11 @@ class ColorRule:
     excluded: tuple[str, ...] = ()
 
     @property
-    def requested(
-        self,
-    ) -> bool:
+    def requested(self) -> bool:
         """Показывает, требуется ли подтверждение по снимкам."""
         return bool(self.allowed or self.excluded)
 
-    def accepts(
-        self,
-        observed: str | None,
-    ) -> bool:
+    def accepts(self, observed: str | None) -> bool:
         """Требует известный разрешённый цвет только при наличии пожеланий."""
         return not self.requested or (
             observed in COLORS
@@ -80,23 +75,17 @@ class PhotoColorRequirements:
     interior: ColorRule = ColorRule()
 
     @property
-    def requested(
-        self,
-    ) -> bool:
+    def requested(self) -> bool:
         """Показывает, нужен ли контроль цвета до формирования КП."""
         return self.body.requested or self.interior.requested
 
 
-def _canonical(
-    values: list[str],
-) -> tuple[str, ...]:
+def _canonical(values: list[str]) -> tuple[str, ...]:
     """Нормализует список и сохраняет незнакомые оттенки без догадок о совпадении."""
     return tuple(dict.fromkeys(color for value in values for color in color_alternatives(value)))
 
 
-def photo_color_requirements(
-    filters: CarSearchFilters,
-) -> PhotoColorRequirements:
+def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirements:
     """Собирает условия проверки, не сужая выдачу площадок по необязательным цветам."""
     return PhotoColorRequirements(
         body=ColorRule(
@@ -110,9 +99,7 @@ def photo_color_requirements(
     )
 
 
-def _named_colors(
-    fragment: str,
-) -> list[str]:
+def _named_colors(fragment: str) -> list[str]:
     """Распознаёт русские падежные формы и канонические названия в пожеланиях."""
     result = []
     for word in re.findall(r"\w+", fragment):
@@ -123,9 +110,7 @@ def _named_colors(
     return list(dict.fromkeys(result))
 
 
-def _interior_from_text(
-    text: str,
-) -> list[str]:
+def _interior_from_text(text: str) -> list[str]:
     """Восстанавливает явное пожелание к обивке, когда оно пропущено при разборе."""
     for fragment in re.split(r"[\n;.!?,]", text):
         if (
@@ -142,9 +127,7 @@ def _interior_from_text(
     return []
 
 
-def complete_color_request(
-    filters: CarSearchFilters,
-) -> None:
+def complete_color_request(filters: CarSearchFilters) -> None:
     """Дополняет разбор письма по паре «кузов на салоне» и пожеланиям старого формата."""
     text = filters.search_request.casefold().replace("ё", "е")
     for match in _COLOR.finditer(text):

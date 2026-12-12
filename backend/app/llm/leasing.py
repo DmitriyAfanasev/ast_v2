@@ -59,11 +59,7 @@ def photo_client(settings: Settings) -> CodexClient:
     )
 
 
-async def classify_mail(
-    subject: str,
-    text: str,
-    client: CompletionClient,
-) -> MailKind:
+async def classify_mail(subject: str, text: str, client: CompletionClient) -> MailKind:
     """Определяет, является ли письмо заявкой на подбор."""
     if (
         not text.strip()
@@ -222,7 +218,9 @@ async def extract_request(
     if not isinstance(value, dict):
         raise ValueError("Model response must be a JSON object")
     if str(value.get("brand", "")).casefold() == "porsche" and re.fullmatch(
-        r"cayenne(?:\s+coup[eé])?", str(value.get("model", "")), re.IGNORECASE,
+        r"cayenne(?:\s+coup[eé])?",
+        str(value.get("model", "")),
+        re.IGNORECASE,
     ):
         if re.search(r"\bcayenne\s+coup[eé]\s+iii\b", text, re.IGNORECASE):
             value["model"] = "Cayenne Coupe III"
@@ -249,7 +247,7 @@ async def extract_request(
         re.IGNORECASE,
     )
     if robot_gearbox:
-        prefix = text[max(0, robot_gearbox.start() - 30):robot_gearbox.start()].casefold()
+        prefix = text[max(0, robot_gearbox.start() - 30) : robot_gearbox.start()].casefold()
         if not re.search(r"(?:не|без|желательно|предпочтительно|возможно)\s*$", prefix):
             value["transmission"] = "robot"
     # Correct the common case where a price wish is mistakenly applied to the car condition.

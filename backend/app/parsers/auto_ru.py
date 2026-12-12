@@ -331,7 +331,11 @@ def _seller_equipment(soup: Any) -> list[str]:
             ):
                 continue
             for item in section.select('li[class*="CardDescriptionHTML__columnsItem-"]'):
-                value = mask_contacts(" ".join(item.get_text(" ", strip=True).split())).rstrip(";.").strip()
+                value = (
+                    mask_contacts(" ".join(item.get_text(" ", strip=True).split()))
+                    .rstrip(";.")
+                    .strip()
+                )
                 if value and len(value) <= 200 and "скрыт]" not in value:
                     result.append(value)
     return list(dict.fromkeys(result))[:60]
@@ -422,7 +426,9 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                 facts_parser = VehicleFactsParser()
                 facts_parser.feed(str(card))
                 attributes = facts_parser.attributes
-                car.description_original = _seller_description(card) or "\n".join(facts_parser.description)
+                car.description_original = _seller_description(card) or "\n".join(
+                    facts_parser.description
+                )
                 car.equipment = _seller_equipment(card)
                 city = card.select_one(".CardSellerNamePlace2__address .MetroListPlace__regionName")
                 if city:
@@ -493,7 +499,11 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     )
     if primary is None and not page_url:
         primary = next(
-            (item for item in listings if item.originals.get("@type") in ("Product", "Car", "Vehicle")),
+            (
+                item
+                for item in listings
+                if item.originals.get("@type") in ("Product", "Car", "Vehicle")
+            ),
             None,
         )
     locations = BeautifulSoup(html, "html.parser")
@@ -563,7 +573,9 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         elif listing is primary:
             attributes = {key: value for key, value in facts.attributes.items()}
             text = " ".join(facts.rows + facts.heading)
-            listing.description_original = _seller_description(locations) or "\n".join(facts.description)
+            listing.description_original = _seller_description(locations) or "\n".join(
+                facts.description
+            )
             listing.equipment = list(dict.fromkeys(facts.equipment + _seller_equipment(locations)))
             status = locations.select_one(".CardHead__infoItem.CardHead__year")
             if status and status.get_text(" ", strip=True).casefold() == "новый":

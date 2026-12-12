@@ -20,10 +20,7 @@ from app.infra.session_tokens import issue_session
 class PostgresRegistration:
     """Записывает только хеш ссылки и расход квоты подтверждения."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-    ) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         """Принимает сессию БД текущего запроса."""
         self.session = session
 

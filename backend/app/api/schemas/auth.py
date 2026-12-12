@@ -28,10 +28,7 @@ class VerificationAddress(BaseModel):
 
     @field_validator("email")
     @classmethod
-    def validate_email(
-        cls,
-        value: str,
-    ) -> str:
+    def validate_email(cls, value: str) -> str:
         """Принимает один адрес SMTP без имён, комментариев и управляющих символов."""
         value = normalize_email(value)
         local, _, domain = value.partition("@")
@@ -108,10 +105,7 @@ class ProfileBody(ProfileResponse):
 
     @field_validator("*")
     @classmethod
-    def normalize_field(
-        cls,
-        value: str | None,
-    ) -> str | None:
+    def normalize_field(cls, value: str | None) -> str | None:
         """Отклоняет управляющие символы и сохраняет пустые поля как null."""
         if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("Укажите контакт или имя в одной строке")
@@ -119,37 +113,25 @@ class ProfileBody(ProfileResponse):
 
     @field_validator("first_name", "last_name", "middle_name")
     @classmethod
-    def validate_name(
-        cls,
-        value: str | None,
-    ) -> str | None:
+    def validate_name(cls, value: str | None) -> str | None:
         """Проверяет каждую часть ФИО перед сохранением."""
         return normalize_name(value)
 
     @field_validator("phone")
     @classmethod
-    def validate_phone(
-        cls,
-        value: str | None,
-    ) -> str | None:
+    def validate_phone(cls, value: str | None) -> str | None:
         """Приводит введённый телефон к международному формату."""
         return normalize_phone(value)
 
     @field_validator("telegram")
     @classmethod
-    def validate_telegram(
-        cls,
-        value: str | None,
-    ) -> str | None:
+    def validate_telegram(cls, value: str | None) -> str | None:
         """Сохраняет только имя пользователя Telegram."""
         return normalize_telegram(value)
 
     @field_validator("max_contact")
     @classmethod
-    def validate_max_contact(
-        cls,
-        value: str | None,
-    ) -> str | None:
+    def validate_max_contact(cls, value: str | None) -> str | None:
         """Сохраняет только имя пользователя MAX."""
         return normalize_max_contact(value)
 

@@ -40,9 +40,7 @@ def download_photo(url: str, deadline: float) -> bytes:
     return bytes(data)
 
 
-def proposal_photo(
-    urls: list[str],
-) -> bytes | None:
+def proposal_photo(urls: list[str]) -> bytes | None:
     """Возвращает первую пригодную фотографию объявления."""
     deadline = monotonic() + 8
     for url in urls[:3]:

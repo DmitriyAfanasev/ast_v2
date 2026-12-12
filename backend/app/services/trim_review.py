@@ -26,17 +26,11 @@ from app.services.offer_diagnostics import OfferDiagnostics
 class TrimCatalog(Protocol):
     """Предоставляет подтверждённые справочником уровни оснащения."""
 
-    async def lookup(
-        self,
-        scopes: list[TrimScope],
-    ) -> dict[TrimScope, TrimTable]:
+    async def lookup(self, scopes: list[TrimScope]) -> dict[TrimScope, TrimTable]:
         """Проверяет версии автомобилей по каталогу, пропуская недоступные данные."""
         ...
 
-    async def equipment(
-        self,
-        scopes: list[TrimScope],
-    ) -> dict[TrimScope, list[TrimEquipment]]:
+    async def equipment(self, scopes: list[TrimScope]) -> dict[TrimScope, list[TrimEquipment]]:
         """Возвращает наборы штатных опций верхних версий."""
         ...
 
@@ -49,10 +43,7 @@ class TrimReview:
     tables: dict[TrimScope, TrimTable] = field(default_factory=dict)
     options: dict[TrimScope, list[TrimEquipment]] = field(default_factory=dict)
 
-    async def load(
-        self,
-        listings: list[CarListing],
-    ) -> None:
+    async def load(self, listings: list[CarListing]) -> None:
         """Загружает один раз все необходимые справочники текущей выборки."""
         missing = []
         unnamed = []
@@ -76,11 +67,7 @@ class TrimReview:
         if unnamed and self.catalog:
             self.options.update(await self.catalog.equipment(unnamed))
 
-    def _comparison(
-        self,
-        listing: CarListing,
-        scope: TrimScope | None,
-    ) -> str:
+    def _comparison(self, listing: CarListing, scope: TrimScope | None) -> str:
         """Показывает совпавшие признаки одной версии, не подтверждая её по списку опций."""
         reference = camry_reference(listing, scope)
         versions = [reference] if reference else self.options.get(scope, []) if scope else []
@@ -94,11 +81,7 @@ class TrimReview:
             return "Совпадения опций с верхней версией не подтверждены."
         return f"С «{name}» совпадают опции — " + ", ".join(matches[:4]) + "."
 
-    def confirmed(
-        self,
-        listing: CarListing,
-        diagnostics: OfferDiagnostics,
-    ) -> bool:
+    def confirmed(self, listing: CarListing, diagnostics: OfferDiagnostics) -> bool:
         """Разрешает КП только для проверенной верхней версии и объясняет остальные решения."""
         name = trim_name(listing) if has_factory_name(listing) else ""
         scope = trim_scope(listing)

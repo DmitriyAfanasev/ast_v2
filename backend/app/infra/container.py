@@ -60,33 +60,28 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     async def session(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
     ) -> AsyncIterator[AsyncSession]:
         """Выдаёт сессию БД на время запроса или задания."""
         async with session_factory() as session:
             yield session
 
     @provide(scope=Scope.REQUEST)
-    def registration(
-        self,
-        session: AsyncSession,
-        settings: Settings,
-    ) -> Registration:
+    def registration(self, session: AsyncSession, settings: Settings) -> Registration:
         """Создаёт сценарий регистрации с хранилищем PostgreSQL и отправителем SMTP."""
         return Registration(
-            PostgresRegistration(session), SmtpVerificationMail(settings),
+            PostgresRegistration(session),
+            SmtpVerificationMail(settings),
             settings.auth_verification_daily_limit,
         )
 
     @provide(scope=Scope.REQUEST)
-    def password_recovery(
-        self,
-        session: AsyncSession,
-        settings: Settings,
-    ) -> PasswordRecovery:
+    def password_recovery(self, session: AsyncSession, settings: Settings) -> PasswordRecovery:
         """Создаёт сценарий восстановления с хранилищем PostgreSQL и отправителем SMTP."""
         return PasswordRecovery(
-            PostgresPasswordReset(session), SmtpVerificationMail(settings),
+            PostgresPasswordReset(session),
+            SmtpVerificationMail(settings),
             settings.auth_verification_daily_limit,
         )
 
@@ -96,10 +91,7 @@ class ApplicationProvider(Provider):
         return PostgresQuotes(session=session)
 
     @provide(scope=Scope.REQUEST)
-    def auth(
-        self,
-        session: AsyncSession,
-    ) -> AuthStore:
+    def auth(self, session: AsyncSession) -> AuthStore:
         """Создаёт адаптер учётных записей для текущей сессии БД."""
         return AuthStore(session=session)
 
@@ -109,11 +101,7 @@ class ApplicationProvider(Provider):
         return MailStore(session=session, mailbox=settings.mail_address)
 
     @provide(scope=Scope.REQUEST)
-    def mail_history(
-        self,
-        session: AsyncSession,
-        settings: Settings,
-    ) -> MailHistory:
+    def mail_history(self, session: AsyncSession, settings: Settings) -> MailHistory:
         """Создаёт адаптер чтения истории настроенного почтового ящика."""
         return PostgresMailHistory(session, settings.mail_address)
 

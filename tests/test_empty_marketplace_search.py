@@ -30,15 +30,17 @@ async def test_empty_search_ignores_similar_offers(
 @pytest.mark.parametrize(
     "html",
     [
-        '<button disabled><span>Нет предложений</span></button>',
+        "<button disabled><span>Нет предложений</span></button>",
         '<div role="button" aria-disabled="true">Нет предложений</div>',
-        '<h2>Сбросьте фильтры</h2><p>Возможно, предложения с такими параметрами очень редки</p>',
+        "<h2>Сбросьте фильтры</h2><p>Возможно, предложения с такими параметрами очень редки</p>",
     ],
 )
 def test_auto_ru_empty_search_does_not_include_suggested_listings(html: str) -> None:
     """Пустая выдача с подсказками и похожими объявлениями не даёт кандидатов."""
     provider = AutoRuProvider()
-    html += '<h2>Похожие предложения</h2><a href="/cars/used/sale/bmw/x5/12345678-abcdef12/">BMW</a>'
+    html += (
+        '<h2>Похожие предложения</h2><a href="/cars/used/sale/bmw/x5/12345678-abcdef12/">BMW</a>'
+    )
     assert provider._parse_listings(html, page_url="https://auto.ru/rossiya/cars/bmw/x5/all/") == []
 
 
@@ -57,8 +59,8 @@ async def test_unknown_search_page_still_fails(
 ) -> None:
     """Скрытый текст и неизвестная разметка не считаются пустой выдачей."""
     html = (
-        '<script>Ничего не найдено</script><div hidden>'
-        'По заданным условиям не найдено ни одного объявления</div><h1>Ошибка</h1>'
+        "<script>Ничего не найдено</script><div hidden>"
+        "По заданным условиям не найдено ни одного объявления</div><h1>Ошибка</h1>"
     )
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, text=html, headers={"content-type": "text/html"})

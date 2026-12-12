@@ -44,21 +44,13 @@ CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
 class AvitoAccessRestricted(ProviderAccessRestricted):
     """Различает ограничение запросов и проверку браузера по ответу Авито."""
 
-    def __init__(
-        self,
-        status_code: int,
-    ) -> None:
+    def __init__(self, status_code: int) -> None:
         """Сохраняет только HTTP-статус без содержимого страницы."""
         self.status_code = status_code
         super().__init__(f"Авито ограничило доступ (HTTP {status_code})")
 
 
-def validate_listing_response(
-    page: Response,
-    url: str,
-    *,
-    after_check: bool = False,
-) -> None:
+def validate_listing_response(page: Response, url: str, *, after_check: bool = False) -> None:
     """Отличает ограничение доступа и удалённую карточку от временной ошибки.
 
     После автоматического прохождения проверки исходный статус и история переходов
@@ -92,10 +84,7 @@ def validate_listing_response(
         raise InvalidListing("Авито перенаправило запрос на другую страницу")
 
 
-def route_listing_request(
-    route: Route,
-    url: str,
-) -> None:
+def route_listing_request(route: Route, url: str) -> None:
     """Разрешает только исходную карточку и ресурсы Авито, исключая сторонние страницы."""
     request = route.request
     try:
@@ -116,12 +105,7 @@ def route_listing_request(
         route.abort()
 
 
-def collect_gallery_photos(
-    page: Page,
-    *,
-    url: str,
-    urls: list[str],
-) -> None:
+def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
     """Собирает крупные кадры при переключении слайдов до закрытия вкладки Scrapling."""
     page.wait_for_timeout(1500)
     if page.url != url:
@@ -161,10 +145,7 @@ def collect_gallery_photos(
 class AvitoBrowser:
     """Загружает карточки и управляет синхронной сессией в одном потоке Scrapling."""
 
-    def __init__(
-        self,
-        settings: Settings,
-    ) -> None:
+    def __init__(self, settings: Settings) -> None:
         """Запоминает параметры запуска браузера и проверки доступа."""
         self.settings = settings
         self.check_access = AvitoCheck(attempts=settings.avito_check_attempts)
@@ -220,11 +201,7 @@ class AvitoBrowser:
         )
         return session, context
 
-    def get_or_open_session(
-        self,
-        *,
-        require_visible: bool = False,
-    ) -> StealthySession:
+    def get_or_open_session(self, *, require_visible: bool = False) -> StealthySession:
         """Переиспользует сессию, кроме перехода из фонового режима в видимый."""
         if self.session is not None:
             if not require_visible or not self.headless:
@@ -240,9 +217,7 @@ class AvitoBrowser:
             context.route("**/*", lambda route: route_listing_request(route, self.route_target))
         return self.session
 
-    def close_session(
-        self,
-    ) -> None:
+    def close_session(self) -> None:
         """Закрывает Chromium и даёт ему записать профиль на диск."""
         session = self.session
         self.session = None
@@ -258,11 +233,7 @@ class AvitoBrowser:
         else:
             log.info("Браузер Авито штатно закрыт")
 
-    def fetch_with_manual_check(
-        self,
-        url: str,
-        manual_check: Callable[[Page], None],
-    ) -> CarListing:
+    def fetch_with_manual_check(self, url: str, manual_check: Callable[[Page], None]) -> CarListing:
         """Открывает разовое окно и подтверждает доступ только к исходной карточке."""
         self.close_session()
         try:
@@ -278,10 +249,7 @@ class AvitoBrowser:
         except (BrowserError, OSError, RuntimeError) as exc:
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
 
-    def fetch_listing(
-        self,
-        url: str,
-    ) -> CarListing:
+    def fetch_listing(self, url: str) -> CarListing:
         """Загружает карточку и при ограничении один раз открывает её для проверки."""
         gallery_urls: list[str] = []
         collect = partial(collect_gallery_photos, url=url, urls=gallery_urls)
@@ -375,10 +343,7 @@ class AvitoBrowser:
 class AvitoProvider:
     """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
 
-    def __init__(
-        self,
-        settings: Settings,
-    ) -> None:
+    def __init__(self, settings: Settings) -> None:
         """Создаёт выделенный поток. Браузер запускается при первой заявке."""
         self.browser = AvitoBrowser(settings)
         self.profile_path = str(settings.avito_browser_profile_path.expanduser())
@@ -413,9 +378,7 @@ class AvitoProvider:
             log.info("Закрываю сессию Авито после простоя")
             await self.release_profile()
 
-    async def release_profile(
-        self,
-    ) -> None:
+    async def release_profile(self) -> None:
         """Снимает межпроцессную блокировку только после завершения работы Chromium."""
         try:
             if self.browser.session is not None:
@@ -451,9 +414,7 @@ class AvitoProvider:
                 else:
                     self.idle_task = asyncio.create_task(self.close_after_idle())
 
-    async def aclose(
-        self,
-    ) -> None:
+    async def aclose(self) -> None:
         """Дожидается текущей заявки, закрывает браузер и останавливает поток один раз."""
         async with self.request_lock:
             if self.closed:

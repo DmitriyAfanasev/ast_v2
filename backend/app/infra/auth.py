@@ -23,37 +23,27 @@ from app.infra.session_tokens import issue_session
 class AuthStore:
     """Реализует операции над аккаунтами в сессии PostgreSQL."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-    ) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         """Принимает сессию БД, которой управляет вызывающая сторона."""
         self.session = session
 
-    async def create_user(
-        self,
-        email: str,
-        password: str,
-    ) -> AccountIdentity:
+    async def create_user(self, email: str, password: str) -> AccountIdentity:
         """Создаёт аккаунт с ролью пользователя в одной транзакции."""
         password_hash = hash_password(password)
         async with self.session.begin():
             user_id = uuid4()
             created = await self.session.scalar(
-                insert(User).values(
-                    id=user_id, email=normalize_email(email), password_hash=password_hash
-                ).on_conflict_do_nothing(index_elements=[User.email]).returning(User.id)
+                insert(User)
+                .values(id=user_id, email=normalize_email(email), password_hash=password_hash)
+                .on_conflict_do_nothing(index_elements=[User.email])
+                .returning(User.id)
             )
             if created is None:
                 raise AccountAlreadyExists
             await self.session.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
             return {"id": user_id, "email": normalize_email(email)}
 
-    async def authenticate(
-        self,
-        email: str,
-        password: str,
-    ) -> AccountIdentity | None:
+    async def authenticate(self, email: str, password: str) -> AccountIdentity | None:
         """Проверяет пароль и обновляет счётчик попыток по времени БД."""
         async with self.session.begin():
             return await self._authenticate(email, password)
@@ -72,11 +62,7 @@ class AuthStore:
             token = await issue_session(self.session, user["id"], old_session)
             return SignedInAccount(user, token)
 
-    async def _authenticate(
-        self,
-        email: str,
-        password: str,
-    ) -> AccountIdentity | None:
+    async def _authenticate(self, email: str, password: str) -> AccountIdentity | None:
         """Проверяет пароль под блокировкой аккаунта и учитывает попытки входа."""
         email = normalize_email(email)
         user = await self.session.scalar(select(User).where(User.email == email).with_for_update())
@@ -106,19 +92,12 @@ class AuthStore:
             await self.session.delete(attempts)
         return {"id": user.id, "email": user.email}
 
-    async def create_session(
-        self,
-        user_id: UUID,
-        old_session: str | None = None,
-    ) -> str:
+    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
         """Создаёт сессию и аннулирует старую сессию в одной транзакции."""
         async with self.session.begin():
             return await issue_session(self.session, user_id, old_session)
 
-    async def get_user(
-        self,
-        session: str,
-    ) -> SessionUser | None:
+    async def get_user(self, session: str) -> SessionUser | None:
         """Загружает активного пользователя и его отсортированные роли и разрешения."""
         if len(session) > 256:
             return None
@@ -165,22 +144,21 @@ class AuthStore:
                 "permissions": list(permissions),
             }
 
-    async def get_profile(
-        self,
-        user_id: UUID,
-    ) -> AccountProfile | None:
+    async def get_profile(self, user_id: UUID) -> AccountProfile | None:
         """Читает имя и контакты, если аккаунт ещё активен."""
         async with self.session.begin():
-            row = (await self.session.execute(
-                select(
-                    User.first_name,
-                    User.last_name,
-                    User.middle_name,
-                    User.phone,
-                    User.telegram,
-                    User.max_contact,
-                ).where(User.id == user_id, User.active.is_(True)),
-            )).one_or_none()
+            row = (
+                await self.session.execute(
+                    select(
+                        User.first_name,
+                        User.last_name,
+                        User.middle_name,
+                        User.phone,
+                        User.telegram,
+                        User.max_contact,
+                    ).where(User.id == user_id, User.active.is_(True)),
+                )
+            ).one_or_none()
             if row is None:
                 return None
             return AccountProfile(
@@ -192,11 +170,7 @@ class AuthStore:
                 max_contact=row.max_contact,
             )
 
-    async def save_profile(
-        self,
-        user_id: UUID,
-        profile: AccountProfile,
-    ) -> AccountProfile | None:
+    async def save_profile(self, user_id: UUID, profile: AccountProfile) -> AccountProfile | None:
         """Обновляет личные данные активного аккаунта."""
         async with self.session.begin():
             saved_user = await self.session.scalar(
@@ -239,10 +213,7 @@ class AuthStore:
                     delete(UserRole).where(UserRole.user_id == user_id, UserRole.role_name == role)
                 )
 
-    async def delete_session(
-        self,
-        session: str,
-    ) -> None:
+    async def delete_session(self, session: str) -> None:
         """Аннулирует сессию. Повторный вызов не меняет состояние."""
         async with self.session.begin():
             await self.session.execute(

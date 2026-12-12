@@ -100,16 +100,20 @@ async def test_agent_receives_full_seller_description() -> None:
     class CapturingClient:
         """Проверяет вход агента и возвращает подтверждённое оснащение."""
 
-        async def complete_structured(
-            self,
-            messages: list[dict[str, str]],
-            schema: dict,
-        ) -> str:
+        async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
             """Проверяет полный текст и возвращает структурированный ответ."""
             assert description in json.loads(messages[1]["content"])["listing"]
-            return json.dumps(result(equipment=[{
-                "value": "Адаптивный круиз-контроль", "quote": "Адаптивный круиз-контроль",
-            }]), ensure_ascii=False)
+            return json.dumps(
+                result(
+                    equipment=[
+                        {
+                            "value": "Адаптивный круиз-контроль",
+                            "quote": "Адаптивный круиз-контроль",
+                        }
+                    ]
+                ),
+                ensure_ascii=False,
+            )
 
     enriched, _ = await analyze_listing(car(description), CapturingClient())
     assert enriched.equipment == ["Адаптивный круиз-контроль"]

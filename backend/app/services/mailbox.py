@@ -211,7 +211,10 @@ class Mailbox:
                 raise RuntimeError("Unable to mark mail as read")
 
     def build_reply(
-        self, original: IncomingMail, text: str, pdf: bytes | None = None
+        self,
+        original: IncomingMail,
+        text: str,
+        pdf: bytes | None = None,
     ) -> EmailMessage:
         """Собирает ответ с исходной перепиской и необязательным PDF."""
         s = self.settings
@@ -265,7 +268,10 @@ class Mailbox:
                 pass
 
     def send_reply(
-        self, original: IncomingMail, text: str, pdf: bytes | None = None
+        self,
+        original: IncomingMail,
+        text: str,
+        pdf: bytes | None = None,
     ) -> EmailMessage:
         """Собирает и отправляет ответ, возвращая отправленное письмо."""
         message = self.build_reply(original, text, pdf)

@@ -21,20 +21,29 @@ def test_detail_offer_jsonld_preserves_description_for_requested_url() -> None:
     url = "https://auto.ru/cars/used/sale/porsche/cayenne/1160908875-599c34e3/"
     other_url = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
     offers = [
-        {"@type": "Product", "name": "BMW X5", "offers": {
-            "@type": "Offer", "url": other_url, "price": 7000000, "priceCurrency": "RUB",
-        }},
+        {
+            "@type": "Product",
+            "name": "BMW X5",
+            "offers": {
+                "@type": "Offer",
+                "url": other_url,
+                "price": 7000000,
+                "priceCurrency": "RUB",
+            },
+        },
         {"@type": "Offer", "url": url, "price": 16500000, "priceCurrency": "RUB"},
     ]
     html = (
-        '<script type="application/ld+json">' + json.dumps(offers) + '</script>'
+        '<script type="application/ld+json">' + json.dumps(offers) + "</script>"
         '<div class="CardDescriptionHTML-example">Стоимость указана с НДС.</div>'
     )
     listings = parse_auto_ru_html(html, page_url=url)
     assert next(item for item in listings if item.source_url == url).description_original == (
         "Стоимость указана с НДС."
     )
-    assert next(item for item in listings if item.source_url == other_url).description_original == ""
+    assert (
+        next(item for item in listings if item.source_url == other_url).description_original == ""
+    )
 
 
 def test_seller_name_stays_with_its_own_offer() -> None:
@@ -43,19 +52,24 @@ def test_seller_name_stays_with_its_own_offer() -> None:
     other_url = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
     offers = [
         {
-            "@type": "Offer", "url": url, "price": 16500000, "priceCurrency": "RUB",
+            "@type": "Offer",
+            "url": url,
+            "price": 16500000,
+            "priceCurrency": "RUB",
             "seller": {
-                "@type": "AutoDealer", "name": "Тестовый автосалон",
+                "@type": "AutoDealer",
+                "name": "Тестовый автосалон",
                 "email": "private@example.org",
             },
         },
         {"@type": "Offer", "url": other_url, "price": 7000000, "priceCurrency": "RUB"},
     ]
-    html = '<script type="application/ld+json">' + json.dumps(offers) + '</script>'
+    html = '<script type="application/ld+json">' + json.dumps(offers) + "</script>"
     listings = {item.source_url: item for item in parse_auto_ru_html(html, page_url=url)}
     assert listings[url].extra["seller_organization"] == "Тестовый автосалон"
     assert "private@example.org" not in listings[url].model_dump_json()
     assert "seller_organization" not in listings[other_url].extra
+
 
 SEARCH_HTML = '<script type="application/ld+json">{"@type": "Product", "offers": {"@type": "AggregateOffer", "offers": [{"@context": "https://schema.org", "@type": "Offer", "image": {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16019815/b3f4aeb1fbe7a2b4413718b4dcf66e90/320x240", "name": "BMW X5 M50d IV (G05/G18)"}, "url": "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/", "price": 7900000, "availability": "https://schema.org/InStock", "priceCurrency": "RUR", "priceValidUntil": "2026-12-01"}]}}</script><div class="ListingItemUniversalSpecs-GP8fF"><div class="ListingItemUniversalSpecs__header-vQNqM"><div class="ListingItemTitle"><a class="Link ListingItemTitle__link ListingItemUniversalSpecs__link-VWHbw" href="https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/" target="_blank" rel="noopener">BMW X5 M50d IV (G05/G18), 2020, 141\xa0000\xa0км</a><div class="ListingItemTitle__inviewer"></div></div><div class="ListingItemUniversalSpecs__subtitle-TVmJO"><div class="ListingItemUniversalSpecs__complectationPrefix-LOcoq">Комплектация</div><div class="ListingItemUniversalSpecs__complectationValue-Xsrsu">M50d M Special by Individual</div><span>•</span>Белый</div></div><div class="ListingItemUniversalSpecs__specs-Wc68A"><div class="ListingItemUniversalSpecs__spec-S5lzA">3.0\xa0л,\xa0400\xa0л.с.,\xa0дизель</div><div class="ListingItemUniversalSpecs__spec-S5lzA">Внедорожник 5 дв.</div><div class="ListingItemUniversalSpecs__spec-S5lzA">Полный\xa0привод</div><div class="ListingItemUniversalSpecs__spec-S5lzA">Автомат</div></div></div>'  # noqa: E501 -- genuine HTML fixture
 DETAIL_HTML = '<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Product", "name": "BMW X5 M50d IV (G05/G18)", "brand": "BMW", "color": "белый", "productionDate": "2020", "offers": {"@context": "https://schema.org", "@type": "Offer", "url": "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/", "price": 7900000, "availability": "https://schema.org/InStock", "priceCurrency": "RUR", "name": "BMW X5 M50d IV (G05/G18)"}, "image": [{"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16019815/b3f4aeb1fbe7a2b4413718b4dcf66e90/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16019815/b3f4aeb1fbe7a2b4413718b4dcf66e90/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16019815/b3f4aeb1fbe7a2b4413718b4dcf66e90/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/17698338/6fb2ac4383bb668af164c8b863b405b7/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/17698338/6fb2ac4383bb668af164c8b863b405b7/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/17698338/6fb2ac4383bb668af164c8b863b405b7/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20315033/5a3b12220f8dfe07607bd7233d9dbb7d/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20315033/5a3b12220f8dfe07607bd7233d9dbb7d/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20315033/5a3b12220f8dfe07607bd7233d9dbb7d/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16446884/3a001ef35814eeb972b7024613af4993/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16446884/3a001ef35814eeb972b7024613af4993/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/16446884/3a001ef35814eeb972b7024613af4993/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20785675/b6e079de188b3a1ffc2060290cd83965/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20785675/b6e079de188b3a1ffc2060290cd83965/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20785675/b6e079de188b3a1ffc2060290cd83965/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20272960/728b64f67c7850c2231b2cb9ad9fa273/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20272960/728b64f67c7850c2231b2cb9ad9fa273/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20272960/728b64f67c7850c2231b2cb9ad9fa273/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19700919/b37d53aee2aa0c06c11404b6314a50c0/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19700919/b37d53aee2aa0c06c11404b6314a50c0/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19700919/b37d53aee2aa0c06c11404b6314a50c0/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19394128/0cb75d4bad49ecfdbe49bec3adb0b312/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19394128/0cb75d4bad49ecfdbe49bec3adb0b312/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/19394128/0cb75d4bad49ecfdbe49bec3adb0b312/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20410536/800f1243187dacffa69aafbe13e96d7e/320x240", "width": "320", "height": "240", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20410536/800f1243187dacffa69aafbe13e96d7e/456x342", "width": "456", "height": "342", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}, {"@context": "https://schema.org", "@type": "ImageObject", "contentUrl": "https://avatars.avto.ru/get-autoru-vos/20410536/800f1243187dacffa69aafbe13e96d7e/1200x900", "width": "1200", "height": "900", "description": "Изображение BMW X5 M50d IV (G05/G18) BMW 2020"}], "aggregateRating": {"@context": "https://schema.org", "@type": "AggregateRating", "bestRating": 5, "reviewCount": 18, "worstRating": 1, "ratingValue": "4.7"}}</script><li class="CardInfoSummarySimpleRow-CY5TE"><div class="CardInfoSummarySimpleRow__label-uJbU8">Год выпуска</div><div class="CardInfoSummarySimpleRow__content-IIKcj"><a class="Link Link_color_black" href="https://auto.ru/cars/bmw/x5/2020-year/used/">2020</a></div></li><li class="CardInfoSummarySimpleRow-CY5TE"><div class="CardInfoSummarySimpleRow__label-uJbU8">Пробег</div><div class="CardInfoSummarySimpleRow__content-IIKcj">141\xa0000 км</div></li><li class="CardInfoSummaryComplexRow-CngDv"><div class="CardInfoSummaryComplexRow__cellLabel-i9fmL"><div class="CardInfoSummaryComplexRow__cellTitle-S_R1k">Двигатель</div><div class="CardInfoSummaryComplexRow__cellValue-Hka8p">3.0 л, 400\xa0л.с., <a class="Link Link_color_black" href="https://auto.ru/cars/bmw/x5/used/engine-dizel/">дизель</a></div></div></li><li class="CardInfoSummaryComplexRow-CngDv"><div class="CardInfoSummaryComplexRow__cellLabel-i9fmL"><div class="CardInfoSummaryComplexRow__cellTitle-S_R1k">Коробка</div><div class="CardInfoSummaryComplexRow__cellValue-Hka8p">автоматическая</div></div></li>'  # noqa: E501 -- genuine HTML fixture
@@ -190,26 +204,28 @@ async def test_auto_ru_searches_mercedes_variants_at_separate_addresses() -> Non
     """Запрашивает оба маршрута E-Class, даже если первая выдача пуста."""
     requests: list[httpx.Request] = []
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         """Возвращает подтверждённую пустую выдачу Авто.ру."""
         requests.append(request)
         return httpx.Response(
-            200, headers={"content-type": "text/html"}, text="<h1>Ничего не найдено</h1>",
+            200,
+            headers={"content-type": "text/html"},
+            text="<h1>Ничего не найдено</h1>",
         )
 
     provider = AutoRuProvider(transport=httpx.MockTransport(handler))
-    found = await provider.search(CarSearchFilters(
-        brand="Mercedes-Benz",
-        model="E-Class",
-        modification="E 300 или E 350",
-        year_from=2026,
-        search_recent_days=14,
-        search_max_mileage_km=10_000,
-        search_in_stock=True,
-        search_no_damage=True,
-    ))
+    found = await provider.search(
+        CarSearchFilters(
+            brand="Mercedes-Benz",
+            model="E-Class",
+            modification="E 300 или E 350",
+            year_from=2026,
+            search_recent_days=14,
+            search_max_mileage_km=10_000,
+            search_in_stock=True,
+            search_no_damage=True,
+        )
+    )
     assert found == []
     assert [request.url.path for request in requests] == [
         "/rossiya/cars/mercedes/e_klasse-300/all/",
@@ -231,9 +247,7 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
     """Сохраняет город в маршруте модели и объединяет результаты городских запросов."""
     paths: list[str] = []
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         """Возвращает одну карточку, которую площадка показывает в двух городах."""
         paths.append(request.url.path)
         html = SEARCH_HTML + (
@@ -247,8 +261,10 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
         CarSearchFilters(brand="BMW", model="X5", city="Москва или Самара"),
     )
     assert paths == [
-        "/moskva/cars/bmw/all/", "/moskva/cars/bmw/x5/all/",
-        "/samara/cars/bmw/all/", "/samara/cars/bmw/x5/all/",
+        "/moskva/cars/bmw/all/",
+        "/moskva/cars/bmw/x5/all/",
+        "/samara/cars/bmw/all/",
+        "/samara/cars/bmw/x5/all/",
     ]
     assert [listing.city for listing in result] == ["Самара"]
 
@@ -494,14 +510,14 @@ def test_seller_equipment_columns_are_not_confused_with_services() -> None:
     """Извлекает пункты списка оснащения и исключает соседние рекламные услуги."""
     html = SCREENSHOT_HTML.replace(
         "<span>в идеальном состоянии  катализаторы не сняты кузов заводской краски</span>",
-        '<span>Оснащение:<br/></span>'
+        "<span>Оснащение:<br/></span>"
         '<ul class="CardDescriptionHTML__columns-example">'
         '<li class="CardDescriptionHTML__columnsItem-example">Адаптивный круиз-контроль;</li>'
         '<li class="CardDescriptionHTML__columnsItem-example">Цифровая приборная панель.</li>'
-        '</ul><span>После покупки доступны услуги:</span>'
+        "</ul><span>После покупки доступны услуги:</span>"
         '<ul class="CardDescriptionHTML__columns-example">'
         '<li class="CardDescriptionHTML__columnsItem-example">Установка сигнализации</li>'
-        '</ul>',
+        "</ul>",
     )
     (car,) = parse_auto_ru_html(html)
     assert car.equipment == ["Адаптивный круиз-контроль", "Цифровая приборная панель"]
@@ -553,7 +569,9 @@ def test_public_equipment_list_keeps_options_not_category_counts():
     ],
 )
 async def test_search_uses_all_russia_even_when_model_route_is_resolved(
-    monkeypatch, model_link, expected_path
+    monkeypatch,
+    model_link,
+    expected_path,
 ):
     provider = AutoRuProvider()
     requested = []

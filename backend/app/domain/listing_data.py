@@ -9,9 +9,7 @@ type ListingData = dict[str, JsonValue]
 LISTING_IN_STOCK_FIELD = "listing_in_stock"
 
 
-def is_out_of_stock(
-    listing: CarListing,
-) -> bool:
+def is_out_of_stock(listing: CarListing) -> bool:
     """Проверяет, отметила ли площадка объявление как недоступное для покупки из наличия."""
     return listing.extra.get(LISTING_IN_STOCK_FIELD) is False
 

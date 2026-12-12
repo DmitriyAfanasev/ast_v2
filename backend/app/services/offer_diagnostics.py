@@ -10,8 +10,13 @@ from app.domain.urls import validate_public_url
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
-_FUELS = {"petrol": "бензин", "diesel": "дизель", "hybrid": "гибрид",
-          "electric": "электро", "lpg": "газ"}
+_FUELS = {
+    "petrol": "бензин",
+    "diesel": "дизель",
+    "hybrid": "гибрид",
+    "electric": "электро",
+    "lpg": "газ",
+}
 _CRITERIA = {
     "brand": "другая марка",
     "model": "другая модель или не подтверждено поколение",
@@ -58,8 +63,10 @@ def describe_filter_rejection(
             )
         elif reason in _CRITERIA:
             messages.append(_CRITERIA[reason])
-    return "Не соответствует заявке: " + ", ".join(messages) if messages else (
-        "Не удалось подтвердить соответствие параметрам заявки."
+    return (
+        "Не соответствует заявке: " + ", ".join(messages)
+        if messages
+        else ("Не удалось подтвердить соответствие параметрам заявки.")
     )
 
 
@@ -76,7 +83,8 @@ def describe_interior_rejection(
         color = COLOR_NAMES.get(photo_color or "")
         return (
             f"По фотографиям салон запрещённого цвета ({color})."
-            if color else "По фотографиям салон запрещённого цвета."
+            if color
+            else "По фотографиям салон запрещённого цвета."
         )
     if checked_photos:
         return "По фотографиям не удалось подтвердить цвет салона."
@@ -99,7 +107,9 @@ def describe_photo_color_rejection(
         if observed in rule.excluded:
             if part == "салона":
                 return describe_interior_rejection(
-                    "interior_color_excluded", checked_photos=True, photo_color=observed,
+                    "interior_color_excluded",
+                    checked_photos=True,
+                    photo_color=observed,
                 )
             return f"По фотографиям кузов запрещённого цвета ({actual})."
         wanted = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)
@@ -127,10 +137,7 @@ class OfferDiagnostics:
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
     _search_lines: tuple[str, ...] = ()
 
-    def record_search(
-        self,
-        filters: CarSearchFilters,
-    ) -> None:
+    def record_search(self, filters: CarSearchFilters) -> None:
         """Запоминает параметры, с которыми начался поиск по площадкам."""
         query = " ".join(part for part in (filters.brand, filters.model) if part)
         regions = filters.city or "все регионы России"
@@ -216,10 +223,7 @@ class OfferDiagnostics:
             caption += f", {price} ₽"
         self._entries[key] = ListingDecision(caption, reason, manual_review)
 
-    def summary(
-        self,
-        message: str | None = None,
-    ) -> str:
+    def summary(self, message: str | None = None) -> str:
         """Формирует текст для истории заявок и различает пустую выборку и отказы."""
         lines = [*self._search_lines, ""] if self._search_lines and message is None else []
         pending = sum(entry.manual_review for entry in self._entries.values())

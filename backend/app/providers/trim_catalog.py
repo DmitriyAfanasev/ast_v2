@@ -35,18 +35,19 @@ class CatalogSearch(BaseModel):
     pages: list[CatalogPage] = Field(max_length=20)
 
 
-def _matches_engine(
-    group: str,
-    scope: TrimScope,
-) -> bool:
+def _matches_engine(group: str, scope: TrimScope) -> bool:
     """Сверяет рабочий объём и тип силовой установки из заголовка группы."""
     volume = re.search(r"\b(\d{1,2})(?:[.,](\d))?\s*л\b(?!\.?\s*с\b)", group)
     if not volume:
         return False
     cc = int(volume[1]) * 1000 + int(volume[2] or 0) * 100
     fuel = next(
-        (kind for word, kind in (("гибрид", "hybrid"), ("дизель", "diesel"), ("бензин", "petrol"))
-         if word in group.lower()), None,
+        (
+            kind
+            for word, kind in (("гибрид", "hybrid"), ("дизель", "diesel"), ("бензин", "petrol"))
+            if word in group.lower()
+        ),
+        None,
     )
     return abs(cc - scope.volume_cm3) <= 50 and scope.fuel == fuel
 
@@ -65,7 +66,9 @@ def parse_trim_table(
         or not re.search(rf"\b{re.escape(scope.generation)}\b", heading, re.I)
         or bool(restyling_from_label(heading)) != scope.facelift
         or not re.search(
-            rf"Рынок сбыта\s*:\s*{re.escape(scope.market)}[.\s]", soup.get_text(" ", strip=True), re.I,
+            rf"Рынок сбыта\s*:\s*{re.escape(scope.market)}[.\s]",
+            soup.get_text(" ", strip=True),
+            re.I,
         )
     ):
         return {}
@@ -99,11 +102,7 @@ def parse_trim_table(
     return levels
 
 
-def parse_equipment(
-    html: str,
-    scope: TrimScope,
-    name: str,
-) -> TrimEquipment | None:
+def parse_equipment(html: str, scope: TrimScope, name: str) -> TrimEquipment | None:
     """Читает только штатные опции соответствующей версии, пропуская платные пакеты."""
     soup = BeautifulSoup(html, "html.parser")
     heading = soup.h1.get_text(" ", strip=True) if soup.h1 else ""
@@ -121,10 +120,7 @@ def parse_equipment(
     return TrimEquipment(name, tuple(dict.fromkeys(features))) if features else None
 
 
-async def _load_page(
-    client: httpx.AsyncClient,
-    url: str,
-) -> str:
+async def _load_page(client: httpx.AsyncClient, url: str) -> str:
     """Читает до 3 МБ HTML каталога без перехода по перенаправлениям."""
     try:
         async with asyncio.timeout(12), client.stream("GET", url) as response:
@@ -148,10 +144,7 @@ class DromTrimCatalog:
 
     client: StructuredClient
 
-    async def _pages(
-        self,
-        scopes: list[TrimScope],
-    ) -> dict[TrimScope, tuple[str, str]]:
+    async def _pages(self, scopes: list[TrimScope]) -> dict[TrimScope, tuple[str, str]]:
         """Ищет каталог для каждой версии без отправки текста письма или описаний продавца."""
         prompt = (
             "Найди через веб-поиск в каталоге Дром страницы поколений для этих автомобилей. "
@@ -163,7 +156,8 @@ class DromTrimCatalog:
         )
         try:
             raw = await self.client.complete_structured(
-                [{"role": "user", "content": prompt}], CatalogSearch.model_json_schema(),
+                [{"role": "user", "content": prompt}],
+                CatalogSearch.model_json_schema(),
             )
             pages = CatalogSearch.model_validate_json(raw).pages
         except (ValueError, RuntimeError, OSError) as error:
@@ -180,18 +174,12 @@ class DromTrimCatalog:
         html = dict(zip(unique, results, strict=True))
         return {scope: (url, html[url]) for scope, url in chosen.items()}
 
-    async def lookup(
-        self,
-        scopes: list[TrimScope],
-    ) -> dict[TrimScope, TrimTable]:
+    async def lookup(self, scopes: list[TrimScope]) -> dict[TrimScope, TrimTable]:
         """Читает ранги для карточек с названной комплектацией."""
         pages = await self._pages(scopes)
         return {scope: parse_trim_table(html, scope) for scope, (_, html) in pages.items()}
 
-    async def equipment(
-        self,
-        scopes: list[TrimScope],
-    ) -> dict[TrimScope, list[TrimEquipment]]:
+    async def equipment(self, scopes: list[TrimScope]) -> dict[TrimScope, list[TrimEquipment]]:
         """Следует только по ссылкам на верхние версии из того же каталога модели."""
         pages = await self._pages(scopes)
         result: dict[TrimScope, list[TrimEquipment]] = {}

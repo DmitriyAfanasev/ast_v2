@@ -185,11 +185,15 @@ def test_manual_equipment_is_not_duplicated_across_pdf_pages():
     """Проверяет PDF после резервной очистки кодов и повторов из заявки."""
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
-    options = clean_equipment([
-        "3FU Панорамная крыша", "Панорамная крыша", "4A4 Подогрев сидений",
-        "Подогрев сидений (передних и задних)",
-        *[f"Опция {i:02}" for i in range(15)],
-    ])
+    options = clean_equipment(
+        [
+            "3FU Панорамная крыша",
+            "Панорамная крыша",
+            "4A4 Подогрев сидений",
+            "Подогрев сидений (передних и задних)",
+            *[f"Опция {i:02}" for i in range(15)],
+        ]
+    )
     pdf = render_offer(
         LeasingCandidate(listing(equipment=options), VatStatus.UNKNOWN, Decimal(0)),
         Decimal(100),
@@ -207,13 +211,24 @@ def test_drive_is_only_in_vehicle_details_not_equipment():
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(
-        equipment=["Полный привод", "Электропривод крышки багажника", *[f"Опция {i}" for i in range(15)], "4WD"],
+        equipment=[
+            "Полный привод",
+            "Электропривод крышки багажника",
+            *[f"Опция {i}" for i in range(15)],
+            "4WD",
+        ],
         extra={"attributes": {"Привод": "полный"}, "catalog_equipment": ["Привод: полный"]},
     )
     assert "Полный привод" not in proposal_features(car)
-    pages = PdfReader(BytesIO(render_offer(
-        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()],
-    ))).pages
+    pages = PdfReader(
+        BytesIO(
+            render_offer(
+                LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
+                Decimal(100),
+                [image.getvalue()],
+            )
+        )
+    ).pages
     cover = " ".join(pages[0].extract_text().split())
     text = " ".join(" ".join(page.extract_text().split()) for page in pages)
     assert "Привод Полный" in cover

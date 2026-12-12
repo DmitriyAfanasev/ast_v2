@@ -13,34 +13,31 @@ _RESTYLING_MARKER = re.compile(
 )
 
 
-def _restyling_value(
-    marker: re.Match[str],
-) -> Restyling:
+def _restyling_value(marker: re.Match[str]) -> Restyling:
     """Возвращает номер рестайлинга или отмечает наличие без номера."""
     number = marker["after"] or marker["before"]
     return int(number) if number else "any"
 
 
-def restyling_from_label(
-    label: str,
-) -> Restyling | None:
+def restyling_from_label(label: str) -> Restyling | None:
     """Распознаёт рестайлинг в заголовке объявления или поле поколения."""
     marker = _RESTYLING_MARKER.search(label)
     return _restyling_value(marker) if marker else None
 
 
-def split_model_restyling(
-    model: str,
-) -> tuple[str, Restyling | None]:
+def split_model_restyling(model: str) -> tuple[str, Restyling | None]:
     """Отделяет обозначение рестайлинга в конце названия модели."""
     label = model.strip().rstrip(".")
     for marker in _RESTYLING_MARKER.finditer(label):
         if marker.end() == len(label):
-            family = re.sub(r"[\s,-]+(?:новый|последний)\s*$", "", label[:marker.start()], flags=re.I)
+            family = re.sub(
+                r"[\s,-]+(?:новый|последний)\s*$", "", label[: marker.start()], flags=re.I
+            )
             family = family.rstrip(" ,-")
             if family:
                 return family, _restyling_value(marker)
     return model, None
+
 
 COLORS = {
     "black": ("black", "schwarz", "черный", "чёрный", "검정", "검정색", "검은색", "블랙", "흑색"),
@@ -106,10 +103,7 @@ TABLES = {
 }
 
 
-def matches_transmission(
-    requested: str,
-    actual: str | None,
-) -> bool:
+def matches_transmission(requested: str, actual: str | None) -> bool:
     """Сопоставляет автоматическую группу и конкретные типы коробок передач."""
     if actual is None:
         return False

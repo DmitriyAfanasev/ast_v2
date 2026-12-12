@@ -14,10 +14,7 @@ from app.infra.models.seller_exclusion import SellerExclusionRow
 class PostgresSellerExclusions:
     """Открывает отдельную сессию для каждой операции со списком."""
 
-    def __init__(
-        self,
-        sessions: async_sessionmaker[AsyncSession],
-    ) -> None:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         """Сохраняет фабрику короткоживущих сессий."""
         self._sessions = sessions
 
@@ -29,12 +26,7 @@ class PostgresSellerExclusions:
             )
             return [SellerExclusion(row.id, row.name) for row in rows]
 
-    async def save(
-        self,
-        entry: SellerExclusion,
-        *,
-        create: bool,
-    ) -> None:
+    async def save(self, entry: SellerExclusion, *, create: bool) -> None:
         """Атомарно записывает название, сохраняя уникальность ключа."""
         key = seller_key(entry.name)
         try:
@@ -42,7 +34,9 @@ class PostgresSellerExclusions:
                 if create:
                     await session.execute(
                         insert(SellerExclusionRow).values(
-                            id=entry.id, name=entry.name, normalized_name=key,
+                            id=entry.id,
+                            name=entry.name,
+                            normalized_name=key,
                         ),
                     )
                 else:
@@ -59,10 +53,7 @@ class PostgresSellerExclusions:
                 raise
             raise StateConflict("Такой продавец уже есть в списке") from exc
 
-    async def delete(
-        self,
-        entry_id: UUID,
-    ) -> None:
+    async def delete(self, entry_id: UUID) -> None:
         """Удаляет запись и сообщает об отсутствии указанного идентификатора."""
         async with self._sessions.begin() as session:
             found = await session.scalar(

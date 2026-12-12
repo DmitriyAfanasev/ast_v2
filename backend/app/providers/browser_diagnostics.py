@@ -11,33 +11,49 @@ from app.core.config import get_settings
 log = logging.getLogger(__name__)
 
 
-def log_search_request(
-    provider: str,
-    url: str,
-) -> None:
+def log_search_request(provider: str, url: str) -> None:
     """Записывает маршрут поиска и разрешённые параметры без учётных данных и токенов."""
     allowed = {
-        "with_discount", "sort", "displacement_from", "displacement_to", "power_from",
-        "engine_group", "gear_type", "steering_wheel", "in_stock", "resolution_filter",
-        "top_days", "year_from", "year_to", "km_age_to", "color", "mv", "xv", "minpower",
-        "transmission[]", "privod", "whereabouts[]", "damaged", "minyear", "maxyear",
-        "maxprobeg", "order", "colorid[]", "unsold",
+        "with_discount",
+        "sort",
+        "displacement_from",
+        "displacement_to",
+        "power_from",
+        "engine_group",
+        "gear_type",
+        "steering_wheel",
+        "in_stock",
+        "resolution_filter",
+        "top_days",
+        "year_from",
+        "year_to",
+        "km_age_to",
+        "color",
+        "mv",
+        "xv",
+        "minpower",
+        "transmission[]",
+        "privod",
+        "whereabouts[]",
+        "damaged",
+        "minyear",
+        "maxyear",
+        "maxprobeg",
+        "order",
+        "colorid[]",
+        "unsold",
     }
     parts = urlsplit(url)
-    params = {
-        key: values
-        for key, values in parse_qs(parts.query).items()
-        if key in allowed
-    }
+    params = {key: values for key, values in parse_qs(parts.query).items() if key in allowed}
     log.info(
         "Marketplace search request provider=%s path=%s params=%s",
-        provider, parts.path, params,
+        provider,
+        parts.path,
+        params,
     )
 
 
-def screenshot_path(
-    provider: str,
-) -> Path | None:
+def screenshot_path(provider: str) -> Path | None:
     """Создаёт папку и уникальный путь PNG или отключает запись при ошибке доступа."""
     directory = get_settings().browser_error_screenshot_dir
     if not directory:

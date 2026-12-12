@@ -23,9 +23,7 @@ class EquipmentResult(BaseModel):
     items: list[EquipmentItem] = Field(min_length=1, max_length=200)
 
 
-def _equipment_group(
-    value: str,
-) -> str | None:
+def _equipment_group(value: str) -> str | None:
     """Определяет только известные однозначные варианты одной опции."""
     patterns = {
         "панорама": r"панорамная крыша",
@@ -37,9 +35,7 @@ def _equipment_group(
     return next((name for name, pattern in patterns.items() if re.fullmatch(pattern, value)), None)
 
 
-def clean_equipment(
-    equipment: list[str],
-) -> list[str]:
+def clean_equipment(equipment: list[str]) -> list[str]:
     """Удаляет коды производителя и очевидные повторы без потери уточнений."""
     result: list[str] = []
     for item in equipment:
@@ -54,9 +50,15 @@ def clean_equipment(
         key = value.casefold().replace("ё", "е")
         group = _equipment_group(key)
         duplicate = next(
-            (i for i, existing in enumerate(result)
-             if existing.casefold().replace("ё", "е") == key
-             or (group is not None and _equipment_group(existing.casefold().replace("ё", "е")) == group)),
+            (
+                i
+                for i, existing in enumerate(result)
+                if existing.casefold().replace("ё", "е") == key
+                or (
+                    group is not None
+                    and _equipment_group(existing.casefold().replace("ё", "е")) == group
+                )
+            ),
             None,
         )
         if duplicate is None:
@@ -66,10 +68,7 @@ def clean_equipment(
     return result
 
 
-async def normalize_equipment(
-    equipment: list[str],
-    client: StructuredClient,
-) -> list[str]:
+async def normalize_equipment(equipment: list[str], client: StructuredClient) -> list[str]:
     """Исправляет формулировки и объединяет дубли, проверяя покрытие исходного списка.
 
     При некорректном ответе вызывает ValueError; вызывающая сторона сохраняет оригинал.

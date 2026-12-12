@@ -11,11 +11,7 @@ DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 ORIGIN = "https://ast.test"
 
 
-async def enter_workspace(
-    page: Page,
-    *,
-    login: bool,
-) -> None:
+async def enter_workspace(page: Page, *, login: bool) -> None:
     """Подтверждает адрес либо выполняет обычный вход и проверяет удаление токена."""
     path = "/auth" if login else "/auth?mode=verify#token=" + "a" * 43
     await page.goto(ORIGIN + path)
@@ -36,9 +32,7 @@ async def enter_workspace(
 
 
 @pytest.mark.parametrize("action", ["save", "later", "escape", "load_error", "login"])
-async def test_profile_setup_after_confirmation(
-    action: str,
-) -> None:
+async def test_profile_setup_after_confirmation(action: str) -> None:
     """Открывает форму один раз после подтверждения и проверяет запись только по кнопке."""
     executable = os.getenv("TEST_PROFILE_CHROMIUM")
     if not executable or not (DIST / "index.html").is_file():
@@ -47,9 +41,7 @@ async def test_profile_setup_after_confirmation(
     fail_load = action == "load_error"
     user = {"id": "test", "email": "demo@example.org", "roles": [], "permissions": []}
 
-    async def respond(
-        route: Route,
-    ) -> None:
+    async def respond(route: Route) -> None:
         """Изолирует браузер от сети и имитирует сбой первой попытки сохранения."""
         nonlocal fail_load
         request = route.request
@@ -132,9 +124,7 @@ async def test_guest_navigation_and_password_recovery() -> None:
     expected_password = "new-safe-passphrase"
     writes: list[tuple[str, dict[str, str]]] = []
 
-    async def respond(
-        route: Route,
-    ) -> None:
+    async def respond(route: Route) -> None:
         """Перехватывает запросы интерфейса и имитирует API восстановления."""
         request = route.request
         url = urlsplit(request.url)
@@ -179,7 +169,9 @@ async def test_guest_navigation_and_password_recovery() -> None:
             await confirmation.fill(expected_password)
             await page.get_by_role("button", name="Показать подтверждение пароля").click()
             await expect(confirmation).to_have_attribute("type", "text")
-            await expect(page.get_by_label("Пароль", exact=True)).to_have_attribute("type", "password")
+            await expect(page.get_by_label("Пароль", exact=True)).to_have_attribute(
+                "type", "password"
+            )
             await page.get_by_role("button", name="Сохранить пароль", exact=True).click()
             await expect(page).to_have_url(ORIGIN + "/auth")
             await expect(page.get_by_role("status")).to_contain_text("Пароль изменён")
@@ -218,9 +210,7 @@ async def test_mobile_workspace_navigation_and_seller_search() -> None:
         ],
     }
 
-    async def respond(
-        route: Route,
-    ) -> None:
+    async def respond(route: Route) -> None:
         """Отдаёт статические файлы и разрешает только чтение тестовых данных."""
         url = urlsplit(route.request.url)
         if url.hostname != "ast.test" or route.request.method != "GET":

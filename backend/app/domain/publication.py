@@ -21,7 +21,9 @@ MONTHS = {
 
 
 def parse_publication_date(
-    value: str | datetime | None, *, now: datetime | None = None
+    value: str | datetime | None,
+    *,
+    now: datetime | None = None,
 ) -> datetime | None:
     """Разбирает указанную источником дату публикации, сохраняя известную точность.
 
@@ -72,7 +74,9 @@ def parse_publication_date(
 
 
 def publication_date_iso(
-    value: str | datetime | None, *, now: datetime | None = None
+    value: str | datetime | None,
+    *,
+    now: datetime | None = None,
 ) -> str | None:
     """Возвращает дату публикации в ISO 8601 или ``None``, если её не удалось разобрать."""
     published = parse_publication_date(value, now=now)
@@ -101,7 +105,9 @@ def publication_bucket(value: str | datetime | None, *, now: datetime | None = N
 
 
 def publication_sort_key(
-    value: str | datetime | None, *, now: datetime | None = None
+    value: str | datetime | None,
+    *,
+    now: datetime | None = None,
 ) -> tuple[int, float]:
     """Строит ключ сортировки: свежие раньше старых, неизвестные в конце."""
     now = now or datetime.now(UTC)

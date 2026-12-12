@@ -47,21 +47,30 @@ async def test_password_reset_revokes_sessions_and_expires() -> None:
             old_sessions = [await auth.sign_in(email, password, None) for _ in range(2)]
             assert all(old_sessions)
             pending_email = f"{uuid4()}@example.com"
-            assert await registration.issue_link(pending_email, pending, create=True, daily_limit=200)
+            assert await registration.issue_link(
+                pending_email, pending, create=True, daily_limit=200
+            )
             assert not await reset.issue_link(pending_email, current, 200)
             assert not await reset.reset_password(pending, new_password)
             async with session.begin():
-                used: int = (await session.execute(text(
-                    "SELECT COUNT(*) FROM auth_verification_sends "
-                    "WHERE issued_at > clock_timestamp() - interval '24 hours'",
-                ))).scalar_one()
+                used: int = (
+                    await session.execute(
+                        text(
+                            "SELECT COUNT(*) FROM auth_verification_sends "
+                            "WHERE issued_at > clock_timestamp() - interval '24 hours'",
+                        )
+                    )
+                ).scalar_one()
             assert await reset.issue_link(email, expired, used + 1)
             assert not await reset.issue_link(email, current, used + 1)
             async with session.begin():
-                await session.execute(text(
-                    "UPDATE auth_users SET reset_issued_at = now() - interval '31 minutes' "
-                    "WHERE id = :id",
-                ), {"id": user["id"]})
+                await session.execute(
+                    text(
+                        "UPDATE auth_users SET reset_issued_at = now() - interval '31 minutes' "
+                        "WHERE id = :id",
+                    ),
+                    {"id": user["id"]},
+                )
             assert not await reset.reset_password(expired, new_password)
             with pytest.raises(VerificationSendLimit):
                 await reset.issue_link(email, current, used + 1)
@@ -88,35 +97,50 @@ async def test_pending_registration_expires_and_confirms_once() -> None:
     password = "strong-password-123"
     old_token, new_token = (session_hash(uuid4().hex) for _ in range(2))
 
-    async def confirm(
-        old_session: str,
-    ) -> str | None:
+    async def confirm(old_session: str) -> str | None:
         """Пытается погасить ссылку через отдельное подключение."""
         async with sessions() as session:
-            return await PostgresRegistration(session).confirm_email(new_token, password, old_session)
+            return await PostgresRegistration(session).confirm_email(
+                new_token, password, old_session
+            )
 
     try:
         async with sessions() as session:
             registration = PostgresRegistration(session)
             auth = AuthStore(session)
             async with session.begin():
-                used: int = (await session.execute(text(
-                    "SELECT COUNT(*) FROM auth_verification_sends "
-                    "WHERE issued_at > clock_timestamp() - interval '24 hours'",
-                ))).scalar_one()
-            user = await registration.issue_link(email, old_token, create=True, daily_limit=used + 1)
+                used: int = (
+                    await session.execute(
+                        text(
+                            "SELECT COUNT(*) FROM auth_verification_sends "
+                            "WHERE issued_at > clock_timestamp() - interval '24 hours'",
+                        )
+                    )
+                ).scalar_one()
+            user = await registration.issue_link(
+                email, old_token, create=True, daily_limit=used + 1
+            )
             assert user is not None
             assert await auth.authenticate(email, password) is None
-            assert await registration.issue_link(email, new_token, create=False, daily_limit=used + 1) is None
+            assert (
+                await registration.issue_link(email, new_token, create=False, daily_limit=used + 1)
+                is None
+            )
             async with session.begin():
-                await session.execute(text(
-                    "UPDATE auth_users SET verification_issued_at = now() - interval '25 hours' "
-                    "WHERE id = :id",
-                ), {"id": user["id"]})
+                await session.execute(
+                    text(
+                        "UPDATE auth_users SET verification_issued_at = now() - interval '25 hours' "
+                        "WHERE id = :id",
+                    ),
+                    {"id": user["id"]},
+                )
             assert await registration.confirm_email(old_token, password, None) is None
             with pytest.raises(VerificationSendLimit):
                 await registration.issue_link(email, new_token, create=False, daily_limit=used + 1)
-            assert await registration.issue_link(email, new_token, create=False, daily_limit=used + 2) == user
+            assert (
+                await registration.issue_link(email, new_token, create=False, daily_limit=used + 2)
+                == user
+            )
             assert await registration.confirm_email(old_token, password, None) is None
             previous_user = await auth.create_user(f"{uuid4()}@example.com", password)
             old_session = await auth.create_session(previous_user["id"])
@@ -203,9 +227,7 @@ async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
     engine = create_engine(url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
-    async def create(
-        user_id: UUID,
-    ) -> Quote | None:
+    async def create(user_id: UUID) -> Quote | None:
         """Создаёт заявку через независимое подключение или получает отказ по квоте."""
         async with sessions() as session:
             try:
@@ -244,7 +266,9 @@ async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
 
             async with session.begin():
                 await session.execute(
-                    text("UPDATE quote_daily_usage SET local_date = local_date - 1 WHERE user_id = :id"),
+                    text(
+                        "UPDATE quote_daily_usage SET local_date = local_date - 1 WHERE user_id = :id"
+                    ),
                     {"id": user_id},
                 )
             assert await repo.get_daily_usage(user_id) == 0

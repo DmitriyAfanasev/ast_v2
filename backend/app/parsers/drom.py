@@ -159,9 +159,7 @@ def _specifications(soup: BeautifulSoup) -> dict[str, str]:
     return {}
 
 
-def _detail_seller(
-    soup: BeautifulSoup,
-) -> str | None:
+def _detail_seller(soup: BeautifulSoup) -> str | None:
     """Читает название из ссылки, которая ведёт в ту же карточку продавца."""
     links = soup.select("a[href]")
     label = "смотреть карточку продавца"
@@ -177,9 +175,13 @@ def _detail_seller(
 def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
     """Добавляет данные страницы объявления к карточке."""
     location_banner = soup.select_one('[data-ftid="bulletin-location-banner"]')
-    if soup.select_one(
-        '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
-    ) is not None or "услуга покупки и привоза авто" in _text(location_banner).casefold():
+    if (
+        soup.select_one(
+            '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
+        )
+        is not None
+        or "услуга покупки и привоза авто" in _text(location_banner).casefold()
+    ):
         record["extra"][LISTING_IN_STOCK_FIELD] = False
     seller = _detail_seller(soup)
     if seller:
@@ -251,7 +253,9 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
         try:
             record = _vehicle_record(node)
             offer = node.get("offers", node)
-            seller = organization_from_offer(offer.get("seller")) if isinstance(offer, dict) else None
+            seller = (
+                organization_from_offer(offer.get("seller")) if isinstance(offer, dict) else None
+            )
             if record["external_id"] in listings:
                 if seller:
                     listings[record["external_id"]].extra.setdefault(SELLER_NAME_FIELD, seller)

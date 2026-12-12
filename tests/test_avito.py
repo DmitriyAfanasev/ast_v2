@@ -84,9 +84,7 @@ def test_listing_url_drops_tracking_and_validates_host() -> None:
 
 
 @pytest.mark.parametrize("host", ["www.avito.ru", "m.avito.ru", "avito.ru"])
-def test_direct_car_link(
-    host: str,
-) -> None:
+def test_direct_car_link(host: str) -> None:
     """Сохраняет точку в объёме двигателя и удаляет контекст до постановки в очередь."""
     url = URL.replace("www.avito.ru", host) + "/?context=x&utm_source=y#gallery"
     assert resolve_link(url) == ("avito", URL)
@@ -104,9 +102,7 @@ def test_direct_car_link(
         "https://www.avito.ru/rossiya/avtomobili?q=dbx",
     ],
 )
-def test_rejects_non_car_links(
-    url: str,
-) -> None:
+def test_rejects_non_car_links(url: str) -> None:
     """Отсекает выдачу, другие категории и недопустимые адреса."""
     with pytest.raises(InvalidListing):
         resolve_link(url)
@@ -156,9 +152,7 @@ def test_slide_urls_are_validated_and_deduplicated() -> None:
     assert car.photos == [PHOTO]
 
 
-def test_avito_thumbnail_is_not_a_cover(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_avito_thumbnail_is_not_a_cover(monkeypatch: pytest.MonkeyPatch) -> None:
     """Миниатюра из галереи не подменяет крупное фото на обложке."""
     data = BytesIO()
     Image.new("RGB", (150, 110)).save(data, "JPEG")
@@ -230,10 +224,7 @@ def mock_browser_session(
     return factory
 
 
-async def test_profile_and_proxy_reused(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+async def test_profile_and_proxy_reused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Передаёт один профиль и прокси двум загрузкам и переиспользует браузер."""
     factory = mock_browser_session(monkeypatch, CARD)
     settings = Settings(
@@ -448,10 +439,7 @@ async def test_scrapling_persistent_profile(
         '<div data-marker="item-view/main-gallery">' + gallery,
     )
 
-    def serve(
-        route: Route,
-        url: str,
-    ) -> None:
+    def serve(route: Route, url: str) -> None:
         """Отвечает только на запрос объявления, без сетевого обращения к Авито."""
         if route.request.url != url:
             route.abort()
@@ -565,9 +553,7 @@ async def test_cancelled_request_holds_profile_until_browser_stops(
     finish = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def wait_for_user(
-        page: Page,
-    ) -> None:
+    def wait_for_user(page: Page) -> None:
         """Удерживает вкладку до разрешения завершить ручную проверку."""
         loop.call_soon_threadsafe(started.set)
         assert finish.wait(timeout=5)

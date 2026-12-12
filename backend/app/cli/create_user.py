@@ -12,10 +12,7 @@ from app.core.security import normalize_email
 from app.infra.container import ApplicationProvider
 
 
-async def create(
-    email: str,
-    password: str,
-) -> None:
+async def create(email: str, password: str) -> None:
     """Создаёт пользователя через адаптер текущей сессии БД."""
     container = make_async_container(ApplicationProvider())
     try:

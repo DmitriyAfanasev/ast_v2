@@ -34,9 +34,7 @@ class TrimScope:
 type TrimTable = dict[str, TrimRank]
 
 
-def trim_name(
-    listing: CarListing,
-) -> str:
+def trim_name(listing: CarListing) -> str:
     """Читает обозначение комплектации из структурированных полей карточки."""
     attrs = listing.extra.get("attributes")
     value = attrs.get("Комплектация") if isinstance(attrs, dict) else None
@@ -44,9 +42,7 @@ def trim_name(
     return " ".join(value.split())[:150] if isinstance(value, str) else ""
 
 
-def trim_key(
-    name: str,
-) -> str:
+def trim_key(name: str) -> str:
     """Сравнивает полные названия без учёта регистра, пробелов и разделителей."""
     return re.sub(r"[\W_]+", "", name.casefold().replace("ё", "е").replace("+", "plus"))
 
@@ -61,9 +57,7 @@ _MARKETS = {
 }
 
 
-def trim_scope(
-    listing: CarListing,
-) -> TrimScope | None:
+def trim_scope(listing: CarListing) -> TrimScope | None:
     """Извлекает рынок и поколение из карточки без подстановки страны продажи."""
     labels = generation_labels(listing)
     attrs = listing.extra.get("attributes")
@@ -74,7 +68,9 @@ def trim_scope(
     camry = camry_generation(listing)
     generation = camry
     if not generation:
-        codes = {code.upper() for code in re.findall(r"\(([A-Z]{1,5}[- ]?\d{1,4}[A-Z]?)\)", text, re.I)}
+        codes = {
+            code.upper() for code in re.findall(r"\(([A-Z]{1,5}[- ]?\d{1,4}[A-Z]?)\)", text, re.I)
+        }
         if isinstance(attrs, dict):
             for key in ("Поколение", "Код кузова"):
                 code = str(attrs.get(key, "")).strip().upper()
@@ -86,9 +82,14 @@ def trim_scope(
     if not (len(markets) == 1 and listing.year and generation and listing.fuel_type and volume):
         return None
     return TrimScope(
-        listing.brand, "Camry" if camry else listing.model, listing.year,
-        generation, any(restyling_from_label(label) for label in labels),
-        markets[0], listing.fuel_type, volume,
+        listing.brand,
+        "Camry" if camry else listing.model,
+        listing.year,
+        generation,
+        any(restyling_from_label(label) for label in labels),
+        markets[0],
+        listing.fuel_type,
+        volume,
     )
 
 
@@ -99,23 +100,35 @@ _CAMRY_CHINA = {
     for rank, aliases in (
         (TrimRank.MAXIMUM, ("2.0HG CVT Premium", "HG Premium", "HG", "Premium")),
         (TrimRank.UNKNOWN, ("2.0HXS CVT Sport Plus", "HXS", "Sport Plus", "Sports Plus")),
-        (TrimRank.LOWER, (
-            "2.0HE CVT Elite", "Elite", "2.0HGVP CVT Luxury", "Luxury",
-            "2.0HSE CVT Sport Lite", "Sport Lite", "2.0HS CVT Sport", "Sport",
-        )),
+        (
+            TrimRank.LOWER,
+            (
+                "2.0HE CVT Elite",
+                "Elite",
+                "2.0HGVP CVT Luxury",
+                "Luxury",
+                "2.0HSE CVT Sport Lite",
+                "Sport Lite",
+                "2.0HS CVT Sport",
+                "Sport",
+            ),
+        ),
     )
     for alias in aliases
 }
 
 
-def known_trim_table(
-    scope: TrimScope,
-) -> TrimTable | None:
+def known_trim_table(scope: TrimScope) -> TrimTable | None:
     """Возвращает проверенный справочник только для соответствующей версии и года."""
     if (
-        scope.brand == "Toyota" and scope.model == "Camry" and scope.generation == "XV80"
-        and scope.facelift and scope.market == "Китай" and scope.year == 2026
-        and scope.fuel == "hybrid" and abs(scope.volume_cm3 - 2000) <= 50
+        scope.brand == "Toyota"
+        and scope.model == "Camry"
+        and scope.generation == "XV80"
+        and scope.facelift
+        and scope.market == "Китай"
+        and scope.year == 2026
+        and scope.fuel == "hybrid"
+        and abs(scope.volume_cm3 - 2000) <= 50
     ):
         return _CAMRY_CHINA
     return None

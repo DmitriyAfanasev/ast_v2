@@ -26,9 +26,7 @@ _PATH = re.compile(
 )
 
 
-def build_search_url(
-    filters: CarSearchFilters,
-) -> str:
+def build_search_url(filters: CarSearchFilters) -> str:
     """Составляет поисковый запрос по марке и модели без неподтверждённых фильтров."""
     identity = " ".join(
         part.strip() for part in (filters.brand, filters.model) if part and part.strip()
@@ -38,9 +36,7 @@ def build_search_url(
     return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
 
 
-def validate_listing_url(
-    value: str,
-) -> str:
+def validate_listing_url(value: str) -> str:
     """Возвращает каноническую ссылку на автомобиль Avito или отклоняет её."""
     absolute = urljoin(BASE_URL, value) if value.startswith("/") else value
     parts = urlsplit(validate_public_url(absolute))
@@ -52,10 +48,7 @@ def validate_listing_url(
     return urlunsplit(("https", "www.avito.ru", path, "", ""))
 
 
-def _value(
-    page: Selector,
-    selector: str,
-) -> str:
+def _value(page: Selector, selector: str) -> str:
     """Читает значение микроразметки или видимый текст одного поля."""
     tag = page.css(selector).first
     if tag is None:
@@ -63,9 +56,7 @@ def _value(
     return " ".join((tag.attrib.get("content") or tag.get_all_text(" ", strip=True)).split())
 
 
-def _attributes(
-    page: Selector,
-) -> dict[str, str]:
+def _attributes(page: Selector) -> dict[str, str]:
     """Собирает подписанные характеристики автомобиля из блока параметров."""
     attributes = {}
     for row in page.css('[data-marker="item-view/item-params"] li'):
@@ -80,10 +71,7 @@ def _attributes(
     return attributes
 
 
-def _product(
-    page: Selector,
-    item_id: str,
-) -> dict[str, JsonValue]:
+def _product(page: Selector, item_id: str) -> dict[str, JsonValue]:
     """Ищет основную карточку JSON-LD, исключая вложенные подборки других машин."""
     candidates = []
     mismatched = False
@@ -113,20 +101,14 @@ def _product(
     return candidates[0] if len(candidates) == 1 else {}
 
 
-def _name(
-    value: JsonValue,
-) -> str:
+def _name(value: JsonValue) -> str:
     """Извлекает строковое имя марки или модели из JSON-LD."""
     if isinstance(value, dict):
         value = value.get("name")
     return value.strip() if isinstance(value, str) else ""
 
 
-def _identity(
-    attrs: dict[str, str],
-    product: dict[str, JsonValue],
-    title: str,
-) -> tuple[str, str]:
+def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) -> tuple[str, str]:
     """Отделяет название автомобиля от объёма двигателя, коробки, года и пробега."""
     brand = attrs.get("Марка") or _name(product.get("brand"))
     model = attrs.get("Модель") or _name(product.get("model"))
@@ -153,10 +135,7 @@ def _identity(
     return brand, model
 
 
-def _price(
-    page: Selector,
-    offer: dict[str, JsonValue],
-) -> tuple[Decimal, str]:
+def _price(page: Selector, offer: dict[str, JsonValue]) -> tuple[Decimal, str]:
     """Читает цену карточки без ежемесячных платежей. Ноль оставляет ручной расчёт."""
     container = _value(page, '[data-marker="item-view/item-price-container"]')
     full_price = re.search(r"Цена без скидки\s*:?\s*(\d[\d ]*)\s*₽", container, re.I)
@@ -184,9 +163,7 @@ def _price(
         return Decimal(0), "RUB"
 
 
-def _city(
-    page: Selector,
-) -> str | None:
+def _city(page: Selector) -> str | None:
     """Читает адрес карточки отдельно от станций метро и пунктов доставки."""
     address = page.xpath(
         '//*[@id="item-view-address"]//h2/following-sibling::*[1]//text()[normalize-space()]',
@@ -198,11 +175,7 @@ def _city(
     )
 
 
-def _photos(
-    page: Selector,
-    images: JsonValue,
-    gallery_urls: Sequence[str],
-) -> list[str]:
+def _photos(page: Selector, images: JsonValue, gallery_urls: Sequence[str]) -> list[str]:
     """Выбирает до 30 уникальных HTTPS-фотографий с серверов изображений Авито."""
     urls = list(gallery_urls)
     for image in images if isinstance(images, list) else [images]:

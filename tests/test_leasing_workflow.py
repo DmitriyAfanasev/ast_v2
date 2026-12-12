@@ -42,16 +42,28 @@ from pypdf import PdfReader
 @pytest.mark.parametrize(
     ("city", "excluded"),
     [
-        ("Чечня", True), ("Грозный", True), ("ДОНЕЦК", True),
-        ("Луганск", True), ("г. Владикавказ", True), ("Дагестан", True),
-        ("Махачкала", True), ("Москва", False), (None, False),
+        ("Чечня", True),
+        ("Грозный", True),
+        ("ДОНЕЦК", True),
+        ("Луганск", True),
+        ("г. Владикавказ", True),
+        ("Дагестан", True),
+        ("Махачкала", True),
+        ("Москва", False),
+        (None, False),
     ],
 )
 def test_excluded_locations(city: str | None, excluded: bool) -> None:
     """Исключает заданные места без отбрасывания неизвестного города."""
     listing = CarListing(
-        source="drom", external_id="1", brand="BMW", model="X3", price=1,
-        currency="RUB", country="RU", city=city,
+        source="drom",
+        external_id="1",
+        brand="BMW",
+        model="X3",
+        price=1,
+        currency="RUB",
+        country="RU",
+        city=city,
     )
     assert _excluded_location(listing) is excluded
 
@@ -59,12 +71,20 @@ def test_excluded_locations(city: str | None, excluded: bool) -> None:
 def test_excluded_location_before_loading_and_analysis() -> None:
     """Не расходует лимиты загрузки и анализа на исключённые местоположения."""
     listing = CarListing(
-        source="drom", external_id="1", brand="BMW", model="X3", price=1,
-        currency="RUB", country="RU", city="Грозный",
+        source="drom",
+        external_id="1",
+        brand="BMW",
+        model="X3",
+        price=1,
+        currency="RUB",
+        country="RU",
+        city="Грозный",
     )
     allowed = listing.model_copy(update={"external_id": "2", "city": "Москва"})
     diagnostics = OfferDiagnostics()
-    assert _prioritize_details({"drom": (None, [listing, allowed])}, CarSearchFilters(), diagnostics) == [
+    assert _prioritize_details(
+        {"drom": (None, [listing, allowed])}, CarSearchFilters(), diagnostics
+    ) == [
         (None, allowed),
     ]
     assert _analysis_shortlist([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)) == [
@@ -102,8 +122,13 @@ async def test_offer_skips_excluded_seller(
 ) -> None:
     """Исключает продавца по данным выдачи или карточки до анализа объявления."""
     listing = CarListing(
-        source="auto_ru", external_id="1", brand="BMW", model="X3",
-        price=4_000_000, currency="RUB", country="RU",
+        source="auto_ru",
+        external_id="1",
+        brand="BMW",
+        model="X3",
+        price=4_000_000,
+        currency="RUB",
+        country="RU",
     )
     detail = listing.model_copy(update={"extra": {"seller_organization": "  ТЕСТ   Авто "}})
     fetched: list[str] = []
@@ -111,25 +136,16 @@ async def test_offer_skips_excluded_seller(
     class Marketplace:
         """Возвращает одну карточку с поэтапным уточнением продавца."""
 
-        async def search(
-            self,
-            filters: CarSearchFilters,
-        ) -> list[CarListing]:
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
             """Возвращает выдачу с известным или неизвестным продавцом."""
             return [detail if known_in_search else listing]
 
-        async def get_listing(
-            self,
-            external_id: str,
-        ) -> CarListing:
+        async def get_listing(self, external_id: str) -> CarListing:
             """Уточняет название организации на странице объявления."""
             fetched.append(external_id)
             return detail
 
-    async def extract(
-        request: str,
-        settings: Settings,
-    ) -> CarSearchFilters:
+    async def extract(request: str, settings: Settings) -> CarSearchFilters:
         """Имитирует извлечение параметров BMW X3 из письма."""
         return CarSearchFilters(brand="BMW", model="X3")
 
@@ -137,8 +153,12 @@ async def test_offer_skips_excluded_seller(
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: Marketplace())
     diagnostics = OfferDiagnostics()
     result = await prepare_offer(
-        "Заявка на BMW X3", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0),
-        excluded_sellers=frozenset({"тест авто"}), diagnostics=diagnostics,
+        "Заявка на BMW X3",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+        excluded_sellers=frozenset({"тест авто"}),
+        diagnostics=diagnostics,
     )
     assert result is None
     assert fetched == fetches
@@ -146,9 +166,7 @@ async def test_offer_skips_excluded_seller(
 
 
 @pytest.mark.asyncio
-async def test_city_filter_reaches_each_marketplace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_city_filter_reaches_each_marketplace(monkeypatch: pytest.MonkeyPatch) -> None:
     """Передаёт город из заявки в штатные поиски площадок и Codex."""
     providers = {name: AsyncMock() for name in ("drom", "auto_ru", "codex")}
     for provider in providers.values():
@@ -164,19 +182,28 @@ async def test_city_filter_reaches_each_marketplace(
 def test_city_rejections_show_actual_city_or_missing_city() -> None:
     """Показывает в истории город карточки или причину отсутствия подтверждения."""
     listing = CarListing(
-        source="drom", external_id="1", brand="Volkswagen", model="Teramont Pro",
-        price=6_000_000, currency="RUB", country="RU", city="Мытищи",
+        source="drom",
+        external_id="1",
+        brand="Volkswagen",
+        model="Teramont Pro",
+        price=6_000_000,
+        currency="RUB",
+        country="RU",
+        city="Мытищи",
     )
     missing_city = listing.model_copy(update={"external_id": "2", "city": None})
     matching = listing.model_copy(update={"external_id": "3", "city": "Санкт-Петербург"})
     diagnostics = OfferDiagnostics()
     candidates = _eligible_candidates(
-        [listing, missing_city, matching], CarSearchFilters(city="Москва или СПб"),
-        Decimal("0.22"), Decimal(0), diagnostics,
+        [listing, missing_city, matching],
+        CarSearchFilters(city="Москва или СПб"),
+        Decimal("0.22"),
+        Decimal(0),
+        diagnostics,
     )
     assert [candidate.listing.external_id for candidate in candidates] == ["3"]
-    assert 'в объявлении указан город «Мытищи», в заявке «Москва или СПб»' in diagnostics.summary()
-    assert 'в объявлении не указан город (в заявке «Москва или СПб»)' in diagnostics.summary()
+    assert "в объявлении указан город «Мытищи», в заявке «Москва или СПб»" in diagnostics.summary()
+    assert "в объявлении не указан город (в заявке «Москва или СПб»)" in diagnostics.summary()
 
 
 @pytest.mark.asyncio
@@ -217,53 +244,45 @@ async def test_offer_checks_next_batch_and_verifies_interior(
         for index in range(6)
     ]
     if selected == 6:
-        listings.append(listings[5].model_copy(update={
-            "external_id": "6",
-            "source_url": "https://example.com/6",
-            "description_original": "Салон: бежевый",
-            "photos": ["https://example.com/6.jpg"],
-        }))
+        listings.append(
+            listings[5].model_copy(
+                update={
+                    "external_id": "6",
+                    "source_url": "https://example.com/6",
+                    "description_original": "Салон: бежевый",
+                    "photos": ["https://example.com/6.jpg"],
+                }
+            )
+        )
 
     class Provider:
         """Возвращает найденные карточки как источник Codex."""
 
-        async def search(
-            self,
-            filters: CarSearchFilters,
-        ) -> list[CarListing]:
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
             """Возвращает шесть карточек в порядке цены."""
             assert filters.search_in_stock and filters.search_no_damage
             return listings[:6]
 
-        async def search_additional(
-            self,
-            filters: CarSearchFilters,
-        ) -> list[CarListing]:
+        async def search_additional(self, filters: CarSearchFilters) -> list[CarListing]:
             """Возвращает седьмую карточку после исчерпания исходной выдачи."""
             assert filters.search_in_stock and filters.search_no_damage
             return listings[6:]
 
-        async def get_listing(
-            self,
-            listing_id: str,
-        ) -> CarListing:
+        async def get_listing(self, listing_id: str) -> CarListing:
             """Возвращает карточку по идентификатору."""
             return listings[int(listing_id)]
 
-    async def extract(
-        text: str,
-        client: object,
-    ) -> CarSearchFilters:
+    async def extract(text: str, client: object) -> CarSearchFilters:
         """Задаёт обязательные условия сделки и цвета салона."""
         return CarSearchFilters(
-            brand="Porsche", model="Cayenne", year_from=2025,
-            vat_required=True, excluded_interior_colors=["black", "red"],
+            brand="Porsche",
+            model="Cayenne",
+            year_from=2025,
+            vat_required=True,
+            excluded_interior_colors=["black", "red"],
         )
 
-    async def analyze(
-        listing: CarListing,
-        client: object,
-    ) -> tuple[CarListing, VatStatus]:
+    async def analyze(listing: CarListing, client: object) -> tuple[CarListing, VatStatus]:
         """Возвращает сведения карточки без вызова модели."""
         return listing, VatStatus.INCLUDED
 
@@ -290,7 +309,10 @@ async def test_offer_checks_next_batch_and_verifies_interior(
     )
     diagnostics = OfferDiagnostics()
     result = await prepare_offer(
-        "Заявка на Porsche", Settings(enabled_providers="codex"), Decimal("0.22"), Decimal(0),
+        "Заявка на Porsche",
+        Settings(enabled_providers="codex"),
+        Decimal("0.22"),
+        Decimal(0),
         diagnostics=diagnostics,
     )
     if selected is not None:
@@ -897,7 +919,8 @@ def test_offer_rejects_missing_cover() -> None:
 
 @pytest.mark.asyncio
 async def test_prepare_offer_logs_scores_and_rejection_reasons(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def extract(text: str, client: object) -> CarSearchFilters:
         return CarSearchFilters(brand="Audi", model="A8", color="black", budget_rub=302)
@@ -1130,10 +1153,7 @@ def test_vehicle_name_for_print(
 
 def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
     """Печатает название из карточки дважды, оставляя исходные коды для поиска."""
-    url = (
-        "https://auto.ru/cars/new/group/aston_martin/dbx/"
-        "24083480/24083482/1133747465-96acc877/"
-    )
+    url = "https://auto.ru/cars/new/group/aston_martin/dbx/24083480/24083482/1133747465-96acc877/"
     html = f"""
         <h1 class="CardHead__title">Aston Martin DBX S I, 2026</h1>
         <script type="application/ld+json">
@@ -1263,7 +1283,11 @@ async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch)
     ],
 )
 async def test_listing_detail_retries_transient_failure(
-    monkeypatch, error, expected_calls, success, failure_call
+    monkeypatch,
+    error,
+    expected_calls,
+    success,
+    failure_call,
 ):
     listing = CarListing(
         source="drom",
@@ -1323,12 +1347,19 @@ async def test_listing_detail_retries_transient_failure(
 def test_bmw_xm_model_and_trim_are_not_repeated_in_hero() -> None:
     """Показывает модель XM один раз на обложке и привод с заглавной буквы."""
     listing = CarListing(
-        source="test", external_id="xm", brand="BMW", model="xm", price=100,
-        currency="RUB", country="RU",
+        source="test",
+        external_id="xm",
+        brand="BMW",
+        model="xm",
+        price=100,
+        currency="RUB",
+        country="RU",
         extra={"equipment_display": "XM 50e", "attributes": {"Привод": "полный"}},
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [sample_photo()],
+        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        Decimal(100),
+        [sample_photo()],
     )
     text = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     assert display_model(listing.model) == "XM"

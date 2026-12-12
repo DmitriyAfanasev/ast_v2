@@ -8,20 +8,53 @@ from app.domain.location import requested_cities
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderRequestRejected
 
-_CYRILLIC = str.maketrans(dict(zip(
-    "абвгдежзийклмнопрстуфхцчшщъыьэюя",
-    ("a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
-     "r", "s", "t", "u", "f", "h", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"),
-    strict=True,
-)))
+_CYRILLIC = str.maketrans(
+    dict(
+        zip(
+            "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+            (
+                "a",
+                "b",
+                "v",
+                "g",
+                "d",
+                "e",
+                "zh",
+                "z",
+                "i",
+                "y",
+                "k",
+                "l",
+                "m",
+                "n",
+                "o",
+                "p",
+                "r",
+                "s",
+                "t",
+                "u",
+                "f",
+                "h",
+                "ts",
+                "ch",
+                "sh",
+                "shch",
+                "",
+                "y",
+                "",
+                "e",
+                "yu",
+                "ya",
+            ),
+            strict=True,
+        )
+    )
+)
 _DROM_CITY_SLUGS = {"москва": "moscow", "санкт-петербург": "spb", "тольятти": "togliatti"}
 _AUTO_RU_CITY_SLUGS = {"нижний новгород": "nizhniy_novgorod"}
 
 
-def city_slug(
-    city: str,
-    provider: Literal["auto_ru", "drom"],
-) -> str | None:
+def city_slug(city: str, provider: Literal["auto_ru", "drom"]) -> str | None:
     """Получает сегмент URL для нормализованного названия города."""
     overrides = _DROM_CITY_SLUGS if provider == "drom" else _AUTO_RU_CITY_SLUGS
     slug = overrides.get(city, city.translate(_CYRILLIC).replace(" ", "-"))

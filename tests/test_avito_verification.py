@@ -37,11 +37,7 @@ def simulate_check(
     tab.locator.return_value.first.locator.return_value.count.return_value = 0
     monkeypatch.setattr(AvitoCheck, "check_page", MagicMock(return_value=automatic))
 
-    def fetch(
-        url: str,
-        *,
-        page_action: Callable[[Page], None],
-    ) -> Response:
+    def fetch(url: str, *, page_action: Callable[[Page], None]) -> Response:
         """Моделирует поведение Scrapling при ошибке обработчика вкладки."""
         if session.fetch.call_count == 1:
             return blocked
@@ -56,11 +52,7 @@ def simulate_check(
     return factory, tab
 
 
-def create_provider(
-    profile: Path,
-    *,
-    timeout: int = 45,
-) -> AvitoProvider:
+def create_provider(profile: Path, *, timeout: int = 45) -> AvitoProvider:
     """Создаёт провайдер с наблюдаемым временем ожидания и отдельным профилем."""
     return AvitoProvider(
         Settings(
@@ -194,9 +186,7 @@ async def test_manual_confirmation_cookies_in_chrome(
     cookies: list[str] = []
     original_open = AvitoBrowser.open_session
 
-    def serve(
-        route: Route,
-    ) -> None:
+    def serve(route: Route) -> None:
         """Подменяет сеть и имитирует появление карточки после ручного подтверждения."""
         if route.request.url != URL:
             route.abort()

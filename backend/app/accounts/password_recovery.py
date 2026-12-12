@@ -32,11 +32,7 @@ class PasswordResetStore(Protocol):
         """Резервирует письмо для подтверждённого активного аккаунта."""
         ...
 
-    async def reset_password(
-        self,
-        token_hash: str,
-        password: str,
-    ) -> bool:
+    async def reset_password(self, token_hash: str, password: str) -> bool:
         """Погашает действительную ссылку, меняет пароль и отзывает все сессии."""
         ...
 
@@ -48,11 +44,7 @@ class PasswordResetMail(Protocol):
         """Проверяет настройки отправки без подключения к почте."""
         ...
 
-    async def send_password_reset(
-        self,
-        email: str,
-        token: str,
-    ) -> None:
+    async def send_password_reset(self, email: str, token: str) -> None:
         """Отправляет письмо или сообщает об ошибке SMTP."""
         ...
 
@@ -71,26 +63,21 @@ class PasswordRecovery:
         self.mail = mail
         self.daily_limit = daily_limit
 
-    async def prepare(
-        self,
-        email: str,
-    ) -> PasswordResetDelivery | None:
+    async def prepare(self, email: str) -> PasswordResetDelivery | None:
         """Готовит письмо, если аккаунт и квота позволяют выдать ссылку."""
         self.mail.ensure_available()
         token = secrets.token_urlsafe(32)
         try:
             issued = await self.accounts.issue_link(
-                email, sha256(token.encode()).hexdigest(), self.daily_limit,
+                email,
+                sha256(token.encode()).hexdigest(),
+                self.daily_limit,
             )
         except VerificationSendLimit:
             return None
         return PasswordResetDelivery(email, token) if issued else None
 
-    async def complete(
-        self,
-        token: str,
-        password: str,
-    ) -> None:
+    async def complete(self, token: str, password: str) -> None:
         """Заменяет пароль по действительной ссылке и завершает прежние сессии."""
         if not await self.accounts.reset_password(sha256(token.encode()).hexdigest(), password):
             raise InvalidVerificationLink

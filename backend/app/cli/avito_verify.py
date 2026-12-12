@@ -16,9 +16,7 @@ from app.providers.base import ProviderUnavailable
 from app.quotes.links import resolve_link
 
 
-def wait_for_listing(
-    page: Page,
-) -> None:
+def wait_for_listing(page: Page) -> None:
     """Ожидает до трёх минут, пока пользователь сам пройдёт проверку на странице."""
     print(
         "Если Авито запросило проверку, пройдите её в открытом окне. Ожидаю до 3 минут.",
@@ -27,9 +25,7 @@ def wait_for_listing(
     wait_for_manual_check(page, timeout_seconds=180)
 
 
-async def verify(
-    url: str,
-) -> int:
+async def verify(url: str) -> int:
     """Открывает проверенную ссылку и подтверждает доступ только после разбора карточки."""
     try:
         platform, canonical = resolve_link(url)

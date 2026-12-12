@@ -69,16 +69,18 @@ async def test_container_lock_recovery_is_exclusive_and_scoped(
         assert link.read_text(encoding="utf-8") == "данные"
 
 
-async def test_browser_launch_timeout_is_distinct_from_page_timeout(
-    tmp_path: Path,
-) -> None:
+async def test_browser_launch_timeout_is_distinct_from_page_timeout(tmp_path: Path) -> None:
     """Прерывает зависший запуск до дедлайна каталога и освобождает профиль."""
     chromium = MagicMock()
     chromium.launch_persistent_context = AsyncMock(side_effect=PlaywrightTimeoutError("timeout"))
     profile = str(tmp_path / "profile")
     with pytest.raises(BrowserStartupError, match="Chromium не запустился") as error:
         async with auto_ru_browser_context(
-            chromium, executable_path="chromium", args=[], proxy=None, profile_path=profile,
+            chromium,
+            executable_path="chromium",
+            args=[],
+            proxy=None,
+            profile_path=profile,
         ):
             pytest.fail("Браузер не был запущен")
     assert isinstance(error.value.__cause__, PlaywrightTimeoutError)
@@ -97,7 +99,11 @@ async def test_persistent_context_closed_after_failure(tmp_path: Path) -> None:
     path = str(tmp_path / "profile")
     with pytest.raises(ValueError):
         async with auto_ru_browser_context(
-            chromium, executable_path="chromium", args=[], proxy=None, profile_path=path,
+            chromium,
+            executable_path="chromium",
+            args=[],
+            proxy=None,
+            profile_path=path,
         ):
             raise ValueError("ошибка")
     context.close.assert_awaited_once()
@@ -115,14 +121,27 @@ async def test_profile_cookie_survives_browser_restart(tmp_path: Path) -> None:
     async with async_playwright() as playwright:
         for attempt in range(2):
             async with auto_ru_browser_context(
-                playwright.chromium, executable_path=executable,
-                args=["--no-sandbox", "--disable-dev-shm-usage"], proxy=None, profile_path=path,
+                playwright.chromium,
+                executable_path=executable,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+                proxy=None,
+                profile_path=path,
             ) as context:
                 if attempt == 0:
-                    await context.add_cookies([{
-                        "name": "profile_test", "value": "saved", "domain": "auto.ru",
-                        "path": "/", "expires": time.time() + 3600,
-                    }])
+                    await context.add_cookies(
+                        [
+                            {
+                                "name": "profile_test",
+                                "value": "saved",
+                                "domain": "auto.ru",
+                                "path": "/",
+                                "expires": time.time() + 3600,
+                            }
+                        ]
+                    )
                 else:
                     cookies = await context.cookies("https://auto.ru/")
-                    assert any(cookie["name"] == "profile_test" and cookie["value"] == "saved" for cookie in cookies)
+                    assert any(
+                        cookie["name"] == "profile_test" and cookie["value"] == "saved"
+                        for cookie in cookies
+                    )

@@ -16,9 +16,7 @@ _WORKER_PROFILE = Path("/data/browser-profiles/auto-ru")
 _AVITO_PROFILE = Path("/data/browser-profiles/avito")
 
 
-def _recover_worker_profile(
-    directory: Path,
-) -> None:
+def _recover_worker_profile(directory: Path) -> None:
     """Снимает оставшуюся после смены контейнера блокировку под общим замком воркеров.
 
     Только штатный том Compose принадлежит исключительно этим воркерам. Произвольный
@@ -55,7 +53,9 @@ async def lock_browser_profile(
     """
     directory = Path(profile_path)
     directory.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(directory.parent / (directory.name + ".lock.sqlite")), timeout=0)
+    connection = sqlite3.connect(
+        str(directory.parent / (directory.name + ".lock.sqlite")), timeout=0
+    )
     acquired = False
     try:
         deadline = asyncio.get_running_loop().time() + timeout_seconds
@@ -65,7 +65,10 @@ async def lock_browser_profile(
                 acquired = True
                 break
             except sqlite3.OperationalError as exc:
-                if getattr(exc, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                if getattr(exc, "sqlite_errorcode", None) not in (
+                    sqlite3.SQLITE_BUSY,
+                    sqlite3.SQLITE_LOCKED,
+                ):
                     raise
                 if asyncio.get_running_loop().time() >= deadline:
                     raise ProviderUnavailable("Профиль браузера занят") from exc

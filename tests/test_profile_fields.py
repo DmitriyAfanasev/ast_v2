@@ -14,18 +14,15 @@ from app.domain.errors import InvalidInput
         ("+375 (29) 123-45-67", "+375291234567"),
     ],
 )
-def test_phone_accepts_common_forms(
-    value: str,
-    expected: str,
-) -> None:
+def test_phone_accepts_common_forms(value: str, expected: str) -> None:
     """Записывает местные и международные номера в одинаковой форме."""
     assert normalize_phone(value) == expected
 
 
-@pytest.mark.parametrize("value", ["++79991234567", "+7 (999 123-45-67", "+7999123", "123", "+0123456789"])
-def test_phone_rejects_malformed_numbers(
-    value: str,
-) -> None:
+@pytest.mark.parametrize(
+    "value", ["++79991234567", "+7 (999 123-45-67", "+7999123", "123", "+0123456789"]
+)
+def test_phone_rejects_malformed_numbers(value: str) -> None:
     """Отклоняет неверный синтаксис, код или длину номера."""
     with pytest.raises(InvalidInput):
         normalize_phone(value)

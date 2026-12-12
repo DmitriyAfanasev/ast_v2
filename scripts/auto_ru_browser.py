@@ -27,11 +27,11 @@ def parse_arguments() -> argparse.Namespace:
     return args
 
 
-async def inspect_page(
-    args: argparse.Namespace,
-) -> None:
+async def inspect_page(args: argparse.Namespace) -> None:
     """Открывает браузер и ждёт закрытия окна пользователем."""
-    print("Браузер откроется в отдельной временной сессии. Закройте окно для завершения.", flush=True)
+    print(
+        "Браузер откроется в отдельной временной сессии. Закройте окно для завершения.", flush=True
+    )
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
             channel=None if args.channel == "chromium" else args.channel,
@@ -45,7 +45,9 @@ async def inspect_page(
                 status = response.status if response else None
                 print(f"HTTP: {status}; заголовок: {title}", flush=True)
                 if status in {401, 403, 429, 439} or is_access_challenge(title, page.url):
-                    print("Auto.ru запросил проверку доступа. Результат виден в браузере.", flush=True)
+                    print(
+                        "Auto.ru запросил проверку доступа. Результат виден в браузере.", flush=True
+                    )
             except PlaywrightError as exc:
                 print(f"Не удалось загрузить страницу: {type(exc).__name__}", flush=True)
             if not page.is_closed():

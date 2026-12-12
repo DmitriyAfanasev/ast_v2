@@ -18,10 +18,7 @@ URL = "/api/mail/seller-exclusions"
 class Accounts:
     """Возвращает сессии с ролями по тестовому токену."""
 
-    async def get_user(
-        self,
-        token: str,
-    ) -> SessionUser:
+    async def get_user(self, token: str) -> SessionUser:
         """Моделирует администратора и обычного пользователя."""
         return {"id": uuid4(), "email": "test@example.org", "roles": [token], "permissions": []}
 
@@ -37,21 +34,13 @@ class Exclusions:
         """Возвращает текущие записи."""
         return list(self.entries.values())
 
-    async def save(
-        self,
-        entry: SellerExclusion,
-        *,
-        create: bool,
-    ) -> None:
+    async def save(self, entry: SellerExclusion, *, create: bool) -> None:
         """Записывает переданное название."""
         if not create and entry.id not in self.entries:
             raise EntityNotFound("Запись продавца не найдена")
         self.entries[entry.id] = entry
 
-    async def delete(
-        self,
-        entry_id: UUID,
-    ) -> None:
+    async def delete(self, entry_id: UUID) -> None:
         """Удаляет запись по её идентификатору."""
         if self.entries.pop(entry_id, None) is None:
             raise EntityNotFound("Запись продавца не найдена")
@@ -71,7 +60,9 @@ async def test_admin_manages_sellers(
         assert (await client.get(URL)).status_code == status.HTTP_403_FORBIDDEN
         client.cookies.set(COOKIE_NAME, "admin")
         blocked = await client.post(
-            URL, json={"name": "Тест Авто"}, headers={"origin": "https://other.example"},
+            URL,
+            json={"name": "Тест Авто"},
+            headers={"origin": "https://other.example"},
         )
         assert blocked.status_code == status.HTTP_403_FORBIDDEN
 

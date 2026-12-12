@@ -40,9 +40,7 @@ COLOR_LABELS = {
 }
 
 
-def proposal_photos(
-    urls: list[str],
-) -> list[bytes | None]:
+def proposal_photos(urls: list[str]) -> list[bytes | None]:
     """Загружает до шести разных фотографий из объявления."""
     images: list[bytes | None] = []
     for url in urls[:16]:
@@ -53,20 +51,18 @@ def proposal_photos(
     return images
 
 
-def _is_drive_type(
-    item: str,
-) -> bool:
+def _is_drive_type(item: str) -> bool:
     """Определяет отдельное указание типа привода, не затрагивая другие опции."""
-    return bool(re.fullmatch(
-        r"\s*(?:(?:полный|передний|задний)\s+привод|привод\s*[:—-]?\s*(?:полный|передний|задний|4wd|awd|fwd|rwd)|4wd|awd|fwd|rwd)\s*",
-        item,
-        re.IGNORECASE,
-    ))
+    return bool(
+        re.fullmatch(
+            r"\s*(?:(?:полный|передний|задний)\s+привод|привод\s*[:—-]?\s*(?:полный|передний|задний|4wd|awd|fwd|rwd)|4wd|awd|fwd|rwd)\s*",
+            item,
+            re.IGNORECASE,
+        )
+    )
 
 
-def proposal_features(
-    listing: CarListing,
-) -> list[str]:
+def proposal_features(listing: CarListing) -> list[str]:
     """Выбирает до шестнадцати коротких ключевых позиций оснащения для КП."""
     result: list[str] = []
     technical = re.compile(
@@ -131,9 +127,7 @@ def proposal_features(
     return result[:MAX_PRINTED_FEATURES]
 
 
-def display_trim(
-    value: object,
-) -> str:
+def display_trim(value: object) -> str:
     """Возвращает название комплектации, исключая счётчик опций."""
     text = " ".join(str(value or "").replace("_", " ").split())
     if re.fullmatch(r"\d+\s+опци(?:я|и|й)", text, re.IGNORECASE):
@@ -141,9 +135,7 @@ def display_trim(
     return text
 
 
-def display_model(
-    value: str,
-) -> str:
+def display_model(value: str) -> str:
     """Преобразует код модели площадки в название для печати."""
     value = value.strip()
     if re.fullmatch(r"[A-Za-z]{1,3}_\d+[A-Za-z0-9-]*", value):
@@ -154,16 +146,12 @@ def display_model(
     return value.title() if value.islower() and "-" not in value else value
 
 
-def _name_pattern(
-    value: str,
-) -> str:
+def _name_pattern(value: str) -> str:
     """Разрешает в заголовке пробел или дефис между частями кода площадки."""
     return r"[\s-]+".join(re.escape(part) for part in re.split(r"[\s_-]+", value))
 
 
-def display_vehicle(
-    listing: CarListing,
-) -> VehicleInfo:
+def display_vehicle(listing: CarListing) -> VehicleInfo:
     """Берёт написание из заголовка только при совпадении марки и модели с карточкой."""
     make = listing.brand
     model = listing.model
@@ -191,18 +179,14 @@ def display_vehicle(
     return VehicleInfo(make, display_model(model), listing.year)
 
 
-def hero_trim(
-    model: str,
-    trim: str,
-) -> str:
+def hero_trim(model: str, trim: str) -> str:
     """Убирает из строки комплектации повтор названия модели на обложке."""
-    return re.sub(r"^" + re.escape(model) + r"(?=$|[\s,])\s*", "", trim, count=1, flags=re.IGNORECASE).strip(" ,")
+    return re.sub(
+        r"^" + re.escape(model) + r"(?=$|[\s,])\s*", "", trim, count=1, flags=re.IGNORECASE
+    ).strip(" ,")
 
 
-def display_color(
-    value: object,
-    photo_color: str | None = None,
-) -> str:
+def display_color(value: object, photo_color: str | None = None) -> str:
     """Переводит цвет объявления или результат анализа фото в печатную подпись."""
     if isinstance(value, str):
         canonical = normalize_taxonomy("color", value)
@@ -224,9 +208,7 @@ def display_color(
     return inferred or ""
 
 
-def _gallery(
-    images: list[bytes | None],
-) -> list[bytes]:
+def _gallery(images: list[bytes | None]) -> list[bytes]:
     """Собирает обложку и до пяти разных снимков для галереи."""
     if not images or not images[0]:
         raise InvalidDocument("Невозможно создать КП без основного фото автомобиля")
@@ -239,10 +221,7 @@ def _gallery(
     return unique_images
 
 
-def _price_fields(
-    total: Decimal,
-    fixed_price: bool,
-) -> tuple[str, str]:
+def _price_fields(total: Decimal, fixed_price: bool) -> tuple[str, str]:
     """Форматирует цену и подписи о НДС для выбранного способа расчёта."""
     if fixed_price:
         rubles, kopecks = f"{total:,.2f}".split(".")
@@ -275,7 +254,8 @@ def _cover_fields(
     if isinstance(images, ReviewedPhotos):
         body_color = display_color(images.verified_body_color or listing.color, images.body_color)
         interior_color = display_color(
-            images.verified_interior_color or interior_color, images.interior_color,
+            images.verified_interior_color or interior_color,
+            images.interior_color,
         )
     drive = str(attributes.get("Привод") or "").strip()
     drive = drive[:1].upper() + drive[1:]
@@ -366,9 +346,7 @@ class ContactPart:
     href: str | None = None
 
 
-def _contact_parts(
-    contacts: QuoteContacts | None,
-) -> list[ContactPart]:
+def _contact_parts(contacts: QuoteContacts | None) -> list[ContactPart]:
     """Собирает имя, номер для звонка и адрес для письма в порядке печати."""
     parts: list[ContactPart] = []
     if contacts is None:
@@ -389,16 +367,17 @@ def _contact_parts(
     return parts
 
 
-def _cover_template(
-    branding: QuoteBranding = QuoteBranding.AST,
-) -> str:
+def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
     """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее."""
     source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
     source = source.replace("<b>№ {{QUOTE_ID}} · {{DATE}}</b>", "<b>{{QUOTE_ID}} · {{DATE}}</b>")
     site = '<div class="site">avtonds<i>.</i>ru</div>'
     if branding == QuoteBranding.ANONYMOUS:
         source = source.replace("КП АСТ —", "Коммерческое предложение —")
-        source = source.replace('<div class="brand"><img class="logo" src="../assets/ast-logo.png" alt="АСТ"><div class="t"><b>АСТ</b><span>{{BRAND_SUBTITLE}}</span></div></div>', '<div class="brand"></div>')
+        source = source.replace(
+            '<div class="brand"><img class="logo" src="../assets/ast-logo.png" alt="АСТ"><div class="t"><b>АСТ</b><span>{{BRAND_SUBTITLE}}</span></div></div>',
+            '<div class="brand"></div>',
+        )
         source = source.replace(site, "")
     else:
         source = source.replace(
@@ -505,7 +484,9 @@ def _cover_html(
         equipment_columns = [["Оснащение требует уточнения"]]
     contact_parts = _contact_parts(contacts)
     html = template.from_string(_cover_template(branding)).render(
-        **data, equipment_columns=equipment_columns, contact_parts=contact_parts,
+        **data,
+        equipment_columns=equipment_columns,
+        contact_parts=contact_parts,
     )
     extended_equipment_styles = (
         ".hero,.hero img{height:98mm}"
@@ -514,13 +495,15 @@ def _cover_html(
         ".equipment-lists ul+ul{padding-left:3mm}"
         ".equipment-lists li{font-size:8pt;line-height:1.16;padding:.45mm 0 .45mm 3mm}"
         ".equipment-lists li::before{top:1.3mm;width:1.2mm;height:1.2mm}"
-        if len(features) > 8 else ""
+        if len(features) > 8
+        else ""
     )
     long_equipment_styles = (
         ".gal img{height:20mm}"
         ".equipment{padding-top:3.3mm;padding-bottom:3.3mm}"
         ".equipment-lists li{font-size:7.6pt;line-height:1.12;padding-top:.3mm;padding-bottom:.3mm}"
-        if sum(map(len, features)) > MAX_PRINTED_FEATURES * 65 else ""
+        if sum(map(len, features)) > MAX_PRINTED_FEATURES * 65
+        else ""
     )
     contact_styles = _contact_styles(contact_parts)
     model_length = len(str(data["MODEL_MAIN"]))
@@ -552,9 +535,7 @@ def _cover_html(
     return html
 
 
-def _contact_styles(
-    parts: list[ContactPart],
-) -> str:
+def _contact_styles(parts: list[ContactPart]) -> str:
     """Резервирует место внизу PDF с учётом длины адресов."""
     if not parts:
         return ""
@@ -569,16 +550,11 @@ def _contact_styles(
     )
 
 
-def _asset_fetcher(
-    images: list[bytes],
-) -> Callable[..., dict[str, object]]:
+def _asset_fetcher(images: list[bytes]) -> Callable[..., dict[str, object]]:
     """Ограничивает загрузку ресурсов вложенными фото и файлами стандарта."""
     root = STANDARD.resolve()
 
-    def local_fetch(
-        url: str,
-        **kwargs: object,
-    ) -> dict[str, object]:
+    def local_fetch(url: str, **kwargs: object) -> dict[str, object]:
         """Загружает один разрешённый ресурс для WeasyPrint."""
         if url.startswith("https://proposal.invalid/photo-") and url.endswith(".jpg"):
             number = url.removeprefix("https://proposal.invalid/photo-").removesuffix(".jpg")

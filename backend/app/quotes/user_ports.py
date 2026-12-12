@@ -11,10 +11,7 @@ from app.quotes.models import Quote, QuoteBranding
 class UserQuotes(Protocol):
     """Хранит заявки пользователей и их принадлежность аккаунтам."""
 
-    async def get_daily_usage(
-        self,
-        user_id: UUID,
-    ) -> int:
+    async def get_daily_usage(self, user_id: UUID) -> int:
         """Возвращает число списанных запросов за текущий день по самарскому времени."""
         ...
 
@@ -33,11 +30,7 @@ class UserQuotes(Protocol):
         """Создаёт заявку и outbox, списывая квоту при включённом лимите."""
         ...
 
-    async def owned_by(
-        self,
-        quote_id: UUID,
-        user_id: UUID,
-    ) -> bool:
+    async def owned_by(self, quote_id: UUID, user_id: UUID) -> bool:
         """Проверяет, принадлежит ли заявка указанному аккаунту."""
         ...
 
@@ -50,26 +43,14 @@ class UserQuotes(Protocol):
         """Возвращает заявки пользователя после курсора в порядке истории."""
         ...
 
-    async def get_many_for_user(
-        self,
-        user_id: UUID,
-        quote_ids: list[UUID],
-    ) -> list[Quote]:
+    async def get_many_for_user(self, user_id: UUID, quote_ids: list[UUID]) -> list[Quote]:
         """Возвращает только запрошенные заявки указанного пользователя."""
         ...
 
-    async def get(
-        self,
-        quote_id: UUID,
-    ) -> Quote | None:
+    async def get(self, quote_id: UUID) -> Quote | None:
         """Читает заявку по идентификатору после проверки её владельца."""
         ...
 
-    async def retry(
-        self,
-        quote_id: UUID,
-        *,
-        quota_user_id: UUID | None = None,
-    ) -> Quote | None:
+    async def retry(self, quote_id: UUID, *, quota_user_id: UUID | None = None) -> Quote | None:
         """Повторно ставит неуспешную заявку в очередь и при необходимости списывает квоту."""
         ...

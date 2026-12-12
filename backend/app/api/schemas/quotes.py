@@ -25,7 +25,9 @@ class CreateQuote(BaseModel):
     )
 
     branding: QuoteBranding = QuoteBranding.AST
-    equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(default_factory=list, max_length=100)
+    equipment: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    ] = Field(default_factory=list, max_length=100)
     contacts: QuoteContactsFields | None = None
 
 
@@ -83,4 +85,11 @@ class QuoteEquipment(BaseModel):
 class UpdateQuoteEquipment(QuoteEquipment):
     """Ограничивает число и длину записей при сохранении оснащения."""
 
-    equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")]] = Field(max_length=16)
+    equipment: list[
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$"
+            ),
+        ]
+    ] = Field(max_length=16)

@@ -43,7 +43,13 @@ def _key(value: str) -> str:
     return re.sub(r"[\s_-]+", "", value.casefold())
 
 
-def find_model_route(html: str, *, brand: str, model: str, provider: str) -> str | None:
+def find_model_route(
+    html: str,
+    *,
+    brand: str,
+    model: str,
+    provider: str,
+) -> str | None:
     """Ищет опубликованный площадкой маршрут модели в HTML."""
     host = "auto.drom.ru" if provider == "drom" else "auto.ru"
     base = f"https://{host}/"

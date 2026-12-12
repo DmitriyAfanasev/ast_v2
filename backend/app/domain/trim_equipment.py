@@ -11,30 +11,38 @@ from app.domain.vehicle_request import camry_generation, engine_volume, generati
 _MAXIMUM = re.compile(
     r"\b(?:(?:максимальн|топов)\w*\s+(?:заводск\w*\s+)?(?:комплектаци\w*|верси\w*)"
     r"|комплектаци\w*\s*[:—–-]?\s*(?:максимальн|топов)\w*"
-    r"|полный\s+фарш|максималка|full[\s-]*max)\b", re.I,
+    r"|полный\s+фарш|максималка|full[\s-]*max)\b",
+    re.I,
 )
 _NEGATIVE = re.compile(
     r"\b(?:не|нет|без(?!\s+пробега)|кроме|отсутствует|вместо|возможн\w*|под заказ|привез[её]м|"
-    r"доступн\w*|предлагаем|можно|установим|доплат\w*)\b", re.I,
+    r"доступн\w*|предлагаем|можно|установим|доплат\w*)\b",
+    re.I,
 )
 _DESCRIPTIVE = {
-    "максимальная", "максимальнаякомплектация", "топовая", "топоваякомплектация",
-    "fullmax", "полныйфарш", "максималка",
+    "максимальная",
+    "максимальнаякомплектация",
+    "топовая",
+    "топоваякомплектация",
+    "fullmax",
+    "полныйфарш",
+    "максималка",
 }
 _CAMRY_BODY = re.compile(
     r"(?:(?:toyota\s+)?(?:camry|камри)\s+)?(?:кузов\s*)?(?:xv\s*)?[78][05]"
-    r"(?:[\s,()/-]+(?:20\d{2}|рест\w*|facelift|года?))*[.) ]*", re.I,
+    r"(?:[\s,()/-]+(?:20\d{2}|рест\w*|facelift|года?))*[.) ]*",
+    re.I,
 )
 
 
-def seller_claims_maximum(
-    listing: CarListing,
-) -> bool:
+def seller_claims_maximum(listing: CarListing) -> bool:
     """Распознаёт прямое утверждение о машине, исключая отрицания и привоз под заказ."""
     description = listing.description_original
     for text in (description, trim_name(listing)):
         for part in re.split(r"[.!?;\n]", text):
-            if _NEGATIVE.search(part) or re.search(r"\b(?:друг\w*|люб\w*)\s+комплектаци", part, re.I):
+            if _NEGATIVE.search(part) or re.search(
+                r"\b(?:друг\w*|люб\w*)\s+комплектаци", part, re.I
+            ):
                 continue
             if _MAXIMUM.search(part) or trim_key(part) in _DESCRIPTIVE:
                 return True
@@ -44,9 +52,7 @@ def seller_claims_maximum(
     return False
 
 
-def has_factory_name(
-    listing: CarListing,
-) -> bool:
+def has_factory_name(listing: CarListing) -> bool:
     """Отличает название конкретной комплектации от рекламной формулировки."""
     name = trim_name(listing)
     if camry_generation(listing) and _CAMRY_BODY.fullmatch(name):
@@ -67,24 +73,28 @@ class TrimEquipment:
 _CAMRY_HG = TrimEquipment(
     "HG Premium (Китай)",
     (
-        "Вентиляция задних сидений", "Сиденья с функцией массажа", "Проекционный дисплей",
-        "Вентиляция передних сидений", "Электроподогрев задних сидений",
-        "Электроподогрев передних сидений", "Адаптивный круиз-контроль (ACCS)",
-        "Климат-контроль", "Беспроводное зарядное устройство QI",
+        "Вентиляция задних сидений",
+        "Сиденья с функцией массажа",
+        "Проекционный дисплей",
+        "Вентиляция передних сидений",
+        "Электроподогрев задних сидений",
+        "Электроподогрев передних сидений",
+        "Адаптивный круиз-контроль (ACCS)",
+        "Климат-контроль",
+        "Беспроводное зарядное устройство QI",
     ),
 )
 
 
-def camry_reference(
-    listing: CarListing,
-    scope: TrimScope | None,
-) -> TrimEquipment | None:
+def camry_reference(listing: CarListing, scope: TrimScope | None) -> TrimEquipment | None:
     """Разрешает сравнение с китайской HG без вывода о рынке конкретной машины."""
     if scope:
         return _CAMRY_HG if known_trim_table(scope) else None
     if (
-        camry_generation(listing) == "XV80" and listing.year == 2026
-        and listing.fuel_type == "hybrid" and abs((engine_volume(listing) or 0) - 2000) <= 50
+        camry_generation(listing) == "XV80"
+        and listing.year == 2026
+        and listing.fuel_type == "hybrid"
+        and abs((engine_volume(listing) or 0) - 2000) <= 50
         and any(restyling_from_label(label) for label in generation_labels(listing))
     ):
         return _CAMRY_HG
@@ -99,15 +109,13 @@ _ALIASES = {
 }
 
 
-def matching_options(
-    listing: CarListing,
-    reference: TrimEquipment,
-) -> list[str]:
+def matching_options(listing: CarListing, reference: TrimEquipment) -> list[str]:
     """Сверяет названные продавцом опции с одной комплектацией, без подсчёта отсутствующих."""
     text = "\n".join([listing.description_original, *listing.equipment])
     fragments = [
         re.sub(r"[\W_]+", " ", part.casefold()).strip()
-        for part in re.split(r"[.!?;\n]", text) if not _NEGATIVE.search(part)
+        for part in re.split(r"[.!?;\n]", text)
+        if not _NEGATIVE.search(part)
     ]
     matches = []
     for option in reference.features:

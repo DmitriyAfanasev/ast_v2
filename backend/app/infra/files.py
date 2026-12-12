@@ -20,7 +20,12 @@ class LocalFiles:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
-    async def save(self, quote_id: UUID, attempt: int, content: bytes) -> str:
+    async def save(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        content: bytes,
+    ) -> str:
         """Пишет PDF через временный файл и возвращает ключ."""
         key = f"{quote_id}-{attempt}.pdf"
 

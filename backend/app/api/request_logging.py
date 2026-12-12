@@ -27,7 +27,12 @@ class RequestLoggingMiddleware:
         """Запоминает следующее ASGI-приложение."""
         self.app = app
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
         """Обрабатывает запрос и записывает результат после ответа."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)

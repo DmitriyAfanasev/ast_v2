@@ -17,7 +17,12 @@ from app.services.leasing_selection import (
 )
 
 
-def candidate(number: int, price: int, score: int, vat: VatStatus) -> LeasingCandidate:
+def candidate(
+    number: int,
+    price: int,
+    score: int,
+    vat: VatStatus,
+) -> LeasingCandidate:
     listing = CarListing(
         source="test",
         external_id=str(number),
@@ -81,11 +86,7 @@ def test_price_and_unknown_vat() -> None:
         ("Цена с НДС. Цeна бeз HДC по запросу", VatStatus.UNKNOWN, ""),
     ],
 )
-def test_vat_with_mixed_alphabets(
-    text: str,
-    expected: VatStatus,
-    quote: str,
-) -> None:
+def test_vat_with_mixed_alphabets(text: str, expected: VatStatus, quote: str) -> None:
     """Смешанные алфавиты не скрывают оговорки и не меняют исходную цитату."""
     assert explicit_price_vat(text) == (expected, quote)
 
@@ -309,7 +310,12 @@ def test_model_badge_matching_is_independent_of_brand() -> None:
     ("source", "model", "title", "attributes"),
     [
         ("auto_ru", "gle_klasse", "Mercedes-Benz GLE 450 d II (V167) Рестайлинг 2", {}),
-        ("drom", "GLE-Class", "Mercedes-Benz GLE-Class", {"Поколение": "2 поколение, 2 рестайлинг"}),
+        (
+            "drom",
+            "GLE-Class",
+            "Mercedes-Benz GLE-Class",
+            {"Поколение": "2 поколение, 2 рестайлинг"},
+        ),
     ],
 )
 def test_gle_restyling_matches_platform_model_and_generation(
@@ -319,10 +325,16 @@ def test_gle_restyling_matches_platform_model_and_generation(
     attributes: dict[str, str],
 ) -> None:
     """Принимает GLE со вторым рестайлингом на обеих площадках."""
-    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(update={
-        "source": source, "brand": "Mercedes-Benz", "model": model,
-        "title": title, "year": 2026, "extra": {"attributes": attributes},
-    })
+    listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "source": source,
+            "brand": "Mercedes-Benz",
+            "model": model,
+            "title": title,
+            "year": 2026,
+            "extra": {"attributes": attributes},
+        }
+    )
     filters = CarSearchFilters(brand="Mercedes-Benz", model="GLE рестайлинг", year_from=2026)
     assert score_listing(listing, filters) is not None
     assert score_listing(listing, filters.model_copy(update={"restyling": 2})) is not None
@@ -557,6 +569,8 @@ def test_auto_ru_model_slug_matches_requested_model():
     )
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-5")) is not None
     assert score_listing(listing, CarSearchFilters(brand="Mazda", model="CX-50")) is None
+
+
 @pytest.mark.parametrize(
     ("model", "title", "trim", "matches"),
     [
@@ -589,6 +603,8 @@ def test_e_class_requires_structured_badge_confirmation(
         extra={"equipment_display": trim},
     )
     filters = CarSearchFilters(
-        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
+        brand="Mercedes-Benz",
+        model="E-Class",
+        modification="E 300 или E 350",
     )
     assert (score_listing(listing, filters) is not None) is matches

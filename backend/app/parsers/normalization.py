@@ -85,7 +85,10 @@ def parse_number(value: Any, country: str = "", *, integer: bool = False) -> Dec
 
 
 def parse_price(
-    value: Any, currency: str | None = None, *, country: str = ""
+    value: Any,
+    currency: str | None = None,
+    *,
+    country: str = "",
 ) -> tuple[Decimal, str]:
     """Выделяет цену и валюту из текста или структуры."""
     explicit = normalize_currency(currency) if currency else None
@@ -135,7 +138,10 @@ def parse_mileage(value: Any, *, country: str = "") -> int:
 
 
 def normalize_listing(
-    payload: dict[str, Any], *, source: str, country: str | None = None
+    payload: dict[str, Any],
+    *,
+    source: str,
+    country: str | None = None,
 ) -> CarListing:
     """Собирает и проверяет карточку объявления из нормализованных полей."""
     raw, data = deepcopy(payload), deepcopy(payload)

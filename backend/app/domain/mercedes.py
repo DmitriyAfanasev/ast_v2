@@ -19,28 +19,21 @@ _LISTING_INDEX = re.compile(
 )
 
 
-def is_e_class(
-    brand: str | None,
-    model: str | None,
-) -> bool:
+def is_e_class(brand: str | None, model: str | None) -> bool:
     """Распознаёт название семейства Mercedes-Benz на обеих площадках."""
     return (brand or "").casefold() == "mercedes-benz" and bool(
         re.fullmatch(rf"(?:[eе]|{_FAMILY})", model or "", re.IGNORECASE),
     )
 
 
-def e_class_search_indexes(
-    filters: CarSearchFilters,
-) -> tuple[str, ...]:
+def e_class_search_indexes(filters: CarSearchFilters) -> tuple[str, ...]:
     """Читает допустимые индексы из нормализованных параметров поиска."""
     if not is_e_class(filters.brand, filters.model):
         return ()
     return _parse_indexes(filters.modification or "")
 
 
-def _parse_indexes(
-    value: str,
-) -> tuple[str, ...]:
+def _parse_indexes(value: str) -> tuple[str, ...]:
     """Распознаёт допустимые индексы без суффиксов двигателя и пакета оснащения."""
     indexes = []
     for part in re.split(r"\s*(?:\bили\b|\bor\b|/|,)\s*", value.strip(), flags=re.IGNORECASE):
@@ -51,10 +44,7 @@ def _parse_indexes(
     return tuple(dict.fromkeys(indexes))
 
 
-def normalize_e_class_request(
-    filters: CarSearchFilters,
-    text: str,
-) -> CarSearchFilters:
+def normalize_e_class_request(filters: CarSearchFilters, text: str) -> CarSearchFilters:
     """Разделяет семейство и индекс, сохраняя явные альтернативы из заявки."""
     if (filters.brand or "").casefold() != "mercedes-benz":
         return filters
@@ -71,25 +61,24 @@ def normalize_e_class_request(
         indexes = tuple(index for index in model_indexes.groups() if index)
 
     explicit = _EXPLICIT.search(text)
-    if explicit and not re.search(r"\bне\s+$", text[:explicit.start()], re.IGNORECASE):
+    if explicit and not re.search(r"\bне\s+$", text[: explicit.start()], re.IGNORECASE):
         stated = tuple(index for index in explicit.groups() if index)
         if not indexes or (len(stated) == 2 and set(indexes).intersection(stated)):
             indexes = stated
     if not indexes:
         return filters
-    return filters.model_copy(update={
-        "model": E_CLASS,
-        "modification": " или ".join(f"E {index}" for index in dict.fromkeys(indexes)),
-    })
+    return filters.model_copy(
+        update={
+            "model": E_CLASS,
+            "modification": " или ".join(f"E {index}" for index in dict.fromkeys(indexes)),
+        }
+    )
 
 
-def e_class_listing_index(
-    listing: CarListing,
-) -> str | None:
+def e_class_listing_index(listing: CarListing) -> str | None:
     """Извлекает подтверждённый индекс из названия карточки и комплектации."""
     if listing.brand.casefold() != "mercedes-benz" or not (
-        is_e_class(listing.brand, listing.model)
-        or _LISTING_INDEX.match(listing.model)
+        is_e_class(listing.brand, listing.model) or _LISTING_INDEX.match(listing.model)
     ):
         return None
     attributes = listing.extra.get("attributes")

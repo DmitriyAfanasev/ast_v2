@@ -60,41 +60,34 @@ class MailWorkerProvider(Provider):
     """Собирает зависимости IMAP, SMTP и обработки писем при запуске воркера."""
 
     @provide(scope=Scope.APP)
-    def mailbox(
-        self,
-        settings: Settings,
-    ) -> Mailbox:
+    def mailbox(self, settings: Settings) -> Mailbox:
         """Создаёт клиент почтового ящика с общими учётными данными."""
         return Mailbox.from_settings(settings)
 
     @provide(scope=Scope.APP)
-    def processing(
-        self,
-        settings: Settings,
-        seller_exclusions: SellerExclusions,
-    ) -> MailProcessing:
+    def processing(self, settings: Settings, seller_exclusions: SellerExclusions) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
             settings,
             MailPricing.model_validate({}),
             leasing_client(settings),
             seller_exclusions,
-            DromTrimCatalog(CodexClient(
-                settings.codex_executable,
-                settings.codex_timeout_seconds,
-                model=settings.codex_text_model,
-                reasoning_effort=settings.codex_text_reasoning_effort,
-                web_search=True,
-            )),
+            DromTrimCatalog(
+                CodexClient(
+                    settings.codex_executable,
+                    settings.codex_timeout_seconds,
+                    model=settings.codex_text_model,
+                    reasoning_effort=settings.codex_text_reasoning_effort,
+                    web_search=True,
+                )
+            ),
         )
 
 
 type StoreScope = Callable[[], AbstractAsyncContextManager[MailStore]]
 
 
-def retry_delay(
-    failures: int,
-) -> int:
+def retry_delay(failures: int) -> int:
     """Рассчитывает задержку повторной попытки в секундах."""
     return min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
 
@@ -115,11 +108,7 @@ async def mark_processed_read(
     return True
 
 
-async def archive_reply(
-    store: MailStore,
-    mailbox: Mailbox,
-    outgoing: EmailMessage,
-) -> bool:
+async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing: EmailMessage) -> bool:
     """Архивирует уже отправленный ответ с возможностью отдельного повтора."""
     try:
         await asyncio.to_thread(mailbox.archive_sent, outgoing)
@@ -132,10 +121,7 @@ async def archive_reply(
     return True
 
 
-async def send_queued_replies(
-    store: MailStore,
-    mailbox: Mailbox,
-) -> None:
+async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
     """Отправляет сохранённые ответы, различая отказ до отправки и неизвестный результат."""
     for due in await store.due_outgoing():
         entry = await store.claim_outgoing(due["message_id"])
@@ -177,10 +163,7 @@ async def process_message(
     failure_reason = "Не удалось определить тип обращения."
     diagnostics = OfferDiagnostics()
 
-    async def report_progress(
-        stage: OfferStage,
-        providers: ProviderProgress | None,
-    ) -> None:
+    async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
         """Сохраняет этап только для действующего захвата письма."""
         await store.set_progress(claim, stage, providers)
 
@@ -207,10 +190,13 @@ async def process_message(
                 )
                 return
             failure_reason = "Не удалось обработать заявку и подготовить КП."
-            excluded_sellers = frozenset(
-                seller_key(entry.name)
-                for entry in await processing.seller_exclusions.list()
-            ) if processing.seller_exclusions is not None else frozenset()
+            excluded_sellers = (
+                frozenset(
+                    seller_key(entry.name) for entry in await processing.seller_exclusions.list()
+                )
+                if processing.seller_exclusions is not None
+                else frozenset()
+            )
             offer = await prepare_offer(
                 EmailSearchRequest(subject=message.subject, body=message.text),
                 processing.settings,
@@ -222,7 +208,9 @@ async def process_message(
                 trim_catalog=processing.trim_catalog,
             )
             if offer is None or not offer.pdf:
-                await store.finish_message(claim, NO_OFFER_STATUS, processing_error=diagnostics.summary())
+                await store.finish_message(
+                    claim, NO_OFFER_STATUS, processing_error=diagnostics.summary()
+                )
                 return
             body = "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
             failure_reason = "Не удалось подготовить ответ к отправке."
@@ -242,7 +230,9 @@ async def process_message(
             raise
         except NoPreparedOffer as exc:
             await store.finish_message(
-                claim, NO_OFFER_STATUS, processing_error=diagnostics.summary(str(exc)),
+                claim,
+                NO_OFFER_STATUS,
+                processing_error=diagnostics.summary(str(exc)),
             )
         except Exception as exc:
             log.exception("Mail processing failed")

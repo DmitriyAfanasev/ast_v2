@@ -13,9 +13,7 @@ from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
 from app.domain.seller_exclusions import SELLER_NAME_LIMIT, SellerExclusion, SellerExclusions
 
 
-async def require_admin(
-    user: Annotated[SessionUser, Depends(current_user)],
-) -> None:
+async def require_admin(user: Annotated[SessionUser, Depends(current_user)]) -> None:
     """Разрешает доступ только администратору."""
     if "admin" not in user["roles"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав")
@@ -94,12 +92,11 @@ async def update_seller(
 
 
 @router.delete(
-    "/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(same_origin)],
+    "/{entry_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(same_origin)],
 )
-async def delete_seller(
-    entry_id: UUID,
-    exclusions: FromDishka[SellerExclusions],
-) -> None:
+async def delete_seller(entry_id: UUID, exclusions: FromDishka[SellerExclusions]) -> None:
     """Удаляет продавца из списка исключений."""
     try:
         await exclusions.delete(entry_id)

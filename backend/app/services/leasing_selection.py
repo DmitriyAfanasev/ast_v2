@@ -65,11 +65,7 @@ _SALE_WITH_VAT = re.compile(
 )
 
 
-def explicit_price_vat(
-    source: str,
-    *,
-    has_sale_badge: bool = False,
-) -> tuple[VatStatus, str]:
+def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[VatStatus, str]:
     """Распознаёт только прямые и не оговорённые утверждения о цене в объявлении."""
     text = source.translate(_VAT_LETTERS)
     found: list[tuple[VatStatus, re.Match[str]]] = []
@@ -87,7 +83,7 @@ def explicit_price_vat(
             clause = text[start:end]
             if pattern is _SALE_WITH_VAT:
                 # В самой фразе указано, кто продаёт машину, а не кому доступна цена.
-                clause = f"{text[start:match.start()]} {text[match.end():end]}"
+                clause = f"{text[start : match.start()]} {text[match.end() : end]}"
             if _QUALIFIED_VAT.search(clause):
                 return VatStatus.UNKNOWN, ""
             found.append((status, match))
@@ -194,13 +190,12 @@ def _bmw_x3_long_30l(listing: CarListing, requested: str) -> bool:
     )
 
 
-def _cayenne_coupe_match(
-    listing: CarListing,
-    requested: str,
-) -> bool:
+def _cayenne_coupe_match(listing: CarListing, requested: str) -> bool:
     """Сопоставляет Cayenne Coupe III с карточкой при подтверждении кузова и поколения."""
     if listing.brand.casefold() != "porsche" or not re.fullmatch(
-        r"cayenne\s+coup[eé]\s+iii", requested, re.IGNORECASE,
+        r"cayenne\s+coup[eé]\s+iii",
+        requested,
+        re.IGNORECASE,
     ):
         return False
     if not re.fullmatch(r"cayenne(?:[\s_-]+coup[eé])?", listing.model, re.IGNORECASE):
@@ -243,15 +238,22 @@ def matches_required_evidence(
         )
         if isinstance(attributes, dict):
             stated_colors.extend(
-                color for key in ("Цвет салона", "Цвет обивки", "Цвет интерьера")
+                color
+                for key in ("Цвет салона", "Цвет обивки", "Цвет интерьера")
                 if isinstance(color := attributes.get(key), str)
             )
         actual = " ".join(stated_colors).casefold().replace("ё", "е")
-        known = {name for name, variants in COLORS.items() if any(
-            re.search(r"(?<!\w)" + re.escape(variant.replace("ё", "е")) + r"\w*", actual)
-            for variant in variants
-        )}
-        excluded = {normalize_taxonomy("color", value) for value in filters.excluded_interior_colors}
+        known = {
+            name
+            for name, variants in COLORS.items()
+            if any(
+                re.search(r"(?<!\w)" + re.escape(variant.replace("ё", "е")) + r"\w*", actual)
+                for variant in variants
+            )
+        }
+        excluded = {
+            normalize_taxonomy("color", value) for value in filters.excluded_interior_colors
+        }
         if not known and photo_interior_color is not None and photo_interior_color in COLORS:
             known.add(photo_interior_color)
         if not known:
@@ -261,11 +263,7 @@ def matches_required_evidence(
     return None
 
 
-def _matches_model(
-    listing: CarListing,
-    requested_model: str,
-    modification: str | None,
-) -> bool:
+def _matches_model(listing: CarListing, requested_model: str, modification: str | None) -> bool:
     """Сверяет модель, обозначения семейства и индекс модификации."""
     requested = re.sub(r"[\s_-]+", "", requested_model.casefold())
     actual = re.sub(r"[\s_-]+", "", listing.model.casefold())
@@ -295,10 +293,7 @@ def _matches_model(
     )
 
 
-def _matches_restyling(
-    listing: CarListing,
-    wanted: Restyling,
-) -> bool:
+def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
     """Сверяет рестайлинг по названию карточки и данным о поколении."""
     labels = generation_labels(listing)
     stated = {value for label in labels if (value := restyling_from_label(label)) is not None}
@@ -307,10 +302,7 @@ def _matches_restyling(
     return stated - {"any"} == {wanted}
 
 
-def score_listing(
-    listing: CarListing,
-    filters: CarSearchFilters,
-) -> Decimal | None:
+def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
     """Проверяет пригодные факты и обязательные ограничения запроса перед оценкой пожеланий."""
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
@@ -326,8 +318,10 @@ def score_listing(
     if indexes:
         if e_class_listing_index(listing) not in indexes:
             return None
-    elif filters.model and not _matches_model(listing, filters.model, filters.modification) and not (
-        filters.generation_code and camry_generation(listing) == filters.generation_code
+    elif (
+        filters.model
+        and not _matches_model(listing, filters.model, filters.modification)
+        and not (filters.generation_code and camry_generation(listing) == filters.generation_code)
     ):
         return None
     if filters.generation_code and camry_generation(listing) != filters.generation_code:
@@ -379,13 +373,16 @@ def score_listing(
             and volume > filters.engine_volume_cm3 + tolerance
             and not re.search(
                 r"\b(?:от|не менее|минимум)\s*(?:\d(?:[.,]\d+)?\s*л\b|\d{3,5}\s*см)",
-                filters.search_request, re.I,
+                filters.search_request,
+                re.I,
             )
         ):
             return None
     if not matches_fuel(listing, filters):
         return None
-    if filters.transmission and not matches_transmission(filters.transmission, listing.transmission):
+    if filters.transmission and not matches_transmission(
+        filters.transmission, listing.transmission
+    ):
         return None
     if filters.power_hp is not None and (
         listing.power_hp is None or listing.power_hp < filters.power_hp
@@ -469,11 +466,7 @@ def score_listing(
     return score
 
 
-def final_price(
-    candidate: LeasingCandidate,
-    vat_rate: Decimal,
-    markup: Decimal,
-) -> Decimal:
+def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal) -> Decimal:
     """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену."""
     if vat_rate < 0 or markup < 0 or not vat_rate.is_finite() or not markup.is_finite():
         raise ValueError("VAT rate and markup must be finite and non-negative")
@@ -538,7 +531,10 @@ def select_candidate(
 
 
 def select_best_candidate(
-    candidates: list[LeasingCandidate], *, vat_rate: Decimal, markup: Decimal
+    candidates: list[LeasingCandidate],
+    *,
+    vat_rate: Decimal,
+    markup: Decimal,
 ) -> LeasingCandidate | None:
     """Выбирает лучшую карточку без дополнительных условий."""
     eligible = [

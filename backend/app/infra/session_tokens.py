@@ -11,11 +11,7 @@ from app.core.security import SESSION_SECONDS, session_hash
 from app.infra.models import Session
 
 
-async def issue_session(
-    db: AsyncSession,
-    user_id: UUID,
-    old_session: str | None,
-) -> str:
+async def issue_session(db: AsyncSession, user_id: UUID, old_session: str | None) -> str:
     """Записывает сессию и аннулирует старую в транзакции вызывающей стороны."""
     token = secrets.token_urlsafe(32)
     now = (await db.execute(select(func.now()))).scalar_one()

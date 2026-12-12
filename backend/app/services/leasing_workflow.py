@@ -58,26 +58,42 @@ PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
 
-_EXCLUDED_LOCATIONS = frozenset({
-    "чечня", "чеченская республика", "чеченская респ", "грозный", "аргун",
-    "гудермес", "шали", "урус-мартан", "курчалой",
-    "дагестан", "республика дагестан", "махачкала", "дербент", "каспийск",
-    "хасавюрт", "буйнакск", "кизляр", "избербаш", "дагестанские огни",
-    "кизилюрт", "южно-сухокумск", "донецк", "луганск", "владикавказ",
-})
+_EXCLUDED_LOCATIONS = frozenset(
+    {
+        "чечня",
+        "чеченская республика",
+        "чеченская респ",
+        "грозный",
+        "аргун",
+        "гудермес",
+        "шали",
+        "урус-мартан",
+        "курчалой",
+        "дагестан",
+        "республика дагестан",
+        "махачкала",
+        "дербент",
+        "каспийск",
+        "хасавюрт",
+        "буйнакск",
+        "кизляр",
+        "избербаш",
+        "дагестанские огни",
+        "кизилюрт",
+        "южно-сухокумск",
+        "донецк",
+        "луганск",
+        "владикавказ",
+    }
+)
 
 
-def _excluded_location(
-    listing: CarListing,
-) -> bool:
+def _excluded_location(listing: CarListing) -> bool:
     """Проверяет явно указанное местоположение объявления по списку исключений."""
     if not listing.city:
         return False
     parts = (part.strip().casefold().replace("ё", "е") for part in listing.city.split(","))
-    return any(
-        re.sub(r"^(?:г\.?\s+|город\s+)", "", part) in _EXCLUDED_LOCATIONS
-        for part in parts
-    )
+    return any(re.sub(r"^(?:г\.?\s+|город\s+)", "", part) in _EXCLUDED_LOCATIONS for part in parts)
 
 
 @dataclass(frozen=True)
@@ -113,9 +129,7 @@ def prioritize_search_results(
     )
     use_color = use_default_color_priority(filters)
 
-    def group(
-        listing: CarListing,
-    ) -> tuple[bool, bool]:
+    def group(listing: CarListing) -> tuple[bool, bool]:
         """Группирует по полноте совпадения и модификации."""
         return (
             score_listing(listing, filters) is None,
@@ -128,9 +142,7 @@ def prioritize_search_results(
             key = group(listing)
             minima[key] = min(minima.get(key, listing.price), listing.price)
 
-    def rank(
-        listing: CarListing,
-    ) -> tuple[bool, bool, bool, int, Decimal]:
+    def rank(listing: CarListing) -> tuple[bool, bool, bool, int, Decimal]:
         """Ранжирует карточку по полноте, цвету и цене."""
         key = group(listing)
         price = listing.price if listing.price > 0 else Decimal("Infinity")
@@ -144,10 +156,7 @@ type SearchResult = tuple[Provider, list[CarListing]]
 type ReportStage = Callable[[OfferStage], Awaitable[None]]
 
 
-async def _extract_filters(
-    text: str | EmailSearchRequest,
-    settings: Settings,
-) -> CarSearchFilters:
+async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -> CarSearchFilters:
     """Извлекает параметры запроса и подставляет исходные ограничения по году и пробегу."""
     try:
         client = leasing_client(settings)
@@ -161,9 +170,7 @@ async def _extract_filters(
     return filters
 
 
-def _marketplace_filters(
-    filters: CarSearchFilters,
-) -> CarSearchFilters:
+def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос площадки с учётом частично заполненных карточек."""
     return CarSearchFilters(
         brand=filters.brand,
@@ -201,9 +208,7 @@ def _marketplace_filters(
     )
 
 
-def _provider_names(
-    settings: Settings,
-) -> list[str]:
+def _provider_names(settings: Settings) -> list[str]:
     """Определяет включённые площадки в порядке отправки запросов."""
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     names = list(
@@ -244,19 +249,40 @@ async def _search_provider(
             }
         )
     logged_fields = {
-        "brand", "model", "city", "restyling", "modification", "trim", "year_from", "year_to", "engine_volume_cm3",
-        "power_hp", "fuel_type", "transmission", "drive", "body_type", "steering_wheel",
-        "search_colors", "search_max_mileage_km", "search_recent_days", "search_no_damage",
-        "search_in_stock", "vehicle_condition", "sort_by_price", "countries",
+        "brand",
+        "model",
+        "city",
+        "restyling",
+        "modification",
+        "trim",
+        "year_from",
+        "year_to",
+        "engine_volume_cm3",
+        "power_hp",
+        "fuel_type",
+        "transmission",
+        "drive",
+        "body_type",
+        "steering_wheel",
+        "search_colors",
+        "search_max_mileage_km",
+        "search_recent_days",
+        "search_no_damage",
+        "search_in_stock",
+        "vehicle_condition",
+        "sort_by_price",
+        "countries",
     }
     log.info(
         "Leasing search filters provider=%s filters=%s",
-        name, provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
+        name,
+        provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
     )
     variants = max(1, len(e_class_search_indexes(provider_filters)))
     timeout = (
         codex_search_timeout(get_settings().codex_timeout_seconds, variants=variants)
-        if name == "codex" else 130 * variants
+        if name == "codex"
+        else 130 * variants
     )
     first_codex_error: CodexSearchError | None = None
     for attempt in range(2):
@@ -312,9 +338,7 @@ async def _search_marketplaces(
     if report_progress is not None:
         await report_progress(OfferStage.SEARCHING, states.copy())
 
-    async def search_with_progress(
-        name: str,
-    ) -> SearchResult | Exception:
+    async def search_with_progress(name: str) -> SearchResult | Exception:
         """Выполняет поиск и обновляет статус одной площадки."""
         try:
             result: SearchResult | Exception = await _search_provider(name, filters, search_filters)
@@ -373,9 +397,7 @@ async def _search_marketplaces(
     }
 
 
-def _provider_failure_reason(
-    error: BaseException,
-) -> str:
+def _provider_failure_reason(error: BaseException) -> str:
     """Возвращает безопасную категорию отказа без текста исключения и данных запроса."""
     if isinstance(error, ProviderAccessRestricted):
         return "access_restricted"
@@ -385,7 +407,9 @@ def _provider_failure_reason(
         return "timeout"
     if isinstance(error, ProviderUnavailable):
         message = str(error)
-        if message.startswith(("Не удалось разобрать страницу", "Не удалось загрузить или разобрать")):
+        if message.startswith(
+            ("Не удалось разобрать страницу", "Не удалось загрузить или разобрать")
+        ):
             return "load_or_parse_failed"
         if ": ошибка браузера (" in message or ": ошибка Selenium (" in message:
             return "browser_failed"
@@ -399,9 +423,7 @@ def _provider_failure_reason(
     return "unexpected_error"
 
 
-def _exception_types(
-    error: BaseException,
-) -> str:
+def _exception_types(error: BaseException) -> str:
     """Возвращает типы цепочки причин без потенциально закрытых сообщений."""
     types: list[str] = []
     current: BaseException | None = error
@@ -443,7 +465,8 @@ def _prioritize_details(
                 or (filters.year_to is not None and listing.year > filters.year_to)
             ):
                 diagnostics.observe(
-                    listing, reason=f"Год выпуска {listing.year} не соответствует заявке.",
+                    listing,
+                    reason=f"Год выпуска {listing.year} не соответствует заявке.",
                 )
                 log.info(
                     "Leasing candidate source=%s id=%s url=%s rejected before details: "
@@ -527,7 +550,8 @@ def _analysis_shortlist(
     """Отбирает до пяти карточек на площадку с учётом совпадения, цвета и итоговой цены."""
     unique = {
         (listing.source, listing.external_id): listing
-        for listing in details if listing is not None and not _excluded_location(listing)
+        for listing in details
+        if listing is not None and not _excluded_location(listing)
     }
 
     analysis_minima: dict[tuple[str, bool], Decimal] = {}
@@ -539,9 +563,7 @@ def _analysis_shortlist(
         key = (listing.source, complete)
         analysis_minima[key] = min(analysis_minima.get(key, price), price)
 
-    def analysis_priority(
-        listing: CarListing,
-    ) -> tuple[bool, bool, int, Decimal, str, str]:
+    def analysis_priority(listing: CarListing) -> tuple[bool, bool, int, Decimal, str, str]:
         """Сравнивает объявления внутри группы полноты и источника."""
         complete = score_listing(listing, filters) is not None
         candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
@@ -643,10 +665,7 @@ FILTER_CRITERIA = (
 )
 
 
-def _rejection_reasons(
-    listing: CarListing,
-    filters: CarSearchFilters,
-) -> list[str]:
+def _rejection_reasons(listing: CarListing, filters: CarSearchFilters) -> list[str]:
     """Определяет причины отказа, проверяя каждое запрошенное свойство отдельно."""
     reasons = []
     if listing.demonstration:
@@ -699,7 +718,9 @@ def _eligible_candidates(
             diagnostics.observe(
                 listing,
                 reason=describe_filter_rejection(
-                    reasons, listing_city=listing.city, requested_city=filters.city,
+                    reasons,
+                    listing_city=listing.city,
+                    requested_city=filters.city,
                 ),
             )
             for reason in reasons:
@@ -737,7 +758,9 @@ def _eligible_candidates(
             log.info(
                 "Leasing candidate source=%s id=%s rejected: %s "
                 "description_present=%s vat_mentioned=%s vat_badge_present=%s interior_present=%s",
-                listing.source, listing.external_id, evidence_failure,
+                listing.source,
+                listing.external_id,
+                evidence_failure,
                 bool(listing.description_original.strip()),
                 "ндс" in listing.description_original.casefold(),
                 any("ндс" in str(key).casefold() for key in attrs),
@@ -787,7 +810,9 @@ async def _render_candidate(
         client = photo_client(settings)
         if colors.requested:
             selected_photos = await prepare_reviewed_photos(
-                chosen.listing.photos, client, colors=colors,
+                chosen.listing.photos,
+                client,
+                colors=colors,
             )
         else:
             selected_photos = await prepare_reviewed_photos(chosen.listing.photos, client)
@@ -802,8 +827,16 @@ async def _render_candidate(
         )
         raise OfferPreparationError("Не удалось обработать фотографии автомобиля.") from exc
     if colors.requested:
-        body = selected_photos.verified_body_color if isinstance(selected_photos, ReviewedPhotos) else None
-        interior = selected_photos.verified_interior_color if isinstance(selected_photos, ReviewedPhotos) else None
+        body = (
+            selected_photos.verified_body_color
+            if isinstance(selected_photos, ReviewedPhotos)
+            else None
+        )
+        interior = (
+            selected_photos.verified_interior_color
+            if isinstance(selected_photos, ReviewedPhotos)
+            else None
+        )
         reason = describe_photo_color_rejection(colors, body, interior)
         log.info(
             "Leasing photo colors source=%s id=%s body=%s interior=%s accepted=%s",
@@ -859,7 +892,10 @@ async def _refresh_candidate(
     """Перепроверяет параметры объявления и сохраняет причины отсева."""
     # При исчезновении обозначения версии старые данные не должны подтверждать максимум.
     fresh = await _load_detail(
-        provider, listing, semaphore, fresh_only=filters.trim_level == "maximum",
+        provider,
+        listing,
+        semaphore,
+        fresh_only=filters.trim_level == "maximum",
     )
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
@@ -876,7 +912,9 @@ async def _refresh_candidate(
         return None
     score = score_listing(fresh, filters)
     if score is None:
-        diagnostics.observe(fresh, reason=describe_filter_rejection(_rejection_reasons(fresh, filters)))
+        diagnostics.observe(
+            fresh, reason=describe_filter_rejection(_rejection_reasons(fresh, filters))
+        )
         return None
     refusal = matches_required_evidence(fresh, filters)
     if refusal and (refusal != "interior_color_unconfirmed" or not fresh.photos):
@@ -923,7 +961,12 @@ async def _select_offer(
         if identity not in refreshed and provider is not None:
             refreshed.add(identity)
             updated = await _refresh_candidate(
-                provider, chosen.listing, filters, detail_limit, analyze_detail, diagnostics,
+                provider,
+                chosen.listing,
+                filters,
+                detail_limit,
+                analyze_detail,
+                diagnostics,
                 excluded_sellers,
             )
             candidates.remove(chosen)
@@ -934,7 +977,9 @@ async def _select_offer(
                 ):
                     candidates.append(updated)
                 else:
-                    diagnostics.observe(updated.listing, reason="После обновления цена превысила бюджет.")
+                    diagnostics.observe(
+                        updated.listing, reason="После обновления цена превысила бюджет."
+                    )
             continue
         if trim_review:
             await trim_review.load([chosen.listing])
@@ -951,7 +996,8 @@ async def _select_offer(
         )
         if not proposal_features(chosen.listing):
             diagnostics.observe(
-                chosen.listing, reason="Нет подтверждённых сведений об оснащении для КП.",
+                chosen.listing,
+                reason="Нет подтверждённых сведений об оснащении для КП.",
             )
             log.warning(
                 "Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
@@ -965,7 +1011,12 @@ async def _select_offer(
             candidates.remove(chosen)
             continue
         offer = await _render_candidate(
-            chosen, final_price(chosen, vat, markup), filters, settings, report_stage, diagnostics,
+            chosen,
+            final_price(chosen, vat, markup),
+            filters,
+            settings,
+            report_stage,
+            diagnostics,
         )
         if isinstance(offer, PreparedOffer):
             return offer
@@ -1019,15 +1070,16 @@ async def _prepare_from_results(
     analysis_client = leasing_client(settings.model_copy(update={"codex_timeout_seconds": timeout}))
     analysis_limit = asyncio.Semaphore(3)
     generation = CarSearchFilters(
-        generation_code=filters.generation_code, restyling=filters.restyling,
+        generation_code=filters.generation_code,
+        restyling=filters.restyling,
     )
 
-    async def analyze_detail(
-        listing: CarListing,
-    ) -> CarListing:
+    async def analyze_detail(listing: CarListing) -> CarListing:
         """Анализирует карточку с общим для запроса лимитом параллелизма."""
         # Анализ текста не меняет заводской индекс и рестайлинг из карточки площадки.
-        if (generation.generation_code or generation.restyling) and score_listing(listing, generation) is None:
+        if (generation.generation_code or generation.restyling) and score_listing(
+            listing, generation
+        ) is None:
             return listing
         return await _analyze_detail(listing, analysis_client, timeout + 5, analysis_limit)
 
@@ -1052,7 +1104,8 @@ async def _prepare_from_results(
         )
         examined = {(listing.source, listing.external_id) for listing in shortlist}
         remaining = [
-            listing for listing in remaining
+            listing
+            for listing in remaining
             if (listing.source, listing.external_id) not in examined
         ]
         try:
@@ -1094,9 +1147,7 @@ async def prepare_offer(
 ) -> PreparedOffer | None:
     """Готовит КП по исходной выборке или дополнительно ищет салон нужного цвета."""
 
-    async def report_stage(
-        stage: OfferStage,
-    ) -> None:
+    async def report_stage(stage: OfferStage) -> None:
         """Передаёт смену этапа работающему воркеру."""
         if report_progress is not None:
             await report_progress(stage, None)
@@ -1107,10 +1158,20 @@ async def prepare_offer(
     filters = await _extract_filters(text, settings)
     trim_review = TrimReview(trim_catalog) if filters.trim_level == "maximum" else None
     results = await _search_marketplaces(
-        _provider_names(settings), filters, report_progress, diagnostics=diagnostics,
+        _provider_names(settings),
+        filters,
+        report_progress,
+        diagnostics=diagnostics,
     )
     offer = await _prepare_from_results(
-        results, filters, settings, vat, markup, report_stage, diagnostics, excluded_sellers,
+        results,
+        filters,
+        settings,
+        vat,
+        markup,
+        report_stage,
+        diagnostics,
+        excluded_sellers,
         trim_review,
     )
     if (
@@ -1133,6 +1194,13 @@ async def prepare_offer(
     if not new_listings:
         return None
     return await _prepare_from_results(
-        {"codex": (provider, new_listings)}, filters, settings, vat, markup, report_stage, diagnostics,
-        excluded_sellers, trim_review,
+        {"codex": (provider, new_listings)},
+        filters,
+        settings,
+        vat,
+        markup,
+        report_stage,
+        diagnostics,
+        excluded_sellers,
+        trim_review,
     )

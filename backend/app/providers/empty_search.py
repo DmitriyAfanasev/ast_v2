@@ -5,11 +5,7 @@ import re
 from bs4 import BeautifulSoup
 
 
-def is_empty_search(
-    html: str,
-    *,
-    provider: str,
-) -> bool:
+def is_empty_search(html: str, *, provider: str) -> bool:
     """Проверяет видимое сообщение площадки об отсутствии результатов поиска."""
     soup = BeautifulSoup(html, "html.parser")
     for node in soup.select('script, style, template, [hidden], [aria-hidden="true"]'):

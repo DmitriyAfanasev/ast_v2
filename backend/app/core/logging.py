@@ -84,7 +84,9 @@ def configure_logging(service: str) -> None:
             logger.propagate = True
 
     def log_uncaught(
-        exception_type: type[BaseException], exception: BaseException, tb: TracebackType | None
+        exception_type: type[BaseException],
+        exception: BaseException,
+        tb: TracebackType | None,
     ) -> None:
         """Записывает необработанное исключение с контекстом."""
         if issubclass(exception_type, KeyboardInterrupt):

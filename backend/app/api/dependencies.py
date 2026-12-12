@@ -30,10 +30,7 @@ async def same_origin(request: Request) -> None:
 
 
 @inject
-async def current_user(
-    request: Request,
-    auth: FromDishka[SessionAccounts],
-) -> SessionUser:
+async def current_user(request: Request, auth: FromDishka[SessionAccounts]) -> SessionUser:
     """Возвращает пользователя по cookie или отклоняет запрос без активной сессии."""
     session = request.cookies.get(COOKIE_NAME)
     user = await auth.get_user(session) if session else None

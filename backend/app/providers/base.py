@@ -34,17 +34,11 @@ class Provider(Protocol):
 
     name: str
 
-    async def search(
-        self,
-        filters: CarSearchFilters,
-    ) -> list[CarListing]:
+    async def search(self, filters: CarSearchFilters) -> list[CarListing]:
         """Возвращает объявления по параметрам запроса."""
         ...
 
-    async def get_listing(
-        self,
-        listing_id: str,
-    ) -> CarListing:
+    async def get_listing(self, listing_id: str) -> CarListing:
         """Возвращает подробности объявления по идентификатору."""
         ...
 
@@ -53,31 +47,22 @@ class Provider(Protocol):
 class SupplementalSearchProvider(Protocol):
     """Описывает поиск новых карточек после исчерпания исходной выдачи."""
 
-    async def search_additional(
-        self,
-        filters: CarSearchFilters,
-    ) -> list[CarListing]:
+    async def search_additional(self, filters: CarSearchFilters) -> list[CarListing]:
         """Возвращает только дополнительные проверенные карточки."""
         ...
 
 
-def matches_stock(
-    listing: CarListing,
-    filters: CarSearchFilters,
-) -> bool:
+def matches_stock(listing: CarListing, filters: CarSearchFilters) -> bool:
     """Исключает карточки, которые площадка пометила как недоступные, при поиске в наличии."""
     return not filters.search_in_stock or not is_out_of_stock(listing)
 
 
-def matches(
-    listing: CarListing,
-    filters: CarSearchFilters,
-    *,
-    allow_missing: bool = False,
-) -> bool:
+def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
     """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
     if not matches_stock(listing, filters) or not matches_fuel(
-        listing, filters, allow_missing=allow_missing,
+        listing,
+        filters,
+        allow_missing=allow_missing,
     ):
         return False
     for field in (

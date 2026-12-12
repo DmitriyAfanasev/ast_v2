@@ -53,10 +53,7 @@ STEERING_GROUPS = {
 }
 
 
-def build_brand_path(
-    filters: CarSearchFilters,
-    base_path: str = BASE_PATH,
-) -> tuple[str, str]:
+def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> tuple[str, str]:
     """Возвращает базовый адрес выдачи и адрес страницы марки."""
     brand = (filters.make or "").casefold()
     brand_slug = brand.replace("-", "_")
@@ -74,9 +71,7 @@ def search_section(filters: CarSearchFilters) -> str:
     return "all"
 
 
-def search_suffix(
-    filters: CarSearchFilters,
-) -> str:
+def search_suffix(filters: CarSearchFilters) -> str:
     """Строит сегменты пути категориальных фильтров в требуемом площадкой порядке."""
     engine_path = (
         None if allows_petrol_hybrids(filters) else ENGINE_PATHS.get(filters.fuel_type or "")
@@ -93,9 +88,7 @@ def search_suffix(
     return "/".join(segments) + "/" if segments else ""
 
 
-def search_query(
-    filters: CarSearchFilters,
-) -> str:
+def search_query(filters: CarSearchFilters) -> str:
     """Кодирует query-параметры поиска Auto.ru."""
     params: dict[str, object] = {"with_discount": "false"}
     if filters.sort_by_price:
@@ -158,7 +151,9 @@ class AutoRuProvider:
                     """Разбирает страницу до закрытия браузера для диагностики ошибок."""
                     listings.extend(
                         self._parse_listings(
-                            page.html, page_url=url, catalog_specs=page.catalog_specs,
+                            page.html,
+                            page_url=url,
+                            catalog_specs=page.catalog_specs,
                         )
                     )
 
@@ -240,7 +235,11 @@ class AutoRuProvider:
             ) from exc
 
     def _parse_listings(
-        self, html: str, *, page_url: str | None = None, catalog_specs: dict[str, str] | None = None
+        self,
+        html: str,
+        *,
+        page_url: str | None = None,
+        catalog_specs: dict[str, str] | None = None,
     ) -> list[CarListing]:
         """Разбирает HTML и запоминает ссылки и характеристики карточек."""
         self._search_html = html
@@ -279,21 +278,15 @@ class AutoRuProvider:
             listings.sort(key=lambda listing: listing.price)
         return listings[: filters.limit]
 
-    async def _search_variant(
-        self,
-        filters: CarSearchFilters,
-    ) -> list[CarListing]:
+    async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
         """Читает выдачу Авто.ру для одного набора условий."""
         return await search_city_pages(filters, "auto_ru", self._search_city)
 
-    async def _search_city(
-        self,
-        filters: CarSearchFilters,
-        slug: str | None,
-    ) -> list[CarListing]:
+    async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
         base_path, brand_path = build_brand_path(
-            filters, f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
+            filters,
+            f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
         )
         path = brand_path
         brand_slug = (filters.make or "").casefold().replace("-", "_")
@@ -341,13 +334,16 @@ class AutoRuProvider:
         ]
         log.info(
             "Auto.ru search parsed=%s matched=%s returned=%s",
-            len(listings), len(matched), min(len(matched), filters.limit),
+            len(listings),
+            len(matched),
+            min(len(matched), filters.limit),
         )
         for listing in listings:
             if listing not in matched:
                 log.info(
                     "Auto.ru search candidate excluded id=%s transmission=%s",
-                    listing.external_id, listing.transmission,
+                    listing.external_id,
+                    listing.transmission,
                 )
         return matched
 

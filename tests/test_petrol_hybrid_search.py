@@ -15,11 +15,7 @@ URL = "https://auto.drom.ru/moscow/mercedes-benz/e-class/849430688.html"
 REQUEST = "Mercedes-Benz Е 300 или Е 350 черный на белом, бензин, новый в наличии"
 
 
-def _drom_page(
-    engine: str,
-    *,
-    detail: bool,
-) -> str:
+def _drom_page(engine: str, *, detail: bool) -> str:
     """В выдаче виден только гибрид, тип ДВС указан в характеристиках самой машины."""
     record = {
         "@type": "Car",
@@ -64,9 +60,7 @@ async def test_petrol_request_checks_hybrid_engine_before_shortlisting(
     """Проверяет догрузку ДВС, явный запрет в письме и отбор для КП без смены типа машины."""
     requested: list[str] = []
 
-    def respond(
-        request: httpx.Request,
-    ) -> httpx.Response:
+    def respond(request: httpx.Request) -> httpx.Response:
         """Возвращает выдачу или детальную страницу с заданным типом двигателя."""
         requested.append(str(request.url))
         return httpx.Response(

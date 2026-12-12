@@ -50,6 +50,7 @@ async def test_static_host_rejects_nonpublic_addresses(
     address: str,
 ) -> None:
     """Не разрешает частные адреса сервера статических ресурсов."""
+
     async def lookup(*args: object, **kwargs: object) -> list[tuple]:
         """Подменяет DNS закрытым адресом."""
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
@@ -68,21 +69,14 @@ async def test_static_host_rejects_nonpublic_addresses(
         ("Купить Zeekr", "https://auto.ru/rossiya/cars/zeekr/all/", False),
     ],
 )
-def test_auto_ru_access_challenge_detection(
-    title: str,
-    url: str,
-    expected: bool,
-) -> None:
+def test_auto_ru_access_challenge_detection(title: str, url: str, expected: bool) -> None:
     """Отличает страницу проверки доступа от обычной выдачи объявлений."""
     assert is_access_challenge(title, url) is expected
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("present", "needs_click"), [(True, False), (True, True), (False, False)])
-async def test_all_options_control_extracts_trim_catalog(
-    present: bool,
-    needs_click: bool,
-) -> None:
+async def test_all_options_control_extracts_trim_catalog(present: bool, needs_click: bool) -> None:
     """Проверяет чтение опций, закрытие клавишей Esc и резервный клик по кнопке."""
     control = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
     options = SimpleNamespace(
@@ -92,7 +86,8 @@ async def test_all_options_control_extracts_trim_catalog(
     closer = SimpleNamespace(click=AsyncMock())
     wait_hidden = AsyncMock(side_effect=PlaywrightTimeoutError("timeout") if needs_click else None)
     panel = SimpleNamespace(
-        locator=lambda selector: options, get_by_test_id=lambda key: closer,
+        locator=lambda selector: options,
+        get_by_test_id=lambda key: closer,
         first=SimpleNamespace(wait_for=wait_hidden),
     )
     page = SimpleNamespace(

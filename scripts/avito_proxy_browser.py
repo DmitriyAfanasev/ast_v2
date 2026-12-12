@@ -87,7 +87,12 @@ class LaunchReport:
         """Печатает результат загрузки выдачи."""
         print(f"Выдача: исходный HTTP {status}, заголовок: {title}", flush=True)
 
-    def card_loaded(self, status: int, title: str, url: str) -> None:
+    def card_loaded(
+        self,
+        status: int,
+        title: str,
+        url: str,
+    ) -> None:
         """Печатает результат загрузки карточки и учитывает её."""
         self.cards_opened += 1
         print(f"Карточка: исходный HTTP {status}, {title}\n{url}", flush=True)
@@ -166,7 +171,9 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
     """Разбирает аргументы командной строки и проверяет параметры запуска."""
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--proxy", default=os.environ.get("AVITO_PROXY_SERVER", ""), help="Адрес прокси")
+    parser.add_argument(
+        "--proxy", default=os.environ.get("AVITO_PROXY_SERVER", ""), help="Адрес прокси"
+    )
     parser.add_argument("--username", help="Логин прокси")
     parser.add_argument("--delay", type=float, default=5, help="Пауза между страницами, секунд")
     parser.add_argument("--cards", type=int, default=3, help="Число карточек после выдачи")
@@ -194,7 +201,9 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
         parser.error("Число попыток пазла должно быть от 1 до 5")
     if args.delay < 0 or not 0 <= args.cards <= 10:
         parser.error("Пауза должна быть неотрицательная, число карточек — от 0 до 10")
-    username = args.username if args.username is not None else os.environ.get("AVITO_PROXY_USERNAME", "")
+    username = (
+        args.username if args.username is not None else os.environ.get("AVITO_PROXY_USERNAME", "")
+    )
     password = os.environ.get("AVITO_PROXY_PASSWORD", "")
     if parts.scheme == "socks5" and username:
         parser.error("Браузер не поддерживает авторизацию SOCKS5; используйте HTTP-прокси.")
@@ -290,7 +299,12 @@ class AvitoBrowser:
         print("Область или деталь пазла не найдена.", flush=True)
         return None
 
-    def _drag_slider(self, page: Any, dx: float, steps: int = 20) -> bool:
+    def _drag_slider(
+        self,
+        page: Any,
+        dx: float,
+        steps: int = 20,
+    ) -> bool:
         """Перетаскивает найденную ручку на заданное смещение в координатах страницы."""
         selectors = (".geetest_btn", ".geetest_slider_button", "[role=slider]")
         for frame in page.frames:

@@ -26,25 +26,15 @@ class Quotes(Protocol):
         """Создаёт заявку и запись outbox в одной транзакции."""
         ...
 
-    async def get(
-        self,
-        quote_id: UUID,
-    ) -> Quote | None:
+    async def get(self, quote_id: UUID) -> Quote | None:
         """Возвращает заявку по идентификатору или None."""
         ...
 
-    async def retry(
-        self,
-        quote_id: UUID,
-    ) -> Quote | None:
+    async def retry(self, quote_id: UUID) -> Quote | None:
         """Возвращает упавшую заявку в очередь с новой попыткой."""
         ...
 
-    async def begin(
-        self,
-        quote_id: UUID,
-        attempt: int,
-    ) -> Quote | None:
+    async def begin(self, quote_id: UUID, attempt: int) -> Quote | None:
         """Начинает обработку совпадающей попытки и сообщает её исходное состояние."""
         ...
 
@@ -117,10 +107,7 @@ class Files(Protocol):
         """Атомарно заменяет оснащение при совпадении версии PDF."""
         ...
 
-    async def read(
-        self,
-        key: str,
-    ) -> bytes:
+    async def read(self, key: str) -> bytes:
         """Читает PDF по проверенному ключу."""
         ...
 
@@ -128,11 +115,7 @@ class Files(Protocol):
 class Queue(Protocol):
     """Публикует задания обработки заявок."""
 
-    async def publish(
-        self,
-        quote_id: UUID,
-        attempt: int,
-    ) -> None:
+    async def publish(self, quote_id: UUID, attempt: int) -> None:
         """Отправляет идентификатор заявки и номер попытки."""
         ...
 
@@ -140,10 +123,7 @@ class Queue(Protocol):
 class Cache(Protocol):
     """Необязательный кеш с устойчивостью к недоступности Redis."""
 
-    async def get(
-        self,
-        key: str,
-    ) -> bytes | None:
+    async def get(self, key: str) -> bytes | None:
         """Читает значение и возвращает None при сбое Redis."""
         ...
 

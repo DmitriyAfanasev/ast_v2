@@ -34,7 +34,18 @@ class MemoryQuotes:
         self.item = None
         self.outbox = []
 
-    async def create(self, url, platform, user_id=None, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, enforce_daily_limit=False, contacts=None):
+    async def create(
+        self,
+        url,
+        platform,
+        user_id=None,
+        *,
+        manual_price_rub=None,
+        equipment=None,
+        branding=QuoteBranding.AST,
+        enforce_daily_limit=False,
+        contacts=None,
+    ):
         now = datetime.now(UTC)
         self.item = Quote(
             uuid4(),
@@ -84,7 +95,12 @@ class MemoryQuotes:
             )
             return self.item
 
-    async def set_stage(self, quote_id, attempt, stage):
+    async def set_stage(
+        self,
+        quote_id,
+        attempt,
+        stage,
+    ):
         q = await self.get(quote_id)
         if q and q.attempt == attempt and q.status == Status.PROCESSING:
             self.item = replace(
@@ -97,7 +113,13 @@ class MemoryQuotes:
                 ),
             )
 
-    async def complete(self, quote_id, attempt, key, vehicle=None):
+    async def complete(
+        self,
+        quote_id,
+        attempt,
+        key,
+        vehicle=None,
+    ):
         self.item = replace(
             self.item,
             status=Status.READY,
@@ -108,7 +130,13 @@ class MemoryQuotes:
             vehicle_year=vehicle.year if vehicle else None,
         )
 
-    async def fail(self, quote_id, attempt, message, retry):
+    async def fail(
+        self,
+        quote_id,
+        attempt,
+        message,
+        retry,
+    ):
         self.item = replace(
             self.item,
             status=Status.QUEUED if retry else Status.FAILED,
@@ -132,7 +160,17 @@ class Processor:
         self.branding = []
         self.contacts = []
 
-    async def prepare(self, url, platform, *, manual_price_rub=None, equipment=None, branding=QuoteBranding.AST, report_stage=None, contacts=None):
+    async def prepare(
+        self,
+        url,
+        platform,
+        *,
+        manual_price_rub=None,
+        equipment=None,
+        branding=QuoteBranding.AST,
+        report_stage=None,
+        contacts=None,
+    ):
         self.calls += 1
         self.prices.append(manual_price_rub)
         self.equipment.append(equipment)
@@ -149,7 +187,12 @@ class Processor:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("branding", ["ast", "anonymous"])
 @pytest.mark.parametrize("manual_price", [None, "1250000.57"])
-async def test_create_process_download_and_duplicate(tmp_path, manual_price, branding, dishka_overrides):
+async def test_create_process_download_and_duplicate(
+    tmp_path,
+    manual_price,
+    branding,
+    dishka_overrides,
+):
     from app.api.dependencies import current_user
     from app.quotes.user_ports import UserQuotes
 
@@ -165,7 +208,11 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, bra
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
-            payload = {"branding": branding, "url": "https://auto.drom.ru/toyota/camry/12345678.html", "equipment": [" Камера ", "Подогрев сидений"]}
+            payload = {
+                "branding": branding,
+                "url": "https://auto.drom.ru/toyota/camry/12345678.html",
+                "equipment": [" Камера ", "Подогрев сидений"],
+            }
             if manual_price:
                 payload["contacts"] = {
                     "manager_name": " Дмитрий ",
@@ -194,7 +241,8 @@ async def test_create_process_download_and_duplicate(tmp_path, manual_price, bra
                     manager_phone="+7 900 000-00-00",
                     manager_email="manager@example.com",
                 )
-                if manual_price else None,
+                if manual_price
+                else None,
             ]
             assert processor.calls == 1
             assert processor.prices == [Decimal(manual_price) if manual_price is not None else None]
@@ -221,7 +269,9 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
     repo, processor = MemoryQuotes(), Processor()
     service = QuoteService(repo, processor, LocalFiles(str(tmp_path)), max_attempts=2)
     price = Decimal("1250000.57")
-    quote = await repo.create("url", "drom", manual_price_rub=price, branding=QuoteBranding.ANONYMOUS)
+    quote = await repo.create(
+        "url", "drom", manual_price_rub=price, branding=QuoteBranding.ANONYMOUS
+    )
     processor.error = QuoteError("Площадка временно недоступна", temporary=True)
     await service.process(quote.id, 1)
     assert repo.item.status == Status.QUEUED and repo.outbox == [1, 2]
@@ -336,8 +386,12 @@ async def test_direct_quote_reports_missing_cover_before_rendering(
     monkeypatch.setattr("app.infra.listings.DromProvider", Mock(return_value=provider))
     monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
     monkeypatch.setattr("app.infra.listings.photo_client", Mock())
-    monkeypatch.setattr("app.infra.listings.analyze_listing", AsyncMock(return_value=(listing, None)))
-    monkeypatch.setattr("app.infra.listings.prepare_reviewed_photos", AsyncMock(return_value=photos))
+    monkeypatch.setattr(
+        "app.infra.listings.analyze_listing", AsyncMock(return_value=(listing, None))
+    )
+    monkeypatch.setattr(
+        "app.infra.listings.prepare_reviewed_photos", AsyncMock(return_value=photos)
+    )
     monkeypatch.setattr("app.infra.listings.render_offer", render)
     with pytest.raises(QuoteError, match="основное фото") as error:
         await DirectListingProcessor().prepare(
@@ -351,7 +405,8 @@ async def test_direct_quote_reports_missing_cover_before_rendering(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("analysis_fails", [False, True])
 async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
-    monkeypatch, analysis_fails
+    monkeypatch,
+    analysis_fails,
 ):
     from app.services.leasing_selection import VatStatus
 
@@ -392,7 +447,15 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return [b"cover"]
 
-    def render(candidate, price, images, *, fixed_price, branding, contacts):
+    def render(
+        candidate,
+        price,
+        images,
+        *,
+        fixed_price,
+        branding,
+        contacts,
+    ):
         assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
@@ -409,13 +472,19 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
     assert (
         await DirectListingProcessor().prepare(
-            "https://auto.drom.ru/toyota/camry/12345678.html", "drom",
-            equipment=["Камера"], report_stage=report_stage
+            "https://auto.drom.ru/toyota/camry/12345678.html",
+            "drom",
+            equipment=["Камера"],
+            report_stage=report_stage,
         )
     ).content == b"pdf"
     assert captured["vat"] == (VatStatus.UNKNOWN if analysis_fails else VatStatus.INCLUDED)
     assert captured["price"] == (Decimal(1220000) if analysis_fails else Decimal(1000000))
-    assert captured["equipment"] == (["Камера кругового обзора"] if analysis_fails else ["Камера кругового обзора", "Панорамная крыша"])
+    assert captured["equipment"] == (
+        ["Камера кругового обзора"]
+        if analysis_fails
+        else ["Камера кругового обзора", "Панорамная крыша"]
+    )
     assert stages == [
         QuoteStage.ANALYZING_LISTING,
         QuoteStage.PREPARING_PHOTOS,
@@ -447,6 +516,7 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Передаёт опции из панели Auto.ru в оснащение сформированного КП."""
+
     async def lookup(*args: object, **kwargs: object) -> list[tuple]:
         """Возвращает публичный адрес для изолированной проверки."""
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
@@ -462,7 +532,9 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
             """Возвращает HTML и список из панели комплектации."""
             assert url == URL
             return AutoRuPage(
-                html=DETAIL_HTML, catalog_specs={}, catalog_equipment=["Подогрев сидений"],
+                html=DETAIL_HTML,
+                catalog_specs={},
+                catalog_equipment=["Подогрев сидений"],
             )
 
     async def analyze(car, client):
@@ -473,7 +545,15 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
         """Исключает загрузку фотографий в проверке."""
         return [b"cover"]
 
-    def render(candidate, price, images, *, fixed_price, branding, contacts):
+    def render(
+        candidate,
+        price,
+        images,
+        *,
+        fixed_price,
+        branding,
+        contacts,
+    ):
         """Проверяет опцию в данных, используемых шаблоном КП."""
         assert "Подогрев сидений (по каталогу)" in proposal_features(candidate.listing)
         return b"pdf"
@@ -549,7 +629,11 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
     ],
 )
 async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
-    monkeypatch, description, manual_price, expected_vat, expected_price
+    monkeypatch,
+    description,
+    manual_price,
+    expected_vat,
+    expected_price,
 ):
     from app.services.leasing_selection import VatStatus
 
@@ -578,7 +662,15 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     async def photos(*args):
         return [b"cover"]
 
-    def render(candidate, price, images, *, fixed_price, branding, contacts):
+    def render(
+        candidate,
+        price,
+        images,
+        *,
+        fixed_price,
+        branding,
+        contacts,
+    ):
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b"pdf"

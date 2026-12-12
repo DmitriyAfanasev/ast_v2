@@ -24,15 +24,19 @@ async def test_catalog_timeout_retains_completed_auto_ru_card(
     monkeypatch.setattr("app.providers.codex_search.get_settings", lambda: settings)
     monkeypatch.setattr("app.providers.codex_search._AUTO_CATALOG_TIMEOUT", 0.1)
     first = CarListing(
-        source="auto_ru", external_id="1234567890-abcdef12", source_url=URL,
-        brand="Mercedes-Benz", model="E-Class", title="Mercedes-Benz E 300",
-        price=9_000_000, currency="RUB", country="RU",
+        source="auto_ru",
+        external_id="1234567890-abcdef12",
+        source_url=URL,
+        brand="Mercedes-Benz",
+        model="E-Class",
+        title="Mercedes-Benz E 300",
+        price=9_000_000,
+        currency="RUB",
+        country="RU",
     )
     second = first.model_copy(update={"source_url": URL.replace("abcdef12", "abcdef13")})
 
-    async def detail(
-        url: str,
-    ) -> CarListing:
+    async def detail(url: str) -> CarListing:
         """Возвращает первую карточку и ожидает отмены второй."""
         if url == first.source_url:
             return first
@@ -100,11 +104,12 @@ async def test_mercedes_discovery_uses_catalogs_and_checks_the_badge() -> None:
     for listing in listings:
         assert await provider.get_listing(listing.external_id) == listing
     expected_variants = [
-        call(filters.model_copy(update={"modification": f"E {index}"}))
-        for index in ("300", "350")
+        call(filters.model_copy(update={"modification": f"E {index}"})) for index in ("300", "350")
     ]
     assert auto.search.await_args_list == drom.search.await_args_list == expected_variants
-    for request, index in zip(client.complete_structured.await_args_list, ("300", "350"), strict=True):
+    for request, index in zip(
+        client.complete_structured.await_args_list, ("300", "350"), strict=True
+    ):
         prompt = request.args[0][0]["content"]
         assert f"https://auto.ru/rossiya/cars/mercedes/e_klasse-{index}/all/?" in prompt
         assert "https://auto.drom.ru/mercedes-benz/e-class/?" in prompt
@@ -137,15 +142,22 @@ async def test_mercedes_catalog_keeps_drom_results_when_auto_ru_unavailable() ->
     client.complete_structured.return_value = '{"status":"unavailable","urls":[]}'
     provider = CodexSearchProvider(client=client, auto_ru=auto, drom=drom)
     filters = CarSearchFilters(
-        brand="Mercedes-Benz", model="E-Class", modification="E 300 или E 350",
-        search_in_stock=True, search_recent_days=14,
+        brand="Mercedes-Benz",
+        model="E-Class",
+        modification="E 300 или E 350",
+        search_in_stock=True,
+        search_recent_days=14,
     )
     assert await provider.search(filters) == [car]
     assert await provider.get_listing(car.external_id) == car
-    assert auto.search.await_args_list == drom.search.await_args_list == [
-        call(filters.model_copy(update={"modification": f"E {index}"}))
-        for index in ("300", "350")
-    ]
+    assert (
+        auto.search.await_args_list
+        == drom.search.await_args_list
+        == [
+            call(filters.model_copy(update={"modification": f"E {index}"}))
+            for index in ("300", "350")
+        ]
+    )
     client.complete_structured.assert_awaited_once()
     assert '"modification": "E 350"' in client.complete_structured.await_args.args[0][0]["content"]
 
@@ -178,8 +190,15 @@ async def test_stock_filter_applies_to_initial_and_supplemental_results() -> Non
     ]
     auto = AsyncMock()
     auto.get_listing_by_url.return_value = CarListing(
-        source="auto_ru", external_id="1234567890-abcdef12", source_url=URL,
-        brand="BMW", model="X5", price=1_000_000, currency="RUB", country="RU", city="Москва",
+        source="auto_ru",
+        external_id="1234567890-abcdef12",
+        source_url=URL,
+        brand="BMW",
+        model="X5",
+        price=1_000_000,
+        currency="RUB",
+        country="RU",
+        city="Москва",
     )
     provider = CodexSearchProvider(client=client, auto_ru=auto, drom=drom)
     filters = CarSearchFilters(
@@ -209,8 +228,14 @@ async def test_search_loads_and_deduplicates_verified_links() -> None:
     client.complete_structured.return_value = json.dumps({"status": "ok", "urls": [URL, URL]})
     auto = AsyncMock()
     auto.get_listing_by_url.return_value = CarListing(
-        source="auto_ru", external_id="1234567890-abcdef12", source_url=URL,
-        brand="BMW", model="X5", price=1000000, currency="RUB", country="RU",
+        source="auto_ru",
+        external_id="1234567890-abcdef12",
+        source_url=URL,
+        brand="BMW",
+        model="X5",
+        price=1000000,
+        currency="RUB",
+        country="RU",
     )
     provider = CodexSearchProvider(client=client, auto_ru=auto, drom=AsyncMock())
     results = await provider.search(CarSearchFilters(brand="BMW", model="X5"))
@@ -256,13 +281,22 @@ async def test_search_keeps_verified_card_for_later_matching() -> None:
     client.complete_structured.return_value = json.dumps({"status": "ok", "urls": [URL]})
     auto = AsyncMock()
     auto.get_listing_by_url.return_value = CarListing(
-        source="auto_ru", external_id="123", source_url=URL, brand="Porsche", model="Cayenne",
-        title="Cayenne Coupe III", price=1000000, currency="RUB", country="RU",
+        source="auto_ru",
+        external_id="123",
+        source_url=URL,
+        brand="Porsche",
+        model="Cayenne",
+        title="Cayenne Coupe III",
+        price=1000000,
+        currency="RUB",
+        country="RU",
         engine_volume_cm3=2995,
     )
     provider = CodexSearchProvider(client=client, auto_ru=auto, drom=AsyncMock())
     filters = CarSearchFilters(
-        brand="Porsche", model="Cayenne Coupe III", engine_volume_cm3=3000,
+        brand="Porsche",
+        model="Cayenne Coupe III",
+        engine_volume_cm3=3000,
         search_request="с НДС, не черный салон",
     )
     assert len(await provider.search(filters)) == 1
@@ -282,8 +316,14 @@ async def test_search_expands_sparse_results_for_required_evidence() -> None:
     auto = AsyncMock()
     auto.get_listing_by_url.side_effect = [
         CarListing(
-            source="auto_ru", external_id=url.split("/")[-2], source_url=url,
-            brand="BMW", model="X5", price=1000000, currency="RUB", country="RU",
+            source="auto_ru",
+            external_id=url.split("/")[-2],
+            source_url=url,
+            brand="BMW",
+            model="X5",
+            price=1000000,
+            currency="RUB",
+            country="RU",
         )
         for url in (URL, other_url)
     ]
@@ -306,8 +346,15 @@ async def test_search_retries_when_cards_have_no_requested_city() -> None:
     auto = AsyncMock()
     auto.get_listing_by_url.side_effect = [
         CarListing(
-            source="auto_ru", external_id=url.split("/")[-2], source_url=url,
-            brand="BMW", model="X5", price=price, currency="RUB", country="RU", city=city,
+            source="auto_ru",
+            external_id=url.split("/")[-2],
+            source_url=url,
+            brand="BMW",
+            model="X5",
+            price=price,
+            currency="RUB",
+            country="RU",
+            city=city,
         )
         for url, city, price in ((URL, "Мытищи", 1_000_000), (other_url, "г. Москва", 2_000_000))
     ]
@@ -336,15 +383,21 @@ async def test_supplemental_search_checks_only_new_urls() -> None:
     auto = AsyncMock()
     auto.get_listing_by_url.side_effect = [
         CarListing(
-            source="auto_ru", external_id=url.split("/")[-2], source_url=url,
-            brand="BMW", model="X5", price=1000000, currency="RUB", country="RU",
+            source="auto_ru",
+            external_id=url.split("/")[-2],
+            source_url=url,
+            brand="BMW",
+            model="X5",
+            price=1000000,
+            currency="RUB",
+            country="RU",
         )
         for url in (URL, other_url)
     ]
     provider = CodexSearchProvider(client=client, auto_ru=auto, drom=AsyncMock())
     filters = CarSearchFilters(brand="BMW", model="X5")
-    original, = await provider.search(filters)
-    added, = await provider.search_additional(
+    (original,) = await provider.search(filters)
+    (added,) = await provider.search_additional(
         filters.model_copy(update={"excluded_interior_colors": ["black"]}),
     )
     assert added.source_url == other_url

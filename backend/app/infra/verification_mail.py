@@ -18,10 +18,7 @@ log = logging.getLogger(__name__)
 class SmtpVerificationMail:
     """Собирает письмо и использует SMTP без чтения входящих писем."""
 
-    def __init__(
-        self,
-        settings: Settings,
-    ) -> None:
+    def __init__(self, settings: Settings) -> None:
         """Принимает настройки текущего почтового ящика и публичный адрес сайта."""
         self.settings = settings
 
@@ -34,11 +31,7 @@ class SmtpVerificationMail:
         ):
             raise VerificationUnavailable
 
-    async def send_verification(
-        self,
-        email: str,
-        token: str,
-    ) -> None:
+    async def send_verification(self, email: str, token: str) -> None:
         """Отправляет письмо подтверждения со ссылкой на 24 часа."""
         url = self._link("verify", token)
         await self._send(
@@ -49,11 +42,7 @@ class SmtpVerificationMail:
             f"Ссылка действует {LINK_TTL_HOURS} часа. Если вы не регистрировались, проигнорируйте письмо.",
         )
 
-    async def send_password_reset(
-        self,
-        email: str,
-        token: str,
-    ) -> None:
+    async def send_password_reset(self, email: str, token: str) -> None:
         """Отправляет письмо для восстановления пароля со ссылкой на 30 минут."""
         url = self._link("reset", token)
         await self._send(
@@ -64,11 +53,7 @@ class SmtpVerificationMail:
             f"Ссылка действует {RESET_TTL_MINUTES} минут. Если вы не запрашивали новый пароль, проигнорируйте письмо.",
         )
 
-    def _link(
-        self,
-        mode: Literal["verify", "reset"],
-        token: str,
-    ) -> str:
+    def _link(self, mode: Literal["verify", "reset"], token: str) -> str:
         """Подставляет настроенный адрес сайта и держит токен во фрагменте ссылки."""
         self.ensure_available()
         return f"{str(self.settings.auth_public_url).rstrip('/')}/auth?mode={mode}#token={token}"

@@ -14,15 +14,22 @@ from app.services.leasing_selection import (
 )
 
 
-def listing(
-    **updates: object,
-) -> CarListing:
+def listing(**updates: object) -> CarListing:
     """Создаёт карточку с подтверждёнными поколением, цветом салона и НДС."""
     values: dict[str, object] = {
-        "source": "auto_ru", "external_id": "123", "brand": "Porsche", "model": "Cayenne",
-        "title": "Porsche Cayenne Coupe III", "price": 10000000, "currency": "RUB",
-        "country": "RU", "year": 2025, "mileage_km": 5000, "engine_volume_cm3": 2995,
-        "fuel_type": "petrol", "transmission": "automatic",
+        "source": "auto_ru",
+        "external_id": "123",
+        "brand": "Porsche",
+        "model": "Cayenne",
+        "title": "Porsche Cayenne Coupe III",
+        "price": 10000000,
+        "currency": "RUB",
+        "country": "RU",
+        "year": 2025,
+        "mileage_km": 5000,
+        "engine_volume_cm3": 2995,
+        "fuel_type": "petrol",
+        "transmission": "automatic",
         "description_original": "Цена с НДС",
         "extra": {"attributes": {"Цвет салона": "бежевый"}},
     }
@@ -36,7 +43,8 @@ async def test_extracts_interior_and_vat_requirements() -> None:
     client = AsyncMock()
     client.complete.return_value = json.dumps({"brand": "Porsche", "model": "Cayenne Coupe"})
     filters = await extract_request(
-        "Porsche Cayenne Coupe III с НДС. Главное не черный и не красный салон", client,
+        "Porsche Cayenne Coupe III с НДС. Главное не черный и не красный салон",
+        client,
     )
     assert filters.vat_required
     assert set(filters.excluded_interior_colors) == {"black", "red"}
@@ -47,7 +55,10 @@ def test_cayenne_and_rounded_engine_match() -> None:
     """Принимает подтверждённые Coupe III и 2995 см³, отклоняет другую версию."""
     filters = CarSearchFilters(brand="Porsche", model="Cayenne Coupe III", engine_volume_cm3=3000)
     assert score_listing(listing(), filters) is not None
-    assert score_listing(listing(model="Cayenne Coupé", title="Cayenne Coupé III"), filters) is not None
+    assert (
+        score_listing(listing(model="Cayenne Coupé", title="Cayenne Coupé III"), filters)
+        is not None
+    )
     assert score_listing(listing(engine_volume_cm3=2900), filters) is None
     assert score_listing(listing(title="Porsche Cayenne III"), filters) is None
     assert score_listing(listing(title="Porsche Cayenne Coupe II"), filters) is None
@@ -59,9 +70,13 @@ def test_required_vat_and_interior_need_evidence() -> None:
     assert matches_required_evidence(listing(), filters) is None
     assert matches_required_evidence(listing(description_original=""), filters) is None
     assert matches_required_evidence(listing(extra={}), filters) == "interior_color_unconfirmed"
-    assert matches_required_evidence(
-        listing(extra={"attributes": {"Цвет салона": "черный / бежевый"}}), filters,
-    ) == "interior_color_excluded"
+    assert (
+        matches_required_evidence(
+            listing(extra={"attributes": {"Цвет салона": "черный / бежевый"}}),
+            filters,
+        )
+        == "interior_color_excluded"
+    )
 
 
 def test_drom_coupe_generation_refers_to_cayenne_iii() -> None:
@@ -126,7 +141,11 @@ def test_accepts_documented_interior_without_an_extracted_attribute() -> None:
     filters = CarSearchFilters(vat_required=True, excluded_interior_colors=["black", "red"])
     assert matches_required_evidence(car, filters) is None
     no_interior = car.model_copy(
-        update={"description_original": car.description_original.replace("Салон: Светло-серый Crayon\n", "")},
+        update={
+            "description_original": car.description_original.replace(
+                "Салон: Светло-серый Crayon\n", ""
+            )
+        },
     )
     assert matches_required_evidence(no_interior, filters) == "interior_color_unconfirmed"
 

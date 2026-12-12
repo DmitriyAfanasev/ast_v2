@@ -25,23 +25,34 @@ from test_leasing_workflow import sample_photo
 from test_quotes import MemoryQuotes
 
 
-def original_pdf(
-    equipment: tuple[str, ...] = ("Старая опция",),
-) -> bytes:
+def original_pdf(equipment: tuple[str, ...] = ("Старая опция",)) -> bytes:
     """Создаёт готовое КП с указанным оснащением."""
     listing = CarListing(
-        source="test", external_id="1", brand="BMW", model="X5", price=100,
-        currency="RUB", country="RU", equipment=list(equipment),
+        source="test",
+        external_id="1",
+        brand="BMW",
+        model="X5",
+        price=100,
+        currency="RUB",
+        country="RU",
+        equipment=list(equipment),
     )
     return render_offer(
         LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
-        Decimal(120), [sample_photo()],
+        Decimal(120),
+        [sample_photo()],
     )
 
 
 def test_wrapped_equipment_counts_as_one_option() -> None:
     """Считает длинную опцию с переносом один раз и сохраняет порядок колонок."""
-    options = ("Подогрев передних и задних сидений с регулировкой", "Камера", "Диски", "Музыка", "Люк")
+    options = (
+        "Подогрев передних и задних сидений с регулировкой",
+        "Камера",
+        "Диски",
+        "Музыка",
+        "Люк",
+    )
     assert read_equipment(original_pdf(options))[0] == list(options)
 
 
@@ -77,7 +88,10 @@ async def test_files_keep_original_on_overflow_and_reject_stale_version(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_equipment_api_requires_owner_and_updates_same_pdf(tmp_path, dishka_overrides) -> None:
+async def test_equipment_api_requires_owner_and_updates_same_pdf(
+    tmp_path,
+    dishka_overrides,
+) -> None:
     """Проверяет доступ владельца, проверку версии и сохранение по прежней ссылке."""
     repo = MemoryQuotes()
     files = LocalFiles(str(tmp_path))
@@ -93,7 +107,8 @@ async def test_equipment_api_requires_owner_and_updates_same_pdf(tmp_path, dishk
     app.dependency_overrides[current_user] = authenticated
     try:
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test",
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
         ) as client:
             path = f"/api/quotes/{quote.id}"
             assert (await client.get(f"/api/quotes/{uuid4()}/equipment")).status_code == 404

@@ -11,9 +11,7 @@ from app.parsers.avito import validate_listing_url as avito_url
 from app.parsers.drom import validate_listing_url as drom_url
 
 
-def resolve_link(
-    url: str,
-) -> tuple[str, str]:
+def resolve_link(url: str) -> tuple[str, str]:
     """Определяет площадку и нормализует URL конкретного объявления."""
     try:
         host = urlsplit(validate_public_url(url)).hostname or ""

@@ -16,19 +16,19 @@ class EquipmentEditError(Exception):
     """Сообщает о невозможности безопасно изменить блок оснащения."""
 
 
-def _equipment_area(
-    page: pymupdf.Page,
-) -> tuple[pymupdf.Rect, pymupdf.Rect]:
+def _equipment_area(page: pymupdf.Page) -> tuple[pymupdf.Rect, pymupdf.Rect]:
     """Находит карточку и область её содержимого, отклоняя неизвестную раскладку."""
     headings = [
-        block for block in page.get_text("blocks")
+        block
+        for block in page.get_text("blocks")
         if "".join(block[4].split()).casefold() == "оснащение"
     ]
     if len(headings) != 1:
         raise EquipmentEditError("Не удалось определить блок оснащения в PDF")
     heading = pymupdf.Rect(headings[0][:4])
     cards = [
-        item["rect"] for item in page.get_drawings()
+        item["rect"]
+        for item in page.get_drawings()
         if item["rect"].contains(heading)
         and 150 < item["rect"].width < page.rect.width * 0.9
         and item["rect"].height > 40
@@ -40,10 +40,7 @@ def _equipment_area(
     return card, body
 
 
-def _printed_options(
-    page: pymupdf.Page,
-    body: pymupdf.Rect,
-) -> list[str]:
+def _printed_options(page: pymupdf.Page, body: pymupdf.Rect) -> list[str]:
     """Собирает переносы одного пункта по круглым маркерам двух колонок шаблона."""
     markers = [
         rect
@@ -64,9 +61,7 @@ def _printed_options(
     return options
 
 
-def _read_equipment(
-    content: bytes,
-) -> tuple[list[str], str]:
+def _read_equipment(content: bytes) -> tuple[list[str], str]:
     """Возвращает видимые строки оснащения и версию PDF для проверки изменений."""
     try:
         with pymupdf.open(stream=content, filetype="pdf") as document:
@@ -77,7 +72,9 @@ def _read_equipment(
             if stored.startswith("ast-equipment:"):
                 try:
                     equipment = json.loads(stored.removeprefix("ast-equipment:"))
-                    if isinstance(equipment, list) and all(isinstance(item, str) for item in equipment):
+                    if isinstance(equipment, list) and all(
+                        isinstance(item, str) for item in equipment
+                    ):
                         return equipment, hashlib.sha256(content).hexdigest()
                 except ValueError:
                     pass
@@ -88,10 +85,7 @@ def _read_equipment(
         raise EquipmentEditError("Не удалось прочитать PDF") from exc
 
 
-def _edit_equipment(
-    content: bytes,
-    equipment: list[str],
-) -> bytes:
+def _edit_equipment(content: bytes, equipment: list[str]) -> bytes:
     """Заменяет текст оснащения, сохраняя остальные данные и отклоняя переполнение."""
     try:
         with pymupdf.open(stream=content, filetype="pdf") as document:
@@ -114,11 +108,7 @@ def _edit_equipment(
         raise EquipmentEditError("Не удалось прочитать PDF") from exc
 
 
-def _draw_equipment(
-    page: pymupdf.Page,
-    body: pymupdf.Rect,
-    equipment: list[str],
-) -> None:
+def _draw_equipment(page: pymupdf.Page, body: pymupdf.Rect, equipment: list[str]) -> None:
     """Размещает две колонки в карточке или сообщает о нехватке места."""
     values = equipment or ["Оснащение требует уточнения"]
     split = (len(values) + 1) // 2
@@ -155,18 +145,13 @@ def _draw_equipment(
             y += 3
 
 
-def read_equipment(
-    content: bytes,
-) -> tuple[list[str], str]:
+def read_equipment(content: bytes) -> tuple[list[str], str]:
     """Читает оснащение, не допуская одновременной работы PyMuPDF в потоках."""
     with _PDF_LOCK:
         return _read_equipment(content)
 
 
-def edit_equipment(
-    content: bytes,
-    equipment: list[str],
-) -> bytes:
+def edit_equipment(content: bytes, equipment: list[str]) -> bytes:
     """Изменяет оснащение, последовательно выполняя операции PyMuPDF в процессе."""
     with _PDF_LOCK:
         return _edit_equipment(content, equipment)

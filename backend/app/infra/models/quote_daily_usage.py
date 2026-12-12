@@ -11,9 +11,7 @@ class QuoteDailyUsage(Base):
     """Считает принятые запросы пользователя за календарный день."""
 
     __tablename__ = "quote_daily_usage"
-    __table_args__ = (
-        CheckConstraint("used > 0", name="ck_quote_daily_usage_positive"),
-    )
+    __table_args__ = (CheckConstraint("used > 0", name="ck_quote_daily_usage_positive"),)
     user_id: Mapped[UUID] = mapped_column(
         ForeignKey("auth_users.id", ondelete="CASCADE"),
         primary_key=True,

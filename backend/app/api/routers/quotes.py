@@ -222,14 +222,14 @@ async def download_pdf(
     return Response(
         content,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{quote_id}.pdf"', "Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": f'inline; filename="{quote_id}.pdf"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
-async def _editable_pdf_key(
-    quote_id: UUID,
-    repo: UserQuotes,
-) -> str:
+async def _editable_pdf_key(quote_id: UUID, repo: UserQuotes) -> str:
     """Возвращает ключ готового PDF или сообщает о недоступной заявке."""
     quote = await repo.get(quote_id)
     if not quote:
@@ -255,7 +255,9 @@ async def get_quote_equipment(
     except EquipmentEditError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен"
+        ) from exc
     response.headers["Cache-Control"] = "no-store"
     return QuoteEquipment(equipment=equipment, version=version)
 
@@ -277,10 +279,14 @@ async def update_quote_equipment(
     try:
         equipment, version = await files.replace_equipment(key, body.equipment, body.version)
     except EquipmentVersionConflict as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, "PDF уже изменён. Откройте редактор снова.") from exc
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "PDF уже изменён. Откройте редактор снова."
+        ) from exc
     except EquipmentEditError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен"
+        ) from exc
     log.info("Quote equipment updated", extra={"event_fields": {"quote_id": str(quote_id)}})
     return QuoteEquipment(equipment=equipment, version=version)

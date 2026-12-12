@@ -51,10 +51,7 @@ class QuoteMessage:
     attempt: int
 
     @classmethod
-    def from_payload(
-        cls,
-        body: Mapping[str, Any],
-    ) -> "QuoteMessage":
+    def from_payload(cls, body: Mapping[str, Any]) -> "QuoteMessage":
         """Разбирает сообщение очереди и отклоняет некорректные идентификатор и попытку."""
         try:
             quote_id = UUID(str(body["quote_id"]))
@@ -72,10 +69,7 @@ class QuoteMessage:
         return cls(quote_id, attempt)
 
 
-async def publish_outbox(
-    container: AsyncContainer,
-    queue: StreamQueue,
-) -> None:
+async def publish_outbox(container: AsyncContainer, queue: StreamQueue) -> None:
     """Публикует неотправленные задания outbox и фиксирует время публикации."""
     async with container() as scope:
         session = await scope.get(AsyncSession)
@@ -94,10 +88,7 @@ async def publish_outbox(
                 row.published_at = await session.scalar(select(func.now()))
 
 
-async def publish_outbox_forever(
-    container: AsyncContainer,
-    queue: StreamQueue,
-) -> None:
+async def publish_outbox_forever(container: AsyncContainer, queue: StreamQueue) -> None:
     """Повторяет публикацию outbox с паузой после временного сбоя хранилища."""
     while True:
         try:
@@ -110,10 +101,7 @@ async def publish_outbox_forever(
             await asyncio.sleep(5)
 
 
-async def acquire_quote_lock(
-    session: AsyncSession,
-    quote_id: UUID,
-) -> bool:
+async def acquire_quote_lock(session: AsyncSession, quote_id: UUID) -> bool:
     """Пытается взять неблокирующую advisory-блокировку заявки на текущем соединении."""
     return bool(
         await session.scalar(
@@ -126,10 +114,7 @@ async def acquire_quote_lock(
     )
 
 
-async def release_quote_lock(
-    session: AsyncSession,
-    quote_id: UUID,
-) -> None:
+async def release_quote_lock(session: AsyncSession, quote_id: UUID) -> None:
     """Снимает advisory-блокировку заявки, если она принадлежала этому соединению."""
     await session.execute(
         select(
@@ -152,11 +137,7 @@ class QuoteWorker:
     group: str = consumer_group
     limit: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(concurrency))
 
-    async def handle(
-        self,
-        body: Mapping[str, Any],
-        message: RedisMessage,
-    ) -> None:
+    async def handle(self, body: Mapping[str, Any], message: RedisMessage) -> None:
         """Обрабатывает одну доставку и подтверждает её только после фиксации результата."""
         parsed = QuoteMessage.from_payload(body)
         with log_context(quote_id=str(parsed.quote_id), attempt=parsed.attempt):
@@ -202,10 +183,7 @@ class WorkerProvider(Provider):
     """Создаёт общие адаптеры воркера и закрывает их при остановке."""
 
     @provide(scope=Scope.APP)
-    async def avito(
-        self,
-        settings: Settings,
-    ) -> AsyncIterator[AvitoProvider]:
+    async def avito(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
         """Открывает браузер Авито по требованию и закрывает его при остановке воркера."""
         provider = AvitoProvider(settings)
         try:
@@ -269,10 +247,7 @@ app = FastStream(broker, lifespan=lifespan, logger=log)
     ack_policy=AckPolicy.MANUAL,
     max_workers=concurrency,
 )
-async def handle_quote(
-    body: dict[str, Any],
-    message: RedisMessage,
-) -> None:
+async def handle_quote(body: dict[str, Any], message: RedisMessage) -> None:
     """Передаёт доставку собранному воркеру заявок."""
     await require_worker().handle(body, message)
 

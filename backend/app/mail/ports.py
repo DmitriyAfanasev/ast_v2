@@ -19,10 +19,7 @@ class MailHistory(Protocol):
         """Возвращает страницу за локальный календарный день или весь период."""
         ...
 
-    async def attachment(
-        self,
-        message_id: str,
-    ) -> bytes | None:
+    async def attachment(self, message_id: str) -> bytes | None:
         """Возвращает PDF ответа, если вложение есть у заявки в этом ящике."""
         ...
 
@@ -30,9 +27,6 @@ class MailHistory(Protocol):
 class MailRetries(Protocol):
     """Меняет состояние почтовых заявок для повторной обработки."""
 
-    async def retry_failed_request(
-        self,
-        message_id: str,
-    ) -> MailRetryResult:
+    async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Ставит упавшую заявку в очередь, если подготовленный ответ отсутствует."""
         ...

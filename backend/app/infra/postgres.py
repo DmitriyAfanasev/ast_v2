@@ -64,10 +64,7 @@ class PostgresQuotes:
             contacts=contacts if contacts.has_values else None,
         )
 
-    async def get_daily_usage(
-        self,
-        user_id: UUID,
-    ) -> int:
+    async def get_daily_usage(self, user_id: UUID) -> int:
         """Читает дневной счётчик пользователя, возвращая ноль при отсутствии записи."""
         async with self.session.begin():
             used = await self.session.scalar(
@@ -78,10 +75,7 @@ class PostgresQuotes:
             )
         return used or 0
 
-    async def _consume_quota(
-        self,
-        user_id: UUID,
-    ) -> None:
+    async def _consume_quota(self, user_id: UUID) -> None:
         """Списывает один запрос в транзакции заявки или сообщает об исчерпанной квоте."""
         used = await self.session.scalar(
             insert(QuoteDailyUsage)
@@ -145,7 +139,10 @@ class PostgresQuotes:
             )
 
     async def list_for_user(
-        self, user_id: UUID, limit: int, before: UUID | None = None
+        self,
+        user_id: UUID,
+        limit: int,
+        before: UUID | None = None,
     ) -> list[Quote]:
         """Возвращает страницу заявок пользователя по курсору времени и UUID."""
         query = (
@@ -197,12 +194,7 @@ class PostgresQuotes:
             ).first()
             return self.to_quote(*row) if row else None
 
-    async def retry(
-        self,
-        quote_id: UUID,
-        *,
-        quota_user_id: UUID | None = None,
-    ) -> Quote | None:
+    async def retry(self, quote_id: UUID, *, quota_user_id: UUID | None = None) -> Quote | None:
         """Ставит упавшую заявку в очередь, списывая квоту при указанном пользователе."""
         async with self.session.begin():
             record = await self.session.scalar(
@@ -250,7 +242,12 @@ class PostgresQuotes:
             )
             return self.to_quote(record) if record else None
 
-    async def set_stage(self, quote_id: UUID, attempt: int, stage: QuoteStage) -> None:
+    async def set_stage(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        stage: QuoteStage,
+    ) -> None:
         """Сохраняет этап и время завершения поиска для текущей попытки."""
         async with self.session.begin():
             statement = (
@@ -269,7 +266,11 @@ class PostgresQuotes:
             await self.session.execute(statement)
 
     async def complete(
-        self, quote_id: UUID, attempt: int, key: str, vehicle: VehicleInfo | None = None
+        self,
+        quote_id: UUID,
+        attempt: int,
+        key: str,
+        vehicle: VehicleInfo | None = None,
     ) -> None:
         """Фиксирует готовый PDF и заменяет сведения об автомобиле."""
         async with self.session.begin():
@@ -305,7 +306,13 @@ class PostgresQuotes:
                     )
                 )
 
-    async def fail(self, quote_id: UUID, attempt: int, message: str, retry: bool) -> None:
+    async def fail(
+        self,
+        quote_id: UUID,
+        attempt: int,
+        message: str,
+        retry: bool,
+    ) -> None:
         """Завершает попытку ошибкой и при повторе создаёт задание outbox."""
         async with self.session.begin():
             record = await self.session.scalar(

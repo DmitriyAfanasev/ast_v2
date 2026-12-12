@@ -45,21 +45,21 @@ async def resolve_static_host() -> str:
     """Возвращает проверенный публичный IP сервера скриптов Auto.ru."""
     try:
         records = await asyncio.get_running_loop().getaddrinfo(
-            "st.avto.ru", 443, type=socket.SOCK_STREAM,
+            "st.avto.ru",
+            443,
+            type=socket.SOCK_STREAM,
         )
         addresses = [ipaddress.ip_address(record[4][0]) for record in records]
     except (OSError, ValueError) as exc:
-        raise ProviderUnavailable("Auto.ru: не удалось определить адрес статических ресурсов") from exc
+        raise ProviderUnavailable(
+            "Auto.ru: не удалось определить адрес статических ресурсов"
+        ) from exc
     if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
         raise ProviderUnavailable("Auto.ru: недопустимый адрес статических ресурсов")
     return str(addresses[0])
 
 
-def allowed_pinned_request(
-    url: str,
-    method: str,
-    resource_type: str,
-) -> bool:
+def allowed_pinned_request(url: str, method: str, resource_type: str) -> bool:
     """Разрешает запросы к площадке и загрузку её публичных скриптов и стилей."""
     parts = urlsplit(url)
     try:
@@ -95,8 +95,13 @@ async def auto_ru_browser_context(
         async with lock_browser_profile(profile_path):
             try:
                 context = await chromium.launch_persistent_context(
-                    user_data_dir=profile_path, executable_path=executable_path, headless=False,
-                    args=args, proxy=proxy, locale="ru-RU", service_workers="block",
+                    user_data_dir=profile_path,
+                    executable_path=executable_path,
+                    headless=False,
+                    args=args,
+                    proxy=proxy,
+                    locale="ru-RU",
+                    service_workers="block",
                     timeout=_STARTUP_TIMEOUT_MS,
                 )
             except PlaywrightTimeoutError as exc:
@@ -105,14 +110,19 @@ async def auto_ru_browser_context(
                     "проверьте блокировку профиля Auto.ru",
                 ) from exc
             except PlaywrightError as exc:
-                raise BrowserStartupError("Не удалось запустить Chromium с профилем Auto.ru") from exc
+                raise BrowserStartupError(
+                    "Не удалось запустить Chromium с профилем Auto.ru"
+                ) from exc
             try:
                 yield context
             finally:
                 await context.close()
     else:
         browser = await chromium.launch(
-            executable_path=executable_path, headless=False, args=args, proxy=proxy,
+            executable_path=executable_path,
+            headless=False,
+            args=args,
+            proxy=proxy,
         )
         try:
             context = await browser.new_context(locale="ru-RU", service_workers="block")
@@ -121,14 +131,13 @@ async def auto_ru_browser_context(
             await browser.close()
 
 
-def is_access_challenge(
-    title: str,
-    url: str,
-) -> bool:
+def is_access_challenge(title: str, url: str) -> bool:
     """Определяет страницу проверки доступа Auto.ru по заголовку или адресу."""
     path = urlsplit(url).path.casefold()
     return bool(
-        re.search(r"captcha|капч|вы не робот|проверка безопасности|верификаци[яи]", title, re.IGNORECASE)
+        re.search(
+            r"captcha|капч|вы не робот|проверка безопасности|верификаци[яи]", title, re.IGNORECASE
+        )
         or "showcaptcha" in path
     )
 
@@ -171,7 +180,11 @@ def parse_catalog_specs(payload: object) -> dict[str, str]:
 
 
 def matches_catalog_request(
-    url: str, method: str, status: int, body: str | None, tech_id: str
+    url: str,
+    method: str,
+    status: int,
+    body: str | None,
+    tech_id: str,
 ) -> bool:
     """Проверяет, относится ли ответ к каталогу нужной модификации."""
     parts = urlsplit(url)
@@ -215,9 +228,7 @@ async def open_catalog_specs(page) -> None:
         )
 
 
-async def open_equipment_options(
-    page: Page,
-) -> list[str]:
+async def open_equipment_options(page: Page) -> list[str]:
     """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
@@ -316,10 +327,7 @@ class VisibleAutoRuLoader:
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
 
-    async def _save_error_screenshot(
-        self,
-        context: BrowserContext,
-    ) -> None:
+    async def _save_error_screenshot(self, context: BrowserContext) -> None:
         """Сохраняет открытый экран при сбое, не подменяя исходное исключение."""
         if not context.pages:
             return
@@ -378,10 +386,7 @@ class VisibleAutoRuLoader:
 
         def on_response(response: Response) -> None:
             """Ставит разбор ответа каталога в очередь фоновых задач."""
-            if (
-                urlsplit(response.url).path
-                != "/-/ajax/desktop-search/getCatalogTechInfo/"
-            ):
+            if urlsplit(response.url).path != "/-/ajax/desktop-search/getCatalogTechInfo/":
                 return
             task = asyncio.create_task(capture_catalog(response))
             pending.add(task)
@@ -394,7 +399,9 @@ class VisibleAutoRuLoader:
             async def restrict_request(route: Route) -> None:
                 """Ограничивает запросы браузера проверенными адресами и типами ресурсов."""
                 if allowed_pinned_request(
-                    route.request.url, route.request.method, route.request.resource_type,
+                    route.request.url,
+                    route.request.method,
+                    route.request.resource_type,
                 ):
                     await route.continue_()
                 else:
@@ -436,6 +443,4 @@ class VisibleAutoRuLoader:
         html = await page.content()
         if len(html.encode("utf-8")) > 8_000_000:
             raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
-        return AutoRuPage(
-            html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment
-        )
+        return AutoRuPage(html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment)

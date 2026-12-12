@@ -13,10 +13,7 @@ from app.infra.models import MailMessage, MailPendingOutgoing
 from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage
 
 
-def day_bounds(
-    day: date | None,
-    timezone: str,
-) -> tuple[datetime | None, datetime | None]:
+def day_bounds(day: date | None, timezone: str) -> tuple[datetime | None, datetime | None]:
     """Вычисляет полуоткрытый интервал локального дня в UTC."""
 
     try:
@@ -128,11 +125,7 @@ async def history(
 class PostgresMailHistory:
     """Читает историю почтового ящика и вложения из PostgreSQL."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-        mailbox: str,
-    ) -> None:
+    def __init__(self, session: AsyncSession, mailbox: str) -> None:
         """Принимает область чтения и сессию запроса."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
@@ -147,10 +140,7 @@ class PostgresMailHistory:
         """Читает историю в порядке от новых сообщений к старым."""
         return await history(self.session, self.mailbox, day, timezone, limit, before)
 
-    async def attachment(
-        self,
-        message_id: str,
-    ) -> bytes | None:
+    async def attachment(self, message_id: str) -> bytes | None:
         """Возвращает PDF только для почтовой заявки в настроенном ящике."""
         content = await self.session.scalar(
             select(MailMessage.response_pdf).where(

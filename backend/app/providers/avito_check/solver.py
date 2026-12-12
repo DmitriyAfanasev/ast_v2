@@ -46,17 +46,11 @@ class AvitoCheck:
     attempts: PositiveInt = 3
     puzzle_timeout_ms: PositiveInt = 15_000
 
-    def __call__(
-        self,
-        page: Page,
-    ) -> bool:
+    def __call__(self, page: Page) -> bool:
         """Возвращает признак доступа для вызова проверки как действия над страницей."""
         return self.check_page(page) == CheckResult.SUCCESS
 
-    def check_page(
-        self,
-        page: Page,
-    ) -> CheckResult:
+    def check_page(self, page: Page) -> CheckResult:
         """Различает снятие ограничения, отказ и истечение времени ожидания во вкладке."""
         page.wait_for_timeout(2000)
         if not self.is_access_restricted(page):
@@ -92,10 +86,7 @@ class AvitoCheck:
         log.warning("Автоматическая проверка доступа Авито не пройдена")
         return CheckResult.REJECTED
 
-    def try_puzzle_once(
-        self,
-        page: Page,
-    ) -> CheckOutcome:
+    def try_puzzle_once(self, page: Page) -> CheckOutcome:
         """Выполняет одну попытку и отличает смену пазла от завершения проверки."""
         background = self.read_puzzle_background(page)
         if not background:
@@ -120,10 +111,7 @@ class AvitoCheck:
                 return CheckOutcome.NEXT_PUZZLE
         return CheckOutcome.TIMEOUT
 
-    def is_access_restricted(
-        self,
-        page: Page,
-    ) -> bool:
+    def is_access_restricted(self, page: Page) -> bool:
         """Проверяет, показывает ли открытая страница ограничение доступа."""
         title = page.title().lower()
         if ACCESS_CHECK.search(title):
@@ -133,10 +121,7 @@ class AvitoCheck:
             return True
         return self.check_puzzle_visible(page)
 
-    def click_verification_button(
-        self,
-        page: Page,
-    ) -> bool:
+    def click_verification_button(self, page: Page) -> bool:
         """Нажимает кнопку прохождения проверки, если она есть."""
         for selector in (
             "text=Пройти проверку",
@@ -154,10 +139,7 @@ class AvitoCheck:
                 continue
         return False
 
-    def check_puzzle_visible(
-        self,
-        page: Page,
-    ) -> bool:
+    def check_puzzle_visible(self, page: Page) -> bool:
         """Проверяет, открыт ли пазл проверки."""
         for frame in page.frames:
             puzzle = frame.locator(".geetest_box").first
@@ -165,10 +147,7 @@ class AvitoCheck:
                 return True
         return False
 
-    def read_puzzle_background(
-        self,
-        page: Page,
-    ) -> str | None:
+    def read_puzzle_background(self, page: Page) -> str | None:
         """Возвращает CSS-фон текущего пазла, если он отображается."""
         for frame in page.frames:
             background = frame.locator(".geetest_bg").first
@@ -176,10 +155,7 @@ class AvitoCheck:
                 return background.evaluate("el => getComputedStyle(el).backgroundImage")
         return None
 
-    def wait_for_puzzle(
-        self,
-        page: Page,
-    ) -> bool:
+    def wait_for_puzzle(self, page: Page) -> bool:
         """Ждёт открытый пазл, его деталь и загруженный фон."""
         deadline = time.monotonic() + self.puzzle_timeout_ms / 1000
         while time.monotonic() < deadline:
@@ -216,10 +192,7 @@ class AvitoCheck:
         log.warning("Пазл проверки Авито не появился или изображение не загрузилось")
         return False
 
-    def estimate_slider_distance(
-        self,
-        page: Page,
-    ) -> float | None:
+    def estimate_slider_distance(self, page: Page) -> float | None:
         """Сопоставляет контур детали с вырезом на снимке видимой области пазла."""
         for frame in page.frames:
             window = frame.locator(".geetest_window").first

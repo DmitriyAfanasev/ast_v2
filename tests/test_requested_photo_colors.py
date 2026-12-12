@@ -155,9 +155,7 @@ async def test_gallery_continues_until_both_colors_can_be_checked(
     retouch.assert_not_awaited()
 
 
-async def test_only_photo_confirmed_car_reaches_pdf(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_only_photo_confirmed_car_reaches_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет даже заявленные продавцом цвета и переходит к следующей пятёрке."""
     cars = [
         CarListing(

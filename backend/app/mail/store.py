@@ -70,7 +70,9 @@ class MailStore:
             raise ValueError("Не настроен MAIL_ADDRESS")
 
     def message_filter(
-        self, model: Any, message_id: str
+        self,
+        model: Any,
+        message_id: str,
     ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
         """Возвращает условия выборки строки ящика по идентификатору письма."""
         return (model.mailbox == self.mailbox, model.message_id == message_id)
@@ -174,10 +176,7 @@ class MailStore:
                 )
             )
 
-    async def retry_failed_request(
-        self,
-        message_id: str,
-    ) -> MailRetryResult:
+    async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
         async with self.session.begin():
             cursor = await self.session.get(MailCursor, self.mailbox)
@@ -418,10 +417,7 @@ class MailStore:
                 return None
             return entry
 
-    async def _cancel_legacy_empty_reply(
-        self,
-        message_id: str,
-    ) -> bool:
+    async def _cancel_legacy_empty_reply(self, message_id: str) -> bool:
         """Переносит ещё не отправленный ответ без КП в историю для проверки."""
         cancelled = await self.session.scalar(
             update(MailMessage)
@@ -443,13 +439,20 @@ class MailStore:
         )
         if cancelled is None:
             return False
-        await self.session.execute(delete(MailPendingOutgoing).where(
-            *self.message_filter(MailPendingOutgoing, message_id),
-            MailPendingOutgoing.state == "sending",
-        ))
+        await self.session.execute(
+            delete(MailPendingOutgoing).where(
+                *self.message_filter(MailPendingOutgoing, message_id),
+                MailPendingOutgoing.state == "sending",
+            )
+        )
         return True
 
-    async def retry_outgoing(self, message_id: str, attempts: int, delay: int) -> None:
+    async def retry_outgoing(
+        self,
+        message_id: str,
+        attempts: int,
+        delay: int,
+    ) -> None:
         """Возвращает письмо в очередь после отказа до отправки."""
         async with self.session.begin():
             await self.session.execute(
@@ -487,7 +490,12 @@ class MailStore:
             )
 
     async def sent_outgoing(
-        self, message_id: str, uid: int, validity: int, outgoing_id: str, raw: bytes
+        self,
+        message_id: str,
+        uid: int,
+        validity: int,
+        outgoing_id: str,
+        raw: bytes,
     ) -> None:
         """Фиксирует отправку и ставит отложенные архив и флаг прочтения."""
         async with self.session.begin():

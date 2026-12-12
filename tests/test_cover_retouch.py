@@ -75,9 +75,7 @@ async def test_retry_sign_before_editing_details(
     assert client.run.await_count == int(result in {"clean", "changed"})
 
 
-async def test_alternative_exterior_before_interior(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_alternative_exterior_before_interior(monkeypatch: pytest.MonkeyPatch) -> None:
     """Отдаёт второй вызов редактора внешнему виду даже при более раннем кадре салона."""
     images = [photo(color) for color in ("red", "yellow", "blue")]
     monkeypatch.setattr(

@@ -13,11 +13,7 @@ from app.services.leasing_selection import VatStatus, explicit_price_vat
 class StructuredClient(Protocol):
     """Описывает клиент структурированного ответа модели."""
 
-    async def complete_structured(
-        self,
-        messages: list[dict[str, str]],
-        schema: dict,
-    ) -> str:
+    async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
         """Возвращает JSON-ответ по схеме."""
         ...
 
@@ -120,7 +116,8 @@ def conservative_vat(analysis: ListingAnalysis | None, source: str) -> VatStatus
 
 
 async def analyze_listing(
-    listing: CarListing, client: StructuredClient
+    listing: CarListing,
+    client: StructuredClient,
 ) -> tuple[CarListing, VatStatus]:
     """Обогащает карточку проверенными моделью данными."""
     source = listing_source_text(listing)

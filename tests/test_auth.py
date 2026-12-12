@@ -31,11 +31,7 @@ class MemoryAuth:
         self.sessions: dict[str, SessionUser] = {}
         self.counter = 0
 
-    async def authenticate(
-        self,
-        email: str,
-        password: str,
-    ) -> AccountIdentity | None:
+    async def authenticate(self, email: str, password: str) -> AccountIdentity | None:
         """Проверяет учётные данные тестового пользователя."""
         return (
             self.user
@@ -43,11 +39,7 @@ class MemoryAuth:
             else None
         )
 
-    async def create_session(
-        self,
-        user_id: UUID,
-        old_session: str | None = None,
-    ) -> str:
+    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
         """Создаёт тестовую сессию и удаляет предыдущую при наличии."""
         assert user_id == self.user["id"]
         if old_session:
@@ -57,10 +49,7 @@ class MemoryAuth:
         self.sessions[session] = {**self.user, "roles": ["user"], "permissions": []}
         return session
 
-    async def get_user(
-        self,
-        session: str,
-    ) -> SessionUser | None:
+    async def get_user(self, session: str) -> SessionUser | None:
         """Возвращает профиль тестовой сессии."""
         return self.sessions.get(session)
 
@@ -77,10 +66,7 @@ class MemoryAuth:
         token = await self.create_session(user["id"], old_session)
         return SignedInAccount(user, token)
 
-    async def delete_session(
-        self,
-        session: str,
-    ) -> None:
+    async def delete_session(self, session: str) -> None:
         """Удаляет тестовую сессию, если она существует."""
         self.sessions.pop(session, None)
 
@@ -140,10 +126,7 @@ class MemoryRegistration:
                 return session
         return None
 
-    async def get_user(
-        self,
-        session: str,
-    ) -> SessionUser | None:
+    async def get_user(self, session: str) -> SessionUser | None:
         """Возвращает владельца выданной ранее сессии."""
         return self.sessions.get(session)
 
@@ -155,18 +138,11 @@ class MemoryProfiles:
         """Создаёт хранилище для теста."""
         self.data: dict[UUID, AccountProfile] = {}
 
-    async def get_profile(
-        self,
-        user_id: UUID,
-    ) -> AccountProfile:
+    async def get_profile(self, user_id: UUID) -> AccountProfile:
         """Возвращает сохранённые или пустые поля."""
         return self.data.get(user_id, AccountProfile())
 
-    async def save_profile(
-        self,
-        user_id: UUID,
-        profile: AccountProfile,
-    ) -> AccountProfile:
+    async def save_profile(self, user_id: UUID, profile: AccountProfile) -> AccountProfile:
         """Сохраняет профиль под текущим аккаунтом."""
         self.data[user_id] = profile
         return profile
@@ -208,7 +184,9 @@ async def test_profile_requires_session_and_updates_only_current_account(
         assert (await client.put(path, json={**body, "id": str(other_id)})).status_code == 422
         assert (await client.put(path, json={**body, "phone": "1" * 33})).status_code == 422
         template = {"manager_phone": "+71234567890", "manager_email": "manager@example.com"}
-        assert (await client.put(path, json={**body, "quote_contacts": template})).status_code == 422
+        assert (
+            await client.put(path, json={**body, "quote_contacts": template})
+        ).status_code == 422
         result = await client.put(path, json=body)
         assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
         saved = {
@@ -220,11 +198,17 @@ async def test_profile_requires_session_and_updates_only_current_account(
         }
         assert result.json() == saved
         assert (await client.get(path)).json() == saved
-        rejected = await client.put(path, json={
-            "first_name": "Иван1", "last_name": "Петр٢ов", "middle_name": "Иванович3",
-            "phone": "+7abc1234567890", "telegram": "https://t.me/ivan_petrov",
-            "max_contact": "max.ru/ivan_petrov",
-        })
+        rejected = await client.put(
+            path,
+            json={
+                "first_name": "Иван1",
+                "last_name": "Петр٢ов",
+                "middle_name": "Иванович3",
+                "phone": "+7abc1234567890",
+                "telegram": "https://t.me/ivan_petrov",
+                "max_contact": "max.ru/ivan_petrov",
+            },
+        )
         assert rejected.status_code == 422
         assert {issue["loc"][1] for issue in rejected.json()["detail"]} == set(saved)
         assert (await client.get(path)).json() == saved
@@ -241,16 +225,24 @@ async def test_registration_validation_duplicates_and_origin(
     accounts = MemoryRegistration()
     send = AsyncMock()
     registration = Registration(
-        accounts, SimpleNamespace(ensure_available=lambda: None, send_verification=send), 80,
+        accounts,
+        SimpleNamespace(ensure_available=lambda: None, send_verification=send),
+        80,
     )
     dishka_overrides({Registration: registration, SessionAccounts: accounts})
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://test"
     ) as client:
         body = {"email": "USER@example.com", "password": "long-enough-password"}
-        assert (await client.post("/api/auth/register", json=body, headers={"origin": "https://evil"})).status_code == 403
-        assert (await client.post("/api/auth/register", json={**body, "password": "short"})).status_code == 422
-        assert (await client.post("/api/auth/register", json={**body, "email": "invalid"})).status_code == 422
+        assert (
+            await client.post("/api/auth/register", json=body, headers={"origin": "https://evil"})
+        ).status_code == 403
+        assert (
+            await client.post("/api/auth/register", json={**body, "password": "short"})
+        ).status_code == 422
+        assert (
+            await client.post("/api/auth/register", json={**body, "email": "invalid"})
+        ).status_code == 422
         result = await client.post("/api/auth/register", json=body)
         assert result.status_code == 201
         assert result.json()["email"] == "user@example.com"
@@ -262,14 +254,22 @@ async def test_registration_validation_duplicates_and_origin(
         assert accounts.pending[email] == session_hash(first_token)
         assert "set-cookie" not in result.headers
 
-        assert (await client.post("/api/auth/resend-verification", json={"email": "other@example.com"})).status_code == 202
+        assert (
+            await client.post("/api/auth/resend-verification", json={"email": "other@example.com"})
+        ).status_code == 202
         send.assert_awaited_once()
-        assert (await client.post("/api/auth/resend-verification", json={"email": email})).status_code == 202
+        assert (
+            await client.post("/api/auth/resend-verification", json={"email": email})
+        ).status_code == 202
         _, second_token = send.await_args.args
         confirm_url = "/api/auth/confirm-email"
         confirmation = {"token": second_token, "password": "new-strong-password"}
-        assert (await client.post(confirm_url, json={**confirmation, "token": first_token})).status_code == 400
-        assert (await client.post(confirm_url, json=confirmation, headers={"origin": "https://evil"})).status_code == 403
+        assert (
+            await client.post(confirm_url, json={**confirmation, "token": first_token})
+        ).status_code == 400
+        assert (
+            await client.post(confirm_url, json=confirmation, headers={"origin": "https://evil"})
+        ).status_code == 403
         assert (await client.get("/api/auth/me")).status_code == 401
         confirmed = await client.post(confirm_url, json=confirmation)
         assert confirmed.status_code == 200
@@ -290,11 +290,14 @@ async def test_registration_recovers_after_smtp_failure(
     """Возвращает понятный отказ, сохраняя возможность подтвердить адрес новой ссылкой."""
     send = AsyncMock(side_effect=VerificationUnavailable)
     registration = Registration(
-        MemoryRegistration(), SimpleNamespace(ensure_available=lambda: None, send_verification=send), 80,
+        MemoryRegistration(),
+        SimpleNamespace(ensure_available=lambda: None, send_verification=send),
+        80,
     )
     dishka_overrides({Registration: registration})
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="https://test",
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://test",
     ) as client:
         body = {"email": "new@example.com"}
         assert (await client.post("/api/auth/register", json=body)).status_code == 503
@@ -302,7 +305,8 @@ async def test_registration_recovers_after_smtp_failure(
         assert (await client.post("/api/auth/resend-verification", json=body)).status_code == 202
         _, token = send.await_args.args
         response = await client.post(
-            "/api/auth/confirm-email", json={"token": token, "password": "new-strong-password"},
+            "/api/auth/confirm-email",
+            json={"token": token, "password": "new-strong-password"},
         )
         assert response.status_code == 200
 
@@ -313,10 +317,7 @@ async def test_verification_mail_uses_public_site_and_working_sender(
     """Проверяет получателя и ссылку непосредственно в письме, переданном SMTP."""
     messages: list[EmailMessage] = []
 
-    def capture(
-        mailbox: Mailbox,
-        message: EmailMessage,
-    ) -> None:
+    def capture(mailbox: Mailbox, message: EmailMessage) -> None:
         """Перехватывает готовое письмо перед подключением к SMTP."""
         messages.append(message)
 
@@ -351,7 +352,8 @@ async def test_password_reset_routes_do_not_disclose_unknown_address(
     )
     dishka_overrides({PasswordRecovery: recovery})
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="https://test",
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://test",
     ) as client:
         send_url = "/api/auth/request-password-reset"
         unknown = await client.post(send_url, json={"email": "other@example.com"})
@@ -366,7 +368,9 @@ async def test_password_reset_routes_do_not_disclose_unknown_address(
 
         reset_url = "/api/auth/reset-password"
         body = {"token": token, "password": "new-strong-password"}
-        foreign = await client.post(reset_url, json=body, headers={"origin": "https://other.example"})
+        foreign = await client.post(
+            reset_url, json=body, headers={"origin": "https://other.example"}
+        )
         assert foreign.status_code == 403
         reset.assert_not_awaited()
         changed = await client.post(reset_url, json=body)

@@ -35,7 +35,13 @@ from app.providers.model_routes import find_model_route
         ),
     ],
 )
-def test_model_routes_come_from_each_marketplace(provider, brand, model, html, expected):
+def test_model_routes_come_from_each_marketplace(
+    provider,
+    brand,
+    model,
+    html,
+    expected,
+):
     assert find_model_route(html, brand=brand, model=model, provider=provider) == expected
 
 

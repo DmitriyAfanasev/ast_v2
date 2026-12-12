@@ -80,11 +80,17 @@ class DirectListingProcessor:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
         try:
             if platform == "avito":
-                provider_avito = self._avito or AvitoProvider(get_settings())
+                provider_avito = self._avito
+                owns_provider = provider_avito is None
+                if provider_avito is None:
+                    provider_avito = AvitoProvider(get_settings())
                 try:
                     return await provider_avito.get_listing_by_url(canonical)
                 except InvalidListing as exc:
                     raise QuoteError("Не удалось подтвердить данные автомобиля на Авито") from exc
+                finally:
+                    if owns_provider:
+                        await provider_avito.aclose()
             if platform == "auto_ru":
                 records = await asyncio.get_running_loop().getaddrinfo(
                     "auto.ru", 443, type=socket.SOCK_STREAM

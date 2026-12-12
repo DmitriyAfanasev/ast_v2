@@ -1,5 +1,6 @@
 """Создание и получение коммерческих предложений."""
 
+import asyncio
 import logging
 from typing import Annotated
 from uuid import UUID
@@ -11,13 +12,17 @@ from app.accounts.models import SessionUser
 from app.api.dependencies import current_user, require_quote_owner, same_origin
 from app.api.schemas.quotes import (
     CreateQuote,
+    QuoteEquipment,
+    QuoteEquipmentWarnings,
     QuoteHistoryResponse,
     QuoteQuotaResponse,
     QuoteResponse,
+    UpdateQuoteEquipment,
 )
+from app.documents.edit_equipment import EquipmentEditError, read_equipment
 from app.domain.errors import InvalidListing
 from app.quotes.links import resolve_link
-from app.quotes.models import Status
+from app.quotes.models import EquipmentVersionConflict, Status
 from app.quotes.ports import Files
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from app.quotes.user_ports import UserQuotes
@@ -65,6 +70,36 @@ async def quote_updates(
     response.headers["Cache-Control"] = "no-store"
     quotes = await repo.get_many_for_user(user["id"], ids)
     return [QuoteResponse.model_validate(quote, from_attributes=True) for quote in quotes]
+
+
+@router.get("/equipment-warnings", response_model=QuoteEquipmentWarnings)
+async def quote_equipment_warnings(
+    response: Response,
+    repo: FromDishka[UserQuotes],
+    files: FromDishka[Files],
+    user: Annotated[SessionUser, Depends(current_user)],
+    ids: Annotated[list[UUID], Query(min_length=1, max_length=50)],
+) -> QuoteEquipmentWarnings:
+    """Проверяет оснащение готовых PDF владельца, пропуская недоступные файлы."""
+    response.headers["Cache-Control"] = "no-store"
+    counts: dict[UUID, int] = {}
+    for quote in await repo.get_many_for_user(user["id"], ids):
+        if quote.status != Status.READY or not quote.result_key:
+            continue
+        try:
+            content = await files.read(quote.result_key)
+            equipment, _ = await asyncio.to_thread(read_equipment, content)
+        except (EquipmentEditError, OSError):
+            log.debug(
+                "Could not check quote equipment",
+                extra={"event_fields": {"quote_id": str(quote.id)}},
+            )
+            continue
+        counts[quote.id] = len(equipment)
+    return QuoteEquipmentWarnings(
+        missing_ids=[key for key, count in counts.items() if count == 0],
+        counts=counts,
+    )
 
 
 @router.get("/quota", response_model=QuoteQuotaResponse | None)
@@ -187,5 +222,65 @@ async def download_pdf(
     return Response(
         content,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{quote_id}.pdf"'},
+        headers={"Content-Disposition": f'inline; filename="{quote_id}.pdf"', "Cache-Control": "no-store"},
     )
+
+
+async def _editable_pdf_key(
+    quote_id: UUID,
+    repo: UserQuotes,
+) -> str:
+    """Возвращает ключ готового PDF или сообщает о недоступной заявке."""
+    quote = await repo.get(quote_id)
+    if not quote:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")
+    if quote.status != Status.READY or not quote.result_key:
+        raise HTTPException(status.HTTP_409_CONFLICT, "PDF ещё не готов")
+    return quote.result_key
+
+
+@router.get("/{quote_id}/equipment", response_model=QuoteEquipment)
+async def get_quote_equipment(
+    quote_id: UUID,
+    response: Response,
+    repo: FromDishka[UserQuotes],
+    files: FromDishka[Files],
+    _: Annotated[None, Depends(require_quote_owner)],
+) -> QuoteEquipment:
+    """Читает отображаемое оснащение и версию готового PDF владельца."""
+    key = await _editable_pdf_key(quote_id, repo)
+    try:
+        content = await files.read(key)
+        equipment, version = await asyncio.to_thread(read_equipment, content)
+    except EquipmentEditError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return QuoteEquipment(equipment=equipment, version=version)
+
+
+@router.put(
+    "/{quote_id}/equipment",
+    response_model=QuoteEquipment,
+    dependencies=[Depends(same_origin)],
+)
+async def update_quote_equipment(
+    quote_id: UUID,
+    body: UpdateQuoteEquipment,
+    repo: FromDishka[UserQuotes],
+    files: FromDishka[Files],
+    _: Annotated[None, Depends(require_quote_owner)],
+) -> QuoteEquipment:
+    """Заменяет оснащение, если PDF не изменился с момента открытия редактора."""
+    key = await _editable_pdf_key(quote_id, repo)
+    try:
+        equipment, version = await files.replace_equipment(key, body.equipment, body.version)
+    except EquipmentVersionConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "PDF уже изменён. Откройте редактор снова.") from exc
+    except EquipmentEditError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Файл временно недоступен") from exc
+    log.info("Quote equipment updated", extra={"event_fields": {"quote_id": str(quote_id)}})
+    return QuoteEquipment(equipment=equipment, version=version)

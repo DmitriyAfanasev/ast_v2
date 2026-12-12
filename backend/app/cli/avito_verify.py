@@ -43,7 +43,10 @@ async def verify(
         async with make_async_container(ApplicationProvider()) as container:
             settings = await container.get(Settings)
             provider = AvitoProvider(settings)
-            car = await provider.get_listing_by_url(canonical, manual_check=wait_for_listing)
+            try:
+                car = await provider.get_listing_by_url(canonical, manual_check=wait_for_listing)
+            finally:
+                await provider.aclose()
     except (InvalidListing, ProviderUnavailable, OSError) as exc:
         print(f"Доступ к карточке не подтверждён ({type(exc).__name__}).")
         return 1

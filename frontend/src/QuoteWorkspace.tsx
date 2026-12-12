@@ -1,8 +1,10 @@
-import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, useHistoryClock } from './historyTiming';
 import QuoteContactFields, { emptyQuoteContacts, type QuoteContacts } from './QuoteContactFields';
+import QuoteDocumentActions from './QuoteDocumentActions';
+import QuoteToast, { type QuoteToastMessage } from './QuoteToast';
 import Icon from './WorkspaceIcon';
 import QuoteSample from './QuoteSample';
 import './quote.css';
@@ -25,6 +27,7 @@ type Quote = {
   search_finished_at: string | null;
   processing_finished_at: string | null;
 };
+type EquipmentWarnings = { counts: Record<string, number> };
 type HistoryPage = { items: Quote[]; next_cursor: string | null };
 type QuoteQuota = { limit: number; remaining: number };
 
@@ -101,6 +104,20 @@ function vehicleFromUrl(quote: Quote): string | null {
   } catch { return null; }
 }
 
+function QuoteOptionSummary({ icon, filled, children }: {
+  icon: 'price' | 'list' | 'user';
+  filled: boolean;
+  children: string;
+}) {
+  return <summary className="workspace-price-heading">
+    <span className="price-summary-title"><span className="workspace-option-icon"><Icon name={icon}/></span>{children}</span>
+    <span className="quote-option-meta">
+      {filled && <span className="quote-option-filled" role="img" aria-label="Есть данные" title="Есть данные"><Icon name="check"/></span>}
+      <Icon name="down"/>
+    </span>
+  </summary>;
+}
+
 export default function QuoteWorkspace() {
   const [url, setUrl] = useState('');
   const [manualPrice, setManualPrice] = useState('');
@@ -116,9 +133,13 @@ export default function QuoteWorkspace() {
   const [retrying, setRetrying] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
   const [historyError, setHistoryError] = useState('');
+  const [equipmentCounts, setEquipmentCounts] = useState<Record<string, number>>({});
+  const [equipmentRevision, refreshEquipment] = useReducer((revision: number) => revision + 1, 0);
+  const equipmentRequest = useRef<AbortController | null>(null);
   const [pollError, setPollError] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [announcement, setAnnouncement] = useState('');
+  const [toast, setToast] = useState<QuoteToastMessage | null>(null);
+  const dismissToast = useCallback(() => setToast(null), []);
   const [quota, setQuota] = useState<QuoteQuota | null | 'unavailable'>();
   const [quotaRevision, refreshQuota] = useReducer((revision: number) => revision + 1, 0);
 
@@ -132,6 +153,7 @@ export default function QuoteWorkspace() {
       setNextCursor(page.next_cursor);
       setPageCursors(cursors);
       setPollError(false);
+      refreshEquipment();
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setHistoryError(messageFor(error));
@@ -205,10 +227,32 @@ export default function QuoteWorkspace() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [pendingIds, sessionExpired]);
 
+  const readyIds = items.filter(item => item.status === 'ready' && item.result_key).map(item => item.id).join(',');
+  useEffect(() => {
+    if (!readyIds || sessionExpired) return;
+    const controller = new AbortController();
+    equipmentRequest.current = controller;
+    const params = new URLSearchParams(readyIds.split(',').map(id => ['ids', id]));
+    request<EquipmentWarnings>(`/api/quotes/equipment-warnings?${params}`, { signal: controller.signal })
+      .then(result => {
+        if (!controller.signal.aborted) setEquipmentCounts(result.counts);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted && isUnauthorized(error)) setSessionExpired(true);
+      });
+    return () => controller.abort();
+  }, [readyIds, equipmentRevision, sessionExpired]);
+
+  function equipmentSaved(id: string, count: number) {
+    equipmentRequest.current?.abort();
+    setEquipmentCounts(current => ({ ...current, [id]: count }));
+    refreshEquipment();
+    setToast({ title: 'Оснащение сохранено', detail: 'Откройте PDF заново, чтобы увидеть изменения.' });
+  }
+
   async function createQuote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError('');
-    setAnnouncement('');
     const price = manualPrice.replace(/\s/g, '').replace(',', '.').replace(/^0+(?=\d)/, '');
     if (price && (!/^\d{1,10}(\.\d{1,2})?$/.test(price) || Number(price) <= 0)) {
       setFormError('Введите положительную цену в рублях. Допустимо до 10 цифр до запятой и до 2 после.');
@@ -231,7 +275,7 @@ export default function QuoteWorkspace() {
       setManualPrice('');
       setEquipment('');
       setContacts(emptyQuoteContacts);
-      setAnnouncement('Заявка добавлена в историю. Статус обновится автоматически.');
+      setToast({ title: 'Заявка добавлена в историю', detail: 'Статус обновится автоматически.' });
       refreshQuota();
       await loadHistory();
     } catch (error) {
@@ -264,7 +308,7 @@ export default function QuoteWorkspace() {
     try {
       const quote = await request<Quote>(`/api/quotes/${id}/retry`, { method: 'POST' });
       setItems(current => current.map(item => item.id === id ? quote : item));
-      setAnnouncement('Заявка снова поставлена в очередь.');
+      setToast({ title: 'Заявка снова поставлена в очередь' });
       refreshQuota();
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
@@ -323,10 +367,7 @@ export default function QuoteWorkspace() {
             </fieldset>
             <div className="quote-options">
               <details className="workspace-price-section">
-                <summary className="workspace-price-heading">
-                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="price"/></span> Указать цену вручную</span>
-                  <Icon name="down"/>
-                </summary>
+                <QuoteOptionSummary icon="price" filled={/\d/.test(manualPrice)}>Указать цену вручную</QuoteOptionSummary>
                 <div className="workspace-price-fields">
                   <label htmlFor="quote-price">Цена для клиента</label>
                   <p className="workspace-price-help" id="quote-price-help">Эта сумма будет указана в предварительном КП. Если оставить поле пустым, рассчитаем её по объявлению.</p>
@@ -338,10 +379,7 @@ export default function QuoteWorkspace() {
                 </div>
               </details>
               <details className="workspace-price-section">
-                <summary className="workspace-price-heading">
-                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="list"/></span> Добавить оснащение</span>
-                  <Icon name="down"/>
-                </summary>
+                <QuoteOptionSummary icon="list" filled={Boolean(equipment.trim())}>Добавить оснащение</QuoteOptionSummary>
                 <div className="workspace-price-fields">
                   <label htmlFor="quote-equipment">Опции автомобиля</label>
                   <p className="workspace-price-help" id="quote-equipment-help">Укажите каждую опцию с новой строки. Мы постараемся исправить опечатки и объединить повторы перед добавлением в PDF.</p>
@@ -349,10 +387,9 @@ export default function QuoteWorkspace() {
                 </div>
               </details>
               <details className="workspace-price-section">
-                <summary className="workspace-price-heading">
-                  <span className="price-summary-title"><span className="workspace-option-icon"><Icon name="user"/></span> Контакты лизинг-менеджера</span>
-                  <Icon name="down"/>
-                </summary>
+                <QuoteOptionSummary icon="user" filled={Object.values(contacts).some(value => value?.trim())}>
+                  Контакты лизинг-менеджера
+                </QuoteOptionSummary>
                 <div className="workspace-price-fields">
                   <p className="workspace-price-help quote-contact-preview-note">
                     Заполненные поля увидит получатель PDF.
@@ -379,10 +416,9 @@ export default function QuoteWorkspace() {
 
       <section id="history" className="history-section" aria-labelledby="history-title">
         <div className="history-heading"><h2 id="history-title">История запросов</h2><button className="history-refresh" onClick={() => void loadHistory()} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/> Обновить</button></div>
-        {announcement && <p className="workspace-announcement" role="status">{announcement}</p>}
         {historyError && <div className="workspace-notice workspace-notice-error" role="alert">{historyError}</div>}
         {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}
-        <div className="history-card" aria-busy={loading}>
+        <div className="history-card quote-history-card" aria-busy={loading}>
           {loading && items.length === 0 ? <div className="history-empty"><div className="empty-icon"><Icon name="clock"/></div><h3>Загружаем историю</h3><p>Это займёт немного времени.</p></div>
           : items.length === 0 && !historyError && !sessionExpired && pageCursors.length === 1 ? <div className="history-empty"><div className="empty-icon"><Icon name="document"/></div><h3>Здесь появятся ваши запросы</h3><p>Создайте первое КП по ссылке на объявление — его можно будет найти здесь в любое время.</p><a href="#quote-url" className="empty-link">Создать предложение</a></div>
           : items.length > 0 ? <><div className="history-columns" aria-hidden="true"><span>ОБЪЯВЛЕНИЕ</span><span>АВТО</span><span>СОЗДАНО</span><span>СТАТУС</span><span>ДОКУМЕНТ</span></div><ul className="history-list">{items.map(item => {
@@ -394,7 +430,23 @@ export default function QuoteWorkspace() {
               <div className="history-vehicle"><span className="row-label">Авто</span><strong>{parsedVehicle ?? fromUrl ?? 'Не определено'}</strong><small>{parsedVehicle ? (item.vehicle_year ? `${item.vehicle_year} г.` : 'Из объявления') : fromUrl ? 'По ссылке' : 'Ожидает данных'}</small></div>
               <div className="history-date"><span className="row-label">Создано</span><time dateTime={item.created_at}><strong>{dateFormatter.format(date)}</strong><small>{timeFormatter.format(date)}</small></time></div>
               <div className="history-status"><span className="row-label">Статус</span><span className={`status-badge status-${item.status}`}><span/>{statusLabels[item.status]}</span><QuoteProgress quote={item} now={now}/>{item.error && <p className="row-error">{item.error}</p>}</div>
-              <div className="history-action"><span className="row-label">Документ</span>{item.status === 'ready' && item.result_key ? <a className="pdf-link" href={`/api/quotes/${item.id}/pdf`} target="_blank" rel="noopener noreferrer"><Icon name="document"/> Открыть PDF <Icon name="external"/></a> : item.status === 'failed' ? <button className="retry-link" onClick={() => void retryQuote(item.id)} disabled={loading || creating || retrying !== null || sessionExpired}><Icon name="refresh"/>{retrying === item.id ? 'Повторяем…' : 'Повторить'}</button> : <span className="action-muted">{item.status === 'ready' ? 'Недоступен' : 'Ещё не готов'}</span>}</div>
+              <div className="history-action">
+                <span className="row-label">Документ</span>
+                {item.status === 'ready' && item.result_key ? (
+                  <QuoteDocumentActions
+                    quoteId={item.id}
+                    vehicle={parsedVehicle ?? fromUrl}
+                    equipmentCount={equipmentCounts[item.id]}
+                    sessionExpired={sessionExpired}
+                    onSessionExpired={setSessionExpired}
+                    onSaved={count => equipmentSaved(item.id, count)}
+                  />
+                ) : item.status === 'failed' ? (
+                  <button className="retry-link" onClick={() => void retryQuote(item.id)} disabled={loading || creating || retrying !== null || sessionExpired}>
+                    <Icon name="refresh"/>{retrying === item.id ? 'Повторяем…' : 'Повторить'}
+                  </button>
+                ) : <span className="action-muted">{item.status === 'ready' ? 'Недоступен' : 'Ещё не готов'}</span>}
+              </div>
             </li>;
           })}</ul></> : <div className="history-empty"><p>{historyError || sessionExpired ? 'Не удалось загрузить историю. Попробуйте обновить список.' : 'На этой странице нет записей.'}</p></div>}
           <HistoryPagination page={pageCursors.length} hasNext={nextCursor !== null} disabled={loading || creating || retrying !== null || sessionExpired} onPrevious={() => void loadHistory(pageCursors.slice(0, -1))} onNext={() => { if (nextCursor) void loadHistory([...pageCursors, nextCursor]); }}/>
@@ -402,5 +454,6 @@ export default function QuoteWorkspace() {
         <p className="history-footnote"><Icon name="clock"/> Время показано в часовом поясе вашего устройства. Статусы обновляются автоматически.</p>
       </section>
     </div>
+    <QuoteToast message={toast} onDismiss={dismissToast}/>
   </main>;
 }

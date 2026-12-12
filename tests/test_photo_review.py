@@ -573,13 +573,18 @@ async def test_photo_with_large_dealer_sign_is_excluded_when_retouch_fails(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("same_vehicle", "remaining_brand", "has_safe_regions", "local_residual", "agent_residual", "accepted"),
+    (
+        "same_vehicle", "remaining_brand", "has_safe_regions", "local_residual",
+        "agent_residual", "initial_cover", "accepted",
+    ),
     [
-        (True, False, True, False, False, True),
-        (True, False, True, True, False, True),
-        (False, False, False, False, False, False),
-        (True, True, False, False, False, False),
-        (True, False, True, False, True, True),
+        (True, False, True, False, False, True, True),
+        (True, False, True, True, False, True, True),
+        (False, False, False, False, False, True, False),
+        (True, True, False, False, False, True, False),
+        (True, False, True, False, True, True, True),
+        (True, False, True, False, False, False, True),
+        (True, True, False, False, False, False, False),
     ],
 )
 async def test_agent_retouch_requires_vehicle_and_branding_checks(
@@ -589,6 +594,7 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
     has_safe_regions: bool,
     local_residual: bool,
     agent_residual: bool,
+    initial_cover: bool,
     accepted: bool,
 ) -> None:
     """Использует результат агента только после сверки автомобиля и проверки надписи."""
@@ -636,7 +642,8 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
             if small_residue:
                 regions = [[[650, 200], [680, 200], [680, 260], [650, 260]]]
             return json.dumps({"photos": [{
-                "index": 0, "cover": True, "cover_certain": True, "uncertain": False,
+                "index": 0, "cover": final or initial_cover,
+                "cover_certain": final or initial_cover, "uncertain": False,
                 "regions": [], "text_unsafe": not final and not local_residual,
                 "dealer_brand_visible": unremoved if final else True,
                 "text_regions": regions,
@@ -858,6 +865,34 @@ async def test_second_front_photo_replaces_cover_rejected_in_final_check(monkeyp
 
     result = await prepare_reviewed_photos(["0", "1"], Reviewer())
     assert result[0] == photos[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", [0, None, False, 1])
+async def test_gallery_cover_requires_explicit_exterior_choice(
+    monkeypatch: pytest.MonkeyPatch,
+    selection: int | bool | None,
+) -> None:
+    """Проверяет выбор из очищенной галереи без салона, отклонённых кадров и дублей."""
+    photos = [photo(color) for color in ("red", "green", "blue")]
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])])
+    other = PhotoReview(False, True, False, [], categorized=True, view_certain=True)
+    dashboard = replace(other, view="dashboard")
+    cover = replace(other, cover=True, view="front")
+    monkeypatch.setattr(
+        "app.services.photo_review.review_in_batches",
+        AsyncMock(side_effect=[
+            [other, cover, dashboard],
+            [replace(cover, uncertain=True), other, dashboard],
+        ]),
+    )
+    client = AsyncMock()
+    client.run.return_value = json.dumps({"index": selection})
+    result = await prepare_reviewed_photos(["0", "1", "2"], client)
+    assert client.run.await_args.args[1] == [photos[0]]
+    assert result[0] == (photos[0] if type(selection) is int and selection == 0 else None)
+    assert result.count(photos[0]) == 1
+    assert photos[1] not in result and photos[2] in result
 
 
 @pytest.mark.asyncio

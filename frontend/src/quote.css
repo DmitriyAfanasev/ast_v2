@@ -69,8 +69,17 @@
 .workspace-price-heading { min-height: 49px; padding: 10px 2px; cursor: pointer; list-style: none; color: #344356; }
 .workspace-price-heading::-webkit-details-marker { display: none; }
 .workspace-price-heading:hover, .workspace-price-section[open] summary { color: var(--work-accent); }
-.workspace-price-heading > svg { color: #617083; }
-.workspace-price-section[open] summary > svg { transform: rotate(180deg); }
+.quote-option-meta { display: flex; flex: none; align-items: center; gap: 9px; color: #617083; }
+.workspace-price-section[open] .quote-option-meta > svg { transform: rotate(180deg); }
+.quote-option-filled, .quote-toast-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: #12684c;
+  background: #e2f3ea;
+}
+.quote-option-filled { width: 22px; height: 22px; border-radius: 50%; }
+.quote-option-filled svg { width: 14px; height: 14px; stroke-width: 2.4; }
 .price-summary-title { display: inline-flex; gap: 12px; align-items: center; font-size: 14px; font-weight: 700; }
 .workspace-option-icon { color: #687889; }
 .workspace-price-fields { padding: 8px 0 18px; }
@@ -84,6 +93,51 @@
 @media (prefers-reduced-motion: no-preference) {
   .workspace-spinner { animation: workspace-spin .7s linear infinite; }
   @keyframes workspace-spin { to { transform: rotate(360deg); } }
+}
+
+.quote-toast {
+  position: fixed;
+  z-index: 20;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: min(358px, calc(100% - 32px));
+  pointer-events: none;
+}
+.quote-toast[data-visible=true] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 11px;
+  padding: 14px 12px 14px 14px;
+  background: #fff;
+  border: 1px solid #dbe8df;
+  border-radius: 14px;
+  box-shadow: 0 8px 26px #17233224, 0 2px 6px #1723320d;
+  pointer-events: auto;
+}
+.quote-toast-icon { width: 32px; height: 32px; border-radius: 9px; }
+.quote-toast-icon svg { width: 18px; height: 18px; stroke-width: 2.4; }
+.quote-toast-copy { align-self: center; font-size: 14px; line-height: 1.4; }
+.quote-toast-copy p { margin: 3px 0 0; color: var(--work-muted); font-size: 13px; }
+.quote-toast-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--work-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+}
+.quote-toast-close:hover { background: #f2f4f6; }
+.quote-toast-close svg { width: 16px; height: 16px; }
+@media (prefers-reduced-motion: no-preference) {
+  .quote-toast[data-visible=true] { animation: quote-toast-enter .22s ease-out; }
+  @keyframes quote-toast-enter {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
 }
 
 .sample-toggle { display: none; }
@@ -113,7 +167,7 @@
 .history-section { margin-top: 42px; scroll-margin-top: 22px; }
 .history-columns, .history-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(100px, 1.15fr) minmax(106px, .85fr) minmax(132px, 1fr) 145px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(100px, 1.15fr) minmax(106px, .85fr) minmax(132px, 1fr) 165px;
   align-items: center;
   gap: 18px;
   padding: 18px 24px;
@@ -188,4 +242,93 @@
   .history-section { margin-top: 30px; }
   .price-summary-title { gap: 8px; font-size: 13px; }
   .workspace-price-heading { gap: 6px; }
+}
+
+.quote-history-card.history-card { overflow: visible; }
+.quote-history-card .history-columns { border-radius: 16px 16px 0 0; }
+.quote-document-links { display: flex; align-items: center; gap: 6px; }
+.quote-document-links .pdf-link { white-space: nowrap; }
+.quote-actions-menu { position: relative; }
+.quote-actions-trigger {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--work-muted);
+  background: white;
+  border: 1px solid var(--work-line);
+  border-radius: 8px;
+}
+.quote-actions-trigger:hover:not(:disabled), .quote-actions-trigger[aria-expanded=true] { background: #f2f4f6; }
+.quote-actions-dropdown {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 5px);
+  right: 0;
+  width: max-content;
+  padding: 4px;
+  background: white;
+  border: 1px solid var(--work-line);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px #17233224;
+}
+.quote-actions-dropdown button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+.quote-actions-dropdown button:hover { background: #f2f4f6; }
+.quote-equipment-warning {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  line-height: 1.45;
+  font-size: 11px;
+  font-weight: 700;
+}
+.quote-equipment-warning.is-low { color: #a4490b; }
+.quote-equipment-warning.is-fair { color: #35658c; }
+.quote-equipment-warning svg { flex: none; width: 15px; height: 15px; }
+.quote-equipment-editor {
+  width: min(520px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: clamp(18px, 4vw, 28px);
+  color: inherit;
+  background: white;
+  border: 1px solid var(--work-line);
+  border-radius: 16px;
+  box-shadow: 0 16px 56px #17233233;
+}
+.quote-equipment-editor::backdrop { background: #17233270; }
+.quote-equipment-editor h2 { margin: 0 0 12px; font-size: 22px; }
+.quote-equipment-editor h2:focus { outline: none; }
+.quote-equipment-editor label { font-weight: 700; }
+.quote-equipment-editor p { margin: 6px 0 10px; color: var(--work-muted); font-size: 13px; }
+.quote-equipment-editor .quote-editor-vehicle { margin-bottom: 20px; }
+.quote-equipment-editor .workspace-form-error { color: #ad2929; }
+.quote-equipment-editor textarea {
+  width: 100%;
+  padding: 12px;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  resize: vertical;
+  border: 1px solid #d5d9df;
+  border-radius: 8px;
+}
+.quote-editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+@media (max-width: 800px) {
+  .quote-document-links { justify-content: space-between; }
+  .quote-history-card .history-row:first-child { border-radius: 14px 14px 0 0; }
 }

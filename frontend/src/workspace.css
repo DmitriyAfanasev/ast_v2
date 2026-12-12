@@ -166,7 +166,7 @@
   margin: 15px 2px 0;
 }
 .history-footnote svg { width: 16px; height: 16px; margin-top: 1px; }
-.workspace-announcement, .workspace-notice {
+.workspace-notice {
   font-size: 14px;
   color: #205e49;
   background: #e4f4eb;

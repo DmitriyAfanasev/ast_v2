@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from dishka import AsyncContainer, Provider, Scope, make_async_container
+from dishka import AsyncContainer, Provider, Scope, make_async_container, provide
 from faststream import FastStream
 from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
@@ -19,7 +19,7 @@ from redis.exceptions import ResponseError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import RuntimeSettings
+from app.core.config import RuntimeSettings, Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput
 from app.infra.container import ApplicationProvider
@@ -198,12 +198,26 @@ def require_worker() -> QuoteWorker:
     return state.worker
 
 
+class WorkerProvider(Provider):
+    """Создаёт общие адаптеры воркера и закрывает их при остановке."""
+
+    @provide(scope=Scope.APP)
+    async def avito(
+        self,
+        settings: Settings,
+    ) -> AsyncIterator[AvitoProvider]:
+        """Открывает браузер Авито по требованию и закрывает его при остановке воркера."""
+        provider = AvitoProvider(settings)
+        try:
+            yield provider
+        finally:
+            await provider.aclose()
+
+
 @asynccontextmanager
 async def lifespan() -> AsyncIterator[None]:
     """Создаёт общие ресурсы воркера и освобождает их при остановке."""
-    adapters = Provider()
-    adapters.provide(AvitoProvider, scope=Scope.APP)
-    container = make_async_container(ApplicationProvider(), adapters)
+    container = make_async_container(ApplicationProvider(), WorkerProvider())
     try:
         queue = StreamQueue(broker, runtime.queue_stream)
         redis = Redis.from_url(runtime.queue_url)

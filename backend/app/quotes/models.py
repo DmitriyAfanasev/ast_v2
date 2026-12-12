@@ -85,3 +85,7 @@ class QuoteError(Exception):
         """Сохраняет безопасное сообщение и признак временной ошибки."""
         super().__init__(message)
         self.temporary = temporary
+
+
+class EquipmentVersionConflict(Exception):
+    """Сообщает, что PDF изменился после открытия редактора."""

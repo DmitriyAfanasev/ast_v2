@@ -108,6 +108,15 @@ class Files(Protocol):
         """Атомарно сохраняет PDF попытки и возвращает ключ."""
         ...
 
+    async def replace_equipment(
+        self,
+        key: str,
+        equipment: list[str],
+        version: str,
+    ) -> tuple[list[str], str]:
+        """Атомарно заменяет оснащение при совпадении версии PDF."""
+        ...
+
     async def read(
         self,
         key: str,

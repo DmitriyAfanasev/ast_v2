@@ -64,3 +64,23 @@ class QuoteQuotaResponse(BaseModel):
 
     limit: int
     remaining: int
+
+
+class QuoteEquipmentWarnings(BaseModel):
+    """Содержит число пунктов оснащения в проверенных PDF и список пустых КП."""
+
+    missing_ids: list[UUID]
+    counts: dict[UUID, int]
+
+
+class QuoteEquipment(BaseModel):
+    """Содержит список оснащения и версию редактируемого PDF."""
+
+    equipment: list[str]
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class UpdateQuoteEquipment(QuoteEquipment):
+    """Ограничивает число и длину записей при сохранении оснащения."""
+
+    equipment: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")]] = Field(max_length=16)

@@ -22,6 +22,7 @@ dependencies = [
     "sqlalchemy>=2.0,<3",
     "alembic>=1.14,<2",
     "dishka>=1.6,<2",
+    "pymupdf>=1.25,<2",
 ]
 
 [dependency-groups]

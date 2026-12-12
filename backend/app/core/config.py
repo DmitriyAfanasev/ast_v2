@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     avito_proxy_password: SecretStr = SecretStr("")
     avito_browser_profile_path: Path = Path.home() / ".cache" / "ast-leasing" / "avito-profile"
     avito_wayland: bool = False
+    avito_check_attempts: int = Field(default=3, ge=1, le=5)
+    avito_manual_check_timeout_seconds: int = Field(default=0, ge=0, le=180)
     avito_session_idle_seconds: int = Field(default=300, ge=0, le=3600)
     mobile_api_username: str = ""
     mobile_api_password: str = ""

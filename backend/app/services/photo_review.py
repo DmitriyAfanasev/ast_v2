@@ -64,6 +64,8 @@ class RetouchFallback:
 
     editor: ImageEditor | None
     remaining: int = _AGENT_RETOUCH_LIMIT
+    cover_ready: bool = False
+    retry_cover: int | None = None
 
 
 class FinalPhotoCheck(StrEnum):
@@ -251,12 +253,14 @@ def review_messages(
                 "(back row of seats), door (inner door panel with switches or mechanisms), "
                 "other. Pick the most informative category, never guess. "
                 "view_certain and cover_certain express confidence in that classification. "
+                "Classify the angle independently of removable signs, logos and plates. "
                 "view_quality is an integer 1 to 5: use 5 for a clear, wide, unobstructed "
                 "view showing the whole dashboard and steering wheel; use 1 to 3 when "
                 "the dashboard is only partly visible or viewed from outside. "
                 "For each license plate or advertising plate mounted in its position, "
                 "return its four precise outer corners in clockwise order, including any text "
-                "on the plate, following perspective and rotation. Coordinates are integers "
+                "on the plate and its branded frame, following perspective and rotation. "
+                "Coordinates are integers "
                 "0..1000 relative to image width and height. Do not include surrounding grille. "
                 "Never mask the car manufacturer's emblem or badge, model name, wheels, "
                 "bodywork or unrelated text. Return regions:[] when no plates are visible. "
@@ -271,11 +275,12 @@ def review_messages(
                 "including the associated percentage or text). Use regions for anything "
                 "printed on a plate. Leave unrelated dates, native car markings and display "
                 "labels alone. Each text region is a polygon of 3 to 64 [x,y] pairs on the "
-                "same 0..1000 scale, in boundary order. Trace individual letters or groups of "
-                "strokes tightly, including their outlines or shadows, to keep nearby pixels. "
-                "For a sign behind a car, mark only the visible parts of the letters and "
-                "follow the car silhouette where they meet. Keep gaps and the vehicle out of "
-                "background masks. Use separate polygons for disconnected parts. "
+                "same 0..1000 scale, in boundary order. For lettering on a plain sign "
+                "separated from the vehicle, use one snug polygon per word or logo, "
+                "including shadows, outlines and partial letters at the edge of the image. "
+                "Keep separate words apart. Where lettering meets the vehicle or crosses "
+                "background details, trace visible strokes tightly and follow the car "
+                "silhouette. Never include vehicle details in a background mask. "
                 "Set dealer_brand_visible true whenever any dealership name or logo is visible, "
                 "including decorative letters, reflected signs and partially obscured wordmarks "
                 "such as AVILON. Keep this true even if you cannot produce a safe mask. "
@@ -642,7 +647,7 @@ async def _finish_photo_review(
     return (FinalPhotoCheck.WATERMARK if watermark_only else FinalPhotoCheck.ACCEPTED), image
 
 
-def _normalize_agent_image(
+def normalize_editor_image(
     original: bytes,
     edited: bytes,
     text_regions: list[TextPolygon],
@@ -682,17 +687,41 @@ def _normalize_agent_image(
         return output.getvalue()
 
 
-async def _agent_retouch(
+@dataclass(frozen=True)
+class RetouchResult:
+    """Различает принятый кадр и отказ, при котором ещё можно исправить фон."""
+
+    decision: FinalPhotoCheck
+    image: bytes | None = None
+    review: PhotoReview | None = None
+
+
+async def retouch_with_editor(
     image: bytes,
     initial: PhotoReview,
     reviewer: ImageReviewer,
     editor: ImageEditor,
-) -> tuple[bytes, PhotoReview] | None:
+    *,
+    retry_sign: bool = False,
+) -> RetouchResult:
     """Возвращает прошедший проверку снимок того же автомобиля и оценку его ракурса."""
     try:
         original = await asyncio.to_thread(mask_photo, image, initial.regions)
-        edited = await editor.edit_image(_EDIT_INSTRUCTION, original)
-        edited = await asyncio.to_thread(_normalize_agent_image, original, edited, initial.text_regions)
+        instruction = _EDIT_INSTRUCTION
+        if retry_sign:
+            instruction += (
+                " Restore each affected sign panel as a continuous blank surface. "
+                "Remove partial letters at the frame edges, logos, raised lettering and "
+                "their cast shadows. Match the panel gradient, texture and straight edges. "
+                "Do not blur, crop or repaint any part of the vehicle."
+            )
+        edited = await editor.edit_image(instruction, original)
+        edited = await asyncio.to_thread(
+            normalize_editor_image,
+            original,
+            edited,
+            initial.text_regions,
+        )
         review, = await review_in_batches([edited], reviewer, already_masked=True)
         if review.text_unsafe is False and review.text_regions and not review.uncertain:
             edited = await asyncio.to_thread(mask_photo, edited, review.regions, text_regions=review.text_regions)
@@ -708,7 +737,7 @@ async def _agent_retouch(
                 len(review.text_regions),
                 review.drom_watermark_only,
             )
-            return None
+            return RetouchResult(decision)
         comparison = json.loads(await reviewer.run(
             [{"role": "system", "content": (
                 "Compare the first (original) and second (retouched) listing photos. "
@@ -724,11 +753,11 @@ async def _agent_retouch(
             comparison.get("vehicle_unchanged") is True and comparison.get("same_framing") is True
         ):
             log.info("Agent retouch rejected: vehicle or framing could not be verified")
-            return None
+            return RetouchResult(FinalPhotoCheck.REJECTED)
     except (OSError, ValueError, RuntimeError, TimeoutError, Image.DecompressionBombError, cv2.error) as error:
         log.warning("Agent photo retouch failed (%s)", type(error).__name__)
-        return None
-    return result, review
+        return RetouchResult(FinalPhotoCheck.REJECTED)
+    return RetouchResult(FinalPhotoCheck.ACCEPTED, result, review)
 
 
 @dataclass(frozen=True)
@@ -770,24 +799,45 @@ async def process_selected_photos(
             processed[i] = result
             if result is not None and not review.review_failed:
                 final_reviews[i] = review
-    if fallback.editor is not None:
-        for i in indexes:
-            if fallback.remaining == 0:
+    if fallback.editor is not None and fallback.remaining:
+        ready = [i for i in indexes if processed[i] is not None]
+        if (
+            select_cover(ready, reviews) is not None
+            or select_cover(list(final_reviews), final_reviews) is not None
+        ):
+            fallback.cover_ready = True
+        candidates = [i for i in indexes if i in agent_candidates]
+        covers = [i for i in candidates if select_cover([i], reviews) is not None]
+        extras = [i for i in candidates if i not in covers]
+        for i in covers + extras:
+            if not fallback.remaining:
                 break
-            if i in agent_candidates:
-                fallback.remaining -= 1
-                retouched = await _agent_retouch(images[i], reviews[i], client, fallback.editor)
-                log.info(
-                    "Agent photo retouch index=%s accepted=%s initial_view=%s final_view=%s",
-                    i, retouched is not None, reviews[i].view,
-                    retouched[1].view if retouched else None,
-                )
-                if retouched is not None:
-                    processed[i], final_reviews[i] = retouched
+            if not fallback.cover_ready and i not in covers:
+                # У старых ответов без классификации ракурс уточняется после ретуши.
+                if reviews[i].categorized or fallback.retry_cover is not None:
+                    continue
+            fallback.remaining -= 1
+            retouched = await retouch_with_editor(images[i], reviews[i], client, fallback.editor)
+            log.info(
+                "Ретушь фото %s, ракурс %s, результат %s",
+                i,
+                reviews[i].view,
+                retouched.decision.value,
+            )
+            if retouched.image is not None and retouched.review is not None:
+                processed[i], final_reviews[i] = retouched.image, retouched.review
+                if i in covers or select_cover([i], final_reviews) is not None:
+                    fallback.cover_ready = True
+            elif (
+                i in covers
+                and reviews[i].text_regions
+                and retouched.decision == FinalPhotoCheck.TEXT_REMAINS
+            ):
+                fallback.retry_cover = i
     return ProcessedPhotos(processed, watermark_backups, final_reviews)
 
 
-async def _check_gallery_cover(
+async def check_gallery_cover(
     chosen: list[int | None],
     processed: dict[int, bytes | None],
     final_reviews: dict[int, PhotoReview],
@@ -825,6 +875,46 @@ async def _check_gallery_cover(
         return indexes[selected]
     log.info("No exterior confirmed in gallery indexes=%s", indexes)
     return None
+
+
+async def recover_cover(
+    chosen: list[int | None],
+    images: list[bytes],
+    reviews: list[PhotoReview],
+    processed: ProcessedPhotos,
+    client: ImageReviewer,
+    fallback: RetouchFallback,
+) -> int | None:
+    """Ищет готовую обложку в галерее, затем пробует восстановить исходный кадр."""
+    final = processed.final_reviews
+    cover = select_cover(sorted(final), final)
+    if cover is None:
+        cover = await check_gallery_cover(chosen, processed.images, final, client)
+    if cover is not None:
+        log.info("Подтверждён внешний ракурс фото %s после ретуши", cover)
+        return cover
+
+    retry = fallback.retry_cover
+    if retry is not None and fallback.remaining and fallback.editor is not None:
+        fallback.remaining -= 1
+        result = await retouch_with_editor(
+            images[retry],
+            reviews[retry],
+            client,
+            fallback.editor,
+            retry_sign=True,
+        )
+        log.info("Повторная ретушь обложки %s, результат %s", retry, result.decision.value)
+        if result.image is not None and result.review is not None:
+            processed.images[retry] = result.image
+            final[retry] = result.review
+            return retry
+
+    backup = select_cover(sorted(processed.watermark_backups), reviews)
+    if backup is not None:
+        processed.images[backup] = processed.watermark_backups[backup]
+        log.info("Выбрано резервное фото %s с водяным знаком Дрома", backup)
+    return backup
 
 
 async def _load_photo_batch(
@@ -912,18 +1002,16 @@ async def prepare_reviewed_photos(
         final_reviews.update(batch_result.final_reviews)
 
     if not chosen or chosen[0] is None:
-        final_cover = select_cover(sorted(final_reviews), final_reviews)
-        if final_cover is None:
-            final_cover = await _check_gallery_cover(chosen, processed, final_reviews, client)
-        if final_cover is not None:
-            chosen = [final_cover, *(i for i in chosen[1:] if i != final_cover)]
-            log.info("Using photo %s with cover angle verified after retouch", final_cover)
-    if not chosen or chosen[0] is None:
-        backup = select_cover(sorted(watermark_backups), reviews)
-        if backup is not None:
-            chosen = [backup, *chosen[1:]]
-            processed[backup] = watermark_backups[backup]
-            log.info("Using photo %s with only the Drom watermark as the cover", backup)
+        cover = await recover_cover(
+            chosen,
+            images,
+            reviews,
+            ProcessedPhotos(processed, watermark_backups, final_reviews),
+            client,
+            fallback,
+        )
+        if cover is not None:
+            chosen = [cover, *(i for i in chosen[1:] if i != cover)]
     if chosen and chosen[0] is not None:
         # Резервные снимки прошли проверку номеров и содержат только знак площадки.
         for index in sorted(watermark_backups):

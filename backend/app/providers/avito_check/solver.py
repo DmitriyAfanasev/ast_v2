@@ -3,11 +3,16 @@
 import logging
 import re
 import time
+from enum import Enum, auto
 
 import cv2
 import numpy as np
 from patchright.sync_api import Error as BrowserError
 from patchright.sync_api import Page
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
+
+from app.providers.avito_check.results import CheckResult
 
 log = logging.getLogger(__name__)
 ACCESS_CHECK = re.compile(
@@ -15,7 +20,7 @@ ACCESS_CHECK = re.compile(
     r"|подтвердите,? что вы не робот|слишком много запросов|проверяем браузер|проверка браузера",
     re.I,
 )
-_BLOCK_PHRASES = (
+BLOCK_PHRASES = (
     "доступ ограничен",
     "проблема с ip",
     "проверка безопасности",
@@ -23,80 +28,99 @@ _BLOCK_PHRASES = (
     "слишком много запросов",
     "нужна небольшая проверка",
 )
-_DEFAULT_ATTEMPTS = 3
-_DEFAULT_PUZZLE_TIMEOUT_MS = 15_000
 
 
+class CheckOutcome(Enum):
+    """Описывает результат одной попытки проверки доступа."""
+
+    PASSED = auto()
+    NEXT_PUZZLE = auto()
+    STOP = auto()
+    TIMEOUT = auto()
+
+
+@dataclass(frozen=True, kw_only=True)
 class AvitoCheck:
-    """Проходит проверку доступа Авито в открытой вкладке.
+    """Проверяет доступ в открытой вкладке с ограничением числа попыток."""
 
-    Вызывающий код передаёт объект как действие над страницей и получает только
-    итоговый результат. Клики, ожидание пазла и повторные попытки скрыты внутри.
-    """
-
-    def __init__(
-        self,
-        *,
-        attempts: int = _DEFAULT_ATTEMPTS,
-        puzzle_timeout_ms: int = _DEFAULT_PUZZLE_TIMEOUT_MS,
-    ) -> None:
-        """Запоминает число попыток пазла и время ожидания его загрузки."""
-        if attempts < 1:
-            raise ValueError("Число попыток проверки Авито должно быть положительным")
-        if puzzle_timeout_ms <= 0:
-            raise ValueError("Время ожидания пазла Авито должно быть положительным")
-        self._attempts = attempts
-        self._puzzle_timeout_ms = puzzle_timeout_ms
+    attempts: PositiveInt = 3
+    puzzle_timeout_ms: PositiveInt = 15_000
 
     def __call__(
         self,
         page: Page,
     ) -> bool:
-        """Проверяет страницу, при необходимости проходит пазл и возвращает успех.
+        """Возвращает признак доступа для вызова проверки как действия над страницей."""
+        return self.check_page(page) == CheckResult.SUCCESS
 
-        Возвращает ``True``, если ограничение доступа больше не отображается.
-        Побочный эффект — прохождение пазла и обновление cookies профиля.
-        """
+    def check_page(
+        self,
+        page: Page,
+    ) -> CheckResult:
+        """Различает снятие ограничения, отказ и истечение времени ожидания во вкладке."""
         page.wait_for_timeout(2000)
-        if not self._blocked(page):
-            return True
-        if not self._click_verification_button(page):
+        if not self.is_access_restricted(page):
+            return CheckResult.SUCCESS
+        if not self.click_verification_button(page):
             log.warning("Авито запросило проверку, но кнопка прохождения не найдена")
-            return False
-        if not self._wait_for_puzzle(page):
-            return False
-        for attempt in range(1, self._attempts + 1):
-            background = self._puzzle_background(page)
-            if not background:
-                log.warning("Изображение пазла проверки Авито не найдено")
-                return False
-            distance = self._estimate_slider_distance(page)
-            if distance is None:
-                log.warning("Не удалось вычислить сдвиг пазла проверки Авито")
-                return False
-            if not self._drag_slider(page, dx=distance):
-                return False
-            next_puzzle_ready = False
-            for _ in range(30):
-                page.wait_for_timeout(500)
-                if not self._blocked(page) and not self._puzzle_visible(page):
-                    log.info("Проверка доступа Авито пройдена с попытки %s", attempt)
-                    return True
-                try:
-                    current = self._puzzle_background(page)
-                    if current and current != background:
-                        next_puzzle_ready = self._wait_for_puzzle(page)
-                        break
-                except BrowserError:
-                    # После неудачной попытки проверка может заменить свой DOM.
-                    continue
-            if attempt < self._attempts and next_puzzle_ready:
-                continue
-            break
+            return CheckResult.REJECTED
+        if not self.wait_for_puzzle(page):
+            return CheckResult.TIMEOUT
+        for attempt in range(1, self.attempts + 1):
+            log.info(
+                "Попытка проверки Авито %s из %s",
+                attempt,
+                self.attempts,
+                extra={
+                    "event_fields": {
+                        "platform": "avito",
+                        "check_attempt": attempt,
+                        "check_attempt_limit": self.attempts,
+                    }
+                },
+            )
+            outcome = self.try_puzzle_once(page)
+            if outcome is CheckOutcome.PASSED:
+                log.info("Проверка доступа Авито пройдена с попытки %s", attempt)
+                return CheckResult.SUCCESS
+            if outcome is CheckOutcome.TIMEOUT:
+                return CheckResult.TIMEOUT
+            if outcome is CheckOutcome.STOP or attempt == self.attempts:
+                break
+            if not self.wait_for_puzzle(page):
+                return CheckResult.TIMEOUT
         log.warning("Автоматическая проверка доступа Авито не пройдена")
-        return False
+        return CheckResult.REJECTED
 
-    def _blocked(
+    def try_puzzle_once(
+        self,
+        page: Page,
+    ) -> CheckOutcome:
+        """Выполняет одну попытку и отличает смену пазла от завершения проверки."""
+        background = self.read_puzzle_background(page)
+        if not background:
+            log.warning("Изображение пазла проверки Авито не найдено")
+            return CheckOutcome.STOP
+        distance = self.estimate_slider_distance(page)
+        if distance is None:
+            log.warning("Не удалось вычислить сдвиг пазла проверки Авито")
+            return CheckOutcome.STOP
+        if not self.drag_slider(page, dx=distance):
+            return CheckOutcome.STOP
+        for _ in range(30):
+            page.wait_for_timeout(500)
+            if not self.is_access_restricted(page):
+                return CheckOutcome.PASSED
+            try:
+                current = self.read_puzzle_background(page)
+            except BrowserError:
+                # После неудачной попытки проверка может заменить свой DOM.
+                continue
+            if current and current != background:
+                return CheckOutcome.NEXT_PUZZLE
+        return CheckOutcome.TIMEOUT
+
+    def is_access_restricted(
         self,
         page: Page,
     ) -> bool:
@@ -105,11 +129,11 @@ class AvitoCheck:
         if ACCESS_CHECK.search(title):
             return True
         body = page.locator("body").inner_text(timeout=5000).lower()[:3000]
-        if any(phrase in body for phrase in _BLOCK_PHRASES):
+        if any(phrase in body for phrase in BLOCK_PHRASES):
             return True
-        return self._puzzle_visible(page)
+        return self.check_puzzle_visible(page)
 
-    def _click_verification_button(
+    def click_verification_button(
         self,
         page: Page,
     ) -> bool:
@@ -130,7 +154,7 @@ class AvitoCheck:
                 continue
         return False
 
-    def _puzzle_visible(
+    def check_puzzle_visible(
         self,
         page: Page,
     ) -> bool:
@@ -141,7 +165,7 @@ class AvitoCheck:
                 return True
         return False
 
-    def _puzzle_background(
+    def read_puzzle_background(
         self,
         page: Page,
     ) -> str | None:
@@ -152,12 +176,12 @@ class AvitoCheck:
                 return background.evaluate("el => getComputedStyle(el).backgroundImage")
         return None
 
-    def _wait_for_puzzle(
+    def wait_for_puzzle(
         self,
         page: Page,
     ) -> bool:
         """Ждёт открытый пазл, его деталь и загруженный фон."""
-        deadline = time.monotonic() + self._puzzle_timeout_ms / 1000
+        deadline = time.monotonic() + self.puzzle_timeout_ms / 1000
         while time.monotonic() < deadline:
             for frame in page.frames:
                 try:
@@ -192,7 +216,7 @@ class AvitoCheck:
         log.warning("Пазл проверки Авито не появился или изображение не загрузилось")
         return False
 
-    def _estimate_slider_distance(
+    def estimate_slider_distance(
         self,
         page: Page,
     ) -> float | None:
@@ -261,7 +285,7 @@ class AvitoCheck:
             return (best_x - x) / scale_x
         return None
 
-    def _drag_slider(
+    def drag_slider(
         self,
         page: Page,
         dx: float,

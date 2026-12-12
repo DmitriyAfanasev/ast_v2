@@ -1,0 +1,36 @@
+# Только для локального Docker Desktop с WSLg. Сокет доступен без публикации портов.
+x-avito-display: &avito-display
+  AVITO_WAYLAND: "true"
+  WAYLAND_DISPLAY: /tmp/ast-avito-wayland
+x-wayland-socket: &wayland-socket
+  type: bind
+  source: /run/desktop/mnt/host/wslg/runtime-dir/wayland-0
+  target: /tmp/ast-avito-wayland
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  quote_worker:
+    environment:
+      <<: *avito-display
+      AVITO_MANUAL_CHECK_TIMEOUT_SECONDS: ${AVITO_MANUAL_CHECK_TIMEOUT_SECONDS:-0}
+    volumes:
+      - *wayland-socket
+
+  avito_verify:
+    profiles: ["manual"]
+    image: ${COMPOSE_PROJECT_NAME:-ast-leasing}-quote_worker
+    pull_policy: never
+    init: true
+    entrypoint: ["/app/.venv/bin/python", "-m", "app.cli.avito_verify"]
+    environment:
+      <<: *avito-display
+      AVITO_PROXY_SERVER:
+      AVITO_PROXY_USERNAME:
+      AVITO_PROXY_PASSWORD:
+      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+      SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
+    volumes:
+      - auto_ru_browser_profile:/data/browser-profiles
+      - *wayland-socket

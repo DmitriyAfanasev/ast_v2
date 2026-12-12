@@ -20,7 +20,7 @@ from app.quotes.service import QuoteService
 from app.quotes.user_ports import UserQuotes
 from PIL import Image
 from pypdf import PdfReader
-from test_avito import CARD, PHOTO, URL, _session
+from test_avito import CARD, PHOTO, URL, mock_browser_session
 from test_quotes import MemoryQuotes
 
 
@@ -59,7 +59,7 @@ async def test_avito_quote_pdf(
     )
     if manual:
         html = html.replace("43046600", "").replace("43&nbsp;046&nbsp;600 ₽", "")
-    _session(monkeypatch, html)
+    mock_browser_session(monkeypatch, html)
 
     async def authenticated() -> SessionUser:
         """Возвращает владельца тестовой заявки."""
@@ -107,7 +107,7 @@ async def test_no_retry_for_avito_restrictions(
     """Воркер не повторяет ограниченный площадкой запрос автоматически."""
     settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path)
     monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
-    _session(monkeypatch, "<title>Доступ ограничен</title>", status)
+    mock_browser_session(monkeypatch, "<title>Доступ ограничен</title>", status)
     with pytest.raises(QuoteError, match=reason) as error:
         await DirectListingProcessor().prepare(URL, "avito")
     assert not error.value.temporary

@@ -1,6 +1,9 @@
 """Проверяет обработку прямых ссылок и карточек Авито без доступа к сети."""
 
+import asyncio
+import logging
 import os
+import threading
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -14,16 +17,23 @@ from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarSearchFilters
 from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
-from app.providers.avito import AvitoAccessRestricted, AvitoProvider
+from app.providers.avito import (
+    AvitoAccessRestricted,
+    AvitoBrowser,
+    AvitoProvider,
+    collect_gallery_photos,
+)
+from app.providers.avito_check.solver import AvitoCheck, CheckOutcome
 from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_profile import lock_browser_profile
 from app.providers.codex_search import CodexSearchProvider
 from app.quotes.links import resolve_link
-from patchright.sync_api import Route
+from patchright.sync_api import Page, Route
 from PIL import Image
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 
@@ -207,7 +217,7 @@ def test_structured_vehicle_data() -> None:
     assert car.price == Decimal("43046600")
 
 
-def _session(
+def mock_browser_session(
     monkeypatch: pytest.MonkeyPatch,
     html: str,
     status: int = 200,
@@ -225,7 +235,7 @@ async def test_profile_and_proxy_reused(
     tmp_path: Path,
 ) -> None:
     """Передаёт один профиль и прокси двум загрузкам и переиспользует браузер."""
-    factory = _session(monkeypatch, CARD)
+    factory = mock_browser_session(monkeypatch, CARD)
     settings = Settings(
         avito_proxy_server="http://proxy.example.org:8080",
         avito_proxy_username="user",
@@ -259,7 +269,7 @@ async def test_manual_check_waits_for_card_in_worker_profile(
     tmp_path: Path,
 ) -> None:
     """Проверка ждёт карточку в открытой вкладке, даже когда ресурсы ещё загружаются."""
-    factory = _session(monkeypatch, "<title>Доступ ограничен</title>", 429)
+    factory = mock_browser_session(monkeypatch, "<title>Доступ ограничен</title>", 429)
     session = factory.return_value
     tab = session.context.new_page.return_value
     tab.url = URL
@@ -291,7 +301,7 @@ async def test_manual_check_rejects_another_page(
     tmp_path: Path,
 ) -> None:
     """Переход на другое объявление не подтверждает доступ к исходному автомобилю."""
-    factory = _session(monkeypatch, CARD)
+    factory = mock_browser_session(monkeypatch, CARD)
     tab = factory.return_value.context.new_page.return_value
     tab.url = URL.replace("8219686430", "8219686431")
     settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path)
@@ -323,7 +333,7 @@ async def test_browser_failures(
     error: type[ProviderUnavailable],
 ) -> None:
     """Различает запрет, удаление и временный отказ до разбора характеристик."""
-    factory = _session(monkeypatch, html, status)
+    factory = mock_browser_session(monkeypatch, html, status)
     provider = AvitoProvider(
         Settings(
             avito_proxy_server="",
@@ -352,7 +362,7 @@ async def test_restriction_is_solved_in_visible_profile(
     tmp_path: Path,
 ) -> None:
     """После ограничения проходит проверку в видимом браузере и оставляет его тёплым."""
-    factory = _session(monkeypatch, CARD)
+    factory = mock_browser_session(monkeypatch, CARD)
     session = factory.return_value
     session.fetch.side_effect = [
         Response(URL, "<h1>Ограничение</h1>", 429, "", {}, {}, {}),
@@ -385,7 +395,7 @@ async def test_solved_card_ignores_stale_restriction_status(
     tmp_path: Path,
 ) -> None:
     """После проверки карточка принимается, даже если статус остался от её страницы."""
-    factory = _session(monkeypatch, CARD)
+    factory = mock_browser_session(monkeypatch, CARD)
     session = factory.return_value
     session.fetch.side_effect = [
         Response(URL, "<h1>Ограничение</h1>", 429, "", {}, {}, {}),
@@ -410,13 +420,14 @@ async def test_scrapling_persistent_profile(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Тёплая сессия Chromium видит cookies профиля и все кадры динамической галереи."""
+    """Проверяет галерею и постоянную cookie в тёплой сессии и после перезапуска Chrome."""
     monkeypatch.setenv("SCRAPLING_EXECUTABLE_PATH", os.environ["TEST_PROFILE_CHROMIUM"])
-    cookies = []
+    cookies: list[set[str]] = []
     gallery = f"""
         <ul role="listbox"></ul>
         <div id="gallery-slider"><img src="{PHOTO}0"></div>
         <script>
+        document.cookie = 'session_test=warm; Path=/; Secure';
         const list = document.querySelector('[role="listbox"]');
         for (let i = 0; i < 8; i++) {{
             const option = document.createElement('li');
@@ -445,7 +456,7 @@ async def test_scrapling_persistent_profile(
         if route.request.url != url:
             route.abort()
             return
-        cookies.append(route.request.header_value("cookie") or "")
+        cookies.append(set((route.request.header_value("cookie") or "").split("; ")) - {""})
         route.fulfill(
             status=200,
             content_type="text/html; charset=utf-8",
@@ -453,15 +464,189 @@ async def test_scrapling_persistent_profile(
             body=html,
         )
 
-    monkeypatch.setattr("app.providers.avito._route_request", serve)
+    monkeypatch.setattr("app.providers.avito.route_listing_request", serve)
+    settings = Settings(
+        avito_proxy_server="",
+        avito_browser_profile_path=tmp_path,
+        browser_headless=True,
+        avito_session_idle_seconds=300,
+    )
+    for request_count in (2, 1):
+        provider = AvitoProvider(settings)
+        try:
+            for _ in range(request_count):
+                car = await provider.get_listing_by_url(URL)
+                assert car.model == "DBX"
+                assert car.photos == [f"{PHOTO}{i}" for i in range(8)]
+        finally:
+            await provider.aclose()
+    assert cookies == [
+        set(),
+        {"profile_test=saved", "session_test=warm"},
+        {"profile_test=saved"},
+    ]
+
+
+async def test_visible_browser_keeps_session_during_verification(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Сохраняет сессионные cookies, если для проверки уже открыт видимый браузер."""
+    factory = mock_browser_session(monkeypatch, CARD)
+    session = factory.return_value
+    session.fetch.side_effect = [
+        Response(URL, "<title>Доступ ограничен</title>", 429, "", {}, {}, {}),
+        Response(URL, CARD, 200, "", {}, {}, {}),
+    ]
     provider = AvitoProvider(
-        Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path, browser_headless=True),
+        Settings(
+            browser_headless=False,
+            avito_browser_profile_path=tmp_path,
+            avito_session_idle_seconds=300,
+        ),
     )
     try:
-        for _ in range(2):
-            car = await provider.get_listing_by_url(URL)
-            assert car.model == "DBX"
-            assert car.photos == [f"{PHOTO}{i}" for i in range(8)]
+        assert (await provider.get_listing_by_url(URL)).model == "DBX"
+        factory.assert_called_once()
+        session.close.assert_not_called()
     finally:
         await provider.aclose()
-    assert cookies == ["", "profile_test=saved"]
+    session.close.assert_called_once()
+
+
+async def test_warm_profile_locked_until_idle_close(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Защищает открытый профиль от второго воркера и освобождает после простоя."""
+    factory = mock_browser_session(monkeypatch, CARD)
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=1),
+    )
+    try:
+        await provider.get_listing_by_url(URL)
+        with pytest.raises(ProviderUnavailable, match="занят"):
+            async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+                pytest.fail("Браузер ещё открыт")
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=3):
+            factory.return_value.close.assert_called_once()
+    finally:
+        await provider.aclose()
+
+
+async def test_browser_failure_releases_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """После сбоя загрузки другой процесс сразу может занять профиль."""
+    factory = mock_browser_session(monkeypatch, CARD)
+    factory.return_value.fetch.side_effect = OSError("сбой браузера")
+    provider = AvitoProvider(Settings(avito_browser_profile_path=tmp_path))
+    try:
+        with pytest.raises(ProviderUnavailable):
+            await provider.get_listing_by_url(URL)
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+            factory.return_value.close.assert_called_once()
+    finally:
+        await provider.aclose()
+
+
+async def test_cancelled_request_holds_profile_until_browser_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Отмена ручной проверки не отдаёт второму процессу ещё открытый профиль."""
+    factory = mock_browser_session(monkeypatch, CARD)
+    tab = factory.return_value.context.new_page.return_value
+    tab.url = URL
+    tab.content.return_value = CARD
+    provider = AvitoProvider(Settings(avito_browser_profile_path=tmp_path))
+    started = asyncio.Event()
+    finish = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def wait_for_user(
+        page: Page,
+    ) -> None:
+        """Удерживает вкладку до разрешения завершить ручную проверку."""
+        loop.call_soon_threadsafe(started.set)
+        assert finish.wait(timeout=5)
+
+    request = asyncio.create_task(provider.get_listing_by_url(URL, manual_check=wait_for_user))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        request.cancel()
+        await asyncio.sleep(0)
+        with pytest.raises(ProviderUnavailable, match="занят"):
+            async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+                pytest.fail("Ручная проверка не завершена")
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+            factory.return_value.close.assert_called_once()
+    finally:
+        finish.set()
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("value", ["0", "6", "abc"])
+def test_check_attempts_reject_invalid_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    """Отклоняет неверный лимит до запуска браузера."""
+    monkeypatch.setenv("AVITO_CHECK_ATTEMPTS", value)
+    with pytest.raises(ValidationError, match="avito_check_attempts"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "success"),
+    [
+        ([CheckOutcome.PASSED], True),
+        ([CheckOutcome.NEXT_PUZZLE, CheckOutcome.PASSED], True),
+        ([CheckOutcome.NEXT_PUZZLE, CheckOutcome.NEXT_PUZZLE], False),
+        ([CheckOutcome.STOP], False),
+    ],
+)
+def test_check_attempts_per_listing(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcomes: list[CheckOutcome],
+    success: bool,
+) -> None:
+    """Проверка завершается при успехе, отказе или исчерпании лимита из окружения."""
+    monkeypatch.setenv("AVITO_CHECK_ATTEMPTS", "2")
+    caplog.set_level(logging.INFO, logger="app.providers.avito_check.solver")
+    attempt = MagicMock(side_effect=outcomes)
+    monkeypatch.setattr(AvitoCheck, "try_puzzle_once", attempt)
+    monkeypatch.setattr(AvitoCheck, "is_access_restricted", MagicMock(return_value=True))
+    monkeypatch.setattr(AvitoCheck, "click_verification_button", MagicMock(return_value=True))
+    wait = MagicMock(return_value=True)
+    monkeypatch.setattr(AvitoCheck, "wait_for_puzzle", wait)
+    browser = AvitoBrowser(Settings())
+
+    assert browser.check_access(MagicMock(spec=Page)) is success
+    assert attempt.call_count == wait.call_count == len(outcomes)
+    assert f"Попытка проверки Авито {len(outcomes)} из 2" in caplog.messages
+
+
+def test_gallery_starts_with_selected_slide() -> None:
+    """В циклической галерее главным остаётся первый кадр, а не его левый сосед."""
+    page = MagicMock(spec=Page)
+    page.url = URL
+    gallery = page.locator.return_value.first
+    options, slides = MagicMock(), MagicMock()
+    gallery.locator.side_effect = [slides, options]
+    options.count.return_value = 4
+    options.nth.return_value.get_attribute.return_value = "true"
+    slides.evaluate_all.side_effect = [
+        ["wheel", "front", "side"],
+        ["front", "side", "rear"],
+        ["side", "rear", "wheel"],
+        ["rear", "wheel", "front"],
+    ]
+    urls: list[str] = []
+    collect_gallery_photos(page, url=URL, urls=urls)
+    assert urls == ["front", "side", "rear", "wheel"]

@@ -3,16 +3,16 @@
 import asyncio
 import logging
 import re
-import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, closing
+from contextvars import copy_context
 from functools import partial
 from urllib.parse import urlsplit
 
 from patchright.sync_api import BrowserContext, Page, Route
 from patchright.sync_api import Error as BrowserError
+from patchright.sync_api import TimeoutError as BrowserTimeout
 from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
@@ -23,6 +23,13 @@ from app.domain.schemas import CarListing
 from app.domain.urls import validate_public_url
 from app.parsers.avito import MAX_PHOTOS, parse_avito_listing, validate_listing_url
 from app.providers.avito_check import ACCESS_CHECK, AvitoCheck
+from app.providers.avito_check.results import (
+    CheckProgress,
+    CheckResult,
+    CheckStatistics,
+    ManualCheckTimeout,
+    wait_for_manual_check,
+)
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
@@ -31,7 +38,7 @@ from app.providers.base import (
 from app.providers.browser_profile import lock_browser_profile
 
 log = logging.getLogger(__name__)
-_CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
+CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
 
 
 class AvitoAccessRestricted(ProviderAccessRestricted):
@@ -46,12 +53,11 @@ class AvitoAccessRestricted(ProviderAccessRestricted):
         super().__init__(f"Авито ограничило доступ (HTTP {status_code})")
 
 
-def _check_page(
+def validate_listing_response(
     page: Response,
     url: str,
     *,
     after_check: bool = False,
-    allow_history: bool = False,
 ) -> None:
     """Отличает ограничение доступа и удалённую карточку от временной ошибки.
 
@@ -70,7 +76,7 @@ def _check_page(
         raise AvitoAccessRestricted(page.status)
     if page.status >= 500 or page.status == 408:
         raise ProviderUnavailable("Авито временно недоступно")
-    if after_check and page.status != 200 and not page.css(_CARD_MARKERS):
+    if after_check and page.status != 200 and not page.css(CARD_MARKERS):
         log.warning(
             "Проверка Авито не открыла карточку объявления",
             extra={"event_fields": {"platform": "avito", "http_status": page.status}},
@@ -82,13 +88,11 @@ def _check_page(
         or page.css('[data-marker="item-view/closed"], [data-marker="item-view/removed"]')
     ):
         raise ProviderRequestRejected("Объявление Авито недоступно", status_code=page.status)
-    if validate_listing_url(page.url) != url or (
-        not (after_check or allow_history) and page.history
-    ):
+    if validate_listing_url(page.url) != url:
         raise InvalidListing("Авито перенаправило запрос на другую страницу")
 
 
-def _route_request(
+def route_listing_request(
     route: Route,
     url: str,
 ) -> None:
@@ -112,7 +116,7 @@ def _route_request(
         route.abort()
 
 
-def _collect_gallery(
+def collect_gallery_photos(
     page: Page,
     *,
     url: str,
@@ -127,6 +131,7 @@ def _collect_gallery(
     options = gallery.locator('[role="listbox"] [role="option"]')
     if not slides.count():
         return
+    last_slide: str | None = None
     try:
         for index in range(min(options.count(), MAX_PHOTOS)):
             option = options.nth(index)
@@ -140,6 +145,8 @@ def _collect_gallery(
             sources = slides.evaluate_all(
                 "images => images.map(image => image.src)",
             )
+            if index == 0 and len(sources) == 3:
+                last_slide, *sources = sources
             for source in sources:
                 if isinstance(source, str) and source not in urls:
                     urls.append(source)
@@ -147,35 +154,33 @@ def _collect_gallery(
                 break
     except BrowserError:
         log.warning("Не удалось пролистать всю галерею Авито, собрано кадров: %s", len(urls))
+    if last_slide and last_slide not in urls and len(urls) < MAX_PHOTOS:
+        urls.append(last_slide)
 
 
-class AvitoProvider:
-    """Открывает объявления Авито в тёплой сессии с общим профилем браузера."""
+class AvitoBrowser:
+    """Загружает карточки и управляет синхронной сессией в одном потоке Scrapling."""
 
     def __init__(
         self,
         settings: Settings,
     ) -> None:
-        """Принимает настройки профиля, прокси и времени жизни тёплой сессии."""
-        self._settings = settings
-        self._check = AvitoCheck()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="avito-browser")
-        self._session: StealthySession | None = None
-        self._context: BrowserContext | None = None
-        self._route_target = ""
-        self._last_used = 0.0
-        self._idle_timer: threading.Timer | None = None
-        self._idle_generation = 0
-        self._closed = False
+        """Запоминает параметры запуска браузера и проверки доступа."""
+        self.settings = settings
+        self.check_access = AvitoCheck(attempts=settings.avito_check_attempts)
+        self.check_statistics = CheckStatistics()
+        self.session: StealthySession | None = None
+        self.headless = settings.browser_headless
+        self.route_target = ""
 
-    def _open_session(
+    def open_session(
         self,
         *,
         headless: bool,
-        interactive: bool,
+        interactive: bool = False,
     ) -> tuple[StealthySession, BrowserContext]:
         """Открывает браузер с общим профилем и необязательным прокси."""
-        settings = self._settings
+        settings = self.settings
         proxy = None
         if settings.avito_proxy_server:
             proxy = {"server": settings.avito_proxy_server}
@@ -208,203 +213,215 @@ class AvitoProvider:
         context = session.context
         if context is None:
             session.close()
-            raise ProviderUnavailable("Не удалось открыть профиль Авито")
+            raise BrowserError("Не удалось открыть профиль Авито")
+        log.info(
+            "Открыт профиль Авито",
+            extra={"event_fields": {"platform": "avito", "headless": headless}},
+        )
         return session, context
 
-    @contextmanager
-    def _temporary_session(
+    def get_or_open_session(
         self,
         *,
-        headless: bool,
-        interactive: bool,
-    ) -> Iterator[tuple[StealthySession, BrowserContext]]:
-        """Открывает разовую сессию и закрывает её при выходе."""
-        session, context = self._open_session(headless=headless, interactive=interactive)
-        try:
-            yield session, context
-        finally:
-            try:
-                session.close()
-            except Exception:
-                log.warning("Не удалось закрыть браузер Авито", exc_info=True)
+        require_visible: bool = False,
+    ) -> StealthySession:
+        """Переиспользует сессию, кроме перехода из фонового режима в видимый."""
+        if self.session is not None:
+            if not require_visible or not self.headless:
+                return self.session
+            self.close_session()
 
-    def _ensure_session(
+        self.headless = self.settings.browser_headless and not require_visible
+        self.session, context = self.open_session(
+            headless=self.headless,
+            interactive=not self.headless and self.settings.avito_manual_check_timeout_seconds > 0,
+        )
+        if self.headless:
+            context.route("**/*", lambda route: route_listing_request(route, self.route_target))
+        return self.session
+
+    def close_session(
         self,
-        *,
-        headless: bool,
-    ) -> tuple[StealthySession, BrowserContext]:
-        """Возвращает тёплую сессию или открывает новую в потоке браузера."""
-        self._cancel_idle_timer()
-        session, context = self._session, self._context
-        if session is None or context is None:
-            session, context = self._open_session(headless=headless, interactive=False)
-            self._session, self._context = session, context
-            self._route_target = ""
-            if headless:
-                context.route("**/*", lambda route: _route_request(route, self._route_target))
-        self._last_used = time.monotonic()
-        return session, context
-
-    def _close_session(self) -> None:
-        """Закрывает тёплый браузер и сохраняет изменения профиля."""
-        self._cancel_idle_timer()
-        session = self._session
-        self._session = None
-        self._context = None
-        self._route_target = ""
+    ) -> None:
+        """Закрывает Chromium и даёт ему записать профиль на диск."""
+        session = self.session
+        self.session = None
         if session is None:
             return
         try:
             session.close()
-        except Exception:
-            log.warning("Не удалось закрыть браузер Авито", exc_info=True)
+        except (BrowserError, OSError, RuntimeError):
+            log.warning(
+                "Не удалось закрыть браузер Авито, сохранение профиля не подтверждено",
+                exc_info=True,
+            )
+        else:
+            log.info("Браузер Авито штатно закрыт")
 
-    def _cancel_idle_timer(self) -> None:
-        """Отменяет запланированное закрытие тёплой сессии."""
-        timer = self._idle_timer
-        self._idle_timer = None
-        if timer is not None:
-            timer.cancel()
-
-    def _touch_session(self) -> None:
-        """Продлевает жизнь тёплой сессии после обращения к браузеру."""
-        self._last_used = time.monotonic()
-        self._schedule_idle_close()
-
-    def _schedule_idle_close(
-        self,
-        delay: float | None = None,
-    ) -> None:
-        """Планирует закрытие тёплой сессии после простоя."""
-        self._cancel_idle_timer()
-        if self._session is None:
-            return
-        wait = self._settings.avito_session_idle_seconds if delay is None else delay
-        if wait <= 0:
-            self._close_session()
-            return
-        self._idle_generation += 1
-        timer = threading.Timer(
-            wait,
-            self._request_idle_close,
-            args=(self._idle_generation,),
-        )
-        timer.daemon = True
-        self._idle_timer = timer
-        timer.start()
-
-    def _request_idle_close(
-        self,
-        generation: int,
-    ) -> None:
-        """Передаёт проверку простоя в поток браузера."""
-        try:
-            self._executor.submit(self._close_if_idle, generation)
-        except RuntimeError:
-            return
-
-    def _close_if_idle(
-        self,
-        generation: int,
-    ) -> None:
-        """Закрывает браузер, если с последнего запроса прошло достаточно времени."""
-        if generation != self._idle_generation:
-            return
-        self._idle_timer = None
-        if self._session is None:
-            return
-        remaining = self._settings.avito_session_idle_seconds - (
-            time.monotonic() - self._last_used
-        )
-        if remaining > 0:
-            self._schedule_idle_close(remaining)
-            return
-        log.info("Закрываю сессию Авито после простоя")
-        self._close_session()
-
-    def _fetch(
+    def fetch_with_manual_check(
         self,
         url: str,
-        manual_check: Callable[[Page], None] | None,
+        manual_check: Callable[[Page], None],
     ) -> CarListing:
-        """Выполняет синхронные операции Scrapling в выделенном потоке браузера."""
-        settings = self._settings
-        gallery_urls: list[str] = []
-        collect = partial(_collect_gallery, url=url, urls=gallery_urls)
-        if manual_check is not None:
-            self._close_session()
-            try:
-                with self._temporary_session(
-                    headless=False,
-                    interactive=True,
-                ) as (_session, context):
+        """Открывает разовое окно и подтверждает доступ только к исходной карточке."""
+        self.close_session()
+        try:
+            with self.check_statistics.track("manual"):
+                session, context = self.open_session(headless=False, interactive=True)
+                with closing(session):
                     tab = context.new_page()
                     tab.goto(url, wait_until="commit", timeout=45_000)
                     manual_check(tab)
                     if validate_listing_url(tab.url) != url:
                         raise InvalidListing("Открыта другая карточка Авито")
                     return parse_avito_listing(Selector(tab.content(), url=url), page_url=url)
-            except (BrowserError, OSError, RuntimeError) as exc:
-                raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
+        except (BrowserError, OSError, RuntimeError) as exc:
+            raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
+
+    def fetch_listing(
+        self,
+        url: str,
+    ) -> CarListing:
+        """Загружает карточку и при ограничении один раз открывает её для проверки."""
+        gallery_urls: list[str] = []
+        collect = partial(collect_gallery_photos, url=url, urls=gallery_urls)
         try:
-            session, _context = self._ensure_session(headless=settings.browser_headless)
-            self._route_target = url
+            self.route_target = url
+            session = self.get_or_open_session()
             page = session.fetch(url, page_action=collect)
         except (BrowserError, OSError, RuntimeError) as exc:
-            self._close_session()
+            self.close_session()
+            timed_out = isinstance(exc, BrowserTimeout | TimeoutError)
+            log.warning(
+                "Не удалось загрузить страницу Авито",
+                extra={
+                    "event_fields": {
+                        "platform": "avito",
+                        "event": "avito_load_failed",
+                        "reason": "timeout" if timed_out else "load_error",
+                    },
+                },
+            )
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
         try:
-            try:
-                _check_page(page, url, allow_history=True)
-            except AvitoAccessRestricted as restriction:
-                page = self._retry_after_restriction(url, gallery_urls, restriction)
-            return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
-        finally:
-            self._touch_session()
+            validate_listing_response(page, url)
+        except AvitoAccessRestricted as restriction:
+            return self.retry_in_visible_browser(url, gallery_urls, restriction)
+        return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
 
-    def _retry_after_restriction(
+    def verify_open_page(
+        self,
+        page: Page,
+        *,
+        url: str,
+        gallery_urls: list[str],
+        progress: CheckProgress,
+    ) -> None:
+        """При отказе передаёт ту же вкладку пользователю, если ожидание включено."""
+        try:
+            result = self.check_access.check_page(page)
+            if result == CheckResult.SUCCESS:
+                if page.url != url:
+                    page.goto(url, wait_until="commit", timeout=45_000)
+            else:
+                progress.failure = result
+                timeout = self.settings.avito_manual_check_timeout_seconds
+                if timeout:
+                    self.check_statistics.record("automatic", result)
+                    progress.mode = "manual"
+                    progress.failure = CheckResult.REJECTED
+                    wait_for_manual_check(page, timeout_seconds=timeout)
+            collect_gallery_photos(page, url=url, urls=gallery_urls)
+        except (BrowserError, OSError, RuntimeError, InvalidListing) as exc:
+            # Scrapling перехватывает исключения page_action и всё равно возвращает ответ.
+            progress.action_error = exc
+
+    def retry_in_visible_browser(
         self,
         url: str,
         gallery_urls: list[str],
         restriction: AvitoAccessRestricted,
-    ) -> Response:
-        """Пробует пройти проверку в видимом браузере и сохранить cookies профиля."""
-
-        def solve_and_collect(
-            page: Page,
-        ) -> None:
-            """Проходит проверку, возвращается к карточке и собирает кадры."""
-            if self._check(page) and page.url != url:
-                page.goto(url, wait_until="commit", timeout=45_000)
-            _collect_gallery(page, url=url, urls=gallery_urls)
-
-        log.warning(
-            "Повторяю загрузку Авито в видимом браузере для прохождения проверки",
-            extra={
-                "event_fields": {
-                    "platform": "avito",
-                    "http_status": restriction.status_code,
-                }
-            },
-        )
-        self._close_session()
-        try:
-            session, _context = self._ensure_session(headless=False)
-            page = session.fetch(url, page_action=solve_and_collect)
-        except (BrowserError, OSError, RuntimeError) as exc:
-            self._close_session()
-            log.warning(
-                "Не удалось открыть видимый браузер для проверки Авито",
-                extra={"event_fields": {"platform": "avito"}},
-                exc_info=True,
-            )
-            raise restriction from exc
-        _check_page(page, url, after_check=True)
+    ) -> CarListing:
+        """Подтверждает доступ после проверки URL и разбора карточки в видимом браузере."""
         log.info(
-            "Профиль Авито сохранён после проверки доступа",
-            extra={"event_fields": {"platform": "avito", "http_status": page.status}},
+            "Повторяю загрузку Авито в видимом браузере для прохождения проверки",
+            extra={"event_fields": {"platform": "avito", "http_status": restriction.status_code}},
         )
-        return page
+        try:
+            with self.check_statistics.track("automatic") as progress:
+                session = self.get_or_open_session(require_visible=True)
+                action = partial(
+                    self.verify_open_page,
+                    url=url,
+                    gallery_urls=gallery_urls,
+                    progress=progress,
+                )
+                page = session.fetch(url, page_action=action)
+                if progress.action_error is not None:
+                    raise progress.action_error
+                validate_listing_response(page, url, after_check=True)
+                return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
+        except ManualCheckTimeout as exc:
+            self.close_session()
+            raise restriction from exc
+        except (InvalidListing, ProviderUnavailable):
+            self.close_session()
+            raise
+        except (BrowserError, OSError, RuntimeError) as exc:
+            self.close_session()
+            raise restriction from exc
+
+
+class AvitoProvider:
+    """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
+
+    def __init__(
+        self,
+        settings: Settings,
+    ) -> None:
+        """Создаёт выделенный поток. Браузер запускается при первой заявке."""
+        self.browser = AvitoBrowser(settings)
+        self.profile_path = str(settings.avito_browser_profile_path.expanduser())
+        self.idle_seconds = settings.avito_session_idle_seconds
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="avito-browser")
+        self.request_lock = asyncio.Lock()
+        self.profile = AsyncExitStack()
+        self.idle_task: asyncio.Task[None] | None = None
+        self.closed = False
+
+    async def run_in_browser_thread[T](self, operation: Callable[[], T]) -> T:
+        """Передаёт контекст заявки в поток и при отмене дожидается завершения операции."""
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(self.executor, copy_context().run, operation)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    def cancel_idle_close(self) -> None:
+        """Отменяет ожидание простоя под блокировкой заявок."""
+        if self.idle_task is not None:
+            self.idle_task.cancel()
+            self.idle_task = None
+
+    async def close_after_idle(self) -> None:
+        """Освобождает профиль, если за время ожидания не поступила новая заявка."""
+        await asyncio.sleep(self.idle_seconds)
+        async with self.request_lock:
+            self.idle_task = None
+            log.info("Закрываю сессию Авито после простоя")
+            await self.release_profile()
+
+    async def release_profile(
+        self,
+    ) -> None:
+        """Снимает межпроцессную блокировку только после завершения работы Chromium."""
+        try:
+            if self.browser.session is not None:
+                await self.run_in_browser_thread(self.browser.close_session)
+        finally:
+            await self.profile.aclose()
 
     async def get_listing_by_url(
         self,
@@ -412,26 +429,38 @@ class AvitoProvider:
         *,
         manual_check: Callable[[Page], None] | None = None,
     ) -> CarListing:
-        """Удерживает блокировку профиля до окончания загрузки, в том числе при отмене."""
+        """Переиспользует открытый профиль. После ручной проверки сразу освобождает его."""
         canonical = validate_listing_url(url)
-        profile_path = str(self._settings.avito_browser_profile_path.expanduser())
-        async with lock_browser_profile(profile_path):
-            task = asyncio.wrap_future(
-                self._executor.submit(self._fetch, canonical, manual_check)
-            )
+        async with self.request_lock:
+            if self.closed:
+                raise ProviderUnavailable("Провайдер Авито уже закрыт")
+            self.cancel_idle_close()
+            if self.browser.session is None:
+                await self.profile.enter_async_context(lock_browser_profile(self.profile_path))
             try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                await asyncio.gather(task, return_exceptions=True)
-                raise
+                if manual_check is not None:
+                    return await self.run_in_browser_thread(
+                        partial(self.browser.fetch_with_manual_check, canonical, manual_check),
+                    )
+                return await self.run_in_browser_thread(
+                    partial(self.browser.fetch_listing, canonical),
+                )
+            finally:
+                if self.browser.session is None or self.idle_seconds == 0:
+                    await self.release_profile()
+                else:
+                    self.idle_task = asyncio.create_task(self.close_after_idle())
 
-    async def aclose(self) -> None:
-        """Закрывает тёплый браузер и останавливает выделенный поток."""
-        if self._closed:
-            return
-        self._closed = True
-        loop = asyncio.get_running_loop()
-        try:
-            await loop.run_in_executor(self._executor, self._close_session)
-        finally:
-            await loop.run_in_executor(None, self._executor.shutdown, True)
+    async def aclose(
+        self,
+    ) -> None:
+        """Дожидается текущей заявки, закрывает браузер и останавливает поток один раз."""
+        async with self.request_lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.cancel_idle_close()
+            try:
+                await self.release_profile()
+            finally:
+                await asyncio.to_thread(self.executor.shutdown)

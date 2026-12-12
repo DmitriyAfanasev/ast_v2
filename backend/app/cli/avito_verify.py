@@ -5,12 +5,13 @@ import asyncio
 
 from dishka import make_async_container
 from patchright.sync_api import Page
-from patchright.sync_api import TimeoutError as BrowserTimeout
 
 from app.core.config import Settings
+from app.core.logging import configure_logging
 from app.domain.errors import InvalidListing
 from app.infra.container import ApplicationProvider
 from app.providers.avito import AvitoProvider
+from app.providers.avito_check.results import ManualCheckTimeout, wait_for_manual_check
 from app.providers.base import ProviderUnavailable
 from app.quotes.links import resolve_link
 
@@ -23,13 +24,7 @@ def wait_for_listing(
         "Если Авито запросило проверку, пройдите её в открытом окне. Ожидаю до 3 минут.",
         flush=True,
     )
-    try:
-        page.locator('[data-marker="item-view/title-info"]').first.wait_for(
-            state="visible",
-            timeout=180_000,
-        )
-    except BrowserTimeout as exc:
-        raise InvalidListing("Карточка не появилась за 3 минуты") from exc
+    wait_for_manual_check(page, timeout_seconds=180)
 
 
 async def verify(
@@ -47,6 +42,9 @@ async def verify(
                 car = await provider.get_listing_by_url(canonical, manual_check=wait_for_listing)
             finally:
                 await provider.aclose()
+    except ManualCheckTimeout:
+        print("Карточка не появилась за 3 минуты. Время ручной проверки истекло.")
+        return 1
     except (InvalidListing, ProviderUnavailable, OSError) as exc:
         print(f"Доступ к карточке не подтверждён ({type(exc).__name__}).")
         return 1
@@ -57,6 +55,7 @@ async def verify(
 
 def main() -> int:
     """Запускает разовую проверку профиля без создания заявки или расхода квоты."""
+    configure_logging("avito_verify")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Прямая HTTPS-ссылка на автомобиль Авито")
     return asyncio.run(verify(parser.parse_args().url))

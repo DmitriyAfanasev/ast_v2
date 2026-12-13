@@ -29,6 +29,7 @@ from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.links import resolve_link as resolve_link
 from app.quotes.models import PreparedQuote, QuoteBranding, QuoteError, QuoteStage, VehicleInfo
 from app.quotes.ports import ReportStage
+from app.services.cover_cache import CoverCache
 from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
 
@@ -64,9 +65,15 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 class DirectListingProcessor:
     """Готовит КП по прямой ссылке с проверкой адреса и цены."""
 
-    def __init__(self, *, avito: AvitoProvider | None = None) -> None:
-        """Принимает адаптер Авито без запуска браузера для остальных площадок."""
+    def __init__(
+        self,
+        *,
+        avito: AvitoProvider | None = None,
+        cover_cache: CoverCache | None = None,
+    ) -> None:
+        """Принимает адаптер Авито и кеш проверенных обложек."""
         self._avito = avito
+        self.cover_cache = cover_cache
 
     async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
@@ -180,7 +187,11 @@ class DirectListingProcessor:
                 Decimal(os.getenv("LEASING_VAT_RATE", "0.22")),
                 Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
             )
-        photos = await prepare_reviewed_photos(listing.photos, photo_client(get_settings()))
+        photos = await prepare_reviewed_photos(
+            listing.photos,
+            photo_client(get_settings()),
+            self.cover_cache if platform == "avito" else None,
+        )
         if not photos or not photos[0]:
             raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")
         if report_stage is not None:

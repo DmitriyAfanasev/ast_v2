@@ -91,6 +91,26 @@ def extract_vehicle_facts(text: str) -> dict[str, int | str]:
     return facts
 
 
+LATIN_LOOKALIKES = "ABCEHKMOPTXacekopxy"
+CYRILLIC_LOOKALIKES = "АВСЕНКМОРТХасекорху"
+TO_CYRILLIC = str.maketrans(LATIN_LOOKALIKES, CYRILLIC_LOOKALIKES)
+TO_LATIN = str.maketrans(CYRILLIC_LOOKALIKES, LATIN_LOOKALIKES)
+
+
+def normalize_equipment_word(match: re.Match[str]) -> str:
+    """Исправляет подмены букв в смешанных словах с однозначным алфавитом."""
+    word = match[0]
+    if word.isascii() or not re.search("[A-Za-z]", word):
+        return word
+    has_latin = bool(re.search("[A-Za-z]", word.translate(TO_CYRILLIC)))
+    has_cyrillic = not word.translate(TO_LATIN).isascii()
+    if has_cyrillic and not has_latin:
+        return word.translate(TO_CYRILLIC)
+    if has_latin and not has_cyrillic:
+        return word.translate(TO_LATIN)
+    return word
+
+
 def extract_seller_equipment(lines: list[str]) -> list[str]:
     """Извлекает только маркированный список после явного заголовка комплектации."""
     result: list[str] = []
@@ -101,7 +121,7 @@ def extract_seller_equipment(lines: list[str]) -> list[str]:
             if re.fullmatch(
                 r"(?:(?:в\s+)?комплектаци[ия](?:\s+[«\"“][^»\"”]{1,80}[»\"”])?"
                 r"|(?:ключевые\s+)?опции\s+и\s+оснащение|(?:ключевые|уникальные)\s+опции)\s*:?",
-                line,
+                line.translate(TO_CYRILLIC),
                 re.IGNORECASE,
             ):
                 in_equipment = True
@@ -113,5 +133,5 @@ def extract_seller_equipment(lines: list[str]) -> list[str]:
             break
         item = mask_contacts(match[1].strip().rstrip(";.").strip())
         if item and len(item) <= 200 and "скрыт]" not in item:
-            result.append(item)
+            result.append(re.sub(r"[A-Za-zА-Яа-яЁё]+", normalize_equipment_word, item))
     return list(dict.fromkeys(result))[:60]

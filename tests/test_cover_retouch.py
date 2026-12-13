@@ -6,9 +6,67 @@ from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
+from app.services.cover_cache import CoverCache
 from app.services.photo_review import PhotoReview, prepare_reviewed_photos
 from PIL import Image
 from test_photo_review import photo
+
+
+@pytest.mark.parametrize("retry_accepted", [True, False])
+async def test_first_front_before_side_and_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    retry_accepted: bool,
+) -> None:
+    """Повторяет первый кадр при следах ретуши и сохраняет только принятую обложку."""
+    images = {"front": photo("red"), "side": photo("blue"), "other": photo("yellow")}
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: images[urls[0]])
+    front = PhotoReview(
+        cover=True,
+        cover_certain=True,
+        uncertain=False,
+        regions=[],
+        view="front",
+        view_certain=True,
+        categorized=True,
+        text_unsafe=True,
+        dealer_brand_visible=True,
+    )
+    side = replace(front, view="exterior", cover=False)
+    artifact = replace(front, dealer_brand_visible=False)
+    clean = replace(artifact, text_unsafe=False)
+    reviews = [[front, side], [], [artifact], [clean if retry_accepted else artifact]]
+    if not retry_accepted:
+        reviews.append([replace(clean, view="exterior", cover=False)])
+    review = AsyncMock(side_effect=reviews)
+    monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
+    client = AsyncMock()
+    client.edit_image.return_value = photo("green")
+    client.run.return_value = '{"vehicle_unchanged":true,"same_framing":true}'
+    storage = AsyncMock()
+    storage.get.return_value = None
+    cache = CoverCache(storage)
+    photos = await prepare_reviewed_photos(["front", "side"], client, cache)
+    assert photos[0] is not None
+    expected = ["front", "front"] if retry_accepted else ["front", "front", "side"]
+    assert [call.args[1] for call in client.edit_image.await_args_list] == [
+        images[key] for key in expected
+    ]
+    client.run.assert_awaited_once()
+    if not retry_accepted:
+        storage.set.assert_not_awaited()
+        return
+    storage.set.assert_awaited_once()
+    key, entry, ttl = storage.set.await_args.args
+    assert key == cache.key(images["front"]) and ttl == 86400
+    storage.get.return_value = entry
+    review.side_effect = [[front]]
+    client.reset_mock()
+    repeated = await prepare_reviewed_photos(["front"], client, cache)
+    assert repeated[0] == photos[0]
+    client.edit_image.assert_not_awaited()
+    assert await cache.get(images["other"]) is None
+    storage.get.return_value = entry[:-10]
+    assert await cache.get(images["front"]) is None
 
 
 @pytest.mark.parametrize("extra_view", ["rear_seats", "other"])

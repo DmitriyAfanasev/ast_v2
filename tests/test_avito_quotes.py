@@ -49,6 +49,12 @@ async def test_avito_quote_pdf(
     html = (
         CARD.replace("</h1>", "<span>Новый</span></h1>")
         .replace("Цена с НДС.", "Цeна укaзанa c НДС 22%")
+        .replace(
+            "<p>Комплектация:</p><p>• Обогрев руля</p>",
+            "<p>B кoмплeктации:<br>◽️ Пнeвмoпoдвecка;<br>◽️ Mузыка Hаrmаn-Kardon;"
+            "<br>◽️ Обогрев руля;<br>◽️ Аррlе СаrРlаy/Аndrоid Аutо."
+            "<br>Условия покупки<br>• Доставка по России</p>",
+        )
         .replace(' alt="Новый Aston Martin DBX 4.0 AT, 2026, цена 43046600 руб., Москва"', "")
         .replace(
             "</body>",
@@ -95,6 +101,9 @@ async def test_avito_quote_pdf(
         cover = "".join(pages[0].extract_text().split())
         assert "DBX" in cover and ("42000000" if manual else "43246600") in cover
         assert "МОСКВА" in cover.upper()
+        assert "Пневмоподвеска" in cover and "Обогревруля" in cover
+        assert "Harman-Kardon" in cover and "AppleCarPlay/AndroidAuto" in cover
+        assert "Доставка" not in cover and "требуетуточнения" not in cover
 
 
 @pytest.mark.parametrize(("status", "reason"), [(429, "HTTP 429"), (439, "CAPTCHA")])

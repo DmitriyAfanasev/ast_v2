@@ -19,6 +19,7 @@ from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
 from app.domain.photo_colors import ColorRule, PhotoColorRequirements
 from app.domain.taxonomy import COLORS, normalize_taxonomy
+from app.services.cover_cache import CoverCache
 
 log = logging.getLogger(__name__)
 Point = tuple[int, int]
@@ -62,6 +63,8 @@ class RetouchFallback:
     remaining: int = _AGENT_RETOUCH_LIMIT
     cover_ready: bool = False
     retry_cover: int | None = None
+    backup_only: bool = False
+    cover_cache: CoverCache | None = None
 
 
 class FinalPhotoCheck(StrEnum):
@@ -718,7 +721,7 @@ async def retouch_with_editor(
                 len(review.text_regions),
                 review.drom_watermark_only,
             )
-            return RetouchResult(decision)
+            return RetouchResult(decision, review=review)
         comparison = json.loads(
             await reviewer.run(
                 [
@@ -753,6 +756,48 @@ async def retouch_with_editor(
         log.warning("Agent photo retouch failed (%s)", type(error).__name__)
         return RetouchResult(FinalPhotoCheck.REJECTED)
     return RetouchResult(FinalPhotoCheck.ACCEPTED, result, review)
+
+
+async def retouch_candidate(
+    index: int,
+    image: bytes,
+    review: PhotoReview,
+    client: ImageReviewer,
+    fallback: RetouchFallback,
+    *,
+    is_cover: bool,
+) -> RetouchResult:
+    """Повторяет очистку первого ракурса до перехода к запасной обложке."""
+    editor = fallback.editor
+    if editor is None or not fallback.remaining:
+        return RetouchResult(FinalPhotoCheck.REJECTED)
+    fallback.remaining -= 1
+    result = await retouch_with_editor(image, review, client, editor)
+    log.info("Ретушь фото %s, ракурс %s, результат %s", index, review.view, result.decision)
+    if not is_cover or result.decision != FinalPhotoCheck.TEXT_REMAINS:
+        return result
+
+    artifacts = (
+        result.review is not None
+        and result.review.text_unsafe is True
+        and result.review.dealer_brand_visible is False
+    )
+    if (
+        index == 0
+        and review.view == "front"
+        and review.view_certain
+        and fallback.remaining
+        and (review.text_regions or artifacts)
+    ):
+        retry = await retouch_with_editor(image, review, client, editor, retry_sign=True)
+        log.info("Повторная ретушь первого фото, результат %s", retry.decision)
+        # При двух отказах оставляем один вызов только для запасного внешнего ракурса.
+        fallback.remaining -= 1
+        fallback.backup_only = retry.image is None and not fallback.cover_ready
+        return retry
+    if review.text_regions and fallback.retry_cover is None:
+        fallback.retry_cover = index
+    return result
 
 
 @dataclass(frozen=True)
@@ -794,7 +839,7 @@ async def process_selected_photos(
             processed[i] = result
             if result is not None and not review.review_failed:
                 final_reviews[i] = review
-    if fallback.editor is not None and fallback.remaining:
+    if fallback.editor is not None and (fallback.remaining or fallback.backup_only):
         ready = [i for i in indexes if processed[i] is not None]
         if (
             select_cover(ready, reviews) is not None
@@ -805,30 +850,29 @@ async def process_selected_photos(
         covers = [i for i in candidates if select_cover([i], reviews) is not None]
         extras = [i for i in candidates if i not in covers]
         for i in covers + extras:
+            if fallback.backup_only and i in covers and not fallback.cover_ready:
+                fallback.remaining = 1
+                fallback.backup_only = False
             if not fallback.remaining:
                 break
             if not fallback.cover_ready and i not in covers:
                 # У старых ответов без классификации ракурс уточняется после ретуши.
                 if reviews[i].categorized or fallback.retry_cover is not None:
                     continue
-            fallback.remaining -= 1
-            retouched = await retouch_with_editor(images[i], reviews[i], client, fallback.editor)
-            log.info(
-                "Ретушь фото %s, ракурс %s, результат %s",
+            retouched = await retouch_candidate(
                 i,
-                reviews[i].view,
-                retouched.decision.value,
+                images[i],
+                reviews[i],
+                client,
+                fallback,
+                is_cover=i in covers,
             )
             if retouched.image is not None and retouched.review is not None:
                 processed[i], final_reviews[i] = retouched.image, retouched.review
+                if i == 0 and i in covers and fallback.cover_cache:
+                    await fallback.cover_cache.save(images[i], retouched.image)
                 if i in covers or select_cover([i], final_reviews) is not None:
                     fallback.cover_ready = True
-            elif (
-                i in covers
-                and reviews[i].text_regions
-                and retouched.decision == FinalPhotoCheck.TEXT_REMAINS
-            ):
-                fallback.retry_cover = i
     return ProcessedPhotos(processed, watermark_backups, final_reviews)
 
 
@@ -931,6 +975,7 @@ async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
 async def prepare_reviewed_photos(
     urls: list[str],
     client: ImageReviewer,
+    cover_cache: CoverCache | None = None,
     *,
     excluded_interior_colors: Iterable[str] = (),
     colors: PhotoColorRequirements = PhotoColorRequirements(),
@@ -950,7 +995,10 @@ async def prepare_reviewed_photos(
     processed: dict[int, bytes | None] = {}
     watermark_backups: dict[int, bytes] = {}
     final_reviews: dict[int, PhotoReview] = {}
-    fallback = RetouchFallback(client if isinstance(client, ImageEditor) else None)
+    fallback = RetouchFallback(
+        client if isinstance(client, ImageEditor) else None,
+        cover_cache=cover_cache,
+    )
     limit = min(len(urls), 30)
     offset = 0
     while True:
@@ -987,6 +1035,12 @@ async def prepare_reviewed_photos(
                 reviews.extend(await review_in_batches(batch, client))
             continue
         chosen = select_photo_indexes(safe_indexes, reviews)
+        if cover_cache and chosen and chosen[0] == 0 and 0 not in processed:
+            cached = await cover_cache.get(images[0])
+            if cached is not None:
+                processed[0] = cached
+                fallback.cover_ready = True
+                log.info("Использована проверенная обложка для того же первого снимка")
         pending = [i for i in chosen if i is not None and i not in processed]
         if not pending:
             break

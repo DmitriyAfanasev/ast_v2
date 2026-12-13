@@ -27,10 +27,11 @@ from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
 from app.infra.postgres import PostgresQuotes
-from app.infra.redis_adapters import StreamQueue
+from app.infra.redis_adapters import RedisCache, StreamQueue
 from app.providers.avito import AvitoProvider
 from app.quotes.ports import Files, ListingProcessor
 from app.quotes.service import QuoteService
+from app.services.cover_cache import CoverCache
 
 if __name__ == "__main__":
     configure_logging("quote_worker")
@@ -209,7 +210,10 @@ async def lifespan() -> AsyncIterator[None]:
                     raise
             worker = QuoteWorker(
                 container=container,
-                processor=DirectListingProcessor(avito=await container.get(AvitoProvider)),
+                processor=DirectListingProcessor(
+                    avito=await container.get(AvitoProvider),
+                    cover_cache=CoverCache(RedisCache(redis)),
+                ),
                 files=LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes")),
                 queue=queue,
                 redis=redis,

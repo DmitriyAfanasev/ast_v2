@@ -13,12 +13,20 @@ from app.domain.taxonomy import (
     COLORS,
     Restyling,
     color_alternatives,
+    lexus_search_variant,
+    matches_model_name,
     matches_transmission,
+    model_comparison_key,
     normalize_taxonomy,
     restyling_from_label,
 )
 from app.domain.trim import trim_name
-from app.domain.vehicle_request import camry_generation, engine_volume, generation_labels
+from app.domain.vehicle_request import (
+    camry_generation,
+    engine_volume,
+    generation_labels,
+    matches_model_year,
+)
 
 
 class VatStatus(StrEnum):
@@ -62,10 +70,6 @@ _SALE_WITH_VAT = re.compile(
     r"|(?:^[^\w\n]*|\|[ \t]*)в[ \t]+том[ \t]+числе[ \t]+ндс"
     r"(?:[ \t]+по[ \t]+ставке)?(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
-)
-_BMW_SERIES = re.compile(
-    r"(?:bmw[\s_-]+)?([1-8])(?:[\s_-]*(?:er|series|серия|серии))?",
-    re.IGNORECASE,
 )
 
 
@@ -269,13 +273,12 @@ def matches_required_evidence(
 
 def _matches_model(listing: CarListing, requested_model: str, modification: str | None) -> bool:
     """Сверяет модель, обозначения семейства и индекс модификации."""
-    requested = re.sub(r"[\s_-]+", "", requested_model.casefold())
-    actual = re.sub(r"[\s_-]+", "", listing.model.casefold())
-    if listing.brand.casefold() == "mercedes-benz":
-        requested = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", requested)
-        actual = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", actual)
-    if requested == actual or _matches_bmw_series(listing, requested_model):
+    if matches_model_name(listing.brand, requested_model, listing.model, listing.title):
         return True
+    if listing.brand == "Ferrari":
+        return False
+    requested = model_comparison_key(listing.brand, requested_model)
+    actual = model_comparison_key(listing.brand, listing.model)
     badge_match = re.match(r"^(\d{3})(?=\s|$)", modification or "")
     requested_full = (
         requested + badge_match[1]
@@ -295,15 +298,6 @@ def _matches_model(listing: CarListing, requested_model: str, modification: str 
         )
         or _cayenne_coupe_match(listing, requested_model)
     )
-
-
-def _matches_bmw_series(listing: CarListing, requested_model: str) -> bool:
-    """Сопоставляет цифровую серию BMW с написаниями «7er» и «7 серии»."""
-    if listing.brand.casefold() != "bmw":
-        return False
-    requested = _BMW_SERIES.fullmatch(requested_model.strip())
-    actual = _BMW_SERIES.fullmatch(listing.model.strip())
-    return bool(requested and actual and requested[1] == actual[1])
 
 
 def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
@@ -328,12 +322,17 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     if filters.brand and listing.brand.casefold() != filters.brand.casefold():
         return None
     indexes = e_class_search_indexes(filters)
+    lexus_variant = (
+        lexus_search_variant(filters.model, filters.modification)
+        if filters.brand == "Lexus" and filters.model
+        else None
+    )
     if indexes:
         if e_class_listing_index(listing) not in indexes:
             return None
     elif (
         filters.model
-        and not _matches_model(listing, filters.model, filters.modification)
+        and not _matches_model(listing, lexus_variant or filters.model, filters.modification)
         and not (filters.generation_code and camry_generation(listing) == filters.generation_code)
     ):
         return None
@@ -341,7 +340,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         return None
     if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
         return None
-    if filters.modification and not indexes:
+    if filters.modification and not indexes and not lexus_variant:
         badge = re.escape(filters.modification.casefold())
         text = (
             f"{listing.title} {listing.model} {listing.description_original} "
@@ -376,6 +375,12 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         return None
     if filters.year_to is not None and (listing.year is None or listing.year > filters.year_to):
         return None
+    if not matches_model_year(listing, filters):
+        return None
+    if bounds := filters.nominal_displacement_bounds:
+        volume = engine_volume(listing)
+        if volume is None or not bounds[0] <= volume <= bounds[1]:
+            return None
     if filters.engine_volume_cm3 is not None:
         volume = engine_volume(listing)
         tolerance = 50 if filters.engine_volume_cm3 % 100 == 0 else 0

@@ -3,6 +3,7 @@
 import re
 
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import normalize_taxonomy
 
 _EXCLUDE_HYBRIDS = re.compile(
     r"\b(?:без|кроме|исключая|исключить|не\s+(?:предлагать|рассматрива\w*|"
@@ -44,9 +45,23 @@ def requires_hybrid(text: str) -> bool:
 
 def allows_petrol_hybrids(filters: CarSearchFilters) -> bool:
     """Разрешает бензиновые гибриды, если клиент не ограничил поиск чистым бензином."""
-    return filters.fuel_type == "petrol" and not any(
+    return filters.fuel_type == "petrol" and not _excludes_hybrids(filters)
+
+
+def _excludes_hybrids(filters: CarSearchFilters) -> bool:
+    """Проверяет явный запрет гибридов в исходном тексте и пожеланиях."""
+    return any(
         _EXCLUDE_HYBRIDS.search(" ".join(text.split()))
         for text in (filters.search_request, filters.preferences)
+    )
+
+
+def fuel_alternatives(fuel_type: str | None) -> tuple[str, ...]:
+    """Возвращает допустимые типы топлива в порядке заявки."""
+    return tuple(
+        fuel
+        for token in re.split(r"\s+(?:или|либо|or)\s+|\s*/\s*", fuel_type or "")
+        if token and (fuel := normalize_taxonomy("fuel_type", token))
     )
 
 
@@ -57,11 +72,16 @@ def matches_fuel(
     allow_missing: bool = False,
 ) -> bool:
     """Допускает неизвестное топливо гибрида лишь до проверки подробной карточки."""
-    if not filters.fuel_type or listing.fuel_type == filters.fuel_type:
+    fuels = fuel_alternatives(filters.fuel_type)
+    if not fuels or listing.fuel_type in fuels:
         return True
     if listing.fuel_type is None:
         return allow_missing
-    if listing.fuel_type != "hybrid" or not allows_petrol_hybrids(filters):
+    if listing.fuel_type != "hybrid" or _excludes_hybrids(filters):
+        return False
+    petrol_hybrid = "petrol" in fuels
+    diesel_hybrid = "diesel" in fuels and len(fuels) > 1
+    if not (petrol_hybrid or diesel_hybrid):
         return False
     evidence = " ".join(
         value
@@ -71,7 +91,7 @@ def matches_fuel(
         if isinstance(value := fields.get(key), str)
     )
     if _DIESEL.search(evidence):
-        return False
-    return bool(_PETROL.search(evidence)) or (
-        allow_missing and not listing.extra.get("details_fetched_at")
-    )
+        return diesel_hybrid
+    if _PETROL.search(evidence):
+        return petrol_hybrid
+    return allow_missing and not listing.extra.get("details_fetched_at")

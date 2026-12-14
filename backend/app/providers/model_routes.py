@@ -1,4 +1,4 @@
-"""Resolve marketplace model routes from links published on a brand page."""
+"""Выбирает локальные маршруты и читает ссылки на модели со страниц площадок."""
 
 import re
 from typing import Literal
@@ -8,34 +8,92 @@ from bs4 import BeautifulSoup
 
 from app.domain.mercedes import E_CLASS, e_class_search_indexes, is_e_class
 from app.domain.schemas import CarSearchFilters
+from app.domain.taxonomy import (
+    ferrari_model_family,
+    lexus_model_family,
+    lexus_search_variant,
+    model_comparison_key,
+    normalize_brand,
+)
+from app.domain.vehicle_request import catalog_model_year
 from app.providers.auto_ru_catalog import AUTO_RU_E_CLASS_INDEXES, AUTO_RU_MODELS
 from app.providers.drom_catalog import DROM_MODELS
+
+type Marketplace = Literal["auto_ru", "drom"]
+
+_CATALOGS: dict[Marketplace, dict[tuple[str, str], str]] = {
+    "auto_ru": AUTO_RU_MODELS,
+    "drom": DROM_MODELS,
+}
+_MODEL_PATHS = {
+    provider: {
+        (brand, model_comparison_key(brand, model)): path
+        for (brand, model), path in catalog.items()
+    }
+    for provider, catalog in _CATALOGS.items()
+}
+_BRAND_SLUGS = {
+    provider: {brand: path.split("/", 1)[0] for (brand, _), path in catalog.items()}
+    for provider, catalog in _CATALOGS.items()
+}
+_GENERATION_PATHS: dict[Marketplace, dict[tuple[str, str, str], str]] = {
+    "auto_ru": {("Audi", "q7", "G8"): "audi/q7/25061062"},
+    "drom": {("Audi", "q7", "G8"): "audi/q7/generation3"},
+}
+
+
+def catalog_brand_slug(brand: str | None, provider: Marketplace) -> str | None:
+    """Возвращает сегмент URL марки из справочника площадки."""
+    return _BRAND_SLUGS[provider].get(normalize_brand(brand) or "")
 
 
 def catalog_model_path(
     brand: str | None,
     model: str | None,
-    provider: Literal["auto_ru", "drom"],
+    provider: Marketplace,
+    *,
+    modification: str | None = None,
 ) -> str | None:
     """Возвращает относительный путь из справочника выбранной площадки."""
-    catalog = DROM_MODELS if provider == "drom" else AUTO_RU_MODELS
+    brand = normalize_brand(brand)
+    if not brand or not model:
+        return None
     if is_e_class(brand, model):
         model = E_CLASS
-    return catalog.get((brand or "", model or ""))
+    key = model_comparison_key(brand, model)
+    paths = _MODEL_PATHS[provider]
+    if brand == "Lexus" and (variant := lexus_search_variant(model, modification)):
+        if path := paths.get((brand, variant)):
+            return path
+    if path := paths.get((brand, key)):
+        return path
+    if provider == "auto_ru" and brand == "Lexus" and (family := lexus_model_family(key)):
+        return paths.get((brand, family))
+    if provider == "auto_ru" and brand == "Ferrari" and (family := ferrari_model_family(key)):
+        return paths.get((brand, family))
+    return None
 
 
-def catalog_search_path(
-    filters: CarSearchFilters,
-    provider: Literal["auto_ru", "drom"],
-) -> str | None:
-    """Выбирает маршрут одного индекса на Авто.ру либо маршрут семейства."""
+def catalog_search_path(filters: CarSearchFilters, provider: Marketplace) -> str | None:
+    """Выбирает проверенный маршрут семейства, поколения или модификации."""
+    if entry := catalog_model_year(filters):
+        brand = filters.brand or ""
+        model = model_comparison_key(brand, filters.model or "")
+        for label in entry.generation_labels:
+            if path := _GENERATION_PATHS[provider].get((brand, model, label)):
+                return path
     if filters.generation_code and filters.brand == "Toyota" and filters.model == "Camry":
         return "toyota/camry"
     indexes = e_class_search_indexes(filters)
     if provider == "auto_ru" and len(indexes) == 1:
         if path := AUTO_RU_E_CLASS_INDEXES.get(indexes[0]):
             return path
-    return catalog_model_path(filters.brand, filters.model, provider)
+    return catalog_model_path(
+        filters.brand,
+        filters.model,
+        provider,
+        modification=filters.modification,
+    )
 
 
 def _key(value: str) -> str:

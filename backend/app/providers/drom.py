@@ -25,7 +25,12 @@ from app.providers.base import (
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
-from app.providers.model_routes import catalog_model_path, find_model_route
+from app.providers.model_routes import (
+    catalog_brand_slug,
+    catalog_model_path,
+    catalog_search_path,
+    find_model_route,
+)
 from app.providers.search_variants import search_with_engine
 from app.providers.selenium_pages import SeleniumPageLoader
 
@@ -46,7 +51,9 @@ DROM_IN_STOCK_PARAMS = {"whereabouts[]": "0", "unsold": "1"}
 
 def build_brand_path(filters: CarSearchFilters, base_url: str = BASE_URL) -> tuple[str, str]:
     """Возвращает начальный путь марки и её нормализованное имя."""
-    brand = (filters.brand or "").casefold().replace(" ", "_")
+    brand = catalog_brand_slug(filters.brand, "drom") or (filters.brand or "").casefold().replace(
+        " ", "_"
+    )
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", brand):
         return base_url + brand + "/", brand
     return base_url, brand
@@ -78,12 +85,14 @@ def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str)
     params: dict[str, int | str | list[str]] = {}
     if filters.engine_volume_cm3:
         params["mv"] = str(filters.engine_volume_cm3 / 1000)
+    elif bounds := filters.nominal_displacement_bounds:
+        params["mv"], params["xv"] = (str(value / 1000) for value in bounds)
     if filters.power_hp is not None:
         params["minpower"] = str(filters.power_hp)
     if engine := filters.catalog_engine:
         if engine.power_hp and filters.power_hp is None:
             params["minpower"], params["maxpower"] = min(engine.power_hp), max(engine.power_hp)
-        if engine.displacement_bounds and filters.engine_volume_cm3 is None:
+        if engine.displacement_bounds and "mv" not in params:
             lower, upper = engine.displacement_bounds
             params["mv"], params["xv"] = str(lower / 1000), str(upper / 1000)
     if filters.transmission in TRANSMISSION_IDS:
@@ -276,8 +285,11 @@ class DromProvider:
         # Resolve model routes from the manufacturer's own public links.
         brand_path = path
         brand_listings = None
-        if route := catalog_model_path(filters.brand, filters.model, "drom"):
+        if route := catalog_search_path(filters, "drom"):
             path = base_url + route + "/"
+            family = catalog_model_path(filters.brand, filters.model, "drom")
+            if filters.model_year is not None and family is not None and family != route:
+                brand_path = base_url + family + "/"
         elif filters.model and brand_path != base_url:
             brand_listings = await self._fetch(brand_path)
             route = find_model_route(
@@ -305,7 +317,11 @@ class DromProvider:
             # strict model matching on one broader manufacturer page instead.
             path = brand_path
             listings = await self._fetch(path)
-        if filters.year_from is not None or filters.year_to is not None:
+        if (
+            filters.model_year is not None
+            or filters.year_from is not None
+            or filters.year_to is not None
+        ):
             # Follow only explicit pagination links, with a firm bound on requests.
             for _ in range(4):
                 next_page = self._next_pages.pop(path, None)

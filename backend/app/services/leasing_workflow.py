@@ -16,9 +16,11 @@ from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.photo_colors import photo_color_requirements
+from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
-from app.domain.taxonomy import color_alternatives
+from app.domain.taxonomy import color_alternatives, lexus_search_variant
+from app.domain.vehicle_request import matches_model_year
 from app.llm.engine_lookup import lookup_engine
 from app.llm.leasing import EmailSearchRequest, extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import StructuredClient, analyze_listing
@@ -54,6 +56,7 @@ from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
+SEARCH_RECENT_DAYS = 14
 RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
@@ -130,20 +133,21 @@ def prioritize_search_results(
     )
     use_color = use_default_color_priority(filters)
 
-    def group(listing: CarListing) -> tuple[bool, bool]:
-        """Группирует по полноте совпадения и модификации."""
+    def group(listing: CarListing) -> tuple[bool, bool, bool]:
+        """Группирует по полноте совпадения, модельному году и модификации."""
         return (
             score_listing(listing, filters) is None,
+            not matches_model_year(listing, filters),
             modification is not None and score_listing(listing, modification) is None,
         )
 
-    minima: dict[tuple[bool, bool], Decimal] = {}
+    minima: dict[tuple[bool, bool, bool], Decimal] = {}
     for listing in listings:
         if listing.price > 0:
             key = group(listing)
             minima[key] = min(minima.get(key, listing.price), listing.price)
 
-    def rank(listing: CarListing) -> tuple[bool, bool, bool, int, Decimal]:
+    def rank(listing: CarListing) -> tuple[bool, bool, bool, bool, int, Decimal]:
         """Ранжирует карточку по полноте, цвету и цене."""
         key = group(listing)
         price = listing.price if listing.price > 0 else Decimal("Infinity")
@@ -165,7 +169,7 @@ async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     filters = apply_mileage_default(filters)
-    if filters.year_from is None and filters.year_to is None:
+    if filters.year_from is None and filters.year_to is None and filters.model_year is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request parsed")
     engine = await lookup_engine(filters, leasing_client(settings, web_search=True))
@@ -174,11 +178,16 @@ async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -
 
 def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос площадки с учётом частично заполненных карточек."""
+    lexus_variant = (
+        lexus_search_variant(filters.model, filters.modification)
+        if filters.brand == "Lexus" and filters.model
+        else None
+    )
     return CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
         modification=filters.modification
-        if filters.catalog_engine or e_class_search_indexes(filters)
+        if filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant
         else None,
         city=filters.city,
         restyling=filters.restyling,
@@ -189,9 +198,11 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         sort_by_price=True,
         year_from=filters.year_from,
         year_to=filters.year_to,
+        model_year=filters.model_year,
         search_colors=color_alternatives(filters.color),
         search_max_mileage_km=filters.max_mileage_km,
         engine_volume_cm3=filters.engine_volume_cm3,
+        nominal_engine_volume_cm3=filters.nominal_engine_volume_cm3,
         power_hp=filters.power_hp,
         fuel_type=filters.fuel_type,
         transmission=filters.transmission,
@@ -206,7 +217,7 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         interior_colors=filters.interior_colors,
         preferred_body_colors=filters.preferred_body_colors,
         excluded_body_colors=filters.excluded_body_colors,
-        search_recent_days=14,
+        search_recent_days=filters.search_recent_days or SEARCH_RECENT_DAYS,
         search_no_damage=True,
         search_in_stock=True,
     ).with_catalog_engine(filters.catalog_engine)
@@ -239,9 +250,14 @@ async def _search_provider(
     model = (filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
     combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
-    if name == "drom" and re.fullmatch(r"[a-zA-Z]{2,}", model) and badge:
+    if (
+        name == "drom"
+        and re.fullmatch(r"[a-zA-Z]{2,}", model)
+        and badge
+        and not (filters.brand == "Lexus" and lexus_search_variant(model, filters.modification))
+    ):
         provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
-    elif name == "auto_ru" and combined:
+    elif name == "auto_ru" and combined and filters.brand != "Lexus":
         provider_filters = provider_filters.model_copy(update={"model": combined[1]})
     if name in {"drom", "auto_ru", "codex"} and (
         filters.year_from is not None or filters.year_to is not None
@@ -656,7 +672,9 @@ FILTER_CRITERIA = (
     "city",
     "year_from",
     "year_to",
+    "model_year",
     "engine_volume_cm3",
+    "nominal_engine_volume_cm3",
     "fuel_type",
     "transmission",
     "drive",
@@ -683,6 +701,10 @@ def _rejection_reasons(listing: CarListing, filters: CarSearchFilters) -> list[s
     if reasons:
         return reasons
     for key in FILTER_CRITERIA:
+        if key == "model_year":
+            if not matches_model_year(listing, filters):
+                reasons.append(key)
+            continue
         if (
             key == "max_mileage_km"
             and listing.mileage_km is None
@@ -907,6 +929,9 @@ async def _refresh_candidate(
     if is_out_of_stock(fresh):
         diagnostics.observe(fresh, reason=OUT_OF_STOCK_REASON)
         return None
+    if _drom_publication_is_too_old(fresh, filters):
+        diagnostics.observe(fresh, reason="Объявление опубликовано раньше заданного периода.")
+        return None
     if is_excluded_seller(fresh, excluded_sellers):
         diagnostics.observe(fresh, reason=EXCLUDED_SELLER_REASON)
         return None
@@ -925,6 +950,18 @@ async def _refresh_candidate(
         diagnostics.observe(fresh, reason=describe_interior_rejection(refusal))
         return None
     return LeasingCandidate(fresh, listing_vat(fresh), score)
+
+
+def _drom_publication_is_too_old(listing: CarListing, filters: CarSearchFilters) -> bool:
+    """Проверяет исходную дату карточки Дрома при подборе по модельному году."""
+    return (
+        listing.source == "drom"
+        and filters.model_year is not None
+        and listing.published_at is not None
+        and not is_recent_publication(
+            listing.published_at, filters.search_recent_days or SEARCH_RECENT_DAYS
+        )
+    )
 
 
 async def _select_offer(
@@ -1059,8 +1096,12 @@ async def _prepare_from_results(
             diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
         elif is_out_of_stock(detail):
             diagnostics.observe(detail, reason=OUT_OF_STOCK_REASON)
+        elif _drom_publication_is_too_old(detail, filters):
+            diagnostics.observe(detail, reason="Объявление опубликовано раньше заданного периода.")
         elif is_excluded_seller(detail, excluded_sellers):
             diagnostics.observe(detail, reason=EXCLUDED_SELLER_REASON)
+        elif not matches_model_year(detail, filters):
+            diagnostics.observe(detail, reason=describe_filter_rejection(["model_year"]))
         else:
             details.append(detail)
     if pending and not any(detail is not None for detail in loaded):
@@ -1089,7 +1130,7 @@ async def _prepare_from_results(
 
     remaining = details
     colors = photo_color_requirements(filters)
-    check_batches = colors.requested or trim_review is not None
+    check_batches = colors.requested or trim_review is not None or filters.model_year is not None
     while shortlist:
         analyzed = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
         candidates = _eligible_candidates(analyzed, filters, vat, markup, diagnostics)

@@ -3,8 +3,12 @@
 import re
 from decimal import Decimal
 
+from pydantic import HttpUrl
+
+from app.domain.catalog_engine import CatalogModelYear
 from app.domain.fuel import requires_hybrid
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import model_comparison_key
 
 _CAMRY = re.compile(
     r"\b(?:camry|камри|кэмри|кузов(?:е|а)?)\s*[-:№,–—]?\s*(75|85)(?!\w|[.,]\d)"
@@ -20,6 +24,104 @@ _OPTIONAL = re.compile(
     r"(?:\s+в)?(?:\s+комплектаци\w*)?\s*[:—–-]?\s*$",
     re.I,
 )
+_MODEL_YEAR = re.compile(
+    r"\b(?:(?P<before>(?:18|19|20|21)\d{2})(?:\s*[-–]\s*(?:й|го))?\s+"
+    r"(?:модельн\w*\s+(?:год\w*|г\.)|model\s+year)|"
+    r"(?:модельн\w*\s+(?:год\w*|г\.)|model\s+year|my)\s*[:–—-]?\s*"
+    r"(?P<after>(?:18|19|20|21)\d{2}))(?!\w)",
+    re.I,
+)
+_MODEL_YEAR_CATALOG = {
+    ("Audi", "q7", 2027): CatalogModelYear(
+        year=2027,
+        generation_labels=["G8", "III", "3 поколение", "третье поколение"],
+        production_years=[2026],
+        source=HttpUrl(
+            "https://www.galimex.sk/wp-content/uploads/2026/11/Audi-Q7-NF-MJ27-30062026.pdf#page=6"
+        ),
+    ),
+}
+
+
+def _normalize_year(filters: CarSearchFilters, text: str) -> None:
+    """Исправляет перенос явно указанного модельного года в границы года выпуска."""
+    years = _model_years(text)
+    if len(years) != 1:
+        return
+    year = years.pop()
+    filters.model_year = year
+    remaining = _MODEL_YEAR.sub("", text)
+    if not re.search(rf"\b{year}\b", remaining):
+        if filters.year_from == year:
+            filters.year_from = None
+        if filters.year_to == year:
+            filters.year_to = None
+
+
+def _model_years(text: str) -> set[int]:
+    """Извлекает явно подписанные модельные годы."""
+    return {
+        year
+        for match in _MODEL_YEAR.finditer(text)
+        if 1886 <= (year := int(match["before"] or match["after"])) <= 2100
+    }
+
+
+def catalog_model_year(filters: CarSearchFilters) -> CatalogModelYear | None:
+    """Возвращает подтверждённую связь модельного года с поколением запрошенной модели."""
+    if filters.model_year is None or not filters.brand or not filters.model:
+        return None
+    key = (filters.brand, model_comparison_key(filters.brand, filters.model), filters.model_year)
+    if entry := _MODEL_YEAR_CATALOG.get(key):
+        return entry
+    entry = filters.catalog_engine.model_year_generation if filters.catalog_engine else None
+    return entry if entry and entry.year == filters.model_year else None
+
+
+def matches_model_year(listing: CarListing, filters: CarSearchFilters) -> bool:
+    """Сверяет явно указанный модельный год или подтверждённое каталогом поколение."""
+    if filters.model_year is None:
+        return True
+    years = _model_years(f"{listing.title}\n{listing.description_original or ''}")
+    attributes = listing.extra.get("attributes")
+    if isinstance(attributes, dict):
+        for key in ("Модельный год", "Model year", "model_year"):
+            if re.fullmatch(r"\d{4}", value := str(attributes.get(key, "")).strip()):
+                years.add(int(value))
+    if years:
+        return years == {filters.model_year}
+    entry = catalog_model_year(filters)
+    if entry is None or (listing.year is not None and listing.year not in entry.production_years):
+        return False
+    if listing.brand != filters.brand or model_comparison_key(
+        listing.brand, listing.model
+    ) != model_comparison_key(filters.brand, filters.model or ""):
+        return False
+    return any(
+        re.search(rf"(?<!\w){re.escape(label.strip())}(?!\w)", value, re.I)
+        for label in entry.generation_labels
+        if label.strip() and not label.strip().isdigit()
+        for value in generation_labels(listing)
+    )
+
+
+def _normalize_displacement(filters: CarSearchFilters, text: str) -> None:
+    """Восстанавливает номинальный литраж, если модель преобразовала его в точный объём."""
+    volume = filters.engine_volume_cm3
+    if volume is None or re.search(rf"\b{volume}\s*(?:см[³3]|cc\b|cm[³3])", text, re.I):
+        return
+    for match in re.finditer(r"(?<![\w.,])([1-9](?:[.,]\d)?)\s*л\b(?!\.?\s*с\b)", text, re.I):
+        if Decimal(match[1].replace(",", ".")) * 1000 != volume:
+            continue
+        if re.search(
+            r"(?:\b(?:от|до|минимум|максимум|не менее|не более)\s*|\d\s*[-–—]\s*)$",
+            text[: match.start()],
+            re.I,
+        ) or re.match(r"\s*[-–—]\s*\d", text[match.end() :]):
+            return
+        filters.nominal_engine_volume_cm3 = volume
+        filters.engine_volume_cm3 = None
+        return
 
 
 def _maximum_requested(text: str) -> bool:
@@ -49,6 +151,8 @@ def _maximum_requested(text: str) -> bool:
 def normalize_vehicle_request(filters: CarSearchFilters) -> None:
     """Исправляет неоднозначные поля модели по явным указаниям клиента."""
     text = filters.search_request
+    _normalize_year(filters, text)
+    _normalize_displacement(filters, text)
     if requires_hybrid(text):
         filters.fuel_type = "hybrid"
     filters.trim_level = "maximum" if _maximum_requested(text) else None
@@ -85,8 +189,8 @@ def normalize_vehicle_request(filters: CarSearchFilters) -> None:
         text,
         re.I,
     )
-    if volume:
-        filters.engine_volume_cm3 = int(Decimal(volume[1].replace(",", ".")) * 1000)
+    if volume and filters.engine_volume_cm3 is None and filters.nominal_engine_volume_cm3 is None:
+        filters.nominal_engine_volume_cm3 = int(Decimal(volume[1].replace(",", ".")) * 1000)
 
 
 def generation_labels(listing: CarListing) -> list[str]:

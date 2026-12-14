@@ -215,7 +215,7 @@ async def test_stock_filter_applies_to_initial_and_supplemental_results() -> Non
     assert await provider.search_additional(filters) == []
     for request in client.complete_structured.await_args_list:
         prompt = request.args[0][0]["content"]
-        assert "https://auto.drom.ru/moscow/?whereabouts%5B%5D=0&unsold=1" in prompt
+        assert "https://auto.drom.ru/moscow/bmw/x5/?whereabouts%5B%5D=0&unsold=1" in prompt
         assert "in_stock=IN_STOCK" in prompt
         assert "damaged=2&minyear=2025&maxprobeg=10000" in prompt
         assert "top_days=14&year_from=2025&km_age_to=10000" in prompt
@@ -365,8 +365,8 @@ async def test_search_retries_when_cards_have_no_requested_city() -> None:
     assert auto.get_listing_by_url.await_count == 2
     for request in client.complete_structured.await_args_list:
         prompt = request.args[0][0]["content"]
-        assert "https://auto.ru/moskva/cars/all/" in prompt
-        assert "https://auto.drom.ru/spb/" in prompt
+        assert "https://auto.ru/moskva/cars/bmw/x5/all/" in prompt
+        assert "https://auto.drom.ru/spb/bmw/x5/" in prompt
         assert "Проверь город продажи в самой карточке" in prompt
     assert URL in client.complete_structured.await_args.args[0][0]["content"]
 

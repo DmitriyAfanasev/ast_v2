@@ -122,6 +122,7 @@ class CarSearchFilters(Schema):
         default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_to", "year_max")
     )
     year_max = property(lambda self: self.year_to)
+    model_year: int | None = Field(default=None, ge=1886, le=2100, exclude=True)
     price_min: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     price_max: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
@@ -131,6 +132,14 @@ class CarSearchFilters(Schema):
     mileage_max = property(lambda self: self.max_mileage_km)
     budget_rub: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
     engine_volume_cm3: int | None = Field(default=None, gt=0)
+    nominal_engine_volume_cm3: int | None = Field(default=None, gt=0, exclude=True)
+
+    @property
+    def nominal_displacement_bounds(self) -> tuple[int, int] | None:
+        """Возвращает диапазон в см³, округляющийся до заданных десятых долей литра."""
+        volume = self.nominal_engine_volume_cm3
+        return (volume - 50, volume + 49) if volume is not None else None
+
     power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     color: str | None = None
     search_colors: list[str] = Field(default_factory=list, exclude=True)

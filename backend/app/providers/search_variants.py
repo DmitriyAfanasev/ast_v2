@@ -18,6 +18,8 @@ log = logging.getLogger(__name__)
 
 def engine_query(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос по марке и мощности, сохраняя исходные критерии для проверки карточек."""
+    if filters.model_year is not None:
+        return filters.with_catalog_engine(None)
     engine = filters.catalog_engine
     if engine is None:
         return filters
@@ -36,7 +38,7 @@ async def search_with_engine(
 ) -> list[CarListing]:
     """Дополняет выдачу поиском по модели, если версия не видна среди найденных машин."""
     query = engine_query(filters)
-    if filters.catalog_engine is None:
+    if query.catalog_engine is None:
         return await search_e_class_variants(query, search)
     try:
         results = await search_e_class_variants(query, search)

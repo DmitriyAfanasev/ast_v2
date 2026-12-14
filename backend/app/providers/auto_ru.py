@@ -12,7 +12,6 @@ from app.domain.errors import InvalidListing
 from app.domain.fuel import allows_petrol_hybrids
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
-from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
@@ -22,7 +21,12 @@ from app.providers.base import (
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
-from app.providers.model_routes import catalog_model_path, catalog_search_path, find_model_route
+from app.providers.model_routes import (
+    catalog_brand_slug,
+    catalog_model_path,
+    catalog_search_path,
+    find_model_route,
+)
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.providers.search_variants import search_with_engine
 from app.providers.selenium_pages import SeleniumPageLoader
@@ -57,16 +61,9 @@ STEERING_GROUPS = {
 def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> tuple[str, str]:
     """Возвращает базовый адрес выдачи и адрес страницы марки."""
     brand = (filters.make or "").casefold()
-    brand_slug = brand.replace("-", "_")
+    brand_slug = catalog_brand_slug(filters.brand, "auto_ru") or brand.replace("-", "_")
     if filters.catalog_engine:
-        brand_slug = next(
-            (
-                route.split("/")[0]
-                for (make, _), route in AUTO_RU_MODELS.items()
-                if make == filters.brand
-            ),
-            brand_slug.replace(" ", "_"),
-        )
+        brand_slug = brand_slug.replace(" ", "_")
     if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
         return base_path, base_path + brand_slug + "/"
     return base_path, base_path
@@ -105,12 +102,14 @@ def search_query(filters: CarSearchFilters) -> str:
         params["sort"] = "price-asc"
     if filters.engine_volume_cm3:
         params["displacement_from"] = filters.engine_volume_cm3
+    elif bounds := filters.nominal_displacement_bounds:
+        params["displacement_from"], params["displacement_to"] = bounds
     if filters.power_hp is not None:
         params["power_from"] = str(filters.power_hp)
     if engine := filters.catalog_engine:
         if engine.power_hp and filters.power_hp is None:
             params["power_from"], params["power_to"] = min(engine.power_hp), max(engine.power_hp)
-        if engine.displacement_bounds and filters.engine_volume_cm3 is None:
+        if engine.displacement_bounds and "displacement_from" not in params:
             params["displacement_from"], params["displacement_to"] = engine.displacement_bounds
     engine_group = ENGINE_GROUPS.get(filters.fuel_type or "")
     drive = DRIVE_GROUPS.get(filters.drive or "")

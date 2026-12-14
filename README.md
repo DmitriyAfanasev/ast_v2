@@ -27,6 +27,33 @@ uv run python scripts/auto_ru_browser.py
 Другой адрес Auto.ru можно передать первым аргументом. Для Chrome укажите
 `--channel chrome`.
 
+## Локальные справочники моделей Auto.ru и Дрома
+
+Поиск использует пару «марка, модель» для выбора относительного пути из
+[справочника Auto.ru](backend/app/providers/auto_ru_catalog.py) или
+[справочника Дрома](backend/app/providers/drom_catalog.py). В справочниках есть
+популярные модели BMW, Audi, Mercedes-Benz, Zeekr, Volkswagen, Porsche,
+Aston Martin, Lexus, Mitsubishi, Ford, Toyota, Bentley, Rolls-Royce и Ferrari.
+Город, раздел и остальные фильтры добавляются при построении запроса.
+
+| Запрос | Путь Auto.ru | Путь Дрома |
+| --- | --- | --- |
+| БМВ 5 серии | `bmw/5er` | `bmw/5-series` |
+| Audi A6 allroad | `audi/allroad` | `audi/a6_allroad_quattro` |
+| Mercedes-Benz GLE Coupe | `mercedes/gle_klasse_coupe` | `mercedes-benz/gle_coupe` |
+| Porsche Cayenne Coupe | `porsche/cayenne` с проверкой кузова по карточке | `porsche/cayenne_coupe` |
+| Lexus RX 350h | `lexus/rx-350h` | `lexus/rx350h` |
+| Ford F-150 | `ford/f_150` | `ford/f150` |
+| Toyota Hilux | `toyota/hilux` | `toyota/hilux_pick_up` |
+| Rolls-Royce Cullinan | `rolls_royce/cullinan` | `rolls-royce/cullinan` |
+| Ferrari 296 GTS | `ferrari/296_gtb` с проверкой версии по карточке | `ferrari/296_gts` |
+
+Для запроса семейства Lexus RX Auto.ru публикует общую страницу RX. На Дроме
+поиск без индекса использует страницу Lexus и сверяет семейство в карточках.
+Сегменты новых записей можно сверять по ссылкам из выдачи марки или каталога.
+[Выдача BMW на Auto.ru](https://auto.ru/cars/bmw/all/) и
+[каталог Lexus на Дроме](https://www.drom.ru/catalog/lexus/).
+
 ## Проверка Авито через Scrapling
 
 Scrapling входит в основные зависимости. Для отдельной проверки в видимом браузере

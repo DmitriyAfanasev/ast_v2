@@ -1,5 +1,67 @@
 import pytest
-from app.providers.model_routes import find_model_route
+from app.domain.schemas import CarSearchFilters
+from app.domain.taxonomy import matches_model_name
+from app.providers.model_routes import catalog_search_path, find_model_route
+
+
+@pytest.mark.parametrize(
+    ("request_name", "auto_ru", "drom"),
+    [
+        ("БМВ 5 серии", "bmw/5er", "bmw/5-series"),
+        ("Ауди A6 allroad quattro", "audi/allroad", "audi/a6_allroad_quattro"),
+        ("Мерседес С-класс", "mercedes/c_klasse", "mercedes-benz/c-class"),
+        ("Зикр 001", "zeekr/001", "zeekr/001"),
+        ("Фольксваген Туарег", "volkswagen/touareg", "volkswagen/touareg"),
+        ("Порше Cayenne Coupé", "porsche/cayenne", "porsche/cayenne_coupe"),
+        ("Астон Мартин Vanquish", "aston_martin/v12", "aston_martin/vanquish"),
+        ("Лексус РХ 350h", "lexus/rx-350h", "lexus/rx350h"),
+        ("Мицубиси Delica D5", "mitsubishi/delica_d_5", "mitsubishi/delica_d_5"),
+        ("Форд Ф-150", "ford/f_150", "ford/f150"),
+        ("tyouta RAV 4", "toyota/rav_4", "toyota/rav4"),
+        ("Тойота Хайлюкс", "toyota/hilux", "toyota/hilux_pick_up"),
+        ("Бентли Бентайга", "bentley/bentayga", "bentley/bentayga"),
+        ("Роллс Ройс Куллинан", "rolls_royce/cullinan", "rolls-royce/cullinan"),
+        ("Астон Мартин One-77", "aston_martin/one_77", "aston_martin/one-77"),
+        ("Феррари Пуросангве", "ferrari/purosangue", "ferrari/purosangue"),
+        ("Ferrari 296 GTS", "ferrari/296_gtb", "ferrari/296_gts"),
+    ],
+)
+def test_catalog_resolves_russian_search_on_both_marketplaces(
+    request_name: str,
+    auto_ru: str,
+    drom: str,
+) -> None:
+    """Строит локальные маршруты для всех марок из справочников."""
+    filters = CarSearchFilters(brand=request_name)
+    assert catalog_search_path(filters, "auto_ru") == auto_ru
+    assert catalog_search_path(filters, "drom") == drom
+
+
+def test_lexus_family_and_variants_keep_separate_routes() -> None:
+    """Применяет точный индекс, только если он относится к запрошенному семейству."""
+    family = CarSearchFilters(brand="Lexus", model="RX")
+    variant = CarSearchFilters(brand="Lexus", model="RX", modification="350h")
+    trim = CarSearchFilters(brand="Lexus", model="RX", modification="350 F Sport")
+    assert catalog_search_path(family, "auto_ru") == "lexus/rx"
+    assert catalog_search_path(family, "drom") is None
+    assert catalog_search_path(variant, "auto_ru") == "lexus/rx-350h"
+    assert catalog_search_path(variant, "drom") == "lexus/rx350h"
+    assert catalog_search_path(trim, "auto_ru") == "lexus/rx"
+    assert catalog_search_path(trim, "drom") is None
+    assert matches_model_name("Lexus", "RX", "RX350h")
+    assert matches_model_name("Lexus", "RX350h", "RX", "Lexus RX V 350h")
+    assert not matches_model_name("Lexus", "RX350h", "RX", "Lexus RX V 350")
+    assert not matches_model_name("Lexus", "RX450h", "RX", "Lexus RX 450h+")
+
+
+def test_ferrari_variant_requires_evidence_in_family_results() -> None:
+    """Сверяет вариант Ferrari, когда площадка использует общее имя модели."""
+    assert matches_model_name("Ferrari", "296", "296 GTS")
+    assert matches_model_name("Ferrari", "296 GTS", "296", "Ferrari 296 GTS")
+    assert matches_model_name("Ferrari", "296 GTS", "296_gtb", "Ferrari 296 GTS")
+    assert not matches_model_name("Ferrari", "296 GTS", "296", "Ferrari 296 GTB")
+    assert not matches_model_name("Ferrari", "296 GTS", "296 GTB")
+    assert not matches_model_name("Ferrari", "296 GTB", "296_gtb", "Ferrari 296 GTS")
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from app.core.config import Settings
-from app.domain.catalog_engine import CatalogEngine
+from app.domain.catalog_engine import CatalogEngine, CatalogModelYear
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.engine_lookup import lookup_engine
 from app.providers.auto_ru import search_query
@@ -30,6 +30,122 @@ BMW_ENGINE = CatalogEngine(
     marketplace_fuels=["diesel", "hybrid"],
     drive="full",
 )
+
+
+@pytest.mark.parametrize("catalog_available", [True, False])
+async def test_audi_model_year_and_nominal_displacement(
+    monkeypatch: pytest.MonkeyPatch, catalog_available: bool
+) -> None:
+    """Проверяет исходное письмо от разбора до запроса площадок и отбора карточки."""
+    extraction, catalog = AsyncMock(), AsyncMock()
+    extraction.complete.return_value = json.dumps(
+        {
+            "brand": "Audi",
+            "model": "Q7",
+            "year_from": 2027,
+            "engine_volume_cm3": 3000,
+            "fuel_type": "diesel или petrol",
+            "vehicle_condition": "new",
+        }
+    )
+    catalog.complete_structured.return_value = CatalogEngine(
+        sources=["https://www.audi-mediacenter.com/"] if catalog_available else [],
+        power_hp=[245, 299],
+        displacement_cm3=2967,
+        marketplace_fuels=["diesel", "hybrid"],
+        drive="full",
+    ).model_dump_json()
+    monkeypatch.setattr(workflow, "leasing_client", Mock(side_effect=[extraction, catalog]))
+    filters = await workflow._extract_filters(
+        "Клиент ищет AUDI Q7 2027 модельный год, новый 3,0 л. "
+        "Дизель или бензин, комплектация средняя и выше.",
+        Settings(),
+    )
+    assert filters.model_year == 2027 and filters.year_from is filters.year_to is None
+    identity = json.loads(catalog.complete_structured.await_args.args[0][1]["content"])
+    assert identity["model_year"] == 2027 and identity["nominal_engine_volume_cm3"] == 3000
+    assert "year_from" not in identity
+    search = workflow._marketplace_filters(filters)
+    auto, drom = map(urlsplit, _search_pages(search))
+    assert auto.path == "/rossiya/cars/audi/q7/25061062/all/"
+    assert drom.path == "/audi/q7/generation3/"
+    aq, dq = parse_qs(auto.query), parse_qs(drom.query)
+    assert "year_from" not in aq and "minyear" not in dq and "engine_group" not in aq
+    assert (aq["displacement_from"], aq["displacement_to"]) == (["2950"], ["3049"])
+    assert (dq["mv"], dq["xv"]) == (["2.95"], ["3.049"])
+    assert "power_from" not in aq and "minpower" not in dq
+    diagnostics = OfferDiagnostics()
+    diagnostics.record_search(search)
+    assert "Модельный год — 2027" in diagnostics.summary()
+    assert "Поколение по каталогу — G8" in diagnostics.summary()
+    assert "3,0 л (номинально)" in diagnostics.summary()
+    assert "Топливо — дизель или бензин" in diagnostics.summary()
+    listing = CarListing(
+        source="auto_ru",
+        external_id="101001",
+        brand="Audi",
+        model="Q7",
+        title="Audi Q7",
+        price=10000000,
+        country="RU",
+        currency="RUB",
+        year=2026,
+        mileage_km=0,
+        engine_volume_cm3=2967,
+        fuel_type="hybrid",
+        description_original="Автомобиль 2027 модельного года",
+        extra={"attributes": {"Тип двигателя": "дизельный гибрид"}},
+    )
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing.model_copy(update={"fuel_type": "petrol"}), filters) is not None
+    assert score_listing(listing.model_copy(update={"fuel_type": "electric"}), filters) is None
+    wrong_year = listing.model_copy(update={"year": 2027, "description_original": ""})
+    assert workflow._rejection_reasons(wrong_year, filters) == ["model_year"]
+    generation = listing.model_copy(
+        update={"title": "Audi Q7 III (G8), 2026", "description_original": ""}
+    )
+    assert score_listing(generation, filters) is not None
+    assert score_listing(generation.model_copy(update={"year": None}), filters) is not None
+    previous = generation.model_copy(update={"title": "Audi Q7 II (4M), 2026"})
+    assert workflow._rejection_reasons(previous, filters) == ["model_year"]
+    contradictory = generation.model_copy(update={"description_original": "Модельный год 2028"})
+    assert workflow._rejection_reasons(contradictory, filters) == ["model_year"]
+    wrong_volume = listing.model_copy(update={"engine_volume_cm3": 3500})
+    assert workflow._rejection_reasons(wrong_volume, filters) == ["nominal_engine_volume_cm3"]
+
+
+async def test_catalog_can_confirm_model_year_by_factory_generation() -> None:
+    """Использует справочное поколение и без результата поиска параметров двигателя."""
+    client = AsyncMock()
+    client.complete_structured.return_value = CatalogEngine(
+        sources=[],
+        power_hp=[],
+        displacement_cm3=None,
+        marketplace_fuels=[],
+        drive=None,
+        model_year_generation=CatalogModelYear(
+            year=2025,
+            generation_labels=["XV80"],
+            production_years=[2024],
+            source="https://example.test/catalog",
+        ),
+    ).model_dump_json()
+    filters = CarSearchFilters(brand="Toyota", model="Camry", model_year=2025)
+    engine = await lookup_engine(filters, client)
+    assert engine is not None
+    listing = CarListing(
+        source="drom",
+        external_id="101001",
+        brand="Toyota",
+        model="Camry",
+        title="Toyota Camry XV80",
+        price=5000000,
+        country="RU",
+        currency="RUB",
+        year=2024,
+    )
+    assert score_listing(listing, filters.with_catalog_engine(engine)) is not None
+    assert score_listing(listing, filters) is None
 
 
 async def test_email_resolves_catalog_once_before_marketplace_search(

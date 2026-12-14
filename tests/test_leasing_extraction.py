@@ -119,8 +119,8 @@ async def test_optional_new_car_is_not_a_hard_requirement():
 async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() -> None:
     class YearClient(Client):
         async def complete(self, messages: list[dict[str, str]]) -> str:
-            assert "A single model year means that year or newer" in messages[0]["content"]
-            assert "exactly that year" in messages[0]["content"]
+            assert "goes in model_year only" in messages[0]["content"]
+            assert "exactly that year of production" in messages[0]["content"]
             return await super().complete(messages)
 
     result = await extract_request(
@@ -134,6 +134,16 @@ async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() ->
 async def test_extract_does_not_invent_mileage_limit() -> None:
     result = await extract_request("Нужна Audi A8", Client({"brand": "Audi", "model": "A8"}))
     assert result.max_mileage_km is None
+
+
+async def test_extract_preserves_explicit_production_year_and_minimum_displacement() -> None:
+    """Хранит явно заданный год выпуска и нижнюю границу рабочего объёма."""
+    filters = await extract_request(
+        "Audi Q7 MY2027, от 2026 года выпуска, мотор от 3 л",
+        Client({"brand": "Audi", "model": "Q7", "year_from": 2026, "engine_volume_cm3": 3000}),
+    )
+    assert (filters.model_year, filters.year_from) == (2027, 2026)
+    assert filters.engine_volume_cm3 == 3000 and filters.nominal_engine_volume_cm3 is None
 
 
 @pytest.mark.asyncio

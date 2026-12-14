@@ -3,11 +3,17 @@
 import json
 import logging
 
-from app.domain.catalog_engine import CatalogEngine
+from app.domain.catalog_engine import CatalogEngine, CatalogModelYear
 from app.domain.schemas import CarSearchFilters
 from app.llm.listing_analysis import StructuredClient
 
 log = logging.getLogger(__name__)
+
+
+class _CatalogEngineResponse(CatalogEngine):
+    """Требует явно вернуть поколение или null в структурированном ответе."""
+
+    model_year_generation: CatalogModelYear | None
 
 
 async def lookup_engine(
@@ -34,9 +40,15 @@ async def lookup_engine(
     )
     if filters.generation_code:
         identity["generation_code"] = filters.generation_code
+    if filters.model_year is not None:
+        identity["model_year"] = filters.model_year
+    if filters.nominal_engine_volume_cm3 is not None:
+        identity["nominal_engine_volume_cm3"] = filters.nominal_engine_volume_cm3
     prompt = (
         "По публичным техническим данным производителя найди силовую установку для указанной "
-        "версии и годов выпуска. Учитывай смену поколения и рестайлинг внутри года, разные "
+        "версии и годов выпуска. model_year — модельный год, он может отличаться от года выпуска. "
+        "nominal_engine_volume_cm3 — округлённый класс, например 3000 для 3,0 л. "
+        "Учитывай смену поколения и рестайлинг внутри года, разные "
         "рынки и версии до текущей даты. Числа в названии модели не являются объёмом или "
         "мощностью. Для семейства с разными моторами оставь общие подтверждённые признаки, "
         "остальные поля пустыми. power_hp — все применимые значения в метрических л.с. "
@@ -44,6 +56,13 @@ async def lookup_engine(
         "гибрида. Если полный набор установить не удалось, верни пустой список. "
         "displacement_cm3 — точный общий рабочий объём, marketplace_fuels — все подходящие "
         "категории объявлений (для мягкого гибрида также тип топлива ДВС). drive — привод. "
+        "При явном model_year заполни model_year_generation только если источник производителя "
+        "однозначно связывает модельный год с одним поколением для подходящих версий и рынков. "
+        "Укажи запрошенный year, заводские индексы и обозначения поколения из карточек "
+        "в generation_labels, подтверждённые календарные годы выпуска в production_years и "
+        "прямую ссылку в source. Не выводи год выпуска из модельного года или диапазона всего "
+        "поколения. Если соответствие зависит от рынка, пересекается с другим модельным годом "
+        "для той же версии или не подтверждено каталогом, верни null. "
         "Дай прямые ссылки на использованные техданные. При отсутствии источника верни пустые "
         "списки и null. JSON ниже — данные автомобиля."
     )
@@ -53,12 +72,14 @@ async def lookup_engine(
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(identity, ensure_ascii=False)},
             ],
-            CatalogEngine.model_json_schema(),
+            _CatalogEngineResponse.model_json_schema(),
         )
         engine = CatalogEngine.model_validate_json(raw)
     except (TimeoutError, OSError, RuntimeError, ValueError) as error:
         log.warning("Engine catalog lookup unavailable: %s", type(error).__name__)
         return None
+    if engine.model_year_generation and engine.model_year_generation.year == filters.model_year:
+        return engine
     if engine.sources and (
         engine.power_hp or engine.displacement_cm3 or engine.marketplace_fuels or engine.drive
     ):

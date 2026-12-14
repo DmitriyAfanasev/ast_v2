@@ -22,9 +22,11 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
+from app.providers.model_routes import catalog_search_path
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
     OfferPreparationError,
+    PreparedOffer,
     _analysis_shortlist,
     _eligible_candidates,
     _excluded_location,
@@ -179,6 +181,29 @@ async def test_city_filter_reaches_each_marketplace(monkeypatch: pytest.MonkeyPa
     for provider in providers.values():
         provider.search.assert_awaited_once()
         assert provider.search.await_args.args[0].city == filters.city
+
+
+@pytest.mark.parametrize(("model", "modification"), [("RX350", None), ("RX", "350")])
+async def test_lexus_variant_reaches_each_marketplace(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    modification: str | None,
+) -> None:
+    """Сохраняет индекс Lexus из заявки при выборе выдачи на обеих площадках."""
+    auto_ru = AsyncMock()
+    drom = AsyncMock()
+    providers = {"auto_ru": auto_ru, "drom": drom}
+    for provider in providers.values():
+        provider.search.return_value = []
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
+    filters = CarSearchFilters(brand="Lexus", model=model, modification=modification)
+    await _search_marketplaces(list(providers), filters, None)
+
+    auto_filters = auto_ru.search.await_args.args[0]
+    drom_filters = drom.search.await_args.args[0]
+    assert catalog_search_path(auto_filters, "auto_ru") == "lexus/rx-350"
+    assert catalog_search_path(drom_filters, "drom") == "lexus/rx350"
+    drom.search.assert_awaited_once()
 
 
 def test_city_rejections_show_actual_city_or_missing_city() -> None:
@@ -1004,6 +1029,172 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
     assert result is None
     assert calls == ["auto_ru", "drom"]
+
+
+async def test_offer_checks_next_model_year_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Доходит до шестой карточки G8 и указывает причину отсева предыдущего поколения."""
+    candidate = CarListing(
+        source="auto_ru",
+        external_id="1161195737-1b016d17",
+        brand="Audi",
+        model="Q7",
+        title="Audi Q7 III (G8)",
+        year=None,
+        price=18990000,
+        currency="RUB",
+        country="RU",
+        fuel_type="diesel",
+        equipment=["Подогрев сидений"],
+        source_url="https://auto.ru/cars/new/group/audi/q7/25061067/25067721/1161195737-1b016d17/",
+        extra={"engine_volume_display": "3,0 л", "vehicle_condition": "new"},
+    )
+    listings = [
+        candidate.model_copy(
+            update={
+                "external_id": str(index),
+                "year": 2026,
+                "price": Decimal(18600000 + index),
+                "equipment": [],
+                "source_url": None,
+            }
+        )
+        for index in range(5)
+    ]
+    previous = listings[0].model_copy(
+        update={"external_id": "previous", "title": "Audi Q7 II (4M)", "price": Decimal(13980000)}
+    )
+    listings.extend([previous, candidate])
+
+    class Provider:
+        """Возвращает объявления с обоими поколениями и разной полнотой данных."""
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Проверяет модельный год на границе поиска."""
+            assert filters.model_year == 2027 and filters.year_from is None
+            return listings
+
+        async def get_listing(self, listing_id: str) -> CarListing:
+            """Возвращает полную карточку по идентификатору."""
+            return next(item for item in listings if item.external_id == listing_id)
+
+    extract = AsyncMock(
+        return_value=CarSearchFilters(
+            brand="Audi",
+            model="Q7",
+            model_year=2027,
+            nominal_engine_volume_cm3=3000,
+            fuel_type="diesel или petrol",
+            vehicle_condition="new",
+        )
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    render = AsyncMock(return_value=PreparedOffer(pdf=b"offer", listing_url=candidate.source_url))
+    monkeypatch.setattr("app.services.leasing_workflow._render_candidate", render)
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "Audi Q7, 2027 модельный год, 3,0 л",
+        Settings(enabled_providers="auto_ru"),
+        Decimal("0.22"),
+        Decimal(0),
+        diagnostics=diagnostics,
+    )
+    assert result is not None and result.listing_url == candidate.source_url
+    assert render.await_args.args[0].listing.external_id == candidate.external_id
+    assert "Audi Q7 II (4M)" in diagnostics.summary()
+    assert (
+        "не подтверждены запрошенный модельный год или соответствующее поколение"
+        in diagnostics.summary()
+    )
+    assert diagnostics.summary().count("Нет подтверждённых сведений об оснащении для КП.") == 5
+
+
+async def test_model_year_compares_recent_drom_listing_with_auto_ru(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сравнивает площадки по итоговой цене и отбрасывает просроченную публикацию Дрома."""
+    now = datetime.now(UTC)
+    drom = CarListing(
+        source="drom",
+        external_id="764587868",
+        brand="Audi",
+        model="Q7",
+        title="Audi Q7, 2026",
+        year=2026,
+        published_at=now - timedelta(days=4),
+        mileage_km=10,
+        price=17800000,
+        currency="RUB",
+        country="RU",
+        fuel_type="hybrid",
+        color="black",
+        equipment=["Подогрев сидений"],
+        extra={
+            "engine_volume_display": "3,0 л",
+            "attributes": {"Поколение": "3 поколение", "Двигатель": "дизель, гибрид"},
+        },
+    )
+    old = drom.model_copy(
+        update={
+            "external_id": "173923306",
+            "published_at": now - timedelta(days=16),
+            "source_updated_at": now,
+            "price": Decimal(17490000),
+        }
+    )
+    auto = drom.model_copy(
+        update={
+            "source": "auto_ru",
+            "external_id": "1161195737-1b016d17",
+            "title": "Audi Q7 III (G8)",
+            "price": Decimal(18690000),
+        }
+    )
+
+    class Provider:
+        """Возвращает объявления с обеих площадок."""
+
+        def __init__(self, source: str) -> None:
+            """Запоминает объявления выбранной площадки."""
+            self.listings = [auto] if source == "auto_ru" else [old, drom]
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Возвращает выдачу по модельному году."""
+            assert filters.search_recent_days == 14
+            return self.listings
+
+        async def get_listing(self, listing_id: str) -> CarListing:
+            """Возвращает детальную карточку без модификации исходной даты."""
+            return next(item for item in self.listings if item.external_id == listing_id)
+
+    filters = CarSearchFilters(
+        brand="Audi",
+        model="Q7",
+        model_year=2027,
+        nominal_engine_volume_cm3=3000,
+        fuel_type="diesel или petrol",
+        vehicle_condition="new",
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters)
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", Provider)
+    render = AsyncMock(return_value=PreparedOffer(pdf=b"offer", listing_url=None))
+    monkeypatch.setattr("app.services.leasing_workflow._render_candidate", render)
+    diagnostics = OfferDiagnostics()
+    result = await prepare_offer(
+        "Audi Q7, 2027 модельный год, 3,0 л",
+        Settings(enabled_providers="auto_ru,drom"),
+        Decimal("0.22"),
+        Decimal("200000"),
+        diagnostics=diagnostics,
+    )
+    assert result is not None
+    assert render.await_args.args[0].listing.external_id == drom.external_id
+    assert render.await_args.args[1] == Decimal("21960000.00")
+    assert "№ 173923306, 17 490 000 ₽ — Объявление опубликовано раньше" in diagnostics.summary()
 
 
 @pytest.mark.asyncio

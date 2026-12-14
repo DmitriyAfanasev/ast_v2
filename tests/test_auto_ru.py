@@ -123,11 +123,7 @@ def test_provider_single_fetch_filters_and_import() -> None:
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=(
-                DETAIL_HTML
-                if "/sale/" in request.url.path
-                else SEARCH_HTML + '<a href="/cars/bmw/x5/all/">X5</a>'
-            ),
+            text=DETAIL_HTML if "/sale/" in request.url.path else SEARCH_HTML,
         )
 
     async def run() -> None:
@@ -145,8 +141,8 @@ def test_provider_single_fetch_filters_and_import() -> None:
                 currency="RUB",
             ),
         )
-        assert len(cars) == 1 and len(requests) == 2
-        search_url = requests[1].url
+        assert len(cars) == 1 and len(requests) == 1
+        search_url = requests[0].url
         assert search_url.host == "auto.ru"
         assert search_url.path == "/rossiya/cars/bmw/x5/all/transmission-automatic/engine-dizel/"
         assert dict(search_url.params) == {"with_discount": "false", "year_from": "2020"}
@@ -188,15 +184,15 @@ async def test_search_uses_model_route_published_by_auto_ru() -> None:
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=SEARCH_HTML + '<a href="/samara/cars/ford/f_150/used/">F-150</a>',
+            text=SEARCH_HTML + '<a href="/samara/cars/ford/f_250/used/">F-250</a>',
         )
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
-        CarSearchFilters(brand="Ford", model="F-150")
+        CarSearchFilters(brand="Ford", model="F-250")
     )
     assert requests == [
         "https://auto.ru/rossiya/cars/ford/all/",
-        "https://auto.ru/rossiya/cars/ford/f_150/all/?with_discount=false",
+        "https://auto.ru/rossiya/cars/ford/f_250/all/?with_discount=false",
     ]
 
 
@@ -253,7 +249,6 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
         html = SEARCH_HTML + (
             f'<div class="ListingItem"><a class="ListingItemTitle__link" href="{URL}">BMW</a>'
             '<div class="MetroListPlace__regionName">Самара</div></div>'
-            '<a href="/cars/bmw/x5/all/">X5</a>'
         )
         return httpx.Response(200, headers={"content-type": "text/html"}, text=html)
 
@@ -261,9 +256,7 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
         CarSearchFilters(brand="BMW", model="X5", city="Москва или Самара"),
     )
     assert paths == [
-        "/moskva/cars/bmw/all/",
         "/moskva/cars/bmw/x5/all/",
-        "/samara/cars/bmw/all/",
         "/samara/cars/bmw/x5/all/",
     ]
     assert [listing.city for listing in result] == ["Самара"]
@@ -278,14 +271,13 @@ async def test_new_search_uses_new_section():
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=SEARCH_HTML + '<a href="/cars/ford/f_150/used/">F-150</a>',
+            text=SEARCH_HTML,
         )
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="F-150", vehicle_condition="new", sort_by_price=True)
     )
     assert requests == [
-        "https://auto.ru/rossiya/cars/ford/all/",
         "https://auto.ru/rossiya/cars/ford/f_150/new/?with_discount=false&sort=price-asc",
     ]
 
@@ -299,37 +291,36 @@ async def test_search_uses_model_path_for_simple_models() -> None:
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=SEARCH_HTML + '<a href="/cars/ford/ranger/all/">Ranger</a>',
+            text=SEARCH_HTML,
         )
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
     assert requests == [
-        "https://auto.ru/rossiya/cars/ford/all/",
         "https://auto.ru/rossiya/cars/ford/ranger/all/?with_discount=false",
     ]
 
 
 @pytest.mark.asyncio
-async def test_unknown_model_route_falls_back_only_on_404() -> None:
+async def test_catalog_model_route_falls_back_on_404() -> None:
+    """Запрашивает страницу марки, если локальный маршрут модели вернул 404."""
     requests = []
 
     def handler(request):
         requests.append(str(request.url))
-        if len(requests) == 2:
+        if "/ford/ranger/" in request.url.path:
             return httpx.Response(404)
         return httpx.Response(
             200,
             headers={"content-type": "text/html"},
-            text=SEARCH_HTML + '<a href="/cars/ford/ranger/all/">Ranger</a>',
+            text=SEARCH_HTML,
         )
 
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(brand="Ford", model="Ranger")
     )
     assert requests == [
-        "https://auto.ru/rossiya/cars/ford/all/",
         "https://auto.ru/rossiya/cars/ford/ranger/all/?with_discount=false",
         "https://auto.ru/rossiya/cars/ford/all/?with_discount=false",
     ]

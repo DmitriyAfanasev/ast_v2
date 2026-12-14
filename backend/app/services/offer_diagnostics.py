@@ -3,10 +3,12 @@
 from dataclasses import dataclass, field
 
 from app.domain.errors import InvalidListing
+from app.domain.fuel import fuel_alternatives
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.photo_colors import COLOR_NAMES, PhotoColorRequirements, photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
+from app.domain.vehicle_request import catalog_model_year
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
@@ -27,7 +29,9 @@ _CRITERIA = {
     "city": "другой город или город не указан",
     "year_from": "год ниже требуемого или не указан",
     "year_to": "год выше требуемого или не указан",
+    "model_year": "не подтверждены запрошенный модельный год или соответствующее поколение",
     "engine_volume_cm3": "не подходит объём двигателя",
+    "nominal_engine_volume_cm3": "не подходит объём двигателя",
     "fuel_type": "другой тип топлива или тип не указан",
     "transmission": "другая коробка передач или коробка не указана",
     "drive": "другой привод или привод не указан",
@@ -154,6 +158,9 @@ class OfferDiagnostics:
             lines.append(f"• Рестайлинг{number} обязателен")
         if filters.engine_volume_cm3:
             lines.append(f"• Объём двигателя — {filters.engine_volume_cm3} см³")
+        if filters.nominal_engine_volume_cm3:
+            liters = f"{filters.nominal_engine_volume_cm3 / 1000:.1f}".replace(".", ",")
+            lines.append(f"• Объём двигателя — {liters} л (номинально)")
         if engine := filters.catalog_engine:
             facts = []
             if engine.displacement_cm3 and filters.engine_volume_cm3 is None:
@@ -192,7 +199,14 @@ class OfferDiagnostics:
                 names = ", ".join(COLOR_NAMES.get(color, color) for color in rule.excluded)
                 lines.append(f"• Исключены цвета {label} — {names}")
         if filters.fuel_type:
-            lines.append(f"• Топливо — {_FUELS.get(filters.fuel_type, filters.fuel_type)}")
+            fuels = " или ".join(
+                _FUELS.get(fuel, fuel) for fuel in fuel_alternatives(filters.fuel_type)
+            )
+            lines.append(f"• Топливо — {fuels}")
+        if filters.model_year is not None:
+            lines.append(f"• Модельный год — {filters.model_year}")
+        if generation := catalog_model_year(filters):
+            lines.append(f"• Поколение по каталогу — {generation.generation_labels[0]}")
         if filters.year_from is not None and filters.year_to is not None:
             year = (
                 str(filters.year_from)

@@ -346,9 +346,9 @@ async def test_provider_filters_one_page_and_imports_known_id():
             limit=1,
         )
     )
-    assert len(cars) == 1 and len(calls) == 3
+    assert len(cars) == 1 and len(calls) == 2
     assert (
-        str(calls[1].url)
+        str(calls[0].url)
         == "https://auto.drom.ru/toyota/camry/hybrid/?transmission%5B%5D=3&minyear=2020"
     )
     assert (await p.get_listing(cars[0].external_id)).color == "black"
@@ -380,7 +380,7 @@ async def test_provider_searches_the_requested_year_page():
     await provider.search(
         CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020)
     )
-    assert calls[1] == "https://auto.drom.ru/toyota/camry/year-2020/"
+    assert calls[0] == "https://auto.drom.ru/toyota/camry/year-2020/"
 
 
 @pytest.mark.asyncio
@@ -415,7 +415,6 @@ async def test_provider_keeps_city_on_model_and_year_routes() -> None:
         CarSearchFilters(brand="Toyota", model="Camry", city="Новосибирск", year_from=2025),
     )
     assert paths == [
-        "/novosibirsk/toyota/",
         "/novosibirsk/toyota/camry/",
         urlsplit(URL).path,
     ]
@@ -444,7 +443,7 @@ async def test_year_search_follows_only_advertised_pagination():
     await provider.search(
         CarSearchFilters(brand="Toyota", model="Camry", year_from=2020, year_to=2020, limit=100)
     )
-    assert calls[1:3] == [
+    assert calls[:2] == [
         "https://auto.drom.ru/toyota/camry/year-2020/",
         "https://auto.drom.ru/toyota/camry/year-2020/page2/",
     ]
@@ -466,15 +465,51 @@ async def test_ford_f150_uses_drom_model_path_and_matches_display_name():
         return httpx.Response(
             200,
             headers={"Content-Type": "text/html"},
-            text=ld(record) + '<a href="/ford/f150/">F150</a>',
+            text=ld(record),
         )
 
     cars = await DromProvider(transport=httpx.MockTransport(reply)).search(
         CarSearchFilters(brand="Ford", model="F-150")
     )
-    assert calls[:2] == ["https://auto.drom.ru/ford/", "https://auto.drom.ru/ford/f150/"]
+    assert calls == ["https://auto.drom.ru/ford/f150/", url]
     assert len(cars) == 1
     assert cars[0].model == "F150"
+
+
+async def test_lexus_catalog_route_keeps_variant_on_brand_fallback() -> None:
+    """Запрашивает точную модификацию и сохраняет её при переходе на страницу марки."""
+    paths: list[str] = []
+    exact = "https://auto.drom.ru/lexus/rx350h/116283061.html"
+    other = "https://auto.drom.ru/lexus/rx350/116283062.html"
+    hybrid = vehicle(
+        name="Lexus RX350h",
+        brand="Lexus",
+        model="RX350h",
+        offers={"@type": "Offer", "url": exact, "price": 4000000, "priceCurrency": "RUB"},
+    )
+    petrol = vehicle(
+        name="Lexus RX350",
+        brand="Lexus",
+        model="RX350",
+        offers={"@type": "Offer", "url": other, "price": 3800000, "priceCurrency": "RUB"},
+    )
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        """Возвращает ошибку URL модели и две модификации на странице марки."""
+        paths.append(request.url.path)
+        if request.url.path == "/lexus/rx350h/":
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            text=ld(hybrid) + (ld(petrol) if request.url.path == "/lexus/" else ""),
+        )
+
+    cars = await DromProvider(transport=httpx.MockTransport(reply)).search(
+        CarSearchFilters(brand="Лексус", model="RX", modification="350h")
+    )
+    assert paths == ["/lexus/rx350h/", "/lexus/", "/lexus/rx350h/116283061.html"]
+    assert [car.source_url for car in cars] == [exact]
 
 
 async def test_new_car_search_requests_price_sorting():
@@ -489,10 +524,7 @@ async def test_new_car_search_requests_price_sorting():
     await DromProvider(transport=httpx.MockTransport(reply)).search(
         CarSearchFilters(brand="Toyota", model="Camry", vehicle_condition="new", sort_by_price=True)
     )
-    assert calls[:2] == [
-        "https://auto.drom.ru/toyota/",
-        "https://auto.drom.ru/toyota/camry/new/?order=price",
-    ]
+    assert calls[0] == "https://auto.drom.ru/toyota/camry/new/?order=price"
 
 
 async def test_new_car_and_exact_year_use_query_parameters():
@@ -515,7 +547,7 @@ async def test_new_car_and_exact_year_use_query_parameters():
         )
     )
     assert (
-        calls[1] == "https://auto.drom.ru/toyota/camry/new/?minyear=2025&maxyear=2025&order=price"
+        calls[0] == "https://auto.drom.ru/toyota/camry/new/?minyear=2025&maxyear=2025&order=price"
     )
 
 

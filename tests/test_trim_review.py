@@ -72,7 +72,7 @@ async def test_camry_request_and_generation() -> None:
     assert (search.brand, search.model, search.generation_code) == ("Toyota", "Camry", "XV80")
     assert search.restyling == "any" and search.trim_level == "maximum"
     assert filters.trim is filters.body_type is filters.modification is None
-    assert (search.fuel_type, search.engine_volume_cm3) == ("hybrid", 2000)
+    assert (search.fuel_type, search.nominal_engine_volume_cm3) == ("hybrid", 2000)
     assert all("toyota/camry/" in url for url in _search_pages(search))
     car = _car("Premium")
     assert score_listing(car, filters) is not None
@@ -81,7 +81,7 @@ async def test_camry_request_and_generation() -> None:
         ({"title": "Toyota Camry Рестайлинг"}, "generation_code"),
         ({"title": TITLE.replace("Рестайлинг", "")}, "restyling"),
         ({"fuel_type": "petrol"}, "fuel_type"),
-        ({"engine_volume_cm3": 2487}, "engine_volume_cm3"),
+        ({"engine_volume_cm3": 2487}, "nominal_engine_volume_cm3"),
     ):
         wrong = car.model_copy(update=changes)
         assert score_listing(wrong, filters) is None

@@ -1,4 +1,3 @@
-import re
 from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
@@ -8,7 +7,7 @@ from app.domain.listing_data import is_out_of_stock
 from app.domain.location import matches_city
 from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import matches_transmission
+from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
 from app.pricing.engine import PricingEngine
 
 
@@ -75,12 +74,13 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         if actual is None and allow_missing:
             continue
         if field == "model" and wanted and actual:
+            if filters.brand == "Lexus":
+                wanted = lexus_search_variant(wanted, filters.modification) or wanted
             if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):
                 continue
-            if re.sub(r"[\s_-]+", "", str(wanted).casefold()) == re.sub(
-                r"[\s_-]+", "", str(actual).casefold()
-            ):
+            if matches_model_name(listing.brand, str(wanted), str(actual), listing.title):
                 continue
+            return False
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
     if filters.city and not (

@@ -103,6 +103,82 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender", "subject"),
+    [
+        ("noreply@hh.ru", "Код подтверждения"),
+        ("No-Reply@example.org", "Your verification code: 123456"),
+    ],
+)
+async def test_login_code_skips_classifier_and_reply(
+    sender: str,
+    subject: str,
+) -> None:
+    """Пропускает код входа без служебных заголовков и доступной модели."""
+    claim = ClaimedMail(replace(incoming(1, sender=sender), subject=subject), VALIDITY, uuid4())
+    store = Mock(spec=MailStore)
+    classifier = AsyncMock()
+    processing = worker.MailProcessing(
+        Settings(_env_file=None),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        classifier,
+    )
+
+    await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
+
+    classifier.complete.assert_not_awaited()
+    store.set_category.assert_awaited_once_with(claim, "other")
+    store.finish_message.assert_awaited_once_with(claim, "ignored_other", processing_error=None)
+    store.queue_reply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL с применёнными миграциями")
+async def test_history_excludes_login_codes_before_pagination_and_counts() -> None:
+    """Проверяет историю с новыми уведомлениями, старыми ошибками и обычными заявками."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    address = f"history-{uuid4()}@example.org"
+    records = [
+        ("noreply@hh.ru", "Код подтверждения", None, "pending_processing"),
+        ("noreply@hh.ru", "Код подтверждения", None, "failed_or_delivery_unknown"),
+        (
+            "No-Reply@example.org",
+            "Your verification code: 123456",
+            "uncertain",
+            "classification_uncertain",
+        ),
+        ("noreply@dealer.example", "Заявка на автомобиль", "request", "failed_or_delivery_unknown"),
+        ("client@example.org", "Код подтверждения", "uncertain", "classification_uncertain"),
+        (None, None, None, "processing"),
+    ]
+    try:
+        async with async_sessionmaker(engine)() as session, session.begin():
+            for uid, (sender, subject, category, status) in enumerate(records, start=1):
+                session.add(
+                    MailMessage(
+                        mailbox=address,
+                        message_id=str(uid),
+                        uid=uid,
+                        sender=sender,
+                        subject=subject,
+                        category=category,
+                        status=status,
+                    ),
+                )
+            first = await history(session, address, None, "UTC", 2, None)
+            assert [item["uid"] for item in first["items"]] == [6, 5]
+            assert (first["total"], first["requests"], first["needs_attention"]) == (3, 1, 2)
+            assert first["next_cursor"] == "5"
+            second = await history(session, address, None, "UTC", 2, first["next_cursor"])
+            assert [item["uid"] for item in second["items"]] == [4]
+            assert second["next_cursor"] is None
+            await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(

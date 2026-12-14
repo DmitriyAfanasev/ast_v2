@@ -26,6 +26,7 @@ from app.infra.container import ApplicationProvider
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
+from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore
 from app.providers.trim_catalog import DromTrimCatalog
 from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
@@ -177,7 +178,7 @@ async def process_message(
                 return
             kind = (
                 MailKind.OTHER
-                if message.automated
+                if message.automated or is_login_notification(message.sender, message.subject)
                 else await classify_mail(message.subject, message.text, processing.classifier)
             )
             await store.set_category(claim, kind.value)

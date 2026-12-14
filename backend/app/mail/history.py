@@ -11,6 +11,7 @@ from sqlalchemy.orm import aliased
 from app.domain.errors import InvalidInput
 from app.infra.models import MailMessage, MailPendingOutgoing
 from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage
+from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
 
 
 def day_bounds(day: date | None, timezone: str) -> tuple[datetime | None, datetime | None]:
@@ -41,7 +42,16 @@ async def history(
     if not mailbox:
         raise InvalidInput("Почтовый ящик не настроен")
     m, p = MailMessage, MailPendingOutgoing
-    criteria = [m.mailbox == mailbox, m.category.is_distinct_from("other")]
+    login_notification = and_(
+        m.sender.regexp_match(NO_REPLY_SENDER),
+        m.subject.regexp_match(LOGIN_CODE_SUBJECT),
+    )
+    criteria = [
+        m.mailbox == mailbox,
+        m.category.is_distinct_from("other"),
+        m.incoming_automated.is_not(True),
+        login_notification.is_not(True),
+    ]
     if start is not None:
         criteria.extend((m.received_at >= start, m.received_at < end))
     join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)

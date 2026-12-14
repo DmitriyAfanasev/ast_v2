@@ -10,11 +10,13 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    PrivateAttr,
     ValidationInfo,
     field_validator,
     model_validator,
 )
 
+from app.domain.catalog_engine import CatalogEngine
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidInput
 from app.domain.taxonomy import (
@@ -47,6 +49,19 @@ class Schema(BaseModel):
 
 class CarSearchFilters(Schema):
     """Содержит параметры поиска и подбора автомобиля."""
+
+    _catalog_engine: CatalogEngine | None = PrivateAttr(default=None)
+
+    @property
+    def catalog_engine(self) -> CatalogEngine | None:
+        """Возвращает справочные признаки для поиска по площадкам."""
+        return self._catalog_engine
+
+    def with_catalog_engine(self, engine: CatalogEngine | None) -> Self:
+        """Копирует условия заявки с отдельными подсказками для поисковой выдачи."""
+        result = self.model_copy()
+        result._catalog_engine = engine
+        return result
 
     @model_validator(mode="before")
     @classmethod

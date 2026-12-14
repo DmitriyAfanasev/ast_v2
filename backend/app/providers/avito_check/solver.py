@@ -13,6 +13,7 @@ from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
 
 from app.providers.avito_check.results import CheckResult
+from app.providers.browser_diagnostics import screenshot_path
 
 log = logging.getLogger(__name__)
 ACCESS_CHECK = re.compile(
@@ -44,7 +45,8 @@ class AvitoCheck:
     """Проверяет доступ в открытой вкладке с ограничением числа попыток."""
 
     attempts: PositiveInt = 3
-    puzzle_timeout_ms: PositiveInt = 15_000
+    puzzle_timeout_ms: PositiveInt = 60_000
+    verification_result_timeout_ms: PositiveInt = 60_000
 
     def __call__(self, page: Page) -> bool:
         """Возвращает признак доступа для вызова проверки как действия над страницей."""
@@ -52,6 +54,17 @@ class AvitoCheck:
 
     def check_page(self, page: Page) -> CheckResult:
         """Различает снятие ограничения, отказ и истечение времени ожидания во вкладке."""
+        try:
+            result = self._check_page(page)
+        except Exception:
+            self._save_error_screenshot(page)
+            raise
+        if result is not CheckResult.SUCCESS:
+            self._save_error_screenshot(page)
+        return result
+
+    def _check_page(self, page: Page) -> CheckResult:
+        """Выполняет проверку доступа без обработки диагностического снимка."""
         page.wait_for_timeout(2000)
         if not self.is_access_restricted(page):
             return CheckResult.SUCCESS
@@ -59,6 +72,8 @@ class AvitoCheck:
             log.warning("Авито запросило проверку, но кнопка прохождения не найдена")
             return CheckResult.REJECTED
         if not self.wait_for_puzzle(page):
+            if self.is_verification_passed(page) and self.wait_for_access_restored(page):
+                return CheckResult.SUCCESS
             return CheckResult.TIMEOUT
         for attempt in range(1, self.attempts + 1):
             log.info(
@@ -82,9 +97,25 @@ class AvitoCheck:
             if outcome is CheckOutcome.STOP or attempt == self.attempts:
                 break
             if not self.wait_for_puzzle(page):
+                if self.is_verification_passed(page) and self.wait_for_access_restored(page):
+                    return CheckResult.SUCCESS
                 return CheckResult.TIMEOUT
         log.warning("Автоматическая проверка доступа Авито не пройдена")
         return CheckResult.REJECTED
+
+    def _save_error_screenshot(self, page: Page) -> None:
+        """Сохраняет текущую вкладку при сбое, не меняя результат проверки."""
+        try:
+            path = screenshot_path("avito-check-error")
+            if path is None:
+                return
+            page.screenshot(path=str(path), timeout=5000, full_page=True)
+            log.info("Скриншот ошибки проверки Авито сохранён: %s", path.name)
+        except Exception as exc:
+            log.warning(
+                "Не удалось сохранить скриншот ошибки проверки Авито: %s",
+                type(exc).__name__,
+            )
 
     def try_puzzle_once(self, page: Page) -> CheckOutcome:
         """Выполняет одну попытку и отличает смену пазла от завершения проверки."""
@@ -98,8 +129,15 @@ class AvitoCheck:
             return CheckOutcome.STOP
         if not self.drag_slider(page, dx=distance):
             return CheckOutcome.STOP
-        for _ in range(30):
+        deadline = time.monotonic() + self.verification_result_timeout_ms / 1000
+        while time.monotonic() < deadline:
             page.wait_for_timeout(500)
+            if self.is_verification_passed(page):
+                return (
+                    CheckOutcome.PASSED
+                    if self.wait_for_access_restored(page)
+                    else CheckOutcome.TIMEOUT
+                )
             if not self.is_access_restricted(page):
                 return CheckOutcome.PASSED
             try:
@@ -110,6 +148,23 @@ class AvitoCheck:
             if current and current != background:
                 return CheckOutcome.NEXT_PUZZLE
         return CheckOutcome.TIMEOUT
+
+    def is_verification_passed(self, page: Page) -> bool:
+        """Распознаёт промежуточное сообщение о проверке до перенаправления."""
+        try:
+            message = page.get_by_text("Проверка пройдена", exact=False).first
+            return message.count() > 0 and message.is_visible()
+        except BrowserError:
+            return False
+
+    def wait_for_access_restored(self, page: Page) -> bool:
+        """Ждёт снятия страницы ограничения после сообщения об успешной проверке."""
+        deadline = time.monotonic() + self.verification_result_timeout_ms / 1000
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(500)
+            if not self.is_access_restricted(page):
+                return True
+        return False
 
     def is_access_restricted(self, page: Page) -> bool:
         """Проверяет, показывает ли открытая страница ограничение доступа."""
@@ -123,19 +178,20 @@ class AvitoCheck:
 
     def click_verification_button(self, page: Page) -> bool:
         """Нажимает кнопку прохождения проверки, если она есть."""
-        for selector in (
-            "text=Пройти проверку",
-            "text=Продолжить",
-            "text=Я не робот",
-            "text=Continue",
-        ):
+
+        for frame in page.frames:
             try:
-                button = page.locator(selector)
-                if button.count() > 0:
-                    button.first.click()
-                    log.info("Нажата кнопка проверки Авито: %s", selector)
+                button = frame.get_by_text( "Пройти проверку", exact=True).first
+                if button.count() and button.is_visible():
+                    button.click(timeout=3000, force=True)
+                    log.info("Нажата кнопка проверки Авито: %s",  "Пройти проверку")
                     return True
-            except BrowserError:
+            except BrowserError as exc:
+                log.warning(
+                    "Не удалось нажать кнопку проверки Авито %s: %s",
+                     "Пройти проверку",
+                    type(exc).__name__,
+                )
                 continue
         return False
 
@@ -159,6 +215,8 @@ class AvitoCheck:
         """Ждёт открытый пазл, его деталь и загруженный фон."""
         deadline = time.monotonic() + self.puzzle_timeout_ms / 1000
         while time.monotonic() < deadline:
+            if self.is_verification_passed(page):
+                return False
             for frame in page.frames:
                 try:
                     window = frame.locator(".geetest_window").first
@@ -189,7 +247,10 @@ class AvitoCheck:
                     # Пазл может ещё отрисовываться или его frame мог смениться.
                     continue
             page.wait_for_timeout(250)
-        log.warning("Пазл проверки Авито не появился или изображение не загрузилось")
+        log.warning(
+            "После клика пазл Авито не появился или изображение не загрузилось за %s мс",
+            self.puzzle_timeout_ms,
+        )
         return False
 
     def estimate_slider_distance(self, page: Page) -> float | None:

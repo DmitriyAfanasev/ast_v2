@@ -59,6 +59,7 @@ class CheckProgress:
     mode: CheckMode
     failure: CheckResult = CheckResult.REJECTED
     action_error: BrowserError | OSError | RuntimeError | InvalidListing | None = None
+    browser_page: Page | None = field(default=None, repr=False)
 
 
 @dataclass

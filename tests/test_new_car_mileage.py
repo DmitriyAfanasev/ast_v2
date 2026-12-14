@@ -85,6 +85,7 @@ async def test_marketplace_receives_maximum_mileage(provider, key, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_workflow_searches_all_conditions_and_accepts_low_mileage_used_car(monkeypatch):
     async def extract(text, client):
         return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
@@ -135,6 +136,7 @@ async def test_workflow_searches_all_conditions_and_accepts_low_mileage_used_car
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_workflow_accepts_car_with_unknown_mileage_without_new_label(monkeypatch):
     async def extract(text, client):
         return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")

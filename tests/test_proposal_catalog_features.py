@@ -145,6 +145,7 @@ def test_long_equipment_list_prints_only_key_options() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_offer_is_not_created_without_actual_equipment(monkeypatch):
     from datetime import datetime
 

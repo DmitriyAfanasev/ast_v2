@@ -1,5 +1,14 @@
+from unittest.mock import AsyncMock
+
+import pytest
 import pytest_asyncio
 from dishka import Provider, Scope, make_async_container
+
+
+@pytest.fixture
+def offline_engine_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Изолирует сценарии обработки писем от веб-поиска заводских характеристик."""
+    monkeypatch.setattr("app.services.leasing_workflow.lookup_engine", AsyncMock(return_value=None))
 
 
 @pytest_asyncio.fixture

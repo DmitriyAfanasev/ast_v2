@@ -154,6 +154,23 @@ class OfferDiagnostics:
             lines.append(f"• Рестайлинг{number} обязателен")
         if filters.engine_volume_cm3:
             lines.append(f"• Объём двигателя — {filters.engine_volume_cm3} см³")
+        if engine := filters.catalog_engine:
+            facts = []
+            if engine.displacement_cm3 and filters.engine_volume_cm3 is None:
+                facts.append(f"{engine.displacement_cm3} см³")
+            if engine.power_hp and filters.power_hp is None:
+                powers = ", ".join(str(hp) for hp in sorted(set(engine.power_hp)))
+                facts.append(f"{powers} л.с.")
+            if engine.marketplace_fuels and not filters.fuel_type:
+                facts.extend(_FUELS[fuel] for fuel in dict.fromkeys(engine.marketplace_fuels))
+            if engine.drive and not filters.drive:
+                facts.append(
+                    {"full": "полный привод", "front": "передний привод", "rear": "задний привод"}[
+                        engine.drive
+                    ]
+                )
+            if facts:
+                lines.append("• По данным каталога для поиска — " + ", ".join(facts))
         if filters.trim:
             lines.append(f"• Название комплектации — {filters.trim}")
         if filters.trim_level == "maximum":

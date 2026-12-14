@@ -1,13 +1,70 @@
 """Независимый поиск допустимых модификаций одного семейства."""
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.providers.base import ProviderUnavailable
+from app.domain.trim import trim_name
+from app.providers.base import (
+    ProviderAccessRestricted,
+    ProviderRequestRejected,
+    ProviderUnavailable,
+)
 
 log = logging.getLogger(__name__)
+
+
+def engine_query(filters: CarSearchFilters) -> CarSearchFilters:
+    """Строит запрос по марке и мощности, сохраняя исходные критерии для проверки карточек."""
+    engine = filters.catalog_engine
+    if engine is None:
+        return filters
+    query = filters.model_copy()
+    if engine.power_hp and query.power_hp is None and not e_class_search_indexes(filters):
+        query.model = None
+    if not query.fuel_type and len(engine.marketplace_fuels) == 1:
+        query.fuel_type = engine.marketplace_fuels[0]
+    query.drive = query.drive or engine.drive
+    return query
+
+
+async def search_with_engine(
+    filters: CarSearchFilters,
+    search: Callable[[CarSearchFilters], Awaitable[list[CarListing]]],
+) -> list[CarListing]:
+    """Дополняет выдачу поиском по модели, если версия не видна среди найденных машин."""
+    query = engine_query(filters)
+    if filters.catalog_engine is None:
+        return await search_e_class_variants(query, search)
+    try:
+        results = await search_e_class_variants(query, search)
+    except ProviderRequestRejected as exc:
+        if exc.status_code != 404:
+            raise
+        results = []
+    badge = filters.modification or filters.model or ""
+    key = re.sub(r"[\s_-]+", "", badge.casefold())
+    if results and (
+        query.model
+        or any(
+            key in re.sub(r"[\s_-]+", "", f"{car.model} {car.title} {trim_name(car)}".casefold())
+            for car in results
+        )
+    ):
+        return results
+    try:
+        original = await search_e_class_variants(filters.with_catalog_engine(None), search)
+    except ProviderAccessRestricted:
+        raise
+    except (ProviderUnavailable, TimeoutError):
+        if not results:
+            raise
+        log.warning("Additional model search incomplete; retaining engine search candidates")
+        return results
+    seen = {car.external_id for car in original}
+    return original + [car for car in results if car.external_id not in seen]
 
 
 async def search_e_class_variants(

@@ -26,7 +26,7 @@ from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import catalog_model_path, find_model_route
-from app.providers.search_variants import search_e_class_variants
+from app.providers.search_variants import search_with_engine
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -62,6 +62,7 @@ def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str)
     if (
         filters.year_from is not None
         and filters.year_from == filters.year_to
+        and filters.catalog_engine is None
         and not filters.vehicle_condition
         and not filters.search_colors
         and filters.search_max_mileage_km is None
@@ -79,6 +80,12 @@ def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str)
         params["mv"] = str(filters.engine_volume_cm3 / 1000)
     if filters.power_hp is not None:
         params["minpower"] = str(filters.power_hp)
+    if engine := filters.catalog_engine:
+        if engine.power_hp and filters.power_hp is None:
+            params["minpower"], params["maxpower"] = min(engine.power_hp), max(engine.power_hp)
+        if engine.displacement_bounds and filters.engine_volume_cm3 is None:
+            lower, upper = engine.displacement_bounds
+            params["mv"], params["xv"] = str(lower / 1000), str(upper / 1000)
     if filters.transmission in TRANSMISSION_IDS:
         params["transmission[]"] = TRANSMISSION_IDS[filters.transmission]
     drive = DRIVE_IDS.get(filters.drive or "")
@@ -241,7 +248,7 @@ class DromProvider:
             raise InvalidProviderFilters("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        candidates = await search_e_class_variants(filters, self._search_variant)
+        candidates = await search_with_engine(filters, self._search_variant)
         now = datetime.now(UTC)
         candidates.sort(
             key=(lambda listing: listing.price)
@@ -286,7 +293,9 @@ class DromProvider:
                 brand_listings
                 if path == brand_path
                 and brand_listings is not None
-                and (not slug or path == base_url + brand + "/")
+                and (
+                    path == base_url + brand + "/" or (not slug and filters.catalog_engine is None)
+                )
                 else await self._fetch(path)
             )
         except ProviderRequestRejected as exc:

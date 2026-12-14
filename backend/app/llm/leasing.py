@@ -39,13 +39,14 @@ class MailKind(StrEnum):
     UNCERTAIN = "uncertain"
 
 
-def leasing_client(settings: Settings) -> CodexClient:
+def leasing_client(settings: Settings, *, web_search: bool = False) -> CodexClient:
     """Создаёт клиент модели для запросов подбора автомобиля."""
     return CodexClient(
         settings.codex_executable,
         settings.codex_timeout_seconds,
         model=settings.codex_text_model,
         reasoning_effort=settings.codex_text_reasoning_effort,
+        web_search=web_search,
     )
 
 
@@ -177,6 +178,10 @@ async def extract_request(
                     "restyling 'any'; for an explicitly numbered facelift use its integer. "
                     "Preserve other wishes in preferences. Separate the model from its modification: for BMW X6 40d "
                     "use model X6 and modification 40d. "
+                    "For a named engine variant retain the full badge, e.g. BMW 7 серии "
+                    "740d xDrive: brand BMW, model 7 серии, modification 740d xDrive. "
+                    "Use the catalog manufacturer as brand; retain a sub-brand in the model. "
+                    "Engine specifications implied only by the badge are looked up separately. "
                     "For Mercedes-Benz E 300 or E 350, use model E-Class and modification "
                     "'E 300' or 'E 350'. If both are acceptable, use 'E 300 или E 350'. "
                     "Put a trim/package name such as "

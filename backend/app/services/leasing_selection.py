@@ -63,6 +63,10 @@ _SALE_WITH_VAT = re.compile(
     r"(?:[ \t]+по[ \t]+ставке)?(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_BMW_SERIES = re.compile(
+    r"(?:bmw[\s_-]+)?([1-8])(?:[\s_-]*(?:er|series|серия|серии))?",
+    re.IGNORECASE,
+)
 
 
 def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[VatStatus, str]:
@@ -270,7 +274,7 @@ def _matches_model(listing: CarListing, requested_model: str, modification: str 
     if listing.brand.casefold() == "mercedes-benz":
         requested = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", requested)
         actual = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass)$", r"\1", actual)
-    if requested == actual:
+    if requested == actual or _matches_bmw_series(listing, requested_model):
         return True
     badge_match = re.match(r"^(\d{3})(?=\s|$)", modification or "")
     requested_full = (
@@ -291,6 +295,15 @@ def _matches_model(listing: CarListing, requested_model: str, modification: str 
         )
         or _cayenne_coupe_match(listing, requested_model)
     )
+
+
+def _matches_bmw_series(listing: CarListing, requested_model: str) -> bool:
+    """Сопоставляет цифровую серию BMW с написаниями «7er» и «7 серии»."""
+    if listing.brand.casefold() != "bmw":
+        return False
+    requested = _BMW_SERIES.fullmatch(requested_model.strip())
+    actual = _BMW_SERIES.fullmatch(listing.model.strip())
+    return bool(requested and actual and requested[1] == actual[1])
 
 
 def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:

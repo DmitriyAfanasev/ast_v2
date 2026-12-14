@@ -38,6 +38,8 @@ from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
 
+pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
+
 
 @pytest.mark.parametrize(
     ("city", "excluded"),

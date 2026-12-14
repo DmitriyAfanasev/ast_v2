@@ -19,6 +19,7 @@ from app.domain.photo_colors import photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.taxonomy import color_alternatives
+from app.llm.engine_lookup import lookup_engine
 from app.llm.leasing import EmailSearchRequest, extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import StructuredClient, analyze_listing
 from app.providers.base import (
@@ -167,7 +168,8 @@ async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -
     if filters.year_from is None and filters.year_to is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request parsed")
-    return filters
+    engine = await lookup_engine(filters, leasing_client(settings, web_search=True))
+    return filters.with_catalog_engine(engine)
 
 
 def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
@@ -175,7 +177,9 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     return CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
-        modification=filters.modification if e_class_search_indexes(filters) else None,
+        modification=filters.modification
+        if filters.catalog_engine or e_class_search_indexes(filters)
+        else None,
         city=filters.city,
         restyling=filters.restyling,
         generation_code=filters.generation_code,
@@ -205,7 +209,7 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         search_recent_days=14,
         search_no_damage=True,
         search_in_stock=True,
-    )
+    ).with_catalog_engine(filters.catalog_engine)
 
 
 def _provider_names(settings: Settings) -> list[str]:

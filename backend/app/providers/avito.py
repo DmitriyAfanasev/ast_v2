@@ -35,6 +35,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_diagnostics import screenshot_path
 from app.providers.browser_profile import lock_browser_profile
 
 log = logging.getLogger(__name__)
@@ -286,11 +287,17 @@ class AvitoBrowser:
         progress: CheckProgress,
     ) -> None:
         """При отказе передаёт ту же вкладку пользователю, если ожидание включено."""
+        progress.browser_page = page
         try:
             result = self.check_access.check_page(page)
+            progress.failure = result
             if result == CheckResult.SUCCESS:
                 if page.url != url:
                     page.goto(url, wait_until="commit", timeout=45_000)
+                page.locator('[data-marker="item-view/title-info"]').first.wait_for(
+                    state="visible",
+                    timeout=self.check_access.verification_result_timeout_ms,
+                )
             else:
                 progress.failure = result
                 timeout = self.settings.avito_manual_check_timeout_seconds
@@ -303,6 +310,17 @@ class AvitoBrowser:
         except (BrowserError, OSError, RuntimeError, InvalidListing) as exc:
             # Scrapling перехватывает исключения page_action и всё равно возвращает ответ.
             progress.action_error = exc
+
+    def _save_error_screenshot(self, page: Page) -> None:
+        """Сохраняет вкладку при сбое загрузки карточки Авито."""
+        try:
+            path = screenshot_path("avito-error")
+            if path is None:
+                return
+            page.screenshot(path=str(path), timeout=5000, full_page=True)
+            log.info("Скриншот ошибки Авито сохранён: %s", path.name)
+        except Exception as exc:
+            log.warning("Не удалось сохранить скриншот ошибки Авито: %s", type(exc).__name__)
 
     def retry_in_visible_browser(
         self,
@@ -330,12 +348,18 @@ class AvitoBrowser:
                 validate_listing_response(page, url, after_check=True)
                 return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
         except ManualCheckTimeout as exc:
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
             self.close_session()
             raise restriction from exc
         except (InvalidListing, ProviderUnavailable):
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
             self.close_session()
             raise
         except (BrowserError, OSError, RuntimeError) as exc:
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
             self.close_session()
             raise restriction from exc
 

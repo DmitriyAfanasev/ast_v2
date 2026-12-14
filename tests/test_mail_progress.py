@@ -20,6 +20,7 @@ DB = os.getenv("TEST_MAIL_DATABASE_URL")
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_parallel_provider_search_reports_each_completion(monkeypatch):
     auto_done = asyncio.Event()
     drom_started = asyncio.Event()

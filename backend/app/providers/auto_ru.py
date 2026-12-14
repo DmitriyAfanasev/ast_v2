@@ -12,6 +12,7 @@ from app.domain.errors import InvalidListing
 from app.domain.fuel import allows_petrol_hybrids
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
+from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
@@ -23,7 +24,7 @@ from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import catalog_model_path, catalog_search_path, find_model_route
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
-from app.providers.search_variants import search_e_class_variants
+from app.providers.search_variants import search_with_engine
 from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,15 @@ def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> t
     """Возвращает базовый адрес выдачи и адрес страницы марки."""
     brand = (filters.make or "").casefold()
     brand_slug = brand.replace("-", "_")
+    if filters.catalog_engine:
+        brand_slug = next(
+            (
+                route.split("/")[0]
+                for (make, _), route in AUTO_RU_MODELS.items()
+                if make == filters.brand
+            ),
+            brand_slug.replace(" ", "_"),
+        )
     if re.fullmatch(r"[a-z0-9][a-z0-9_]{0,59}", brand_slug):
         return base_path, base_path + brand_slug + "/"
     return base_path, base_path
@@ -97,12 +107,17 @@ def search_query(filters: CarSearchFilters) -> str:
         params["displacement_from"] = filters.engine_volume_cm3
     if filters.power_hp is not None:
         params["power_from"] = str(filters.power_hp)
-    engine = ENGINE_GROUPS.get(filters.fuel_type or "")
+    if engine := filters.catalog_engine:
+        if engine.power_hp and filters.power_hp is None:
+            params["power_from"], params["power_to"] = min(engine.power_hp), max(engine.power_hp)
+        if engine.displacement_bounds and filters.engine_volume_cm3 is None:
+            params["displacement_from"], params["displacement_to"] = engine.displacement_bounds
+    engine_group = ENGINE_GROUPS.get(filters.fuel_type or "")
     drive = DRIVE_GROUPS.get(filters.drive or "")
     if allows_petrol_hybrids(filters):
         params["engine_group"] = ["GASOLINE", "HYBRID"]
-    elif engine:
-        params["engine_group"] = engine
+    elif engine_group:
+        params["engine_group"] = engine_group
     if drive:
         params["gear_type"] = drive
     steering = STEERING_GROUPS.get((filters.steering_wheel or "").casefold())
@@ -273,7 +288,7 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        listings = await search_e_class_variants(filters, self._search_variant)
+        listings = await search_with_engine(filters, self._search_variant)
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         return listings[: filters.limit]
@@ -289,7 +304,7 @@ class AutoRuProvider:
             f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
         )
         path = brand_path
-        brand_slug = (filters.make or "").casefold().replace("-", "_")
+        brand_slug = brand_path.removeprefix(base_path).strip("/")
         brand_listings = None
         if route := catalog_search_path(filters, "auto_ru"):
             path = base_path + route + "/"

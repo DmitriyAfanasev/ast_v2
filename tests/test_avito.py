@@ -15,13 +15,19 @@ from app.cli.avito_verify import wait_for_listing
 from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing
-from app.domain.schemas import CarSearchFilters
-from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.parsers.avito import (
+    build_search_url,
+    parse_avito_listing,
+    parse_avito_search,
+    validate_listing_url,
+)
 from app.providers.avito import (
     AvitoAccessRestricted,
     AvitoBrowser,
     AvitoProvider,
     collect_gallery_photos,
+    document_navigation_allowed,
 )
 from app.providers.avito_check.solver import AvitoCheck, CheckOutcome
 from app.providers.base import (
@@ -29,6 +35,7 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.browser_profile import lock_browser_profile
+from app.providers.city_routes import city_slug
 from app.providers.codex_search import CodexSearchProvider
 from app.quotes.links import resolve_link
 from patchright.sync_api import Page, Route
@@ -38,6 +45,8 @@ from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 
 URL = "https://www.avito.ru/moskva/avtomobili/aston_martin_dbx_4.0_at_2026_8219686430"
+SECOND_URL = "https://www.avito.ru/moskva/avtomobili/bmw_x5_2024_1234567890"
+SEARCH_URL = "https://www.avito.ru/rossiya/avtomobili?q=Aston+Martin+DBX"
 PHOTO = "https://10.img.avito.st/image/1/car"
 CARD = f"""
 <html><head>
@@ -72,6 +81,46 @@ def test_search_encodes_brand_and_model() -> None:
     url = build_search_url(CarSearchFilters(brand="BMW", model="X5"))
     assert urlsplit(url).path == "/rossiya/avtomobili"
     assert parse_qs(urlsplit(url).query) == {"q": ["BMW X5"]}
+
+
+def test_search_url_uses_validated_city_slug() -> None:
+    """Строит городскую выдачу и отклоняет недопустимый сегмент города."""
+    url = build_search_url(CarSearchFilters(brand="BMW", model="X5"), "moskva")
+    assert urlsplit(url).path == "/moskva/avtomobili"
+    assert parse_qs(urlsplit(url).query) == {"q": ["BMW X5"]}
+    assert city_slug("москва", "avito") == "moskva"
+    assert city_slug("санкт-петербург", "avito") == "sankt-peterburg"
+    with pytest.raises(InvalidListing):
+        build_search_url(CarSearchFilters(brand="BMW"), "../rossiya")
+
+
+def test_search_page_links_are_unique_canonical_listings() -> None:
+    """Отделяет ссылки на автомобили от профилей и рекламы, убирая дубли."""
+    html = f"""
+        <div data-marker="item">
+          <a href="/moskva/avtomobili/aston_martin_dbx_4.0_at_2026_8219686430?context=x">DBX</a>
+          <a href="{URL}">DBX снова</a>
+          <a href="/brands/aston_martin">Профиль</a>
+          <a href="https://example.org/moskva/avtomobili/bmw_x5_1234567890">Чужой сайт</a>
+        </div>
+        <div data-marker="item">
+          <a href="{SECOND_URL}">BMW X5</a>
+        </div>
+        <div data-marker="item-ads">
+          <a href="/moskva/avtomobili/reklama_999999999">Реклама</a>
+        </div>
+    """
+    assert parse_avito_search(Selector(html)) == [URL, SECOND_URL]
+
+
+def test_document_navigation_allows_search_redirects_only_inside_avito() -> None:
+    """Разрешает канонический редирект выдачи, но не уводит карточку на другой адрес."""
+    redirect = "https://www.avito.ru/rossiya/avtomobili?q=Aston+Martin+DBX&p=1"
+    assert document_navigation_allowed(SEARCH_URL, SEARCH_URL)
+    assert document_navigation_allowed(SEARCH_URL, redirect)
+    assert not document_navigation_allowed(SEARCH_URL, "https://example.org/")
+    assert document_navigation_allowed(URL, URL)
+    assert not document_navigation_allowed(URL, SECOND_URL)
 
 
 def test_listing_url_drops_tracking_and_validates_host() -> None:
@@ -253,6 +302,206 @@ async def test_profile_and_proxy_reused(monkeypatch: pytest.MonkeyPatch, tmp_pat
     finally:
         await provider.aclose()
     factory.return_value.close.assert_called_once()
+
+
+async def test_search_loads_first_page_cards_and_reuses_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Ищет карточки в городской выдаче, отбрасывает несовпавшие и кеширует результат."""
+    factory = MagicMock()
+    session = factory.return_value
+    result_html = f'<div data-marker="item"><a href="{URL}?context=x">DBX</a></div>'
+
+    def fetch(url: str, page_action: object = None) -> Response:
+        """Возвращает выдачу или карточку по запрошенному адресу."""
+        del page_action
+        if "/avtomobili?" in url:
+            return Response(url, result_html, 200, "", {}, {}, {})
+        if url == URL:
+            return Response(url, CARD, 200, "", {}, {}, {})
+        return Response(url, CARD, 200, "", {}, {}, {})
+
+    session.fetch.side_effect = fetch
+    monkeypatch.setattr("app.providers.avito.StealthySession", factory)
+    provider = AvitoProvider(
+        Settings(
+            avito_browser_profile_path=tmp_path,
+            avito_session_idle_seconds=0,
+            browser_headless=True,
+        ),
+    )
+    try:
+        found = await provider.search(
+            CarSearchFilters(brand="Aston Martin", model="DBX", city="Москва", limit=12),
+        )
+        assert [listing.external_id for listing in found] == ["8219686430"]
+        requested = [call.args[0] for call in session.fetch.call_args_list]
+        assert requested == [
+            "https://www.avito.ru/moskva/avtomobili?q=Aston+Martin+DBX",
+            URL,
+        ]
+        cached = await provider.get_listing("8219686430")
+        assert cached is found[0]
+        assert session.fetch.call_count == 2
+    finally:
+        await provider.aclose()
+
+
+async def test_search_empty_page_returns_no_cards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Подтверждённая пустая выдача Авито не считается ошибкой загрузки."""
+    factory = MagicMock()
+    session = factory.return_value
+    session.fetch.side_effect = lambda url, page_action=None: Response(
+        url,
+        "<h1>Ничего не найдено</h1>",
+        200,
+        "",
+        {},
+        {},
+        {},
+    )
+    monkeypatch.setattr("app.providers.avito.StealthySession", factory)
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=0),
+    )
+    try:
+        assert await provider.search(CarSearchFilters(brand="Aston Martin", model="DBX")) == []
+        assert session.fetch.call_count == 1
+    finally:
+        await provider.aclose()
+
+
+async def test_search_unknown_page_is_not_treated_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Выдача без карточек и без сообщения об отсутствии результатов является сбоем."""
+    factory = MagicMock()
+    session = factory.return_value
+    session.fetch.return_value = Response(
+        SEARCH_URL,
+        "<h1>Похожие предложения</h1>",
+        200,
+        "",
+        {},
+        {},
+        {},
+    )
+    monkeypatch.setattr("app.providers.avito.StealthySession", factory)
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=0),
+    )
+    try:
+        with pytest.raises(ProviderUnavailable):
+            await provider.search(CarSearchFilters(brand="Aston Martin", model="DBX"))
+    finally:
+        await provider.aclose()
+
+
+async def test_restricted_search_retries_in_visible_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """При ограничении выдачи повторяет поиск в видимом браузере и загружает карточку."""
+    factory = MagicMock()
+    session = factory.return_value
+    result_html = f'<div data-marker="item"><a href="{URL}">DBX</a></div>'
+    session.fetch.side_effect = [
+        Response(SEARCH_URL, "<h1>Ограничение</h1>", 429, "", {}, {}, {}),
+        Response(SEARCH_URL, result_html, 200, "", {}, {}, {}),
+        Response(URL, CARD, 200, "", {}, {}, {}),
+    ]
+    monkeypatch.setattr("app.providers.avito.StealthySession", factory)
+    provider = AvitoProvider(
+        Settings(
+            avito_browser_profile_path=tmp_path,
+            avito_session_idle_seconds=0,
+            browser_headless=True,
+        ),
+    )
+    try:
+        found = await provider.search(CarSearchFilters(brand="Aston Martin", model="DBX"))
+        assert [listing.external_id for listing in found] == ["8219686430"]
+    finally:
+        await provider.aclose()
+    assert [call.kwargs["headless"] for call in factory.call_args_list] == [True, False]
+    assert session.fetch.call_count == 3
+
+
+async def test_search_returns_cards_before_later_restriction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Возвращает уже загруженные карточки, если Авито ограничило доступ к следующей."""
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=0),
+    )
+    listing = CarListing(
+        source="avito",
+        external_id="8219686430",
+        source_url=URL,
+        brand="Aston Martin",
+        model="DBX",
+        price=Decimal("43046600"),
+        currency="RUB",
+        country="RU",
+    )
+    monkeypatch.setattr(provider.browser, "fetch_search", lambda url: [URL, SECOND_URL])
+    requested: list[str] = []
+
+    def fetch_listing(url: str) -> CarListing:
+        """Возвращает первую карточку и имитирует ограничение на второй."""
+        requested.append(url)
+        if url == URL:
+            return listing
+        raise AvitoAccessRestricted(429)
+
+    monkeypatch.setattr(provider.browser, "fetch_listing", fetch_listing)
+    try:
+        found = await provider.search(CarSearchFilters(brand="Aston Martin", model="DBX"))
+        assert requested == [URL, SECOND_URL]
+        assert [item.external_id for item in found] == ["8219686430"]
+    finally:
+        await provider.aclose()
+
+
+async def test_search_respects_requested_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Загружает не больше запрошенного числа карточек из первой страницы выдачи."""
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=0),
+    )
+    monkeypatch.setattr(
+        provider.browser,
+        "fetch_search",
+        lambda url: [URL, SECOND_URL, SECOND_URL.replace("1234567890", "1234567891")],
+    )
+    requested: list[str] = []
+    monkeypatch.setattr(
+        provider.browser,
+        "fetch_listing",
+        lambda url: requested.append(url) or CarListing(
+            source="avito",
+            external_id=url.rsplit("_", 1)[-1],
+            source_url=url,
+            brand="Aston Martin",
+            model="DBX",
+            price=Decimal("43046600"),
+            currency="RUB",
+            country="RU",
+        ),
+    )
+    try:
+        await provider.search(CarSearchFilters(brand="Aston Martin", model="DBX", limit=2))
+        assert requested == [URL, SECOND_URL]
+    finally:
+        await provider.aclose()
 
 
 async def test_manual_check_waits_for_card_in_worker_profile(

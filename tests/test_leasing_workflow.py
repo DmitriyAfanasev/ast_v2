@@ -172,7 +172,7 @@ async def test_offer_skips_excluded_seller(
 @pytest.mark.asyncio
 async def test_city_filter_reaches_each_marketplace(monkeypatch: pytest.MonkeyPatch) -> None:
     """Передаёт город из заявки в штатные поиски площадок и Codex."""
-    providers = {name: AsyncMock() for name in ("drom", "auto_ru", "codex")}
+    providers = {name: AsyncMock() for name in ("drom", "auto_ru", "codex", "avito")}
     for provider in providers.values():
         provider.search.return_value = []
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
@@ -440,11 +440,14 @@ async def test_year_range_is_sent_to_both_search_providers(monkeypatch):
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", Provider)
     assert (
         await prepare_offer(
-            "текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0)
+            "текст",
+            Settings(enabled_providers="auto_ru,drom,avito"),
+            Decimal("0.22"),
+            Decimal(0),
         )
         is None
     )
-    assert received == {"auto_ru": (2026, 2027), "drom": (2026, 2027)}
+    assert received == {"auto_ru": (2026, 2027), "drom": (2026, 2027), "avito": (2026, 2027)}
 
 
 def sample_photo() -> bytes:
@@ -1053,6 +1056,87 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
     assert result is None
     assert calls == ["auto_ru", "drom"]
+
+
+@pytest.mark.asyncio
+async def test_avito_failure_is_optional_when_another_provider_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сбой Авито не скрывает результаты успешно ответившей площадки."""
+
+    class Provider:
+        """Отвечает за одну площадку и имитирует ограничение Авито."""
+
+        def __init__(self, name: str) -> None:
+            """Сохраняет имя площадки."""
+            self.name = name
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Возвращает пустую выдачу или ошибку ограничения."""
+            if self.name == "avito":
+                raise ProviderAccessRestricted("доступ ограничен")
+            return []
+
+    providers = {"auto_ru": Provider("auto_ru"), "avito": Provider("avito")}
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
+    result = await _search_marketplaces(["auto_ru", "avito"], CarSearchFilters(), None)
+    assert list(result) == ["auto_ru"]
+
+
+@pytest.mark.asyncio
+async def test_avito_failure_alone_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Если Авито был единственной площадкой, поиск сообщает причину сбоя."""
+
+    class Provider:
+        """Имитирует ограничение доступа к Авито."""
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Поднимает ошибку ограничения доступа."""
+            raise ProviderAccessRestricted("доступ ограничен")
+
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    with pytest.raises(OfferPreparationError, match="Авито — площадка ограничила доступ"):
+        await _search_marketplaces(["avito"], CarSearchFilters(), None)
+
+
+@pytest.mark.asyncio
+async def test_prepare_offer_uses_injected_avito_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Использует переданный воркером экземпляр Авито вместо создания нового."""
+
+    async def extract(text: str, client: object) -> CarSearchFilters:
+        """Извлекает заведомо пустую заявку."""
+        return CarSearchFilters(brand="Audi", model="A8")
+
+    class Provider:
+        """Фиксирует вызов встроенного провайдера."""
+
+        calls: list[CarSearchFilters] = []
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Запоминает фильтры и возвращает пустую выдачу."""
+            self.calls.append(filters)
+            return []
+
+    def fail(name: str) -> object:
+        """Запрещает создание провайдера в обход переданной зависимости."""
+        raise AssertionError(f"get_provider вызван для {name}")
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", fail)
+    provider = Provider()
+    result = await prepare_offer(
+        "Audi A8",
+        Settings(enabled_providers="avito"),
+        Decimal(0),
+        Decimal(0),
+        providers={"avito": provider},
+    )
+    assert result is None
+    assert [item.model for item in Provider.calls] == ["A8"]
 
 
 async def test_offer_checks_next_model_year_candidates(

@@ -6,6 +6,7 @@ from app.domain.schemas import CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.base import ProviderUnavailable
 from app.providers.drom import DromProvider
+from app.providers.empty_search import is_empty_search
 
 
 @pytest.mark.parametrize(
@@ -77,3 +78,26 @@ def test_empty_message_on_detail_is_not_search_result() -> None:
             "<h1>Ничего не найдено</h1>",
             page_url="https://auto.ru/cars/used/sale/bmw/x5/12345678-abcdef12/",
         )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Ничего не найдено",
+        "Не найдено ни одного объявления",
+        "Объявления не найдены",
+    ],
+)
+def test_avito_empty_search_message_is_recognized(message: str) -> None:
+    """Распознаёт видимое сообщение Авито об отсутствии объявлений."""
+    assert is_empty_search(f"<h1>Поиск автомобилей</h1><p>{message}</p>", provider="avito")
+
+
+def test_avito_hidden_empty_message_is_not_empty_search() -> None:
+    """Скрытый текст не подтверждает пустую выдачу Авито."""
+    html = (
+        "<script>Ничего не найдено</script>"
+        '<div hidden>Не найдено ни одного объявления</div>'
+        "<h1>Ошибка</h1>"
+    )
+    assert not is_empty_search(html, provider="avito")

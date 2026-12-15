@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from email.message import EmailMessage
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.infra.container import ApplicationProvider
 from app.infra.models import (
     MailCursor,
     MailMessage,
@@ -29,6 +31,7 @@ from app.providers.base import ProviderRequestRejected
 from app.providers.codex_search import CodexSearchProvider
 from app.services.mailbox import IncomingMail, Mailbox, parse_message
 from app.services.offer_diagnostics import OfferDiagnostics
+from dishka import make_async_container
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -199,13 +202,17 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
         "app.services.leasing_workflow.leasing_client",
         lambda _, *, web_search=False: extractor,
     )
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.get_provider",
+        lambda name: pytest.fail(f"get_provider вызван для {name}"),
+    )
     store = Mock(spec=MailStore)
     mailbox = Mock(spec=Mailbox)
     processing = worker.MailProcessing(
         Settings(_env_file=None, enabled_providers="auto_ru"),
         worker.MailPricing(leasing_markup_rub=Decimal(0)),
         classifier,
+        providers={"auto_ru": provider},
     )
 
     await worker.process_message(store, mailbox, claim, processing)
@@ -220,6 +227,29 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
     assert filters.vat_required
     assert filters.preferences == "Новый или небольшой пробег"
     assert filters.search_request == prompt
+
+
+@pytest.mark.asyncio
+async def test_mail_worker_container_closes_shared_avito_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Создаёт один браузер Авито на воркер и закрывает его при остановке контейнера."""
+    monkeypatch.setenv("AVITO_BROWSER_PROFILE_PATH", str(tmp_path))
+    container = make_async_container(ApplicationProvider(), worker.MailWorkerProvider())
+    try:
+        provider = await container.get(worker.AvitoProvider)
+        assert (await container.get(worker.AvitoProvider)) is provider
+        closed: list[worker.AvitoProvider] = []
+
+        async def fake_aclose() -> None:
+            """Фиксирует закрытие общего провайдера."""
+            closed.append(provider)
+
+        monkeypatch.setattr(provider, "aclose", fake_aclose)
+    finally:
+        await container.close()
+    assert closed == [provider]
 
 
 @pytest.mark.asyncio

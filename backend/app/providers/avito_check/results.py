@@ -36,20 +36,30 @@ class ManualCheckTimeout(InvalidListing):
     """Пользователь не открыл карточку за отведённое время."""
 
 
-def wait_for_manual_check(page: Page, *, timeout_seconds: int) -> None:
-    """Ждёт появления карточки в текущей вкладке после действий пользователя."""
+def _wait_for_manual_marker(page: Page, selector: str, timeout_seconds: int) -> None:
+    """Ждёт появления элемента после ручной проверки доступа."""
     log.info(
         "Пройдите проверку Авито в открытом окне в течение %s с",
         timeout_seconds,
         extra={"event_fields": {"platform": "avito", "timeout_seconds": timeout_seconds}},
     )
     try:
-        page.locator('[data-marker="item-view/title-info"]').first.wait_for(
+        page.locator(selector).first.wait_for(
             state="visible",
             timeout=timeout_seconds * 1000,
         )
     except BrowserTimeout as exc:
         raise ManualCheckTimeout("Истекло время ручной проверки Авито") from exc
+
+
+def wait_for_manual_check(page: Page, *, timeout_seconds: int) -> None:
+    """Ждёт появления карточки в текущей вкладке после действий пользователя."""
+    _wait_for_manual_marker(page, '[data-marker="item-view/title-info"]', timeout_seconds)
+
+
+def wait_for_manual_search(page: Page, *, timeout_seconds: int) -> None:
+    """Ждёт появления карточек выдачи в текущей вкладке после действий пользователя."""
+    _wait_for_manual_marker(page, '[data-marker="item"]', timeout_seconds)
 
 
 @dataclass

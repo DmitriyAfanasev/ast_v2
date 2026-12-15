@@ -18,10 +18,17 @@ from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
 
 from app.core.config import Settings
-from app.domain.errors import InvalidListing
-from app.domain.schemas import CarListing
+from app.domain.errors import InvalidListing, InvalidProviderFilters
+from app.domain.location import requested_cities
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
-from app.parsers.avito import MAX_PHOTOS, parse_avito_listing, validate_listing_url
+from app.parsers.avito import (
+    MAX_PHOTOS,
+    build_search_url,
+    parse_avito_listing,
+    parse_avito_search,
+    validate_listing_url,
+)
 from app.providers.avito_check import ACCESS_CHECK, AvitoCheck
 from app.providers.avito_check.results import (
     CheckProgress,
@@ -29,18 +36,24 @@ from app.providers.avito_check.results import (
     CheckStatistics,
     ManualCheckTimeout,
     wait_for_manual_check,
+    wait_for_manual_search,
 )
 from app.providers.avito_options import collect_equipment_options
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
     ProviderUnavailable,
+    matches,
 )
 from app.providers.browser_diagnostics import screenshot_path
 from app.providers.browser_profile import lock_browser_profile
+from app.providers.city_routes import city_slug
+from app.providers.empty_search import is_empty_search
 
 log = logging.getLogger(__name__)
 CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
+SEARCH_MARKER = '[data-marker="item"]'
+MAX_SEARCH_RESULTS = 12
 
 
 class AvitoAccessRestricted(ProviderAccessRestricted):
@@ -86,8 +99,59 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
         raise InvalidListing("Авито перенаправило запрос на другую страницу")
 
 
+def validate_search_response(page: Response, *, after_check: bool = False) -> None:
+    """Проверяет ответ выдачи Авито и различает ограничение, пустую выдачу и сбой."""
+    heading = " ".join(page.css("title::text, h1::text").getall())
+    if ACCESS_CHECK.search(heading) or (not after_check and page.status in {401, 403, 429, 439}):
+        log.warning(
+            "Авито ограничило загрузку выдачи",
+            extra={"event_fields": {"platform": "avito", "http_status": page.status}},
+        )
+        raise AvitoAccessRestricted(page.status)
+    if page.status >= 500 or page.status == 408:
+        raise ProviderUnavailable("Авито временно недоступно")
+    cards = page.css(SEARCH_MARKER)
+    empty = is_empty_search(page.html_content, provider="avito")
+    if not after_check and page.status != 200:
+        raise ProviderRequestRejected("Поиск Авито недоступен", status_code=page.status)
+    if not cards and not empty:
+        if after_check:
+            log.warning(
+                "Проверка Авито не открыла выдачу",
+                extra={"event_fields": {"platform": "avito", "http_status": page.status}},
+            )
+            raise AvitoAccessRestricted(page.status)
+        raise ProviderUnavailable("Авито не показало карточки выдачи")
+    log.debug("Авито загрузило выдачу", extra={"event_fields": {"platform": "avito"}})
+
+
+def wait_for_search_cards(page: Page) -> None:
+    """Ждёт карточки выдачи или подтверждённую пустую выдачу."""
+    try:
+        page.wait_for_function(
+            "() => Boolean(document.querySelector('[data-marker=\"item\"]')) || "
+            "/ничего не найдено|не найдено ни одного объявления|объявления не найдены/i"
+            ".test(document.body ? document.body.innerText : '')",
+            timeout=15_000,
+        )
+    except BrowserError:
+        log.info("Карточки или пустая выдача Авито не появились за 15 с")
+
+
+def document_navigation_allowed(source: str, target: str) -> bool:
+    """Разрешает перенаправление выдачи внутри Авито, а карточку — только по её адресу."""
+    if target == source:
+        return True
+    try:
+        validate_listing_url(source)
+    except InvalidListing:
+        host = urlsplit(target).hostname or ""
+        return host in {"www.avito.ru", "avito.ru"} or host.endswith(".avito.ru")
+    return False
+
+
 def route_listing_request(route: Route, url: str) -> None:
-    """Разрешает только исходную карточку и ресурсы Авито, исключая сторонние страницы."""
+    """Разрешает только исходную страницу и ресурсы Авито, исключая сторонние сайты."""
     request = route.request
     try:
         target = validate_public_url(request.url)
@@ -96,7 +160,7 @@ def route_listing_request(route: Route, url: str) -> None:
         return
     host = urlsplit(target).hostname or ""
     if request.method == "GET" and (
-        (request.resource_type == "document" and target == url)
+        (request.resource_type == "document" and document_navigation_allowed(url, target))
         or (
             request.resource_type in {"script", "stylesheet", "xhr", "fetch"}
             and (host == "www.avito.ru" or host.endswith(".avito.st"))
@@ -307,6 +371,94 @@ class AvitoBrowser:
             equipment_options=equipment_options,
         )
 
+    def fetch_search(self, url: str) -> list[str]:
+        """Загружает выдачу Авито и при ограничении повторяет её в видимом браузере."""
+        try:
+            self.route_target = url
+            session = self.get_or_open_session()
+            page = session.fetch(url, page_action=wait_for_search_cards)
+        except (BrowserError, OSError, RuntimeError) as exc:
+            self.close_session()
+            log.warning(
+                "Не удалось загрузить страницу поиска Авито",
+                extra={
+                    "event_fields": {
+                        "platform": "avito",
+                        "event": "avito_search_load_failed",
+                        "reason": "timeout"
+                        if isinstance(exc, BrowserTimeout | TimeoutError)
+                        else "load_error",
+                    },
+                },
+            )
+            raise ProviderUnavailable("Не удалось загрузить страницу поиска Авито") from exc
+        try:
+            validate_search_response(page)
+        except AvitoAccessRestricted as restriction:
+            return self.retry_search_in_visible_browser(url, restriction)
+        return parse_avito_search(page)
+
+    def verify_search_page(
+        self,
+        page: Page,
+        *,
+        url: str,
+        progress: CheckProgress,
+    ) -> None:
+        """При ограничении выдаёт пользователю ту же вкладку и ждёт карточки выдачи."""
+        progress.browser_page = page
+        try:
+            result = self.check_access.check_page(page)
+            progress.failure = result
+            if result == CheckResult.SUCCESS:
+                if page.url != url:
+                    page.goto(url, wait_until="commit", timeout=45_000)
+                wait_for_search_cards(page)
+            else:
+                timeout = self.settings.avito_manual_check_timeout_seconds
+                if timeout:
+                    self.check_statistics.record("automatic", result)
+                    progress.mode = "manual"
+                    progress.failure = CheckResult.REJECTED
+                    wait_for_manual_search(page, timeout_seconds=timeout)
+        except (BrowserError, OSError, RuntimeError, InvalidListing) as exc:
+            progress.action_error = exc
+
+    def retry_search_in_visible_browser(
+        self,
+        url: str,
+        restriction: AvitoAccessRestricted,
+    ) -> list[str]:
+        """Подтверждает доступ к выдаче в видимом браузере и возвращает ссылки карточек."""
+        log.info(
+            "Повторяю загрузку поиска Авито в видимом браузере для прохождения проверки",
+            extra={"event_fields": {"platform": "avito", "http_status": restriction.status_code}},
+        )
+        try:
+            with self.check_statistics.track("automatic") as progress:
+                session = self.get_or_open_session(require_visible=True)
+                action = partial(self.verify_search_page, url=url, progress=progress)
+                page = session.fetch(url, page_action=action)
+                if progress.action_error is not None:
+                    raise progress.action_error
+                validate_search_response(page, after_check=True)
+                return parse_avito_search(page)
+        except ManualCheckTimeout as exc:
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
+            self.close_session()
+            raise restriction from exc
+        except (InvalidListing, ProviderUnavailable):
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
+            self.close_session()
+            raise
+        except (BrowserError, OSError, RuntimeError) as exc:
+            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
+                self._save_error_screenshot(progress.browser_page)
+            self.close_session()
+            raise restriction from exc
+
     def verify_open_page(
         self,
         page: Page,
@@ -409,6 +561,8 @@ class AvitoBrowser:
 class AvitoProvider:
     """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
 
+    name = "avito"
+
     def __init__(self, settings: Settings) -> None:
         """Создаёт выделенный поток. Браузер запускается при первой заявке."""
         self.browser = AvitoBrowser(settings)
@@ -419,6 +573,8 @@ class AvitoProvider:
         self.profile = AsyncExitStack()
         self.idle_task: asyncio.Task[None] | None = None
         self.closed = False
+        self._listings: dict[str, CarListing] = {}
+        self._urls: dict[str, str] = {}
 
     async def run_in_browser_thread[T](self, operation: Callable[[], T]) -> T:
         """Передаёт контекст заявки в поток и при отмене дожидается завершения операции."""
@@ -452,6 +608,109 @@ class AvitoProvider:
         finally:
             await self.profile.aclose()
 
+    def _remember(self, listing: CarListing) -> None:
+        """Сохраняет карточку и ссылку для повторной выдачи без новой загрузки."""
+        if listing.source_url:
+            self._urls[listing.external_id] = listing.source_url
+        self._listings[listing.external_id] = listing
+        while len(self._listings) > 200:
+            oldest = next(iter(self._listings))
+            self._listings.pop(oldest, None)
+            self._urls.pop(oldest, None)
+
+    async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+        """Ищет карточки Авито по марке и модели в указанных городах или по России."""
+        if (filters.price_min is not None or filters.price_max is not None) and not filters.currency:
+            raise InvalidProviderFilters("currency is required with price filters")
+        if filters.countries and "RU" not in filters.countries:
+            return []
+        cities = requested_cities(filters.city)
+        scopes = (
+            [
+                (filters.model_copy(update={"city": city}), city_slug(city, "avito"))
+                for city in cities
+            ]
+            if cities
+            else [(filters, None)]
+        )
+        limit = min(filters.limit, MAX_SEARCH_RESULTS)
+        listings: dict[str, CarListing] = {}
+        async with self.request_lock:
+            if self.closed:
+                raise ProviderUnavailable("Провайдер Авито уже закрыт")
+            self.cancel_idle_close()
+            if self.browser.session is None:
+                await self.profile.enter_async_context(lock_browser_profile(self.profile_path))
+            try:
+                link_groups: list[list[str]] = []
+                for scoped, slug in scopes:
+                    try:
+                        links = await self.run_in_browser_thread(
+                            partial(self.browser.fetch_search, build_search_url(scoped, slug))
+                        )
+                    except ProviderRequestRejected as exc:
+                        if slug is None or exc.status_code != 404:
+                            raise
+                        log.warning("Авито не нашло город %s; ищу по России", scoped.city)
+                        links = await self.run_in_browser_thread(
+                            partial(self.browser.fetch_search, build_search_url(scoped))
+                        )
+                    if links:
+                        link_groups.append(links)
+                ordered_links: list[str] = []
+                seen_links: set[str] = set()
+                position = 0
+                while any(position < len(group) for group in link_groups):
+                    for group in link_groups:
+                        if position < len(group) and group[position] not in seen_links:
+                            seen_links.add(group[position])
+                            ordered_links.append(group[position])
+                    position += 1
+                for link in ordered_links[:limit]:
+                    try:
+                        listing = await self.run_in_browser_thread(
+                            partial(self.browser.fetch_listing, link)
+                        )
+                    except ProviderRequestRejected as exc:
+                        log.warning(
+                            "Карточка Авито недоступна при поиске: id=%s status=%s",
+                            link.rsplit("_", 1)[-1],
+                            exc.status_code,
+                        )
+                        continue
+                    except ProviderAccessRestricted:
+                        if listings:
+                            log.warning(
+                                "Авито ограничило доступ после %s карточек; возвращаю найденное",
+                                len(listings),
+                            )
+                            break
+                        raise
+                    except (ProviderUnavailable, InvalidListing) as exc:
+                        log.warning(
+                            "Не удалось загрузить карточку Авито при поиске: id=%s error=%s",
+                            link.rsplit("_", 1)[-1],
+                            type(exc).__name__,
+                        )
+                        continue
+                    if matches(listing, filters, allow_missing=True):
+                        listings.setdefault(listing.external_id, listing)
+                        self._remember(listing)
+            finally:
+                if self.browser.session is None or self.idle_seconds == 0:
+                    await self.release_profile()
+                else:
+                    self.idle_task = asyncio.create_task(self.close_after_idle())
+        candidates = list(listings.values())
+        if filters.sort_by_price:
+            candidates.sort(key=lambda listing: listing.price)
+        log.info(
+            "Авито search matched=%s returned=%s",
+            len(candidates),
+            min(len(candidates), limit),
+        )
+        return candidates[:limit]
+
     async def get_listing_by_url(
         self,
         url: str,
@@ -468,17 +727,32 @@ class AvitoProvider:
                 await self.profile.enter_async_context(lock_browser_profile(self.profile_path))
             try:
                 if manual_check is not None:
-                    return await self.run_in_browser_thread(
+                    listing = await self.run_in_browser_thread(
                         partial(self.browser.fetch_with_manual_check, canonical, manual_check),
                     )
-                return await self.run_in_browser_thread(
-                    partial(self.browser.fetch_listing, canonical),
-                )
+                else:
+                    listing = await self.run_in_browser_thread(
+                        partial(self.browser.fetch_listing, canonical),
+                    )
+                self._remember(listing)
+                return listing
             finally:
                 if self.browser.session is None or self.idle_seconds == 0:
                     await self.release_profile()
                 else:
                     self.idle_task = asyncio.create_task(self.close_after_idle())
+
+    async def get_listing(self, listing_id: str) -> CarListing:
+        """Возвращает карточку из кеша поиска или загружает её по сохранённой ссылке."""
+        cached = self._listings.get(listing_id)
+        if cached is not None:
+            return cached
+        if not re.fullmatch(r"[0-9]{6,12}", listing_id):
+            raise InvalidListing("Некорректный идентификатор Авито")
+        url = self._urls.get(listing_id)
+        if url is None:
+            raise ProviderUnavailable("Для импорта Авито нужна полная ссылка")
+        return await self.get_listing_by_url(url)
 
     async def aclose(self) -> None:
         """Дожидается текущей заявки, закрывает браузер и останавливает поток один раз."""

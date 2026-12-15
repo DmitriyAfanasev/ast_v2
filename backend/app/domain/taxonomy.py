@@ -387,6 +387,8 @@ def matches_model_name(brand: str | None, wanted: str, actual: str, title: str =
             return expected == stated
     if expected == found:
         return True
+    if brand == "Volkswagen" and (expected, found) == ("teramontpro", "teramont"):
+        return bool(re.search(r"\bteramont\s+pro\b", title, re.IGNORECASE))
     if brand == "Lexus":
         if expected == lexus_model_family(found):
             return True

@@ -19,6 +19,7 @@ async def test_codex_text_and_photo_use_separate_settings(monkeypatch):
             return b"", b""
 
     async def create_process(*args, **kwargs):
+        assert kwargs["start_new_session"] is True
         calls.append(args)
         Path(args[args.index("--output-last-message") + 1]).write_text("ok")
         return Process()
@@ -36,6 +37,7 @@ async def test_codex_text_and_photo_use_separate_settings(monkeypatch):
         calls, ("text-model", "photo-model"), ("low", "high"), strict=True
     ):
         assert "--ignore-user-config" in args
+        assert 'web_search="disabled"' in args
         assert args[args.index("--model") + 1] == model
         assert args[args.index("--config") + 1] == f"model_reasoning_effort={json.dumps(effort)}"
 
@@ -79,6 +81,7 @@ async def test_codex_editor_only_reads_and_cleans_its_own_output(
     async def create_process(*args: str, **kwargs) -> Process:
         """Создаёт результат в папке потока и пишет идентификатор в событие."""
         assert args[args.index("--sandbox") + 1] == "read-only"
+        assert kwargs["start_new_session"] is True
         assert args[args.index("--disable") + 1] == "shell_tool"
         assert Path(args[args.index("--image") + 1]).read_bytes() == b"original image"
         own_folder.mkdir()

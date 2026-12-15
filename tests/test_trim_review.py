@@ -66,7 +66,10 @@ async def _filters() -> CarSearchFilters:
 
 
 @pytest.mark.parametrize("mode", ["match", "missing", "negated", "no_sources", "unavailable"])
-async def test_preliminary_web_benchmark_without_market(mode: str) -> None:
+async def test_preliminary_web_benchmark_without_market(
+    mode: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Допускает BMW без рынка по веб-ориентиру, но требует источники и ключевые опции."""
     car = _car("740d xDrive").model_copy(update={
         "brand": "BMW",
@@ -104,6 +107,8 @@ async def test_preliminary_web_benchmark_without_market(mode: str) -> None:
         assert "https://example.com/bmw/specification" in summary
     else:
         assert "ручной проверки" in diagnostics.summary()
+    if mode == "unavailable":
+        assert "source=auto_ru id=1 error=TimeoutError duration_seconds=" in caplog.text
 
 
 async def test_web_benchmark_does_not_override_known_lower_trim() -> None:

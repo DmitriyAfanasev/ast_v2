@@ -33,6 +33,8 @@ from app.providers.base import (
 )
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.registry import get_provider
+from app.quotes.ports import Cache
+from app.services.equipment_reference_cache import save_equipment_reference
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
     LeasingCandidate,
@@ -53,6 +55,7 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
+from app.services.result_cache import read_result, result_key, save_result
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
@@ -161,18 +164,55 @@ type SearchResult = tuple[Provider, list[CarListing]]
 type ReportStage = Callable[[OfferStage], Awaitable[None]]
 
 
-async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -> CarSearchFilters:
+async def _request_parameters(
+    text: str | EmailSearchRequest,
+    settings: Settings,
+    cache: Cache | None,
+) -> CarSearchFilters:
+    """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
+    original = text.as_text() if isinstance(text, EmailSearchRequest) else text
+    key = result_key(
+        "mail-parameters-v1",
+        settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
+    )
+    filters = await read_result(cache, key, CarSearchFilters)
+    if filters is None or not filters.brand or not filters.model:
+        filters = await extract_request(text, leasing_client(settings))
+        await save_result(cache, key, filters, exclude={"search_request"})
+    filters.search_request = original
+    return filters
+
+
+async def _extract_filters(
+    text: str | EmailSearchRequest,
+    settings: Settings,
+    cache: Cache | None = None,
+) -> CarSearchFilters:
     """Извлекает параметры запроса и подставляет исходные ограничения по году и пробегу."""
     try:
-        client = leasing_client(settings)
-        filters = await extract_request(text, client)
+        filters = await _request_parameters(text, settings, cache)
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     filters = apply_mileage_default(filters)
     if filters.year_from is None and filters.year_to is None and filters.model_year is None:
         filters = filters.model_copy(update={"year_from": datetime.now().year})
-    log.info("Leasing request parsed")
-    engine = await lookup_engine(filters, leasing_client(settings, web_search=True))
+    log.info(
+        "Leasing request parsed: brand=%s model=%s modification=%s trim=%s "
+        "trim_level=%s year_from=%s year_to=%s",
+        filters.brand,
+        filters.model,
+        filters.modification,
+        filters.trim,
+        filters.trim_level,
+        filters.year_from,
+        filters.year_to,
+    )
+    engine_client = leasing_client(settings, web_search=True)
+    engine = (
+        await lookup_engine(filters, engine_client, cache=cache)
+        if cache is not None
+        else await lookup_engine(filters, engine_client)
+    )
     return filters.with_catalog_engine(engine)
 
 
@@ -1082,6 +1122,7 @@ async def _prepare_from_results(
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str],
     trim_review: TrimReview | None,
+    result_cache: Cache | None = None,
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
     await report_stage(OfferStage.LOADING_LISTINGS)
@@ -1108,6 +1149,10 @@ async def _prepare_from_results(
         raise OfferPreparationError(
             "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
         )
+    if result_cache is not None:
+        await asyncio.gather(
+            *(save_equipment_reference(result_cache, listing) for listing in details)
+        )
     await report_stage(OfferStage.ANALYZING_LISTINGS)
     detail_count = len(details)
     shortlist = _analysis_shortlist(details, filters, vat, markup)
@@ -1133,12 +1178,23 @@ async def _prepare_from_results(
     check_batches = colors.requested or trim_review is not None or filters.model_year is not None
     while shortlist:
         analyzed = await asyncio.gather(*(analyze_detail(listing) for listing in shortlist))
+        if result_cache is not None:
+            await asyncio.gather(
+                *(save_equipment_reference(result_cache, listing) for listing in analyzed)
+            )
         candidates = _eligible_candidates(analyzed, filters, vat, markup, diagnostics)
         if trim_review:
+            before_trim = len(candidates)
             await trim_review.load([item.listing for item in candidates])
             candidates = [
                 item for item in candidates if trim_review.confirmed(item.listing, diagnostics)
             ]
+            log.info(
+                "Проверка комплектации: до проверки=%s подтверждено=%s не подтверждено=%s",
+                before_trim,
+                len(candidates),
+                before_trim - len(candidates),
+            )
         log.info(
             "Leasing search: providers=%s listings=%s details=%s eligible=%s photo_pending=%s",
             len(results),
@@ -1189,6 +1245,7 @@ async def prepare_offer(
     diagnostics: OfferDiagnostics | None = None,
     excluded_sellers: frozenset[str] = frozenset(),
     trim_catalog: TrimCatalog | None = None,
+    result_cache: Cache | None = None,
 ) -> PreparedOffer | None:
     """Готовит КП по исходной выборке или дополнительно ищет салон нужного цвета."""
 
@@ -1200,8 +1257,19 @@ async def prepare_offer(
     await report_stage(OfferStage.EXTRACTING_REQUEST)
     if diagnostics is None:
         diagnostics = OfferDiagnostics()
-    filters = await _extract_filters(text, settings)
+    filters = (
+        await _extract_filters(text, settings, result_cache)
+        if result_cache is not None
+        else await _extract_filters(text, settings)
+    )
     trim_review = TrimReview(trim_catalog) if filters.trim_level == "maximum" else None
+    if trim_review:
+        await trim_review.load_request(filters)
+        if trim_review.request_benchmark_result:
+            log.info(
+                "Предварительный ориентир по заявке: %s",
+                trim_review.request_benchmark_result.equipment.name,
+            )
     results = await _search_marketplaces(
         _provider_names(settings),
         filters,
@@ -1218,6 +1286,7 @@ async def prepare_offer(
         diagnostics,
         excluded_sellers,
         trim_review,
+        result_cache,
     )
     if (
         offer is not None
@@ -1248,4 +1317,5 @@ async def prepare_offer(
         diagnostics,
         excluded_sellers,
         trim_review,
+        result_cache,
     )

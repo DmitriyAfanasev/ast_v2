@@ -1,0 +1,91 @@
+"""Регрессии повторного использования успешных результатов после перезапуска."""
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from app.core.config import Settings
+from app.domain.schemas import CarSearchFilters
+from app.infra.file_cache import FileCache
+from app.llm.engine_lookup import lookup_engine
+from app.services import leasing_workflow as workflow
+from app.services.result_cache import read_result
+
+
+async def test_file_cache_survives_new_instance_and_expires(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Повторно читает запись с диска и отклоняет её после TTL."""
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 100)
+    await FileCache(tmp_path).set("private-request", b"validated-result", 10)
+    assert await FileCache(tmp_path).get("private-request") == b"validated-result"
+    path = next(tmp_path.iterdir())
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert "private-request" not in path.name
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 111)
+    assert await FileCache(tmp_path).get("private-request") is None
+    assert not path.exists()
+
+
+async def test_retry_uses_parameters_without_saving_mail_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Повторный запуск не вызывает извлечение и восстанавливает текст из входного письма."""
+    extract = AsyncMock(return_value=CarSearchFilters(
+        brand="BMW", model="7 серии", modification="740d xDrive", search_request="private-mail-body",
+    ))
+    monkeypatch.setattr(workflow, "extract_request", extract)
+    settings = Settings(_env_file=None)
+    first = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    first.year_from = 2026
+    second = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    assert second.modification == "740d xDrive"
+    assert second.year_from is None
+    assert second.search_request == "private-mail-body"
+    extract.assert_awaited_once()
+    assert all(b"private-mail-body" not in path.read_bytes() for path in tmp_path.iterdir())
+    await workflow._request_parameters("changed-body", settings, FileCache(tmp_path))
+    assert extract.await_count == 2
+
+
+async def test_extraction_failure_is_not_cached(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """После таймаута повторная попытка действительно вызывает модель заново."""
+    extract = AsyncMock(side_effect=[TimeoutError(), CarSearchFilters(brand="BMW", model="X5")])
+    monkeypatch.setattr(workflow, "extract_request", extract)
+    settings = Settings(_env_file=None)
+    with pytest.raises(TimeoutError):
+        await workflow._request_parameters("request", settings, FileCache(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+    result = await workflow._request_parameters("request", settings, FileCache(tmp_path))
+    assert result.model == "X5"
+    assert extract.await_count == 2
+
+
+async def test_invalid_cached_parameters_are_recomputed(tmp_path: Path) -> None:
+    """Битый JSON не прерывает обработку письма."""
+    from_cache = FileCache(tmp_path)
+    await from_cache.set("key", json.dumps({"year_from": "invalid"}).encode(), 60)
+    assert await read_result(from_cache, "key", CarSearchFilters) is None
+
+
+async def test_engine_cache_retries_failure_and_reuses_success(tmp_path: Path) -> None:
+    """Таймаут справки не кэшируется, успешные характеристики переживают новый адаптер."""
+    client = AsyncMock()
+    client.complete_structured.side_effect = [TimeoutError(), json.dumps({
+        "sources": ["https://www.bmw.com/specifications"],
+        "power_hp": [286], "displacement_cm3": 2993,
+        "marketplace_fuels": ["diesel"], "drive": "full", "model_year_generation": None,
+    })]
+    filters = CarSearchFilters(brand="BMW", model="7 серии", modification="740d xDrive")
+    assert await lookup_engine(filters, client, cache=FileCache(tmp_path)) is None
+    found = await lookup_engine(filters, client, cache=FileCache(tmp_path))
+    assert found is not None and found.displacement_cm3 == 2993
+    again = await lookup_engine(filters, client, cache=FileCache(tmp_path))
+    assert again == found
+    assert client.complete_structured.await_count == 2

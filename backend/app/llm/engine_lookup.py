@@ -6,6 +6,8 @@ import logging
 from app.domain.catalog_engine import CatalogEngine, CatalogModelYear
 from app.domain.schemas import CarSearchFilters
 from app.llm.listing_analysis import StructuredClient
+from app.quotes.ports import Cache
+from app.services.result_cache import read_result, result_key, save_result
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +21,8 @@ class _CatalogEngineResponse(CatalogEngine):
 async def lookup_engine(
     filters: CarSearchFilters,
     client: StructuredClient,
+    *,
+    cache: Cache | None = None,
 ) -> CatalogEngine | None:
     """Уточняет параметры по идентичности и годам без передачи текста письма или контактов."""
     identity = filters.model_dump(
@@ -44,6 +48,10 @@ async def lookup_engine(
         identity["model_year"] = filters.model_year
     if filters.nominal_engine_volume_cm3 is not None:
         identity["nominal_engine_volume_cm3"] = filters.nominal_engine_volume_cm3
+    key = result_key("catalog-engine-v1", json.dumps(identity, sort_keys=True, ensure_ascii=False))
+    cached = await read_result(cache, key, CatalogEngine)
+    if cached is not None:
+        return cached
     prompt = (
         "По публичным техническим данным производителя найди силовую установку для указанной "
         "версии и годов выпуска. model_year — модельный год, он может отличаться от года выпуска. "
@@ -79,9 +87,11 @@ async def lookup_engine(
         log.warning("Engine catalog lookup unavailable: %s", type(error).__name__)
         return None
     if engine.model_year_generation and engine.model_year_generation.year == filters.model_year:
+        await save_result(cache, key, engine)
         return engine
     if engine.sources and (
         engine.power_hp or engine.displacement_cm3 or engine.marketplace_fuels or engine.drive
     ):
+        await save_result(cache, key, engine)
         return engine
     return None

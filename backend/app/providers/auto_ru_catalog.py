@@ -99,6 +99,7 @@ AUTO_RU_MODELS: dict[tuple[str, str], str] = {
     ("Volkswagen", "Polo"): "volkswagen/polo",
     ("Volkswagen", "Sharan"): "volkswagen/sharan",
     ("Volkswagen", "Teramont"): "volkswagen/teramont",
+    ("Volkswagen", "Teramont Pro"): "volkswagen/teramont-pro",
     ("Volkswagen", "Tharu XR"): "volkswagen/tharu_xr",
     ("Volkswagen", "Tiguan"): "volkswagen/tiguan",
     ("Volkswagen", "Touareg"): "volkswagen/touareg",

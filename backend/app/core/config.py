@@ -51,8 +51,9 @@ class Settings(BaseSettings):
     codex_photo_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = (
         "medium"
     )
-    codex_timeout_seconds: int = Field(default=180, gt=0)
+    codex_timeout_seconds: int = Field(default=60, gt=0)
     codex_photo_timeout_seconds: int = Field(default=120, gt=0)
+    reference_search_engine: Literal["disabled", "bing", "google", "yandex"] = "bing"
 
     mail_address: str = ""
     mail_app_password: str = ""

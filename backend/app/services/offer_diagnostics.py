@@ -1,5 +1,6 @@
 """Сводка решений по объявлениям для сотрудника, обрабатывающего заявку."""
 
+import logging
 from dataclasses import dataclass, field
 
 from app.domain.errors import InvalidListing
@@ -11,6 +12,7 @@ from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import catalog_model_year
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром"}
+log = logging.getLogger(__name__)
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru"}
 _FUELS = {
     "petrol": "бензин",
@@ -242,6 +244,15 @@ class OfferDiagnostics:
         key = (listing.source, listing.external_id)
         if reason is None and key in self._entries:
             return
+        if reason is not None:
+            log.info(
+                "Решение по объявлению source=%s id=%s manual_review=%s preliminary_match=%s: %s",
+                listing.source,
+                listing.external_id,
+                manual_review,
+                preliminary_match,
+                reason,
+            )
         vehicle = " ".join((listing.title or f"{listing.brand} {listing.model}").split())[:140]
         source = _SOURCES.get(listing.source, listing.source)
         reference = f"№ {listing.external_id}"

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import (
     TrimRank,
     TrimScope,
@@ -52,6 +52,10 @@ class PreliminaryTrimCatalog(Protocol):
         """Возвращает ключевые признаки богатого оснащения и публичные источники."""
         ...
 
+    async def request_benchmark(self, filters: CarSearchFilters) -> TrimBenchmark | None:
+        """Ищет верхний ориентир по письму до получения карточек площадок."""
+        ...
+
 
 @dataclass
 class TrimReview:
@@ -61,6 +65,14 @@ class TrimReview:
     tables: dict[TrimScope, TrimTable] = field(default_factory=dict)
     options: dict[TrimScope, list[TrimEquipment]] = field(default_factory=dict)
     benchmarks: dict[str, TrimBenchmark | None] = field(default_factory=dict)
+    request_benchmark_result: TrimBenchmark | None = None
+    request_filters: CarSearchFilters | None = None
+
+    async def load_request(self, filters: CarSearchFilters) -> None:
+        """Загружает один предварительный ориентир, если в заявке просят максимум."""
+        if filters.trim_level == "maximum" and isinstance(self.catalog, PreliminaryTrimCatalog):
+            self.request_benchmark_result = await self.catalog.request_benchmark(filters)
+            self.request_filters = filters
 
     def _benchmark_key(self, listing: CarListing) -> str:
         """Группирует ориентиры по идентичности, сохраняя различия рынков и версий."""
@@ -99,7 +111,18 @@ class TrimReview:
                     continue
                 key = self._benchmark_key(listing)
                 if key not in self.benchmarks:
-                    self.benchmarks[key] = await self.catalog.benchmark(listing)
+                    reference = self.request_benchmark_result
+                    request = self.request_filters
+                    if not (
+                        reference and request and scope and scope.market == "Россия"
+                        and request.model_year is None and request.year_from == request.year_to
+                        and request.year_from == listing.year
+                        and request.fuel_type == listing.fuel_type
+                        and request.engine_volume_cm3 == listing.engine_volume_cm3
+                        and request.engine_volume_cm3 is not None
+                    ):
+                        reference = None
+                    self.benchmarks[key] = reference or await self.catalog.benchmark(listing)
 
     def _comparison(self, listing: CarListing, scope: TrimScope | None) -> str:
         """Показывает совпавшие признаки одной версии, не подтверждая её по списку опций."""

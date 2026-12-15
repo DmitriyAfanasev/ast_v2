@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import tempfile
 from pathlib import Path
 from typing import BinaryIO, Protocol
@@ -127,6 +128,7 @@ class CodexClient:
                     stdout=events,
                     stderr=asyncio.subprocess.DEVNULL,
                     env=env,
+                    start_new_session=True,
                 )
                 try:
                     await self._communicate(process, prompt)
@@ -145,15 +147,14 @@ class CodexClient:
                         shutil.rmtree(folder)
 
     async def _communicate(self, process: asyncio.subprocess.Process, prompt: str) -> None:
-        """Передаёт инструкцию и останавливает CLI при отмене или истечении времени."""
+        """Передаёт инструкцию и завершает группу CLI при отмене или истечении времени."""
         try:
             await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
         except (TimeoutError, asyncio.CancelledError):
-            if process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             await process.wait()
             raise
 
@@ -191,6 +192,8 @@ class CodexClient:
                 args.extend(
                     ["--config", f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"]
                 )
+            if not self.web_search:
+                args.extend(["--config", 'web_search="disabled"'])
             if schema is not None:
                 schema_path = root / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -207,6 +210,7 @@ class CodexClient:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=_codex_environment(),
+                start_new_session=True,
             )
             await self._communicate(process, prompt)
             if process.returncode != 0 or not output.is_file() or output.stat().st_size > 100_000:

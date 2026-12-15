@@ -444,6 +444,12 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
             """
         <section class="card equipment">
             <h3>Оснащение</h3>
+            {% if borrowed_equipment %}
+            <p class="equipment-note">
+                Оснащение аналогичной версии. Наличие опций у этого автомобиля требует
+                подтверждения. <a href="{{ borrowed_equipment }}">Источник</a>
+            </p>
+            {% endif %}
             <div class="equipment-lists">
                 {% for column in equipment_columns %}
                 <ul>{% for feature in column %}<li>{{ feature.removesuffix(' (по каталогу)') }}</li>{% endfor %}</ul>
@@ -486,6 +492,7 @@ def _cover_html(
     html = template.from_string(_cover_template(branding)).render(
         **data,
         equipment_columns=equipment_columns,
+        borrowed_equipment=data.get("BORROWED_EQUIPMENT_SOURCE"),
         contact_parts=contact_parts,
     )
     extended_equipment_styles = (
@@ -595,6 +602,7 @@ def render_offer(
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
     price, price_note = _price_fields(total, fixed_price)
     fields = _cover_fields(candidate, images, price, price_note)
+    fields["BORROWED_EQUIPMENT_SOURCE"] = listing.extra.get("borrowed_equipment_source")
     if branding == QuoteBranding.ANONYMOUS:
         fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)

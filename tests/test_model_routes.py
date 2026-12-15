@@ -4,6 +4,17 @@ from app.domain.taxonomy import matches_model_name
 from app.providers.model_routes import catalog_search_path, find_model_route
 
 
+def test_teramont_pro_uses_auto_ru_submodel_and_keeps_model_identity() -> None:
+    """Ищет Pro в отдельной подмодели Auto.ru и не принимает обычный Teramont."""
+    filters = CarSearchFilters(brand="Volkswagen", model="Teramont PRO", year_from=2026)
+    assert catalog_search_path(filters, "auto_ru") == "volkswagen/teramont-pro"
+    assert catalog_search_path(filters, "drom") is None
+    assert matches_model_name(
+        "Volkswagen", "Teramont PRO", "Teramont", "Volkswagen Teramont Pro II (China Market)"
+    )
+    assert not matches_model_name("Volkswagen", "Teramont PRO", "Teramont", "Volkswagen Teramont I")
+
+
 @pytest.mark.parametrize(
     ("request_name", "auto_ru", "drom"),
     [

@@ -10,10 +10,10 @@ from decimal import Decimal
 import httpx
 
 from app.core.config import get_settings
-from app.documents.offer import render_offer
+from app.documents.offer import proposal_features, render_offer
 from app.domain.errors import InvalidListing
 from app.domain.quote_contacts import QuoteContacts
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
@@ -28,8 +28,10 @@ from app.providers.drom import DromProvider
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.links import resolve_link as resolve_link
 from app.quotes.models import PreparedQuote, QuoteBranding, QuoteError, QuoteStage, VehicleInfo
-from app.quotes.ports import ReportStage
+from app.quotes.ports import Cache, ReportStage
 from app.services.cover_cache import CoverCache
+from app.services.equipment_enrichment import MIN_PROPOSAL_FEATURES, matching_equipment_listing
+from app.services.equipment_reference_cache import read_equipment_reference
 from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
 
@@ -70,10 +72,12 @@ class DirectListingProcessor:
         *,
         avito: AvitoProvider | None = None,
         cover_cache: CoverCache | None = None,
+        reference_cache: Cache | None = None,
     ) -> None:
-        """Принимает адаптер Авито и кеш проверенных обложек."""
+        """Принимает адаптер Авито и кеши обложек и проверенного оснащения."""
         self._avito = avito
         self.cover_cache = cover_cache
+        self.reference_cache = reference_cache
 
     async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
@@ -133,6 +137,82 @@ class DirectListingProcessor:
                 "Не удалось получить объявление: площадка недоступна или ограничила доступ",
                 temporary=True,
             ) from exc
+
+    async def _supplement_equipment(self, listing: CarListing) -> CarListing:
+        """Ищет оснащение такой же версии; при отсутствии данных останавливает выпуск КП."""
+        if len(proposal_features(listing)) >= MIN_PROPOSAL_FEATURES:
+            return listing
+        reference = await read_equipment_reference(self.reference_cache, listing)
+        if reference is not None:
+            combined = clean_equipment([*listing.equipment, *reference.features])
+            if (
+                len(proposal_features(listing.model_copy(update={"equipment": combined})))
+                >= MIN_PROPOSAL_FEATURES
+            ):
+                log.info("Equipment supplemented from saved matching reference")
+                return listing.model_copy(
+                    update={
+                        "equipment": combined,
+                        "extra": {
+                            **listing.extra,
+                            "borrowed_equipment_source": reference.source_url,
+                        },
+                    }
+                )
+        if listing.year is None or not listing.extra.get("equipment_display"):
+            raise QuoteError(
+                "В объявлении недостаточно оснащения и не указана точная версия. "
+                "Добавьте минимум четыре подтверждённые опции вручную."
+            )
+        filters = CarSearchFilters(
+            brand=listing.brand,
+            model=listing.model,
+            year_from=listing.year,
+            year_to=listing.year,
+            limit=20,
+        )
+        providers = (AutoRuProvider(), DromProvider())
+        try:
+            async with asyncio.timeout(25):
+                for provider in providers:
+                    try:
+                        candidates = await provider.search(filters)
+                    except (ProviderUnavailable, OSError, TimeoutError) as exc:
+                        log.warning(
+                            "Equipment reference search failed on %s: %s", provider.name, exc
+                        )
+                        continue
+                    for candidate in candidates[:6]:
+                        if candidate.year != listing.year or not candidate.source_url:
+                            continue
+                        if not matching_equipment_listing(listing, candidate):
+                            try:
+                                candidate = await provider.get_listing_by_url(candidate.source_url)
+                            except (ProviderUnavailable, OSError, TimeoutError):
+                                continue
+                        if not matching_equipment_listing(listing, candidate):
+                            continue
+                        borrowed = [
+                            item.removesuffix(" (по каталогу)")
+                            for item in proposal_features(candidate)
+                        ]
+                        combined = clean_equipment([*listing.equipment, *borrowed])
+                        extra = {
+                            **listing.extra,
+                            "borrowed_equipment_source": candidate.source_url,
+                        }
+                        log.info(
+                            "Equipment supplemented from matching %s listing, source_id=%s",
+                            provider.name,
+                            candidate.external_id,
+                        )
+                        return listing.model_copy(update={"equipment": combined, "extra": extra})
+        except TimeoutError:
+            log.warning("Equipment reference search timed out")
+        raise QuoteError(
+            "В объявлении недостаточно оснащения для КП. "
+            "Добавьте минимум четыре подтверждённые опции вручную или повторите позже."
+        )
 
     async def prepare(
         self,
@@ -194,6 +274,8 @@ class DirectListingProcessor:
         )
         if not photos or not photos[0]:
             raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")
+        listing = await self._supplement_equipment(listing)
+        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
         if report_stage is not None:
             await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(

@@ -11,11 +11,29 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type LogValue = str | int | float
 _context: ContextVar[dict[str, LogValue] | None] = ContextVar("log_context", default=None)
 _url = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"><]+")
 _email = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}")
+
+
+class LoggingSettings(BaseSettings):
+    """Выбирает JSON для сборщика или компактный текст для просмотра человеком."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    log_format: Literal["json", "text"] = "json"
+
+
+class LibraryNoiseFilter(logging.Filter):
+    """Пропускает события приложения и предупреждения сторонних библиотек."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Убирает сторонний INFO/DEBUG до форматирования и записи в контейнер."""
+        return record.name.startswith(("app.", "uvicorn")) or record.levelno >= logging.WARNING
 
 
 @contextmanager
@@ -69,10 +87,41 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False)
 
 
+class TextFormatter(JsonFormatter):
+    """Показывает безопасные поля JSON-записи в одной читаемой строке."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Сохраняет маскирование адресов и безопасный traceback JSON-форматтера."""
+        payload = json.loads(super().format(record))
+        payload.pop("timestamp")
+        timestamp = datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds")
+        timestamp = timestamp.replace("+00:00", "Z")
+        level = payload.pop("level").upper()
+        service = payload.pop("service")
+        logger = payload.pop("logger")
+        message = payload.pop("message").replace("\r", "\\r").replace("\n", "\\n")
+        frames = payload.pop("traceback", [])
+        context = " ".join(
+            f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in payload.items()
+        )
+        prefix = f"{timestamp} {level:<7} {service} {logger}"
+        if context:
+            prefix += f" {context}"
+        line = f"{prefix} | {message}"
+        if frames:
+            trace = " > ".join(
+                f"{frame['file']}:{frame['line']}({frame['function']})" for frame in frames
+            )
+            line += f" | traceback={json.dumps(trace, ensure_ascii=False)}"
+        return line
+
+
 def configure_logging(service: str) -> None:
     """Настраивает единый формат логов и обработчик неожиданных сбоев."""
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter(service))
+    formatter = TextFormatter if LoggingSettings().log_format == "text" else JsonFormatter
+    handler.setFormatter(formatter(service))
+    handler.addFilter(LibraryNoiseFilter())
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     logging.getLogger("fontTools").setLevel(logging.WARNING)
 

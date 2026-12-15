@@ -176,6 +176,25 @@ async def test_search_sends_year_range_to_auto_ru():
 
 
 @pytest.mark.asyncio
+async def test_teramont_pro_search_uses_submodel_route() -> None:
+    """Строит адрес отдельной подмодели Auto.ru без обращения к живой площадке."""
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Сохраняет путь и возвращает локальную фикстуру выдачи."""
+        requests.append(str(request.url))
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=SEARCH_HTML)
+
+    await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+        CarSearchFilters(brand="Volkswagen", model="Teramont Pro", year_from=2026)
+    )
+    assert requests == [
+        "https://auto.ru/rossiya/cars/volkswagen/teramont-pro/all/"
+        "?with_discount=false&year_from=2026"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_search_uses_model_route_published_by_auto_ru() -> None:
     requests = []
 

@@ -355,8 +355,10 @@ class AutoRuProvider:
         for listing in listings:
             if listing not in matched:
                 log.info(
-                    "Auto.ru search candidate excluded id=%s transmission=%s",
+                    "Auto.ru search candidate excluded id=%s model=%s title=%s transmission=%s",
                     listing.external_id,
+                    listing.model,
+                    listing.title[:120],
                     listing.transmission,
                 )
         return matched

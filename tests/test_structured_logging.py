@@ -4,8 +4,49 @@ from io import StringIO
 
 import httpx
 from app.api.request_logging import RequestLoggingMiddleware
-from app.core.logging import JsonFormatter, log_context
+from app.core.logging import JsonFormatter, LibraryNoiseFilter, TextFormatter, log_context
 from fastapi import FastAPI
+
+
+def test_library_noise_filter_keeps_application_events_and_external_warnings() -> None:
+    """Скрывает бесполезные INFO библиотеки, сохраняя события приложения и отказы."""
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter("leasing"))
+    handler.addFilter(LibraryNoiseFilter())
+    for name, level, message in (
+        ("httpx", logging.INFO, "request-secret"),
+        ("app.test", logging.INFO, "Поиск начат"),
+        ("httpx", logging.WARNING, "warning-secret"),
+    ):
+        handler.handle(logging.LogRecord(name, level, __file__, 1, message, (), None))
+    records = list(map(json.loads, stream.getvalue().splitlines()))
+    assert len(records) == 2
+    assert records[0]["message"] == "Поиск начат"
+    assert records[1]["logger"] == "httpx"
+    assert records[1]["level"] == "warning"
+    assert "secret" not in stream.getvalue()
+
+
+def test_text_format_keeps_context_and_safe_exception_on_one_line(caplog) -> None:
+    """Показывает UID и причину сбоя без URL, секретов и поддельных строк лога."""
+    with caplog.at_level(logging.ERROR), log_context(mail_uid=347):
+        try:
+            raise RuntimeError("exception-secret")
+        except RuntimeError:
+            logging.getLogger("app.test").exception(
+                "Проверка\nкарточки https://name:password@example.org/?token=query-secret"
+            )
+        line = TextFormatter("leasing").format(caplog.records[-1])
+    assert len(line.splitlines()) == 1
+    assert "ERROR" in line
+    assert "mail_uid=347" in line
+    assert "Проверка\\nкарточки [url]" in line
+    assert line.index("Проверка") < line.index("traceback=")
+    assert 'exception="RuntimeError"' in line
+    assert "test_structured_logging.py" in line
+    assert "secret" not in line
+    assert "password" not in line
 
 
 def test_exception_log_contains_frames_without_secret_data(caplog):

@@ -10,6 +10,8 @@ from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from pathlib import Path
+from time import monotonic
 
 from dishka import Provider, Scope, make_async_container, provide
 from pydantic import Field
@@ -23,16 +25,20 @@ from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
+from app.infra.file_cache import FileCache
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore
+from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.trim_catalog import DromTrimCatalog
+from app.quotes.ports import Cache
 from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
 from app.services.mailbox import Mailbox, RetryableSendError
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
+from app.services.reference_search import ReferenceSearch
 from app.services.trim_review import TrimCatalog
 
 log = logging.getLogger("app.mail.worker")
@@ -55,6 +61,7 @@ class MailProcessing:
     classifier: CompletionClient
     seller_exclusions: SellerExclusions | None = None
     trim_catalog: TrimCatalog | None = None
+    result_cache: Cache | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -66,7 +73,27 @@ class MailWorkerProvider(Provider):
         return Mailbox.from_settings(settings)
 
     @provide(scope=Scope.APP)
-    def processing(self, settings: Settings, seller_exclusions: SellerExclusions) -> MailProcessing:
+    def result_cache(self, settings: Settings) -> Cache:
+        """Хранит успешные результаты в постоянном томе документов."""
+        return FileCache(Path(settings.storage_path) / ".result-cache")
+
+    @provide(scope=Scope.APP)
+    def reference_search(self, settings: Settings) -> ReferenceSearch:
+        """Собирает браузерный источник публичных сведений о комплектациях."""
+        engine = settings.reference_search_engine
+        return BrowserReferenceSearch(
+            engine="bing" if engine == "disabled" else engine,
+            executable_path=settings.browser_executable_path or "/usr/bin/chromium",
+        )
+
+    @provide(scope=Scope.APP)
+    def processing(
+        self,
+        settings: Settings,
+        seller_exclusions: SellerExclusions,
+        result_cache: Cache,
+        reference_search: ReferenceSearch,
+    ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
             settings,
@@ -80,8 +107,12 @@ class MailWorkerProvider(Provider):
                     model=settings.codex_text_model,
                     reasoning_effort=settings.codex_text_reasoning_effort,
                     web_search=True,
-                )
+                ),
+                cache=result_cache,
+                browser=reference_search if settings.reference_search_engine != "disabled" else None,
+                interpretation_client=leasing_client(settings),
             ),
+            result_cache,
         )
 
 
@@ -163,10 +194,12 @@ async def process_message(
     message = claim.message
     failure_reason = "Не удалось определить тип обращения."
     diagnostics = OfferDiagnostics()
+    search_started = monotonic()
 
     async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
         """Сохраняет этап только для действующего захвата письма."""
         await store.set_progress(claim, stage, providers)
+        log.info("Этап обработки заявки: %s", stage.value)
 
     with log_context(mail_uid=message.uid):
         try:
@@ -198,6 +231,11 @@ async def process_message(
                 if processing.seller_exclusions is not None
                 else frozenset()
             )
+            search_started = monotonic()
+            log.info(
+                "Поиск начат; таймаут вызова Codex=%s с",
+                processing.settings.codex_timeout_seconds,
+            )
             offer = await prepare_offer(
                 EmailSearchRequest(subject=message.subject, body=message.text),
                 processing.settings,
@@ -207,12 +245,21 @@ async def process_message(
                 diagnostics=diagnostics,
                 excluded_sellers=excluded_sellers,
                 trim_catalog=processing.trim_catalog,
+                result_cache=processing.result_cache,
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(
                     claim, NO_OFFER_STATUS, processing_error=diagnostics.summary()
                 )
+                log.info(
+                    "Поиск завершён: КП не подготовлено; duration_seconds=%.1f",
+                    monotonic() - search_started,
+                )
                 return
+            log.info(
+                "Поиск завершён: КП подготовлено; duration_seconds=%.1f",
+                monotonic() - search_started,
+            )
             body = "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
             failure_reason = "Не удалось подготовить ответ к отправке."
             await store.set_progress(claim, OfferStage.PREPARING_REPLY)
@@ -234,6 +281,10 @@ async def process_message(
                 claim,
                 NO_OFFER_STATUS,
                 processing_error=diagnostics.summary(str(exc)),
+            )
+            log.info(
+                "Поиск завершён: КП не подготовлено; duration_seconds=%.1f",
+                monotonic() - search_started,
             )
         except Exception as exc:
             log.exception("Mail processing failed")

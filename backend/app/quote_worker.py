@@ -7,6 +7,7 @@ import socket
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -23,6 +24,7 @@ from app.core.config import RuntimeSettings, Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput
 from app.infra.container import ApplicationProvider
+from app.infra.file_cache import FileCache
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
@@ -213,6 +215,9 @@ async def lifespan() -> AsyncIterator[None]:
                 processor=DirectListingProcessor(
                     avito=await container.get(AvitoProvider),
                     cover_cache=CoverCache(RedisCache(redis)),
+                    reference_cache=FileCache(
+                        Path(os.getenv("STORAGE_PATH", "/data/documents")) / ".result-cache"
+                    ),
                 ),
                 files=LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes")),
                 queue=queue,

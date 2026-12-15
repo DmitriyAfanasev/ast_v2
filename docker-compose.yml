@@ -43,6 +43,8 @@ services:
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]
     environment:
       <<: [*database-environment, *worker-environment]
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      REFERENCE_SEARCH_ENGINE: ${REFERENCE_SEARCH_ENGINE:-bing}
       MAIL_ADDRESS:
       MAIL_APP_PASSWORD:
       MAIL_IMAP_HOST:
@@ -127,6 +129,7 @@ services:
       QUOTE_QUEUE_REDIS_URL: ${QUOTE_QUEUE_REDIS_URL:-redis://redis:6379/0}
       QUOTE_QUEUE_STREAM:
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
+      STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
       QUOTE_WORKER_CONCURRENCY:
       QUOTE_PENDING_IDLE_MS:
       AVITO_PROXY_SERVER:
@@ -141,6 +144,7 @@ services:
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
+      - documents:${STORAGE_PATH:-/data/documents}:ro
       - codex_auth:/home/ast/.codex
       - auto_ru_browser_profile:/data/browser-profiles
       - ./artifacts/browser-errors:/data/browser-errors

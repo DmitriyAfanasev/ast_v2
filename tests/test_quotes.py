@@ -470,6 +470,11 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
     monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
+    monkeypatch.setattr(
+        DirectListingProcessor,
+        "_supplement_equipment",
+        AsyncMock(side_effect=lambda car: car),
+    )
     assert (
         await DirectListingProcessor().prepare(
             "https://auto.drom.ru/toyota/camry/12345678.html",
@@ -534,7 +539,12 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
             return AutoRuPage(
                 html=DETAIL_HTML,
                 catalog_specs={},
-                catalog_equipment=["Подогрев сидений"],
+                catalog_equipment=[
+                    "Подогрев сидений",
+                    "Климат-контроль",
+                    "Камера заднего вида",
+                    "Легкосплавные диски",
+                ],
             )
 
     async def analyze(car, client):
@@ -646,6 +656,12 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
         currency="RUB",
         country="RU",
         description_original=description,
+        equipment=[
+            "Климат-контроль",
+            "Камера заднего вида",
+            "Подогрев сидений",
+            "Легкосплавные диски",
+        ],
     )
     captured = {}
 

@@ -1368,7 +1368,7 @@ def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
     text = "".join(pages[0].extract_text().split())
     assert text.count("AstonMartinDBX") == 2
     assert "Aston_Martin" not in text and "dbx" not in text
-    assert (listing.brand, listing.model) == ("aston_martin", "dbx")
+    assert (listing.brand, listing.model) == ("Aston Martin", "dbx")
 
 
 def test_model_slug_and_empty_equipment_are_presentable():

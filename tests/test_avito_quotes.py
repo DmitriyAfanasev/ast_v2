@@ -149,6 +149,7 @@ async def test_avito_options_panel_supplies_pdf_equipment(
     page.wait_for_function.return_value.json_value.return_value = [
         "Кожаный руль",
         "Камера кругового обзора",
+        "Подогрев сидений",
     ]
 
     def fetch(url: str, *, page_action: Callable[[Page], None]) -> Response:
@@ -165,4 +166,5 @@ async def test_avito_options_panel_supplies_pdf_equipment(
     assert "Климат-контрольмногозонный" in cover
     assert cover.count("Кожаныйруль") == 1
     assert "Камеракруговогообзора" in cover
+    assert "Подогревсидений" in cover
     assert "требуетуточнения" not in cover

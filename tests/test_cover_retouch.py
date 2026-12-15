@@ -6,6 +6,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
+from app.llm.codex_cli import CodexClient
 from app.services.cover_cache import CoverCache
 from app.services.photo_review import PhotoReview, prepare_reviewed_photos
 from PIL import Image
@@ -39,7 +40,7 @@ async def test_first_front_before_side_and_cache(
         reviews.append([replace(clean, view="exterior", cover=False)])
     review = AsyncMock(side_effect=reviews)
     monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
-    client = AsyncMock()
+    client = AsyncMock(spec=CodexClient)
     client.edit_image.return_value = photo("green")
     client.run.return_value = '{"vehicle_unchanged":true,"same_framing":true}'
     storage = AsyncMock()

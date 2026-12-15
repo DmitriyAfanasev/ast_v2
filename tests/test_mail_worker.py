@@ -195,7 +195,10 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
         '"preferences": "Новый или небольшой пробег"}'
     )
     provider = Mock(search=AsyncMock(return_value=[]))
-    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.leasing_client",
+        lambda _, *, web_search=False: extractor,
+    )
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
     store = Mock(spec=MailStore)
     mailbox = Mock(spec=Mailbox)
@@ -247,7 +250,10 @@ async def test_mail_stores_card_check_failures_from_both_search_attempts(
     extractor = AsyncMock()
     extractor.complete.return_value = '{"brand": "BMW", "model": "X5"}'
     monkeypatch.setattr("app.providers.codex_search._DETAIL_TIMEOUT", 0.01)
-    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.leasing_client",
+        lambda _, *, web_search=False: extractor,
+    )
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
     classifier = AsyncMock()
     classifier.complete.return_value = '{"kind": "request"}'

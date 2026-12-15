@@ -1,7 +1,7 @@
 """Проверка комплектаций перед автоматическим выпуском КП."""
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from app.domain.schemas import CarListing
 from app.domain.trim import (
@@ -35,6 +35,24 @@ class TrimCatalog(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class TrimBenchmark:
+    """Хранит веб-ориентир верхнего оснащения для предварительного предложения."""
+
+    equipment: TrimEquipment
+    context: str
+    sources: tuple[str, ...]
+
+
+@runtime_checkable
+class PreliminaryTrimCatalog(Protocol):
+    """Находит ориентир без обязательного знания рынка конкретного экземпляра."""
+
+    async def benchmark(self, listing: CarListing) -> TrimBenchmark | None:
+        """Возвращает ключевые признаки богатого оснащения и публичные источники."""
+        ...
+
+
 @dataclass
 class TrimReview:
     """Повторно использует справочники только в пределах одного подбора."""
@@ -42,6 +60,13 @@ class TrimReview:
     catalog: TrimCatalog | None
     tables: dict[TrimScope, TrimTable] = field(default_factory=dict)
     options: dict[TrimScope, list[TrimEquipment]] = field(default_factory=dict)
+    benchmarks: dict[str, TrimBenchmark | None] = field(default_factory=dict)
+
+    def _benchmark_key(self, listing: CarListing) -> str:
+        """Группирует ориентиры по идентичности, сохраняя различия рынков и версий."""
+        return listing.model_dump_json(include={
+            "brand", "model", "title", "year", "fuel_type", "extra",
+        })
 
     async def load(self, listings: list[CarListing]) -> None:
         """Загружает один раз все необходимые справочники текущей выборки."""
@@ -66,6 +91,15 @@ class TrimReview:
             self.tables.update(await self.catalog.lookup(missing))
         if unnamed and self.catalog:
             self.options.update(await self.catalog.equipment(unnamed))
+        if isinstance(self.catalog, PreliminaryTrimCatalog):
+            for listing in listings:
+                scope = trim_scope(listing)
+                rank = self.tables.get(scope, {}).get(trim_key(trim_name(listing))) if scope else None
+                if rank in (TrimRank.MAXIMUM, TrimRank.LOWER):
+                    continue
+                key = self._benchmark_key(listing)
+                if key not in self.benchmarks:
+                    self.benchmarks[key] = await self.catalog.benchmark(listing)
 
     def _comparison(self, listing: CarListing, scope: TrimScope | None) -> str:
         """Показывает совпавшие признаки одной версии, не подтверждая её по списку опций."""
@@ -90,6 +124,21 @@ class TrimReview:
         rank = table.get(key, TrimRank.UNKNOWN)
         if rank == TrimRank.MAXIMUM:
             return True
+        benchmark = self.benchmarks.get(self._benchmark_key(listing))
+        if rank != TrimRank.LOWER and benchmark:
+            matches = matching_options(listing, benchmark.equipment)
+            if len(matches) >= 2 and len(matches) == len(benchmark.equipment.features):
+                diagnostics.observe(
+                    listing,
+                    preliminary_match=True,
+                    reason=(
+                        f"Предварительно подходит по веб-ориентиру «{benchmark.equipment.name}». "
+                        f"{benchmark.context} Совпали ключевые опции: {', '.join(matches)}. "
+                        "Максимальность заводского оснащения не подтверждена. Источники: "
+                        + ", ".join(benchmark.sources)
+                    ),
+                )
+                return True
         if rank == TrimRank.LOWER:
             reason = f"Комплектация «{name}» ниже максимальной по каталогу."
         elif not name:

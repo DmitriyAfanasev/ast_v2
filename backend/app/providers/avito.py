@@ -30,6 +30,7 @@ from app.providers.avito_check.results import (
     ManualCheckTimeout,
     wait_for_manual_check,
 )
+from app.providers.avito_options import collect_equipment_options
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
@@ -143,6 +144,18 @@ def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
         urls.append(last_slide)
 
 
+def collect_listing_details(
+    page: Page,
+    *,
+    url: str,
+    gallery_urls: list[str],
+    equipment_options: list[str],
+) -> None:
+    """Собирает фотографии и опции до закрытия вкладки."""
+    collect_gallery_photos(page, url=url, urls=gallery_urls)
+    equipment_options.extend(collect_equipment_options(page, url))
+
+
 class AvitoBrowser:
     """Загружает карточки и управляет синхронной сессией в одном потоке Scrapling."""
 
@@ -246,14 +259,25 @@ class AvitoBrowser:
                     manual_check(tab)
                     if validate_listing_url(tab.url) != url:
                         raise InvalidListing("Открыта другая карточка Авито")
-                    return parse_avito_listing(Selector(tab.content(), url=url), page_url=url)
+                    equipment_options = collect_equipment_options(tab, url)
+                    return parse_avito_listing(
+                        Selector(tab.content(), url=url),
+                        page_url=url,
+                        equipment_options=equipment_options,
+                    )
         except (BrowserError, OSError, RuntimeError) as exc:
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
 
     def fetch_listing(self, url: str) -> CarListing:
         """Загружает карточку и при ограничении один раз открывает её для проверки."""
         gallery_urls: list[str] = []
-        collect = partial(collect_gallery_photos, url=url, urls=gallery_urls)
+        equipment_options: list[str] = []
+        collect = partial(
+            collect_listing_details,
+            url=url,
+            gallery_urls=gallery_urls,
+            equipment_options=equipment_options,
+        )
         try:
             self.route_target = url
             session = self.get_or_open_session()
@@ -276,7 +300,12 @@ class AvitoBrowser:
             validate_listing_response(page, url)
         except AvitoAccessRestricted as restriction:
             return self.retry_in_visible_browser(url, gallery_urls, restriction)
-        return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
+        return parse_avito_listing(
+            page,
+            page_url=url,
+            gallery_urls=gallery_urls,
+            equipment_options=equipment_options,
+        )
 
     def verify_open_page(
         self,
@@ -284,6 +313,7 @@ class AvitoBrowser:
         *,
         url: str,
         gallery_urls: list[str],
+        equipment_options: list[str],
         progress: CheckProgress,
     ) -> None:
         """При отказе передаёт ту же вкладку пользователю, если ожидание включено."""
@@ -306,7 +336,12 @@ class AvitoBrowser:
                     progress.mode = "manual"
                     progress.failure = CheckResult.REJECTED
                     wait_for_manual_check(page, timeout_seconds=timeout)
-            collect_gallery_photos(page, url=url, urls=gallery_urls)
+            collect_listing_details(
+                page,
+                url=url,
+                gallery_urls=gallery_urls,
+                equipment_options=equipment_options,
+            )
         except (BrowserError, OSError, RuntimeError, InvalidListing) as exc:
             # Scrapling перехватывает исключения page_action и всё равно возвращает ответ.
             progress.action_error = exc
@@ -333,6 +368,7 @@ class AvitoBrowser:
             "Повторяю загрузку Авито в видимом браузере для прохождения проверки",
             extra={"event_fields": {"platform": "avito", "http_status": restriction.status_code}},
         )
+        equipment_options: list[str] = []
         try:
             with self.check_statistics.track("automatic") as progress:
                 session = self.get_or_open_session(require_visible=True)
@@ -340,13 +376,19 @@ class AvitoBrowser:
                     self.verify_open_page,
                     url=url,
                     gallery_urls=gallery_urls,
+                    equipment_options=equipment_options,
                     progress=progress,
                 )
                 page = session.fetch(url, page_action=action)
                 if progress.action_error is not None:
                     raise progress.action_error
                 validate_listing_response(page, url, after_check=True)
-                return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
+                return parse_avito_listing(
+                    page,
+                    page_url=url,
+                    gallery_urls=gallery_urls,
+                    equipment_options=equipment_options,
+                )
         except ManualCheckTimeout as exc:
             if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
                 self._save_error_screenshot(progress.browser_page)

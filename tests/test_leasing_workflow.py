@@ -395,7 +395,8 @@ def test_offer_renders_exact_manual_price_without_seller_vat():
     )
     cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     assert "6 212 345,57 ₽" in cover
-    assert "предварительная цена" in cover.casefold()
+    assert "предварительная" in cover.casefold()
+    assert "предварительная цена" not in cover.casefold()
     assert "НДС" not in cover
 
 
@@ -819,7 +820,7 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
     cover = pages[0].extract_text()
-    assert "Самара" in cover and "Новый" in cover and "Привод Полный" in " ".join(cover.split())
+    assert "САМАРА" in cover and "Новый" in cover and "Привод Полный" in " ".join(cover.split())
     assert "Диски R20" in cover and "Панорамная крыша" in cover
     assert "Автомобиль по данным объявления" not in " ".join(cover.split())
 
@@ -907,12 +908,14 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
     cover = pages[0].extract_text()
-    assert "РФЕкатеринбург" in "".join(cover.split()) and "Город" not in cover
+    assert "РФЕКАТЕРИНБУРГ" in "".join(cover.split()) and "Город" not in cover
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
     assert "Автодоводчики дверей" in cover and "Панорамная стеклянная крыша" in cover
     assert "Ассистент движения по полосе" in " ".join(cover.split())
-    assert "Расчётная цена с НДС" in " ".join(cover.split())
+    assert "Цена с НДС" in " ".join(cover.split())
+    assert "Расчётная" not in cover
+    assert "ПРЕДВАРИТЕЛЬНАЯ ЦЕНА" not in cover.upper()
     assert "НДС в объявлении не подтверждён" not in " ".join(cover.split())
     assert "НДС требует подтверждения" not in " ".join(cover.split())
     assert "Дополнительная опция для проверки переноса" in " ".join(cover.split())

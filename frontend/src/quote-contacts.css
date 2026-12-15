@@ -23,3 +23,18 @@
     grid-template-columns: 1fr;
   }
 }
+
+.quote-contact-error {
+  display: block;
+  margin-top: 6px;
+  color: #b42318;
+  font-size: 13px;
+}
+
+.quote-contact-error:empty {
+  display: none;
+}
+
+.quote-contact-fields input[aria-invalid="true"] {
+  border-color: #b42318;
+}

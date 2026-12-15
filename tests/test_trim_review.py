@@ -65,6 +65,59 @@ async def _filters() -> CarSearchFilters:
     return await extract_request(REQUEST, client)
 
 
+@pytest.mark.parametrize("mode", ["match", "missing", "negated", "no_sources", "unavailable"])
+async def test_preliminary_web_benchmark_without_market(mode: str) -> None:
+    """Допускает BMW без рынка по веб-ориентиру, но требует источники и ключевые опции."""
+    car = _car("740d xDrive").model_copy(update={
+        "brand": "BMW",
+        "model": "7 серии",
+        "title": "BMW 7 серии 740d xDrive (G70), 2026",
+        "fuel_type": "diesel",
+        "equipment": ["Вентиляция передних сидений", "Проекционный дисплей"],
+    })
+    if mode == "missing":
+        car = car.model_copy(update={"equipment": ["Проекционный дисплей"]})
+    if mode == "negated":
+        car = car.model_copy(update={
+            "equipment": ["Нет вентиляции передних сидений", "Проекционный дисплей"],
+        })
+    client = AsyncMock()
+    client.complete_structured.return_value = json.dumps({
+        "name": "Верхнее оснащение 740d",
+        "context": "Ориентир для Европы; рынок экземпляра неизвестен.",
+        "features": ["Вентиляция передних сидений", "Проекционный дисплей"],
+        "sources": [] if mode == "no_sources" else ["https://example.com/bmw/specification"],
+    })
+    if mode == "unavailable":
+        client.complete_structured.side_effect = TimeoutError
+    review = TrimReview(DromTrimCatalog(client))
+    diagnostics = OfferDiagnostics()
+    await review.load([car])
+    assert review.confirmed(car, diagnostics) == (mode == "match")
+    await review.load([car])
+    assert client.complete_structured.await_count == 1
+    if mode == "match":
+        summary = diagnostics.summary()
+        assert "Предварительно подходит" in summary
+        assert "Подходящих вариантов не найдено" not in summary
+        assert "рынок экземпляра неизвестен" in summary
+        assert "https://example.com/bmw/specification" in summary
+    else:
+        assert "ручной проверки" in diagnostics.summary()
+
+
+async def test_web_benchmark_does_not_override_known_lower_trim() -> None:
+    """Не заменяет известную младшую комплектацию приблизительным веб-ориентиром."""
+    client = AsyncMock()
+    review = TrimReview(DromTrimCatalog(client))
+    car = _car("Elite")
+    await review.load([car])
+    diagnostics = OfferDiagnostics()
+    assert not review.confirmed(car, diagnostics)
+    assert "ниже максимальной" in diagnostics.summary()
+    client.complete_structured.assert_not_awaited()
+
+
 async def test_camry_request_and_generation() -> None:
     """Сохраняет поколение отдельно от модели и отсеивает неверные двигатель и рестайлинг."""
     filters = await _filters()

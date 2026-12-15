@@ -411,7 +411,7 @@ async def test_scrapling_persistent_profile(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Проверяет галерею и постоянную cookie в тёплой сессии и после перезапуска Chrome."""
+    """Проверяет галерею, опции и сохранение cookie между запусками Chrome."""
     monkeypatch.setenv("SCRAPLING_EXECUTABLE_PATH", os.environ["TEST_PROFILE_CHROMIUM"])
     cookies: list[set[str]] = []
     gallery = f"""
@@ -437,6 +437,44 @@ async def test_scrapling_persistent_profile(
     html = CARD.replace(
         '<div data-marker="item-view/main-gallery">',
         '<div data-marker="item-view/main-gallery">' + gallery,
+    ).replace(
+        "</body>",
+        """
+        <section>
+          <h2>Дополнительные опции</h2>
+          <ul><li data-marker="item-view/item-advanced-params-group">
+            <div data-marker="item-view/item-advanced-params-group-title">Салон</div>
+            <ul data-marker="item-view/item-advanced-params-group-list"><li>Кожаный руль</li></ul>
+          </li></ul>
+          <button onclick="setTimeout(() => document.querySelector('dialog').showModal(), 150)">
+            Все опции
+          </button>
+        </section>
+        <section><h2>Стоимость владения</h2><p>ОСАГО</p></section>
+        <dialog>
+          <h2>Дополнительные опции</h2>
+          <ul>
+            <li data-marker="item-view/item-advanced-params-group">
+              <div data-marker="item-view/item-advanced-params-group-title">Салон</div>
+              <ul data-marker="item-view/item-advanced-params-group-list"><li>Кожаный руль</li></ul>
+            </li>
+            <li data-marker="item-view/item-advanced-params-group">
+              <div data-marker="item-view/item-advanced-params-group-title">Обогрев</div>
+              <ul data-marker="item-view/item-advanced-params-group-list">
+                <li>Передних сидений</li>
+              </ul>
+            </li>
+            <li data-marker="item-view/item-advanced-params-group">
+              <div data-marker="item-view/item-advanced-params-group-title">Электропривод</div>
+              <ul data-marker="item-view/item-advanced-params-group-list">
+                <li>Передних сидений</li><li>Зеркал</li>
+              </ul>
+            </li>
+          </ul>
+          <button>Закрыть</button>
+        </dialog>
+        </body>
+        """,
     )
 
     def serve(route: Route, url: str) -> None:
@@ -466,6 +504,13 @@ async def test_scrapling_persistent_profile(
                 car = await provider.get_listing_by_url(URL)
                 assert car.model == "DBX"
                 assert car.photos == [f"{PHOTO}{i}" for i in range(8)]
+                assert car.equipment == [
+                    "Обогрев руля",
+                    "Кожаный руль",
+                    "Обогрев передних сидений",
+                    "Электропривод передних сидений",
+                    "Электропривод зеркал",
+                ]
         finally:
             await provider.aclose()
     assert cookies == [

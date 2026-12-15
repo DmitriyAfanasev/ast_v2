@@ -212,6 +212,7 @@ def parse_avito_listing(
     *,
     page_url: str,
     gallery_urls: Sequence[str] = (),
+    equipment_options: Sequence[str] = (),
 ) -> CarListing:
     """Разбирает одну карточку и отклоняет несовпадающий номер объявления."""
     url = validate_listing_url(page_url)
@@ -289,7 +290,11 @@ def parse_avito_listing(
                 "currency": currency,
                 "color": attrs.get("Цвет") or _name(product.get("color")) or None,
                 "description_original": text,
-                "equipment": extract_seller_equipment(text.splitlines()),
+                "equipment": list(
+                    dict.fromkeys(
+                        [*extract_seller_equipment(text.splitlines()), *equipment_options],
+                    )
+                ),
                 "photos": _photos(page, product.get("image"), gallery_urls),
                 "extra": extra,
                 **facts,

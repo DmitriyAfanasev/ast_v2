@@ -231,7 +231,7 @@ def _price_fields(total: Decimal, fixed_price: bool) -> tuple[str, str]:
         price_note = ""
     else:
         price = f"{total:,.0f}".replace(",", " ")
-        price_note = "Расчётная цена с НДС"
+        price_note = "Цена с НДС"
     return price, price_note
 
 
@@ -292,7 +292,7 @@ def _cover_fields(
             "DELIVERY_SHORT": "РФ" if listing.country == "RU" else listing.country,
             "DELIVERY_UNIT": listing.city or "",
             "CLIENT_PRICE": price + " ₽",
-            "PRICE_LABEL": "Предварительная цена",
+            "PRICE_LABEL": "Предварительная",
             "PRICE_INCLUDES": price_note,
             "TRIM": trim,
             "HERO_TRIM": hero_trim(vehicle.model, trim),
@@ -516,7 +516,8 @@ def _cover_html(
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
         ".st .k.mileage-new{font-size:13pt}"
         ".city-stat .k{line-height:1.2;overflow-wrap:anywhere}"
-        ".city-stat .k small{display:block;margin:1mm 0 0;font-size:7pt;line-height:1.15;"
+        ".city-stat .k small{display:block;margin:2mm 0 0;font-family:Inter,Arial,sans-serif;"
+        "font-size:6.2pt;font-weight:600;letter-spacing:.14em;text-transform:uppercase;line-height:1.15;"
         "overflow-wrap:anywhere}"
         ".cols{grid-template-columns:62mm minmax(0,1fr)}"
         ".equipment-lists{display:flex;gap:4mm}"

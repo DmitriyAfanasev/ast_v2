@@ -132,6 +132,7 @@ class ListingDecision:
     caption: str
     reason: str | None = None
     manual_review: bool = False
+    preliminary_match: bool = False
 
 
 @dataclass
@@ -235,6 +236,7 @@ class OfferDiagnostics:
         *,
         reason: str | None = None,
         manual_review: bool = False,
+        preliminary_match: bool = False,
     ) -> None:
         """Добавляет найденную карточку или сохраняет последнюю причину отказа."""
         key = (listing.source, listing.external_id)
@@ -252,14 +254,18 @@ class OfferDiagnostics:
         if listing.price > 0 and listing.currency == "RUB":
             price = f"{listing.price:,.0f}".replace(",", " ")
             caption += f", {price} ₽"
-        self._entries[key] = ListingDecision(caption, reason, manual_review)
+        self._entries[key] = ListingDecision(caption, reason, manual_review, preliminary_match)
 
     def summary(self, message: str | None = None) -> str:
         """Формирует текст для истории заявок и различает пустую выборку и отказы."""
         lines = [*self._search_lines, ""] if self._search_lines and message is None else []
         pending = sum(entry.manual_review for entry in self._entries.values())
+        preliminary = sum(entry.preliminary_match for entry in self._entries.values())
         if message or not pending:
-            lines.append(message or "Подходящих вариантов не найдено.")
+            lines.append(message or (
+                f"Предварительно подходят по оснащению: {preliminary}."
+                if preliminary else "Подходящих вариантов не найдено."
+            ))
         if pending:
             lines.append(f"Карточек для ручной проверки комплектации — {pending}.")
         if not self._entries:

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -18,8 +18,10 @@ from app.quotes.models import QuoteError
 from app.quotes.ports import Files
 from app.quotes.service import QuoteService
 from app.quotes.user_ports import UserQuotes
+from patchright.sync_api import Page
 from PIL import Image
 from pypdf import PdfReader
+from scrapling.engines.toolbelt.custom import Response
 from test_avito import CARD, PHOTO, URL, mock_browser_session
 from test_quotes import MemoryQuotes
 
@@ -120,3 +122,47 @@ async def test_no_retry_for_avito_restrictions(
     with pytest.raises(QuoteError, match=reason) as error:
         await DirectListingProcessor().prepare(URL, "avito")
     assert not error.value.temporary
+
+
+async def test_avito_options_panel_supplies_pdf_equipment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Доводит опции из браузерной панели до PDF при пустом описании оснащения."""
+    settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path)
+    monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
+    monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
+    monkeypatch.setattr("app.infra.listings.photo_client", Mock())
+    monkeypatch.setattr("app.infra.listings.analyze_listing", AsyncMock(side_effect=TimeoutError))
+    image = BytesIO()
+    Image.new("RGB", (800, 600), "gray").save(image, "JPEG")
+    monkeypatch.setattr(
+        "app.infra.listings.prepare_reviewed_photos", AsyncMock(return_value=[image.getvalue()])
+    )
+    html = CARD.replace("<p>Комплектация:</p><p>• Обогрев руля</p>", "")
+    session = mock_browser_session(monkeypatch, html).return_value
+    response = session.fetch.return_value
+    page = MagicMock(spec=Page)
+    page.url = URL
+    page.locator.return_value.first.locator.return_value.count.return_value = 0
+    page.evaluate.return_value = ["Климат-контроль многозонный", "Кожаный руль"]
+    page.wait_for_function.return_value.json_value.return_value = [
+        "Кожаный руль",
+        "Камера кругового обзора",
+    ]
+
+    def fetch(url: str, *, page_action: Callable[[Page], None]) -> Response:
+        """Выполняет действие загрузчика в контролируемой вкладке."""
+        assert url == URL
+        page_action(page)
+        return response
+
+    session.fetch.side_effect = fetch
+    quote = await DirectListingProcessor().prepare(URL, "avito")
+    page.get_by_text.assert_called_once_with("Все опции", exact=True)
+    page.get_by_text.return_value.first.click.assert_called_once()
+    cover = "".join(PdfReader(BytesIO(quote.content)).pages[0].extract_text().split())
+    assert "Климат-контрольмногозонный" in cover
+    assert cover.count("Кожаныйруль") == 1
+    assert "Камеракруговогообзора" in cover
+    assert "требуетуточнения" not in cover

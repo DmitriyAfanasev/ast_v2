@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.accounts.management import ManagedAccounts
 from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
@@ -14,6 +15,7 @@ from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
+from app.infra.managed_accounts import PostgresManagedAccounts
 from app.infra.password_recovery import PostgresPasswordReset
 from app.infra.postgres import PostgresQuotes
 from app.infra.registration import PostgresRegistration
@@ -89,6 +91,11 @@ class ApplicationProvider(Provider):
     def quotes(self, session: AsyncSession) -> PostgresQuotes:
         """Создаёт хранилище заявок в текущей сессии."""
         return PostgresQuotes(session=session)
+
+    @provide(scope=Scope.REQUEST)
+    def managed_accounts(self, session: AsyncSession) -> ManagedAccounts:
+        """Создаёт хранилище административного просмотра пользователей."""
+        return PostgresManagedAccounts(session)
 
     @provide(scope=Scope.REQUEST)
     def auth(self, session: AsyncSession) -> AuthStore:

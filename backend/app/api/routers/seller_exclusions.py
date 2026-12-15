@@ -1,23 +1,14 @@
 """Управление исключениями продавцов для почтового подбора."""
 
-from typing import Annotated
 from uuid import UUID, uuid4
 
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.accounts.models import SessionUser
-from app.api.dependencies import current_user, same_origin
+from app.api.dependencies import require_admin, same_origin
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
 from app.domain.seller_exclusions import SELLER_NAME_LIMIT, SellerExclusion, SellerExclusions
-
-
-async def require_admin(user: Annotated[SessionUser, Depends(current_user)]) -> None:
-    """Разрешает доступ только администратору."""
-    if "admin" not in user["roles"]:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав")
-
 
 router = APIRouter(
     prefix="/api/mail/seller-exclusions",

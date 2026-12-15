@@ -10,6 +10,7 @@ import MailWorkspace from './MailWorkspace';
 import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
 import SellerExclusions from './SellerExclusions';
+import UsersPage from './UsersPage';
 
 type HeaderProps = {
   user: SessionUser | null;
@@ -33,6 +34,8 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
               <a href="/seller-exclusions" aria-current={active('/seller-exclusions')} aria-label="Исключённые продавцы">
                 <Icon name="exclude"/><span><span className="nav-prefix">Исключённые </span>продавцы</span>
               </a>}
+            {user.roles.includes('admin') &&
+              <a href="/users" aria-current={active('/users')}><Icon name="user"/>Пользователи</a>}
           </nav>
           <div className="account-nav">
             <a href="/profile" aria-current={active('/profile')}><Icon name="user"/>Профиль</a>
@@ -56,7 +59,7 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
 }
 
 type WorkspaceProps = {
-  path: '/mail' | '/profile' | '/quote' | '/seller-exclusions';
+  path: '/mail' | '/profile' | '/quote' | '/seller-exclusions' | '/users';
   checking: boolean;
   user: SessionUser | null;
 };
@@ -85,6 +88,11 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
   }
   if (path === '/profile') {
     return <ProfilePage email={user.email}/>;
+  }
+  if (path === '/users') {
+    return user.roles.includes('admin')
+      ? <UsersPage currentUserId={user.id}/>
+      : <div className="container quote-page access-message"><h1>Доступ ограничен</h1><p>Пользователи доступны администраторам.</p></div>;
   }
   if (path === '/seller-exclusions') {
     return user.roles.includes('admin')
@@ -116,6 +124,8 @@ function App() {
       document.title = 'Почтовые заявки — Автоподбор';
     } else if (path === '/profile') {
       document.title = 'Профиль — Автоподбор';
+    } else if (path === '/users') {
+      document.title = 'Пользователи — Автоподбор';
     } else if (path === '/seller-exclusions') {
       document.title = 'Исключённые продавцы — Автоподбор';
     } else {
@@ -144,7 +154,7 @@ function App() {
     <>
       <Header user={user} isAuth={isAuth} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
-      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions'
+      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions' || path === '/users'
         ? <Workspace path={path} user={user} checking={checking}/>
         : isAuth ? <LoginSection/> : <LandingPage/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>

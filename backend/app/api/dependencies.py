@@ -63,3 +63,10 @@ async def require_quote_owner(
     """Отклоняет запрос, если заявка недоступна текущему пользователю."""
     if not await repo.owned_by(quote_id, user["id"]):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")
+
+
+async def require_admin(user: Annotated[SessionUser, Depends(current_user)]) -> SessionUser:
+    """Разрешает доступ только администратору и возвращает его аккаунт."""
+    if "admin" not in user["roles"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Недостаточно прав")
+    return user

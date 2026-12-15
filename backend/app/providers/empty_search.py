@@ -23,4 +23,13 @@ def is_empty_search(html: str, *, provider: str) -> bool:
             " ".join(button.stripped_strings).casefold() == "нет предложений"
             for button in soup.select('button[disabled], [role="button"][aria-disabled="true"]')
         )
+    if provider == "avito":
+        return any(
+            phrase in text
+            for phrase in (
+                "ничего не найдено",
+                "не найдено ни одного объявления",
+                "объявления не найдены",
+            )
+        )
     return False

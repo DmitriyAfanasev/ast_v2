@@ -26,14 +26,33 @@ _PATH = re.compile(
 )
 
 
-def build_search_url(filters: CarSearchFilters) -> str:
-    """Составляет поисковый запрос по марке и модели без неподтверждённых фильтров."""
+def build_search_url(filters: CarSearchFilters, city_slug: str | None = None) -> str:
+    """Строит ссылку поисковой выдачи Авито по марке и модели в стране или городе."""
     identity = " ".join(
         part.strip() for part in (filters.brand, filters.model) if part and part.strip()
     )
     if not identity:
         raise InvalidListing("Для поиска Avito нужна марка или модель")
-    return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
+    if city_slug is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", city_slug):
+        raise InvalidListing("Некорректный город для поиска Avito")
+    location = city_slug or "rossiya"
+    return f"{BASE_URL}/{location}/avtomobili?{urlencode({'q': identity})}"
+
+
+def parse_avito_search(page: Selector) -> list[str]:
+    """Собирает уникальные ссылки на карточки из публичной выдачи Авито."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for card in page.css('[data-marker="item"]'):
+        for href in card.css("a[href]::attr(href)").getall():
+            try:
+                url = validate_listing_url(urljoin(BASE_URL, href))
+            except InvalidListing:
+                continue
+            if url not in seen:
+                seen.add(url)
+                urls.append(url)
+    return urls
 
 
 def validate_listing_url(value: str) -> str:

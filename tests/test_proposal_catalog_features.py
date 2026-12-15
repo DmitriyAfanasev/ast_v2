@@ -73,16 +73,21 @@ def test_generated_offer_shows_seller_features_on_one_page() -> None:
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(
-        equipment=["Цифровая приборная панель", "Мультимедийный экран", "Многофункциональный руль"]
+        equipment=[
+            "цифровая приборная панель",
+            "мультимедийный экран BMW xDrive 3D",
+            "Многофункциональный руль",
+        ]
     )
     pdf = render_offer(
         LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
-    cover = pages[0].extract_text()
+    cover = " ".join(pages[0].extract_text().split())
     assert "Цифровая приборная панель" in cover
-    assert "Мультимедийный экран" in cover
+    assert "Мультимедийный экран BMW xDrive 3D" in cover
+    assert "цифровая приборная панель" not in cover
     assert "(каталог)" not in cover
     assert "Характеристики модификации" not in cover
 

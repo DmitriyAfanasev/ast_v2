@@ -127,6 +127,14 @@ def proposal_features(listing: CarListing) -> list[str]:
     return result[:MAX_PRINTED_FEATURES]
 
 
+def display_equipment_feature(value: str) -> str:
+    """Делает первую букву пункта заглавной, сохраняя написание остальных символов."""
+    for index, character in enumerate(value):
+        if character.isalpha():
+            return value[:index] + character.upper() + value[index + 1 :]
+    return value
+
+
 def display_trim(value: object) -> str:
     """Возвращает название комплектации, исключая счётчик опций."""
     text = " ".join(str(value or "").replace("_", " ").split())
@@ -409,7 +417,13 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
     source = source.replace(
         '<div class="k">{{MILEAGE}}', '<div class="k {{MILEAGE_STYLE}}">{{MILEAGE}}'
     )
-    source = source.replace('<div class="t">Срок поставки</div>', "")
+    source = source.replace(
+        '<div class="st"><div class="k">{{DELIVERY_SHORT}}'
+        '<small>{{DELIVERY_UNIT}}</small></div>'
+        '<div class="t">Срок поставки</div></div>',
+        '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}</div>'
+        '<div class="t">{{DELIVERY_UNIT}}</div></div>',
+    )
     source = source.replace(
         '<div class="trim">{{TRIM}}</div>',
         '{% if HERO_TRIM %}<div class="trim">{{HERO_TRIM}}</div>{% endif %}',
@@ -429,10 +443,6 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
         "<dt>Кузов / салон</dt><dd>{{BODY_INTERIOR}}</dd>",
         "{% if BODY_TYPE %}<dt>Кузов</dt><dd>{{BODY_TYPE}}</dd>{% endif %}"
         "{% if INTERIOR_COLOR %}<dt>Цвет салона</dt><dd>{{INTERIOR_COLOR}}</dd>{% endif %}",
-    )
-    source = source.replace(
-        '<div class="st"><div class="k">{{DELIVERY_SHORT}}',
-        '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}',
     )
     layout = BeautifulSoup(source, "html.parser")
     for block in layout.select(".cols > .cond, .cols > .card:has(> ul), .why, .note"):
@@ -485,7 +495,11 @@ def _cover_html(
         )
     template = Environment(autoescape=select_autoescape(default=True), undefined=StrictUndefined)
     split = (len(features) + 1) // 2
-    equipment_columns = [column for column in (features[:split], features[split:]) if column]
+    equipment_columns = [
+        [display_equipment_feature(feature) for feature in column]
+        for column in (features[:split], features[split:])
+        if column
+    ]
     if not equipment_columns:
         equipment_columns = [["Оснащение требует уточнения"]]
     contact_parts = _contact_parts(contacts)
@@ -522,10 +536,10 @@ def _cover_html(
         f".hx .model{{font-size:{45 if model_length <= 4 else 30 if model_length <= 9 else 23}pt}}"
         ".chips span{display:inline-block;margin:0 1mm 1mm 0}"
         ".st .k.mileage-new{font-size:13pt}"
-        ".city-stat .k{line-height:1.2;overflow-wrap:anywhere}"
-        ".city-stat .k small{display:block;margin:2mm 0 0;font-family:Inter,Arial,sans-serif;"
-        "font-size:6.2pt;font-weight:600;letter-spacing:.14em;text-transform:uppercase;line-height:1.15;"
-        "overflow-wrap:anywhere}"
+        ".stats .st{min-width:0}"
+        ".stats .st .k{height:8mm;line-height:8mm;white-space:nowrap}"
+        ".stats .st .t{margin-top:0;line-height:3mm}"
+        ".city-stat .t{font-size:5.7pt;letter-spacing:.08em;overflow-wrap:anywhere}"
         ".cols{grid-template-columns:62mm minmax(0,1fr)}"
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"

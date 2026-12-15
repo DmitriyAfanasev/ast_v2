@@ -48,7 +48,7 @@ const stageLabels: Record<MailStage, string> = {
   creating_pdf: 'Создаём PDF',
   preparing_reply: 'Готовим ответ',
 };
-const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', codex: 'Codex' };
+const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', codex: 'Codex', avito: 'Авито' };
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };
@@ -110,7 +110,7 @@ function listingLink(url: string | null) {
 }
 
 function reviewReason(reason: string) {
-  return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru)\/[^\s,]+)/g).map((part, index) => {
+  return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru|(?:www\.)?avito\.ru)\/[^\s,]+)/g).map((part, index) => {
     const url = index % 2 === 1 ? listingLink(part) : null;
     return url ? <a key={index} href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a> : part;
   });

@@ -57,6 +57,15 @@ services:
       ENABLED_PROVIDERS:
       PRICING_POLICY_JSON:
       STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
+      AVITO_PROXY_SERVER:
+      AVITO_PROXY_USERNAME:
+      AVITO_PROXY_PASSWORD:
+      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+      AVITO_CHECK_ATTEMPTS:
+      # На виртуальном экране Xvfb ручной ввод недоступен.
+      AVITO_MANUAL_CHECK_TIMEOUT_SECONDS: "0"
+      AVITO_SESSION_IDLE_SECONDS:
+      SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
     volumes:
       - documents:${STORAGE_PATH:-/data/documents}
       - codex_auth:/home/ast/.codex

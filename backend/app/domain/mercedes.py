@@ -1,11 +1,20 @@
-"""Правила сопоставления Mercedes-Benz E‑Class и индексов E 300 / E 350."""
+"""Правила сопоставления Mercedes-Benz E‑Class, индексов и AMG-версии G-Class."""
 
 import re
 
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import model_comparison_key
 
 E_CLASS = "E-Class"
+G_CLASS_AMG = "G-Class AMG"
 _FAMILY = r"[eе][\s_-]*(?:class|klasse|klass|класс)"
+_AMG_TOKEN = re.compile(r"(?<!\w)(?:amg|амг)(?!\w)", re.IGNORECASE)
+_AMG_PACKAGE = re.compile(
+    r"(?<!\w)(?:amg|амг)[\s-]*(?:line|лайн|package|пакет|pack|оптик\w*|обвес\w*)"
+    r"|(?<!\w)(?:line|лайн|package|пакет)[\s-]*(?:amg|амг)(?!\w)",
+    re.IGNORECASE,
+)
+_AMG_BADGE = re.compile(r"(?<!\w)(?:[gг][\s-]*)?(?:53|55|63|65)(?!\w)", re.IGNORECASE)
 _INDEX = r"(?:300|350)"
 _EXPLICIT = re.compile(
     rf"(?<!\w)[eе][\s-]*({_INDEX})(?!\w)"
@@ -17,6 +26,18 @@ _LISTING_INDEX = re.compile(
     r"(\d{3})(?:[\s-]*(de|d|e|l|h))?(?!\w)",
     re.IGNORECASE,
 )
+
+
+def g_class_amg_model(model: str | None, modification: str | None) -> str | None:
+    """Возвращает AMG-семейство G-Class для явной AMG-модификации."""
+    if not model or not modification:
+        return None
+    if model_comparison_key("Mercedes-Benz", model) != "g":
+        return None
+    cleaned = _AMG_PACKAGE.sub(" ", modification)
+    if not (_AMG_TOKEN.search(cleaned) or _AMG_BADGE.search(cleaned)):
+        return None
+    return G_CLASS_AMG
 
 
 def is_e_class(brand: str | None, model: str | None) -> bool:

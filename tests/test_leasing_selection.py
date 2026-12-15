@@ -306,6 +306,28 @@ def test_model_badge_matching_is_independent_of_brand() -> None:
     )
 
 
+def test_mercedes_g63_amg_accepts_amg_section_listing() -> None:
+    """Принимает карточку G-Class AMG для запроса G 63 AMG и отвергает обычный G-Class."""
+    listing = candidate(1, 30_000_000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+            "source": "auto_ru",
+            "brand": "Mercedes-Benz",
+            "model": "g_klasse_amg",
+            "title": "Mercedes-Benz G-Класс AMG 63 AMG",
+            "extra": {"equipment_display": ""},
+        }
+    )
+    filters = CarSearchFilters(brand="Mercedes-Benz", model="G", modification="G 63 AMG")
+    assert score_listing(listing, filters) is not None
+    ordinary = listing.model_copy(
+        update={
+            "model": "g_klasse",
+            "title": "Mercedes-Benz G-Класс 450 d",
+        }
+    )
+    assert score_listing(ordinary, filters) is None
+
+
 @pytest.mark.parametrize(
     ("source", "model", "title", "attributes"),
     [

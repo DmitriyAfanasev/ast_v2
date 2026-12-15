@@ -6,7 +6,12 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from app.domain.mercedes import E_CLASS, e_class_search_indexes, is_e_class
+from app.domain.mercedes import (
+    E_CLASS,
+    e_class_search_indexes,
+    g_class_amg_model,
+    is_e_class,
+)
 from app.domain.schemas import CarSearchFilters
 from app.domain.taxonomy import (
     ferrari_model_family,
@@ -64,6 +69,9 @@ def catalog_model_path(
     paths = _MODEL_PATHS[provider]
     if brand == "Lexus" and (variant := lexus_search_variant(model, modification)):
         if path := paths.get((brand, variant)):
+            return path
+    if brand == "Mercedes-Benz" and (variant := g_class_amg_model(model, modification)):
+        if path := paths.get((brand, model_comparison_key(brand, variant))):
             return path
     if path := paths.get((brand, key)):
         return path

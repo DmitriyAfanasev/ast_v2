@@ -387,6 +387,9 @@ def matches_model_name(brand: str | None, wanted: str, actual: str, title: str =
             return expected == stated
     if expected == found:
         return True
+    # Авто.ру хранит AMG-версию G-Class в отдельном семействе G-Class AMG.
+    if brand == "Mercedes-Benz" and (expected, found) == ("g", "gamg"):
+        return True
     if brand == "Volkswagen" and (expected, found) == ("teramontpro", "teramont"):
         return bool(re.search(r"\bteramont\s+pro\b", title, re.IGNORECASE))
     if brand == "Lexus":

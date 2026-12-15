@@ -206,6 +206,27 @@ async def test_lexus_variant_reaches_each_marketplace(
     drom.search.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_mercedes_g63_amg_variant_reaches_marketplaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Передаёт AMG-модификацию G-Class и выбирает AMG-раздел Auto.ru."""
+    auto_ru = AsyncMock()
+    drom = AsyncMock()
+    providers = {"auto_ru": auto_ru, "drom": drom}
+    for provider in providers.values():
+        provider.search.return_value = []
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
+    filters = CarSearchFilters(brand="Mercedes-Benz", model="G", modification="G 63 AMG")
+    await _search_marketplaces(list(providers), filters, None)
+
+    auto_filters = auto_ru.search.await_args.args[0]
+    drom_filters = drom.search.await_args.args[0]
+    assert auto_filters.modification == "G 63 AMG"
+    assert catalog_search_path(auto_filters, "auto_ru") == "mercedes/g_klasse_amg"
+    assert catalog_search_path(drom_filters, "drom") == "mercedes-benz/g-class"
+
+
 def test_city_rejections_show_actual_city_or_missing_city() -> None:
     """Показывает в истории город карточки или причину отсутствия подтверждения."""
     listing = CarListing(

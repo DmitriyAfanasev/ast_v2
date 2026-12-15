@@ -48,6 +48,27 @@ def test_catalog_resolves_russian_search_on_both_marketplaces(
     assert catalog_search_path(filters, "drom") == drom
 
 
+def test_mercedes_g_class_amg_uses_separate_auto_ru_section() -> None:
+    """Направляет G 63 AMG в AMG-раздел Auto.ru и не путает его с обычным G-Class."""
+    amg = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="G",
+        modification="G 63 AMG",
+    )
+    assert catalog_search_path(amg, "auto_ru") == "mercedes/g_klasse_amg"
+    assert catalog_search_path(amg, "drom") == "mercedes-benz/g-class"
+    assert matches_model_name("Mercedes-Benz", "G", "G-Class AMG")
+    assert not matches_model_name("Mercedes-Benz", "G-Class AMG", "G-Class")
+    ordinary = CarSearchFilters(brand="Mercedes-Benz", model="G", modification="G 450 d")
+    assert catalog_search_path(ordinary, "auto_ru") == "mercedes/g_klasse"
+    package = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="G",
+        modification="G 450 d AMG Line",
+    )
+    assert catalog_search_path(package, "auto_ru") == "mercedes/g_klasse"
+
+
 def test_lexus_family_and_variants_keep_separate_routes() -> None:
     """Применяет точный индекс, только если он относится к запрошенному семейству."""
     family = CarSearchFilters(brand="Lexus", model="RX")

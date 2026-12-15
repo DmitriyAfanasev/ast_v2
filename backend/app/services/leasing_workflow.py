@@ -14,7 +14,7 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
-from app.domain.mercedes import e_class_search_indexes
+from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
 from app.domain.photo_colors import photo_color_requirements
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -223,11 +223,16 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         if filters.brand == "Lexus" and filters.model
         else None
     )
+    g_class_amg = (
+        g_class_amg_model(filters.model, filters.modification)
+        if filters.brand == "Mercedes-Benz" and filters.model
+        else None
+    )
     return CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
         modification=filters.modification
-        if filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant
+        if filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant or g_class_amg
         else None,
         city=filters.city,
         restyling=filters.restyling,

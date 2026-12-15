@@ -3,9 +3,9 @@
 import asyncio
 import imaplib
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
@@ -31,6 +31,8 @@ from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore
+from app.providers.avito import AvitoProvider
+from app.providers.base import Provider as SearchProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
@@ -62,6 +64,7 @@ class MailProcessing:
     seller_exclusions: SellerExclusions | None = None
     trim_catalog: TrimCatalog | None = None
     result_cache: Cache | None = None
+    providers: Mapping[str, SearchProvider] = field(default_factory=dict)
 
 
 class MailWorkerProvider(Provider):
@@ -87,12 +90,22 @@ class MailWorkerProvider(Provider):
         )
 
     @provide(scope=Scope.APP)
+    async def avito_provider(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
+        """Создаёт общий браузер Авито и освобождает профиль при остановке воркера."""
+        provider = AvitoProvider(settings)
+        try:
+            yield provider
+        finally:
+            await provider.aclose()
+
+    @provide(scope=Scope.APP)
     def processing(
         self,
         settings: Settings,
         seller_exclusions: SellerExclusions,
         result_cache: Cache,
         reference_search: ReferenceSearch,
+        avito: AvitoProvider,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
@@ -113,6 +126,7 @@ class MailWorkerProvider(Provider):
                 interpretation_client=leasing_client(settings),
             ),
             result_cache,
+            providers={"avito": avito},
         )
 
 
@@ -246,6 +260,7 @@ async def process_message(
                 excluded_sellers=excluded_sellers,
                 trim_catalog=processing.trim_catalog,
                 result_cache=processing.result_cache,
+                providers=processing.providers,
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -60,7 +60,8 @@ from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
 SEARCH_RECENT_DAYS = 14
-RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
+RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex", "avito"})
+OPTIONAL_PROVIDERS = frozenset({"avito"})
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
@@ -288,9 +289,11 @@ async def _search_provider(
     name: str,
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
+    *,
+    provider: Provider | None = None,
 ) -> SearchResult:
     """Ищет объявления на одной площадке с повтором временного сбоя."""
-    provider = get_provider(name)
+    provider = provider or get_provider(name)
     provider_filters = search_filters
     model = (filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
@@ -304,7 +307,7 @@ async def _search_provider(
         provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
     elif name == "auto_ru" and combined and filters.brand != "Lexus":
         provider_filters = provider_filters.model_copy(update={"model": combined[1]})
-    if name in {"drom", "auto_ru", "codex"} and (
+    if name in {"drom", "auto_ru", "codex", "avito"} and (
         filters.year_from is not None or filters.year_to is not None
     ):
         provider_filters = provider_filters.model_copy(
@@ -347,6 +350,8 @@ async def _search_provider(
     timeout = (
         codex_search_timeout(get_settings().codex_timeout_seconds, variants=variants)
         if name == "codex"
+        else 180 * variants
+        if name == "avito"
         else 130 * variants
     )
     first_codex_error: CodexSearchError | None = None
@@ -386,6 +391,7 @@ async def _search_marketplaces(
     report_progress: ReportProgress | None,
     *,
     diagnostics: OfferDiagnostics | None = None,
+    providers: Mapping[str, Provider] | None = None,
 ) -> dict[str, SearchResult]:
     """Дожидается всех площадок и последовательно записывает их прогресс."""
     search_filters = _marketplace_filters(filters)
@@ -406,7 +412,18 @@ async def _search_marketplaces(
     async def search_with_progress(name: str) -> SearchResult | Exception:
         """Выполняет поиск и обновляет статус одной площадки."""
         try:
-            result: SearchResult | Exception = await _search_provider(name, filters, search_filters)
+            provider = (providers or {}).get(name)
+            if provider is None:
+                result: SearchResult | Exception = await _search_provider(
+                    name, filters, search_filters
+                )
+            else:
+                result = await _search_provider(
+                    name,
+                    filters,
+                    search_filters,
+                    provider=provider,
+                )
         except Exception as exc:
             result = exc
         if report_progress is not None:
@@ -423,6 +440,9 @@ async def _search_marketplaces(
     search_tasks = [asyncio.create_task(search_with_progress(name)) for name in names]
     await asyncio.gather(*search_tasks, return_exceptions=True)
     results = [task.result() for task in search_tasks]
+    successful = {
+        name for name, result in zip(names, results, strict=True) if isinstance(result, tuple)
+    }
     failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
@@ -432,10 +452,17 @@ async def _search_marketplaces(
                 _provider_failure_reason(result),
                 _exception_types(result),
             )
+            if name in OPTIONAL_PROVIDERS and successful:
+                continue
             if isinstance(result, CodexSearchError):
                 failed_sources.append(str(result))
                 continue
-            source = {"auto_ru": "Auto.ru", "drom": "Дром", "codex": "Codex"}.get(name, name)
+            source = {
+                "auto_ru": "Auto.ru",
+                "drom": "Дром",
+                "codex": "Codex",
+                "avito": "Авито",
+            }.get(name, name)
             if isinstance(result, ProviderAccessRestricted):
                 reason = "площадка ограничила доступ"
             elif isinstance(result, (TimeoutError, httpx.TimeoutException)) or isinstance(
@@ -1251,6 +1278,7 @@ async def prepare_offer(
     excluded_sellers: frozenset[str] = frozenset(),
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
+    providers: Mapping[str, Provider] | None = None,
 ) -> PreparedOffer | None:
     """Готовит КП по исходной выборке или дополнительно ищет салон нужного цвета."""
 
@@ -1280,6 +1308,7 @@ async def prepare_offer(
         filters,
         report_progress,
         diagnostics=diagnostics,
+        providers=providers,
     )
     offer = await _prepare_from_results(
         results,

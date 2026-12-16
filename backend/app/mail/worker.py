@@ -261,7 +261,7 @@ async def process_message(
                 "Поиск завершён: КП подготовлено; duration_seconds=%.1f",
                 monotonic() - search_started,
             )
-            body = "Направляем предварительное предложение во вложении. Наличие и условия требуют подтверждения."
+            body = "Направляем предварительное предложение во вложении."
             failure_reason = "Не удалось подготовить ответ к отправке."
             await store.set_progress(claim, OfferStage.PREPARING_REPLY)
             outgoing = mailbox.build_reply(message, body, offer.pdf)

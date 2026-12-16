@@ -13,7 +13,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.models.base import Base
@@ -49,6 +49,7 @@ class MailMessage(Base):
     search_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     processing_claim: Mapped[UUID | None] = mapped_column(Uuid)
     incoming_references: Mapped[str | None] = mapped_column(Text)
+    incoming_participants: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     incoming_automated: Mapped[bool | None] = mapped_column(Boolean)
     incoming_parse_error: Mapped[bool | None] = mapped_column(Boolean)
     category: Mapped[str | None] = mapped_column(Text)

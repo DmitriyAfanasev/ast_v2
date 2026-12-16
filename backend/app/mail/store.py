@@ -118,6 +118,7 @@ class MailStore:
                     "subject": message.subject,
                     "request_text": message.text,
                     "incoming_references": message.references,
+                    "incoming_participants": list(message.participants),
                     "incoming_automated": message.automated,
                     "incoming_parse_error": message.parse_error,
                     "received_at": message.received_at or datetime.now(UTC),
@@ -299,6 +300,7 @@ class MailStore:
                 automated=bool(row.incoming_automated),
                 parse_error=bool(row.incoming_parse_error),
                 references=row.incoming_references or "",
+                participants=tuple(row.incoming_participants or ()),
                 received_at=row.received_at,
             )
             return ClaimedMail(message, validity, token)
@@ -355,7 +357,12 @@ class MailStore:
                 **finish_timing(),
             }
             if status == "ignored_other":
-                values.update(sender=None, subject=None, request_text=None)
+                values.update(
+                    sender=None,
+                    subject=None,
+                    request_text=None,
+                    incoming_participants=None,
+                )
             message_id = await self.session.scalar(
                 self.processing_update(claim).values(**values).returning(MailMessage.message_id)
             )
@@ -384,6 +391,7 @@ class MailStore:
                     processing_error=None,
                     processing_claim=None,
                     incoming_references=None,
+                    incoming_participants=None,
                     incoming_automated=None,
                     incoming_parse_error=None,
                     response_text=text,

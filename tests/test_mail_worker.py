@@ -3,11 +3,15 @@
 import asyncio
 import json
 import os
+import smtplib
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
+from email.utils import getaddresses
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -27,7 +31,14 @@ from app.mail.models import MailRetryResult
 from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
 from app.providers.base import ProviderRequestRejected
 from app.providers.codex_search import CodexSearchProvider
-from app.services.mailbox import IncomingMail, Mailbox, parse_message
+from app.services.leasing_workflow import PreparedOffer
+from app.services.mailbox import (
+    IncomingMail,
+    Mailbox,
+    MailSettings,
+    PartialDeliveryError,
+    parse_message,
+)
 from app.services.offer_diagnostics import OfferDiagnostics
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -54,6 +65,122 @@ def test_references_with_null_cannot_poison_ingest():
     )
     with pytest.raises(ValueError, match="null character"):
         parse_message(1, raw)
+
+
+@pytest.mark.asyncio
+async def test_offer_reaches_forwarders_and_signature_without_quoting_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Проверяет текст в истории и реальных адресатов SMTP после сериализации ответа."""
+    request = EmailMessage()
+    request["From"] = "Заказы <orders@example.org>"
+    request["To"] = "INBOX@example.org"
+    request["Subject"] = "Fwd: Поиск автомобиля"
+    request["Message-ID"] = "<request@example.org>"
+    request["References"] = "<earlier@example.org>"
+    request.set_content(
+        "-------- Пересылаемое сообщение --------\n"
+        "16.12.2026, 08:59, Менеджер (12345@example.org):\n"
+        "Кому: Заказы (orders@example.org);\n"
+        "-------- Пересылаемое сообщение --------\n"
+        "От: Коллега <sales@example.org>\n"
+        "Кому: Менеджер <12345@EXAMPLE.ORG>\n"
+        "Прошу помочь с поиском автомобиля.\n\nОтдел продаж\nclient@example.org\n",
+    )
+    claim = ClaimedMail(parse_message(1, request.as_bytes()), VALIDITY, uuid4())
+    store = Mock(spec=MailStore)
+    mailbox = Mailbox(MailSettings("inbox@example.org", "test"))
+    processing = worker.MailProcessing(
+        Settings(_env_file=None),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        AsyncMock(),
+    )
+    monkeypatch.setattr(worker, "classify_mail", AsyncMock(return_value=worker.MailKind.REQUEST))
+    monkeypatch.setattr(
+        worker,
+        "prepare_offer",
+        AsyncMock(return_value=PreparedOffer(b"PDF", None)),
+    )
+    await worker.process_message(store, mailbox, claim, processing)
+
+    _, raw, history_text, _ = store.queue_reply.await_args.args
+    expected = "Направляем предварительное предложение во вложении."
+    assert history_text.strip() == expected
+    queued = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(raw)
+    smtp = smtplib.SMTP()
+    transport = Mock(return_value={})
+    monkeypatch.setattr(smtplib, "SMTP_SSL", Mock(return_value=smtp))
+    monkeypatch.setattr(smtp, "login", Mock())
+    monkeypatch.setattr(smtp, "ehlo_or_helo_if_needed", Mock())
+    monkeypatch.setattr(smtp, "sendmail", transport)
+    mailbox.send_prepared(queued)
+
+    _, recipients, wire = transport.call_args.args[:3]
+    assert sorted(recipients) == [
+        "12345@example.org",
+        "client@example.org",
+        "orders@example.org",
+        "sales@example.org",
+    ]
+    delivered = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(wire)
+    assert delivered["To"] == "orders@example.org"
+    assert "Bcc" not in delivered and "Cc" not in delivered
+    assert delivered["In-Reply-To"] == request["Message-ID"]
+    assert delivered["References"] == "<earlier@example.org> <request@example.org>"
+    body = delivered.get_body(preferencelist=("plain",))
+    assert body is not None and body.get_content().strip() == expected
+    assert [part.get_content() for part in delivered.iter_attachments()] == [b"PDF"]
+
+
+@pytest.mark.parametrize("with_plain_text", [False, True])
+def test_reply_includes_headers_html_links_and_attached_forward(with_plain_text: bool) -> None:
+    """Учитывает адреса переписки, исключая служебные поля и посторонние вложения."""
+    request = EmailMessage()
+    request["From"] = "client@example.org"
+    request["Reply-To"] = "manager@example.org"
+    request["To"] = "inbox@example.org, Сотрудник <team@example.org>"
+    request["Cc"] = "Team@example.org, other@example.org"
+    request["Message-ID"] = "<id@example.org>"
+    if with_plain_text:
+        request.set_content("Подберите автомобиль.")
+    request.add_alternative(
+        '<p>Отдел <a href="mailto:sales%2Bcars@example.org?subject=skip@example.org">продаж</a></p>'
+        "<p>contact@example.org</p><style>skip@example.org</style>",
+        subtype="html",
+    )
+    forwarded = EmailMessage()
+    forwarded["From"] = "forwarder@example.org"
+    forwarded["Subject"] = "Запрос от office@example.org"
+    forwarded.set_content("Копия для author@example.org.")
+    request.add_attachment(forwarded)
+    request.add_attachment("skip@example.org", filename="contacts.txt")
+
+    mailbox = Mailbox(MailSettings("inbox@example.org", "test"))
+    reply = mailbox.build_reply(parse_message(1, request.as_bytes()), "КП", b"PDF")
+
+    assert sorted(address for _, address in getaddresses(reply.get_all("Bcc", []))) == [
+        "author@example.org",
+        "contact@example.org",
+        "forwarder@example.org",
+        "manager@example.org",
+        "office@example.org",
+        "other@example.org",
+        "sales+cars@example.org",
+        "team@example.org",
+    ]
+
+
+def test_partial_smtp_refusal_is_not_success_or_safe_to_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Частичный отказ требует ручной проверки, чтобы не повторить уже принятую доставку."""
+    mailbox = Mailbox(MailSettings("inbox@example.org", "test"))
+    reply = mailbox.build_reply(replace(incoming(1), text="copy@example.org"), "КП", b"PDF")
+    smtp = Mock()
+    smtp.send_message.return_value = {"copy@example.org": (550, b"Unavailable")}
+    monkeypatch.setattr(smtplib, "SMTP_SSL", Mock(return_value=smtp))
+    with pytest.raises(PartialDeliveryError):
+        mailbox.send_prepared(reply)
 
 
 @pytest.mark.asyncio
@@ -389,7 +516,7 @@ async def test_mail_ingest_recovery_and_smtp_are_durable():
             store = MailStore(session, address)
             await store.ensure_cursor()
             await store.initialize_cursor(VALIDITY, 10)
-            current = incoming(11)
+            current = replace(incoming(11), participants=("copy@example.org",))
             await store.ingest(
                 VALIDITY,
                 [
@@ -412,6 +539,7 @@ async def test_mail_ingest_recovery_and_smtp_are_durable():
             await store.recover_processing(VALIDITY)
             claim = await store.claim_message(VALIDITY)
             assert claim.message.message_id == stale.message.message_id
+            assert claim.message.participants == current.participants
             assert claim.token != stale.token
             await store.finish_message(stale, "ignored_other")
             assert await store.pending_flags(VALIDITY) == []

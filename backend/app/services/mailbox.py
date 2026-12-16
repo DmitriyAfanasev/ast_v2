@@ -4,16 +4,25 @@ import imaplib
 import re
 import smtplib
 import ssl
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email import policy
-from email.message import EmailMessage
+from email.message import EmailMessage, MIMEPart
 from email.parser import BytesHeaderParser, BytesParser
 from email.utils import getaddresses, make_msgid, parsedate_to_datetime
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 
 from app.core.config import Settings
+
+_ADDRESS_HEADERS = ("From", "Reply-To", "To", "Cc", "Resent-From", "Resent-To", "Resent-Cc")
+_EMAIL = re.compile(
+    r"(?<![\w.%+'@-])[\w%+'-]+(?:\.[\w%+'-]+)*@"
+    r"(?:[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?\.)+"
+    r"(?:[^\W\d_]{2,63}|xn--[a-zA-Z0-9-]{2,59})(?![\w@-]|\.\w)"
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +53,7 @@ class IncomingMail:
     parse_error: bool = False
     references: str = ""
     received_at: datetime | None = None
+    participants: tuple[str, ...] = ()
 
 
 def internal_date(parts: list) -> datetime | None:
@@ -67,9 +77,75 @@ class RetryableSendError(Exception):
     """SMTP-сообщение точно не отправлено, поэтому повтор безопасен."""
 
 
+class PartialDeliveryError(smtplib.SMTPException):
+    """SMTP принял письмо только для части получателей. Автоповтор создаст дубли."""
+
+
+def _address_sources(message: MIMEPart, primary: MIMEPart) -> Iterator[str]:
+    """Читает адресные поля, пересланные письма и дополнительные версии текста."""
+    for name in _ADDRESS_HEADERS:
+        for header in message.get_all(name, []):
+            for _, address in getaddresses([str(header)]):
+                yield address
+    if message.is_multipart():
+        forwarded = message.get_content_type() == "message/rfc822"
+        for part in message.iter_parts():
+            if part.is_attachment() and part.get_content_type() != "message/rfc822":
+                continue
+            if forwarded:
+                yield str(part.get("Subject", ""))
+            yield from _address_sources(part, primary)
+        return
+    if message is primary or message.get_content_type() not in ("text/plain", "text/html"):
+        return
+    try:
+        content = message.get_content()
+    except (LookupError, UnicodeError, ValueError):
+        # Нечитаемая альтернативная версия не должна мешать обработке основной.
+        return
+    if message.get_content_type() == "text/html":
+        soup = _html_body(content)
+        yield from _mailto_links(soup)
+        yield soup.get_text("\n", strip=True)
+    else:
+        yield content
+
+
+def _html_body(content: str) -> BeautifulSoup:
+    """Оставляет содержимое HTML-письма без скриптов, стилей и метаданных."""
+    soup = BeautifulSoup(content, "html.parser")
+    for element in soup(["script", "style", "head"]):
+        element.decompose()
+    return soup
+
+
+def _mailto_links(soup: BeautifulSoup) -> Iterator[str]:
+    """Извлекает адреса ссылок без параметров темы и текста письма."""
+    for link in soup.find_all("a", href=True):
+        href = str(link["href"]).strip()
+        if href.lower().startswith("mailto:"):
+            yield unquote(href[7:].partition("?")[0])
+
+
+def _reply_copies(original: IncomingMail, mailbox: str) -> list[str]:
+    """Собирает адреса из заголовков, темы и текста без дублей, отправителя и своего ящика."""
+    seen = {mailbox.strip().casefold(), original.sender.strip().casefold()}
+    copies = []
+    for address in (
+        *original.participants,
+        *_EMAIL.findall(original.subject),
+        *_EMAIL.findall(original.text),
+    ):
+        key = address.casefold()
+        if key not in seen:
+            copies.append(address)
+            seen.add(key)
+    return copies
+
+
 def parse_message(uid: int, data: bytes) -> IncomingMail:
     """Разбирает письмо, текст запроса и служебные заголовки."""
-    message = BytesParser(policy=policy.default).parsebytes(data)
+    message = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(data)
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
         raise ValueError("Message must have one sender and a Message-ID")
@@ -83,11 +159,14 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
     content = body.get_content()
     if not isinstance(content, str):
         raise ValueError("Message body is not text")
+    sources = list(_address_sources(message, body))
     if body.get_content_type() == "text/html":
-        soup = BeautifulSoup(content, "html.parser")
-        for element in soup(["script", "style", "head"]):
-            element.decompose()
+        soup = _html_body(content)
+        sources.extend(_mailto_links(soup))
         content = soup.get_text("\n", strip=True)
+    participants = dict.fromkeys(
+        address for source in sources for address in _EMAIL.findall(source)
+    )
     return IncomingMail(
         uid,
         addresses[0][1],
@@ -99,6 +178,7 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
             or str(message.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
         ),
         references=references,
+        participants=tuple(participants),
     )
 
 
@@ -216,11 +296,14 @@ class Mailbox:
         text: str,
         pdf: bytes | None = None,
     ) -> EmailMessage:
-        """Собирает ответ с исходной перепиской и необязательным PDF."""
+        """Собирает ответ участникам переписки без цитаты, сохраняя цепочку писем."""
         s = self.settings
         message = EmailMessage()
         message["From"] = s.address
         message["To"] = original.sender
+        copies = _reply_copies(original, s.address)
+        if copies:
+            message["Bcc"] = ", ".join(copies)
         message["Subject"] = (
             original.subject
             if original.subject.lower().startswith("re:")
@@ -231,8 +314,7 @@ class Mailbox:
             value for value in (original.references, original.message_id) if value
         )
         message["Message-ID"] = make_msgid()
-        quoted = "\n".join("> " + line for line in original.text.strip()[:3000].splitlines())
-        message.set_content(f"{text}\n\nИсходная заявка:\n{quoted}")
+        message.set_content(text)
         if pdf is not None:
             message.add_attachment(pdf, maintype="application", subtype="pdf", filename="offer.pdf")
         return message
@@ -260,7 +342,9 @@ class Mailbox:
                     raise RetryableSendError("Temporary SMTP login failure") from exc
                 raise
             # A disconnect here may happen after the server accepted the message.
-            client.send_message(message)
+            refused = client.send_message(message)
+            if refused:
+                raise PartialDeliveryError(f"SMTP refused delivery to {len(refused)} recipients")
         finally:
             try:
                 client.close()

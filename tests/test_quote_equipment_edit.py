@@ -68,8 +68,11 @@ def test_company_details_preserved_when_editing_equipment() -> None:
         assert len(before) == len(after) == 2
         assert before[0].get_pixmap().digest == plain[0].get_pixmap().digest
         assert "Камера" in after[0].get_text()
-        slide = details[0].get_pixmap().digest
-        assert before[1].get_pixmap().digest == after[1].get_pixmap().digest == slide
+        slide = before[1].get_pixmap()
+        assert slide.digest == after[1].get_pixmap().digest == details[0].get_pixmap().digest
+        # Над текстом шапка должна занимать всю ширину без боковых полос.
+        header = slide.pixel(slide.width // 2, 5)
+        assert slide.pixel(0, 5) == slide.pixel(slide.width - 1, 5) == header
 
 
 def test_anonymous_pdf_never_includes_company_details() -> None:

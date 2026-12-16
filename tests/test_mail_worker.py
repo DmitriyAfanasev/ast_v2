@@ -179,6 +179,7 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(
@@ -195,7 +196,10 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
         '"preferences": "Новый или небольшой пробег"}'
     )
     provider = Mock(search=AsyncMock(return_value=[]))
-    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.leasing_client",
+        Mock(return_value=extractor),
+    )
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
     store = Mock(spec=MailStore)
     mailbox = Mock(spec=Mailbox)
@@ -220,6 +224,7 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_stores_card_check_failures_from_both_search_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,7 +252,10 @@ async def test_mail_stores_card_check_failures_from_both_search_attempts(
     extractor = AsyncMock()
     extractor.complete.return_value = '{"brand": "BMW", "model": "X5"}'
     monkeypatch.setattr("app.providers.codex_search._DETAIL_TIMEOUT", 0.01)
-    monkeypatch.setattr("app.services.leasing_workflow.leasing_client", lambda _: extractor)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.leasing_client",
+        Mock(return_value=extractor),
+    )
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
     classifier = AsyncMock()
     classifier.complete.return_value = '{"kind": "request"}'

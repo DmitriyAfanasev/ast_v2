@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs
 
 import httpx
@@ -66,194 +67,117 @@ def test_explicit_tighter_mileage_limit_is_preserved():
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "provider,key", [(AutoRuProvider, "km_age_to"), (DromProvider, "maxprobeg")]
-)
-async def test_marketplace_receives_maximum_mileage(provider, key, monkeypatch):
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
-
-    monkeypatch.setattr(provider, "_parse_listings", lambda *args, **kwargs: [])
-    await provider(transport=httpx.MockTransport(handler)).search(
-        CarSearchFilters(search_max_mileage_km=100, year_from=2025, year_to=2025)
-    )
-    assert parse_qs(requests[-1].url.query.decode())[key] == ["100"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_engine_catalog")
-async def test_workflow_searches_all_conditions_and_accepts_low_mileage_used_car(monkeypatch):
-    async def extract(text, client):
-        return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
-
-    listing = CarListing(
-        source="auto_ru",
-        external_id="1",
-        brand="Audi",
-        model="A8",
-        price=100,
-        year=datetime.now().year,
-        currency="RUB",
-        country="RU",
-        mileage_km=100,
-        photos=["https://example.com/a.jpg"],
-        equipment=["Климат-контроль"],
-        extra={"vehicle_condition": "used"},
-    )
-
-    class Provider:
-        async def search(self, filters):
-            assert filters.vehicle_condition is None and filters.search_max_mileage_km == 10_000
-            return [listing]
-
-        async def get_listing(self, listing_id):
-            return listing
-
-    async def review(urls, client):
-        return [b"photo"]
-
-    async def run_inline(func, *args):
-        return func(*args)
-
-    def render(candidate, *args):
-        assert candidate.listing.extra["vehicle_condition"] == "used"
-        assert candidate.listing.extra["considered_new_by_mileage"] is True
-        return b"pdf"
-
-    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
-    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
-    monkeypatch.setattr("app.services.leasing_workflow.asyncio.to_thread", run_inline)
-    offer = await prepare_offer(
-        "текст", Settings(enabled_providers="auto_ru"), Decimal(".22"), Decimal(0)
-    )
-    assert offer is not None and offer.pdf == b"pdf"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("offline_engine_catalog")
-async def test_workflow_accepts_car_with_unknown_mileage_without_new_label(monkeypatch):
-    async def extract(text, client):
-        return CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
-
-    listing = CarListing(
-        source="auto_ru",
-        external_id="1",
-        brand="Audi",
-        model="A8",
-        price=100,
-        year=datetime.now().year,
-        currency="RUB",
-        country="RU",
-        mileage_km=None,
-        photos=["https://example.com/a.jpg"],
-        equipment=["Климат-контроль"],
-    )
-
-    class Provider:
-        async def search(self, filters):
-            assert filters.search_max_mileage_km == 10_000
-            return [listing]
-
-        async def get_listing(self, listing_id):
-            return listing
-
-    async def review(urls, client):
-        return [b"photo"]
-
-    async def run_inline(func, *args):
-        return func(*args)
-
-    def render(candidate, *args):
-        assert candidate.listing.mileage_km is None
-        assert "considered_new_by_mileage" not in candidate.listing.extra
-        return b"pdf"
-
-    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
-    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
-    monkeypatch.setattr("app.services.leasing_workflow.asyncio.to_thread", run_inline)
-    offer = await prepare_offer(
-        "текст", Settings(enabled_providers="auto_ru"), Decimal(".22"), Decimal(0)
-    )
-    assert offer is not None and offer.pdf == b"pdf"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "provider,damage_key,damage_value",
+    ("provider", "mileage", "no_damage", "in_stock", "expected"),
     [
-        (AutoRuProvider, "resolution_filter", "is_accidents_ok"),
-        (DromProvider, "damaged", "2"),
+        (AutoRuProvider, 100, False, False, {"km_age_to": "100"}),
+        (DromProvider, 100, False, False, {"maxprobeg": "100"}),
+        (DromProvider, None, True, False, {"damaged": "2"}),
+        (DromProvider, None, False, True, {"whereabouts[]": "0", "unsold": "1"}),
+        (
+            AutoRuProvider,
+            10_000,
+            True,
+            True,
+            {"km_age_to": "10000", "resolution_filter": "is_accidents_ok", "in_stock": "IN_STOCK"},
+        ),
+        (
+            DromProvider,
+            10_000,
+            True,
+            True,
+            {"maxprobeg": "10000", "damaged": "2", "whereabouts[]": "0", "unsold": "1"},
+        ),
     ],
 )
-async def test_damage_filter_is_sent_with_year_and_mileage(
-    provider,
-    damage_key,
-    damage_value,
-    monkeypatch,
-):
-    requests = []
+async def test_marketplace_keeps_filters_for_exact_year(
+    provider: type[AutoRuProvider] | type[DromProvider],
+    mileage: int | None,
+    no_damage: bool,
+    in_stock: bool,
+    expected: dict[str, str],
+) -> None:
+    """Проверяет обе границы года и выбранные фильтры в запросе к площадке."""
+    requests: list[httpx.Request] = []
 
-    def handler(request):
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Сохраняет запрос и отдаёт пустую выдачу площадки."""
         requests.append(request)
-        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
-
-    monkeypatch.setattr(provider, "_parse_listings", lambda *args, **kwargs: [])
-    await provider(transport=httpx.MockTransport(handler)).search(
-        CarSearchFilters(
-            search_no_damage=True,
-            search_in_stock=True,
-            year_from=2026,
-            year_to=2026,
-            search_max_mileage_km=10_000,
+        message = (
+            "Ничего не найдено"
+            if provider is AutoRuProvider
+            else "К сожалению, по заданным условиям не найдено ни одного объявления."
         )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=f"<h2>{message}</h2>",
+        )
+
+    filters = CarSearchFilters(
+        year_from=2026,
+        year_to=2026,
+        search_max_mileage_km=mileage,
+        search_no_damage=no_damage,
+        search_in_stock=in_stock,
     )
+    await provider(transport=httpx.MockTransport(handler)).search(filters)
     query = parse_qs(requests[-1].url.query.decode())
-    assert query[damage_key] == [damage_value]
-    assert query["in_stock" if provider is AutoRuProvider else "whereabouts[]"] == [
-        "IN_STOCK" if provider is AutoRuProvider else "0"
-    ]
-    assert query["year_from" if provider is AutoRuProvider else "minyear"] == ["2026"]
-    assert query["km_age_to" if provider is AutoRuProvider else "maxprobeg"] == ["10000"]
-
-
-@pytest.mark.asyncio
-async def test_drom_damage_filter_is_preserved_for_exact_year(monkeypatch):
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
-
-    monkeypatch.setattr(DromProvider, "_parse_listings", lambda *args, **kwargs: [])
-    await DromProvider(transport=httpx.MockTransport(handler)).search(
-        CarSearchFilters(search_no_damage=True, year_from=2026, year_to=2026)
+    lower, upper = (
+        ("year_from", "year_to") if provider is AutoRuProvider else ("minyear", "maxyear")
     )
-    query = parse_qs(requests[-1].url.query.decode())
-    assert query["damaged"] == ["2"]
-    assert query["minyear"] == query["maxyear"] == ["2026"]
+    assert query[lower] == query[upper] == ["2026"]
+    for key, value in expected.items():
+        assert query[key] == [value]
 
 
-@pytest.mark.asyncio
-async def test_drom_availability_filter_is_preserved_for_exact_year(monkeypatch):
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
-
-    monkeypatch.setattr(DromProvider, "_parse_listings", lambda *args, **kwargs: [])
-    await DromProvider(transport=httpx.MockTransport(handler)).search(
-        CarSearchFilters(search_in_stock=True, year_from=2026, year_to=2026)
+@pytest.mark.usefixtures("offline_engine_catalog")
+@pytest.mark.parametrize("mileage", [100, None])
+async def test_workflow_marks_new_only_for_known_low_mileage(
+    monkeypatch: pytest.MonkeyPatch,
+    mileage: int | None,
+) -> None:
+    """Допускает обе машины, но помечает новой только машину с подтверждённым малым пробегом."""
+    filters = CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
+    listing = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand="Audi",
+        model="A8",
+        price=100,
+        year=datetime.now().year,
+        currency="RUB",
+        country="RU",
+        mileage_km=mileage,
+        photos=["https://example.com/a.jpg"],
+        equipment=["Климат-контроль"],
+        extra={"vehicle_condition": "used"} if mileage is not None else {},
     )
-    query = parse_qs(requests[-1].url.query.decode())
-    assert query["whereabouts[]"] == ["0"]
-    assert query["unsold"] == ["1"]
-    assert query["minyear"] == query["maxyear"] == ["2026"]
+    provider = AsyncMock()
+    provider.search.return_value = [listing]
+    provider.get_listing.return_value = listing
+    render = Mock(return_value=b"pdf")
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request",
+        AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: provider)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(return_value=[b"photo"]),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
+    offer = await prepare_offer(
+        "Новая Audi A8", Settings(enabled_providers="auto_ru"), Decimal(".22"), Decimal(0)
+    )
+
+    assert offer is not None and offer.pdf == b"pdf"
+    query = provider.search.await_args.args[0]
+    assert query.vehicle_condition is None and query.search_max_mileage_km == 10_000
+    chosen = render.call_args.args[0].listing
+    assert chosen.mileage_km == mileage
+    if mileage is None:
+        assert "considered_new_by_mileage" not in chosen.extra
+    else:
+        assert chosen.extra["vehicle_condition"] == "used"
+        assert chosen.extra["considered_new_by_mileage"] is True

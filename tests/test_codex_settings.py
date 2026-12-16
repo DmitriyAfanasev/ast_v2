@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -8,48 +9,52 @@ from app.llm.codex_cli import CodexClient
 from app.llm.leasing import leasing_client, photo_client
 
 
-@pytest.mark.asyncio
-async def test_codex_text_and_photo_use_separate_settings(monkeypatch):
-    calls = []
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({}, [("gpt-5.6-luna", "medium"), ("gpt-6.1-terra", "medium")]),
+        (
+            {
+                "CODEX_TEXT_MODEL": "text-model",
+                "CODEX_TEXT_REASONING_EFFORT": "low",
+                "CODEX_PHOTO_MODEL": "photo-model",
+                "CODEX_PHOTO_REASONING_EFFORT": "high",
+            },
+            [("text-model", "low"), ("photo-model", "high")],
+        ),
+    ],
+)
+async def test_codex_text_and_photo_use_separate_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, str],
+    expected: list[tuple[str, str]],
+) -> None:
+    """Проверяет выбор модели и уровня рассуждений в аргументах CLI для каждой задачи."""
+    for task in ("TEXT", "PHOTO"):
+        for field in ("MODEL", "REASONING_EFFORT"):
+            key = f"CODEX_{task}_{field}"
+            if key in overrides:
+                monkeypatch.setenv(key, overrides[key])
+            else:
+                monkeypatch.delenv(key, raising=False)
 
-    class Process:
-        returncode = 0
-
-        async def communicate(self, prompt):
-            return b"", b""
-
-    async def create_process(*args, **kwargs):
-        calls.append(args)
+    async def create_process(*args: str, **kwargs: object) -> AsyncMock:
+        """Имитирует успешный ответ CLI без внешнего процесса."""
         Path(args[args.index("--output-last-message") + 1]).write_text("ok")
-        return Process()
+        process = AsyncMock(returncode=0)
+        process.communicate.return_value = (b"", b"")
+        return process
 
-    monkeypatch.setattr("app.llm.codex_cli.asyncio.create_subprocess_exec", create_process)
-    settings = Settings(
-        codex_text_model="text-model",
-        codex_text_reasoning_effort="low",
-        codex_photo_model="photo-model",
-        codex_photo_reasoning_effort="high",
-    )
+    launch = AsyncMock(side_effect=create_process)
+    monkeypatch.setattr("app.llm.codex_cli.asyncio.create_subprocess_exec", launch)
+    settings = Settings(_env_file=None)
     for client in (leasing_client(settings), photo_client(settings)):
         assert await client.run([{"role": "user", "content": "test"}], []) == "ok"
-    for args, model, effort in zip(
-        calls, ("text-model", "photo-model"), ("low", "high"), strict=True
-    ):
+    for invocation, (model, effort) in zip(launch.await_args_list, expected, strict=True):
+        args = invocation.args
         assert "--ignore-user-config" in args
         assert args[args.index("--model") + 1] == model
         assert args[args.index("--config") + 1] == f"model_reasoning_effort={json.dumps(effort)}"
-
-
-def test_codex_models_default_by_task():
-    settings = Settings(_env_file=None)
-    assert (settings.codex_text_model, settings.codex_text_reasoning_effort) == (
-        "gpt-5.6-luna",
-        "medium",
-    )
-    assert (settings.codex_photo_model, settings.codex_photo_reasoning_effort) == (
-        "gpt-6.1-terra",
-        "medium",
-    )
 
 
 @pytest.mark.asyncio

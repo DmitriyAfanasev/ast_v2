@@ -169,20 +169,6 @@ async def test_offer_skips_excluded_seller(
     assert "Организация продавца исключена из подбора." in diagnostics.summary()
 
 
-@pytest.mark.asyncio
-async def test_city_filter_reaches_each_marketplace(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Передаёт город из заявки в штатные поиски площадок и Codex."""
-    providers = {name: AsyncMock() for name in ("drom", "auto_ru", "codex")}
-    for provider in providers.values():
-        provider.search.return_value = []
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", providers.__getitem__)
-    filters = CarSearchFilters(brand="Volkswagen", model="Teramont Pro", city="Москва или Самара")
-    await _search_marketplaces(list(providers), filters, None)
-    for provider in providers.values():
-        provider.search.assert_awaited_once()
-        assert provider.search.await_args.args[0].city == filters.city
-
-
 @pytest.mark.parametrize(("model", "modification"), [("RX350", None), ("RX", "350")])
 async def test_lexus_variant_reaches_each_marketplace(
     monkeypatch: pytest.MonkeyPatch,
@@ -397,32 +383,6 @@ def test_offer_renders_exact_manual_price_without_seller_vat():
     assert "6 212 345,57 ₽" in cover
     assert "предварительная цена" in cover.casefold()
     assert "НДС" not in cover
-
-
-@pytest.mark.asyncio
-async def test_year_range_is_sent_to_both_search_providers(monkeypatch):
-    received = {}
-
-    async def extract(text, client):
-        return CarSearchFilters(brand="Porsche", model="Panamera", year_from=2026, year_to=2027)
-
-    class Provider:
-        def __init__(self, name):
-            self.name = name
-
-        async def search(self, filters):
-            received[self.name] = (filters.year_from, filters.year_to)
-            return []
-
-    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", Provider)
-    assert (
-        await prepare_offer(
-            "текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0)
-        )
-        is None
-    )
-    assert received == {"auto_ru": (2026, 2027), "drom": (2026, 2027)}
 
 
 def sample_photo() -> bytes:
@@ -733,24 +693,16 @@ async def test_new_car_mileage_limit(
         extra={"vehicle_condition": "new"},
     )
 
-    class Provider:
-        """Возвращает объявление независимо от фильтров поиска."""
-
-        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-            """Проверяет переданный лимит и имитирует неполную фильтрацию площадки."""
-            assert filters.search_max_mileage_km == (10_000 if requested is None else requested)
-            return [listing]
-
-        async def get_listing(self, listing_id: str) -> CarListing:
-            """Возвращает подробности единственного объявления."""
-            return listing
+    provider = AsyncMock()
+    provider.search.return_value = [listing]
+    provider.get_listing.return_value = listing
 
     async def review(urls: list[str], client: object) -> list[bytes]:
         """Возвращает проверенное фото без обращения к сети."""
         return [b"photo"]
 
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: provider)
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
     result = await prepare_offer(
@@ -759,6 +711,9 @@ async def test_new_car_mileage_limit(
         Decimal("0.22"),
         Decimal(0),
     )
+    provider.search.assert_awaited_once()
+    query = provider.search.await_args.args[0]
+    assert query.search_max_mileage_km == (10_000 if requested is None else requested)
     assert (result is not None) is eligible
 
 
@@ -1001,34 +956,54 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     assert "budget=302" not in caplog.text
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "expected"),
+    [
+        ("encar,auto.ru,auto_ru,drom,mobile_de", ["auto_ru", "drom"]),
+        ("drom,auto_ru,codex", ["drom", "auto_ru", "codex"]),
+    ],
+)
 async def test_leasing_search_uses_only_configured_russian_providers(
     monkeypatch: pytest.MonkeyPatch,
+    enabled: str,
+    expected: list[str],
 ) -> None:
-    calls = []
+    """Передаёт город и обе границы года только выбранным площадкам без дублей."""
+    filters = CarSearchFilters(
+        brand="Porsche",
+        model="Panamera",
+        city="Москва или Самара",
+        year_from=2026,
+        year_to=2027,
+    )
+    providers = {name: AsyncMock() for name in expected}
+    for provider in providers.values():
+        provider.search.return_value = []
+    calls: list[str] = []
 
-    async def extract(text: str, client: object) -> CarSearchFilters:
-        return CarSearchFilters(brand="Audi", model="A8")
-
-    class Provider:
-        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-            assert filters.countries == ["RU"]
-            return []
-
-    def provider(name: str) -> Provider:
+    def provider_for(name: str) -> AsyncMock:
+        """Записывает выбор площадки, включая обращения к отключённым источникам."""
         calls.append(name)
-        return Provider()
+        return providers[name]
 
+    extract = AsyncMock(return_value=filters)
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", provider)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", provider_for)
     result = await prepare_offer(
-        "Audi A8",
-        Settings(enabled_providers="encar,auto.ru,auto_ru,drom,mobile_de"),
+        "Porsche Panamera, 2026–2027, Москва или Самара",
+        Settings(enabled_providers=enabled),
         Decimal("0.22"),
         Decimal(0),
     )
+
     assert result is None
-    assert calls == ["auto_ru", "drom"]
+    assert calls == expected
+    for name, provider in providers.items():
+        provider.search.assert_awaited_once()
+        query = provider.search.await_args.args[0]
+        assert query.countries == ["RU"], name
+        assert query.city == "Москва или Самара", name
+        assert (query.year_from, query.year_to) == (2026, 2027), name
 
 
 async def test_offer_checks_next_model_year_candidates(

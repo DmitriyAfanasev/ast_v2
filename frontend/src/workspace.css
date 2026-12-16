@@ -198,7 +198,7 @@
   .work-header .header { gap: 24px; }
   .nav-prefix { display: none; }
 }
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .work-header { height: auto; }
   .work-header .header {
     display: grid;
@@ -210,6 +210,8 @@
   .account-nav { gap: 10px; }
   .work-header .account-nav a[aria-current]::after { display: none; }
   .workspace { min-height: calc(100svh - 174px); }
+}
+@media (max-width: 800px) {
   .workspace-heading { align-items: flex-start; flex-direction: column; gap: 16px; margin-bottom: 22px; }
 }
 @media (max-width: 600px) {
@@ -226,10 +228,16 @@
   .history-pagination button { padding-inline: 10px; }
   .history-card, .work-panel { border-radius: 14px; }
 }
-@media (max-width: 390px) {
-  .work-header nav .work-icon, .account-nav a .work-icon { display: none; }
+@media (max-width: 460px) {
+  .work-header nav .work-icon { display: none; }
   .work-header nav { gap: 16px; }
+}
+@media (max-width: 390px) {
+  .account-nav a .work-icon { display: none; }
   .history-refresh { font-size: 12px; gap: 4px; padding-inline: 8px; }
   .history-refresh svg { width: 15px; }
   .history-pagination { font-size: 12px; }
+}
+@media (max-width: 350px) {
+  .work-header nav { gap: 8px; }
 }

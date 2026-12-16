@@ -5,10 +5,13 @@ import os
 from contextlib import suppress
 from decimal import Decimal
 
+import app.quote_worker as worker
 import asyncpg
 import pytest
 from app.infra.postgres import PostgresQuotes
+from app.infra.redis_adapters import StreamQueue
 from app.quotes.models import PreparedQuote, QuoteStage, Status, VehicleInfo
+from faststream.redis import RedisBroker
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -24,7 +27,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     monkeypatch.setenv("QUOTE_FILES_PATH", str(tmp_path))
     monkeypatch.setenv("QUOTE_QUEUE_STREAM", "test:queue:quotes")
     monkeypatch.setenv("QUOTE_PENDING_IDLE_MS", "100")
-    import app.quote_worker as worker
+    app = worker.create_app()
 
     class Processor:
         prices = []
@@ -67,9 +70,6 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             == 1
         )
     # Simulate the former consumer dying after delivery. Use FastStream's envelope.
-    from app.infra.redis_adapters import StreamQueue
-    from faststream.redis import RedisBroker
-
     broker = RedisBroker(REDIS)
     await broker.start()
     await StreamQueue(broker, "test:queue:quotes").publish(quote.id, 1)
@@ -83,7 +83,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         await c.execute("UPDATE quote_outbox SET published_at=now() WHERE quote_id=$1", quote.id)
     second = await repo.create("https://auto.drom.ru/toyota/camry/12345679.html", "drom")
     await broker.stop()
-    task = asyncio.create_task(worker.app.run())
+    task = asyncio.create_task(app.run())
     try:
         for _ in range(150):
             await asyncio.sleep(0.1)

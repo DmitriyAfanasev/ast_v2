@@ -7,6 +7,7 @@ import socket
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -37,8 +38,6 @@ if __name__ == "__main__":
     configure_logging("quote_worker")
 
 log = logging.getLogger("app.quote_worker")
-runtime = RuntimeSettings()
-broker = RedisBroker(runtime.queue_url, logger=logging.getLogger("faststream.ast.redis"))
 consumer_group = "ast-quote-workers"
 consumer = f"{socket.gethostname()}-{uuid4().hex}"
 concurrency = max(1, min(4, int(os.getenv("QUOTE_WORKER_CONCURRENCY", "1"))))
@@ -194,7 +193,7 @@ class WorkerProvider(Provider):
 
 
 @asynccontextmanager
-async def lifespan() -> AsyncIterator[None]:
+async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterator[None]:
     """Создаёт общие ресурсы воркера и освобождает их при остановке."""
     container = make_async_container(ApplicationProvider(), WorkerProvider())
     try:
@@ -233,27 +232,35 @@ async def lifespan() -> AsyncIterator[None]:
         await container.close()
 
 
-app = FastStream(broker, lifespan=lifespan, logger=log)
-
-
-@broker.subscriber(
-    stream=StreamSub(runtime.queue_stream, group=consumer_group, consumer=consumer),
-    ack_policy=AckPolicy.MANUAL,
-    max_workers=concurrency,
-)
-@broker.subscriber(
-    stream=StreamSub(
-        runtime.queue_stream,
-        group=consumer_group,
-        consumer=consumer + "-recovery",
-        min_idle_time=int(os.getenv("QUOTE_PENDING_IDLE_MS", "300000")),
-    ),
-    ack_policy=AckPolicy.MANUAL,
-    max_workers=concurrency,
-)
 async def handle_quote(body: dict[str, Any], message: RedisMessage) -> None:
     """Передаёт доставку собранному воркеру заявок."""
     await require_worker().handle(body, message)
+
+
+def create_app() -> FastStream:
+    """Создаёт приложение и обе подписки с настройками очереди из текущего окружения."""
+    runtime = RuntimeSettings()
+    broker = RedisBroker(runtime.queue_url, logger=logging.getLogger("faststream.ast.redis"))
+    application = FastStream(broker, lifespan=partial(lifespan, runtime, broker), logger=log)
+    streams = (
+        StreamSub(runtime.queue_stream, group=consumer_group, consumer=consumer),
+        StreamSub(
+            runtime.queue_stream,
+            group=consumer_group,
+            consumer=consumer + "-recovery",
+            min_idle_time=int(os.getenv("QUOTE_PENDING_IDLE_MS", "300000")),
+        ),
+    )
+    for stream in streams:
+        broker.subscriber(
+            stream=stream,
+            ack_policy=AckPolicy.MANUAL,
+            max_workers=concurrency,
+        )(handle_quote)
+    return application
+
+
+app = create_app()
 
 
 if __name__ == "__main__":

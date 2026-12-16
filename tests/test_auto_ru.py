@@ -7,6 +7,7 @@ Fixtures embedded here to keep changes within the three authorized files.
 import asyncio
 import json
 from decimal import Decimal
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -517,8 +518,6 @@ def test_seller_equipment_columns_are_not_confused_with_services() -> None:
 
 
 def test_description_contacts_and_recommendation_isolation():
-    import json
-
     recommendation = {
         "@type": "Offer",
         "url": URL,
@@ -601,8 +600,6 @@ async def test_auto_ru_search_uses_undiscounted_prices_and_recent_filter():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(search_recent_days=14, search_max_mileage_km=10_000, year_from=2026)
     )
-    from urllib.parse import parse_qs
-
     query = parse_qs(requests[-1].url.query.decode())
     assert query == {
         "with_discount": ["false"],

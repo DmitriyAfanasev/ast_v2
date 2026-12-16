@@ -43,7 +43,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["E", "F", "I", "UP", "PLC0415"]
 ignore = ["E501"]
 
 [tool.mypy]

@@ -8,12 +8,15 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from app.api.dependencies import current_user
 from app.api.main import app
+from app.api.schemas.quotes import CreateQuote
 from app.documents.offer import proposal_features
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
-from app.infra.listings import DirectListingProcessor, resolve_link
+from app.infra.listings import DirectListingProcessor, PinnedTransport, resolve_link
+from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
 from app.providers.playwright_pages import AutoRuPage
 from app.quotes.models import (
     PreparedQuote,
@@ -26,6 +29,9 @@ from app.quotes.models import (
 )
 from app.quotes.ports import Files
 from app.quotes.service import QuoteService
+from app.quotes.user_ports import UserQuotes
+from app.services.leasing_selection import VatStatus
+from pydantic import ValidationError
 from test_auto_ru import DETAIL_HTML, URL
 
 
@@ -193,9 +199,6 @@ async def test_create_process_download_and_duplicate(
     branding,
     dishka_overrides,
 ):
-    from app.api.dependencies import current_user
-    from app.quotes.user_ports import UserQuotes
-
     repo, processor, files = MemoryQuotes(), Processor(), LocalFiles(str(tmp_path))
     dishka_overrides({UserQuotes: repo, Files: files})
     service = QuoteService(repo, processor, files)
@@ -294,9 +297,6 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
 
 @pytest.mark.parametrize("price", ["0", "-1", "0.001", "10000000000", "NaN", "Infinity", True])
 def test_invalid_manual_price_is_rejected(price):
-    from app.api.schemas.quotes import CreateQuote
-    from pydantic import ValidationError
-
     with pytest.raises(ValidationError, match="manual_price_rub"):
         CreateQuote(url="https://auto.drom.ru/toyota/camry/12345678.html", manual_price_rub=price)
 
@@ -338,9 +338,6 @@ def test_link_normalization():
 
 @pytest.mark.asyncio
 async def test_provider_restricted_and_unavailable(monkeypatch):
-    from app.infra.listings import DirectListingProcessor
-    from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
-
     class DeniedProvider:
         def __init__(self, **kwargs):
             pass
@@ -408,8 +405,6 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch,
     analysis_fails,
 ):
-    from app.services.leasing_selection import VatStatus
-
     listing = CarListing(
         source="drom",
         external_id="12345678",
@@ -494,11 +489,6 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
 
 @pytest.mark.asyncio
 async def test_pinned_transport_rejects_private_dns(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import PinnedTransport
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
 
@@ -571,11 +561,6 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
 
 @pytest.mark.asyncio
 async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import DirectListingProcessor
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
 
@@ -588,12 +573,6 @@ async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auto_ru_browser_reports_captcha(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import DirectListingProcessor
-    from app.providers.base import ProviderAccessRestricted
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
 
@@ -635,8 +614,6 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     expected_vat,
     expected_price,
 ):
-    from app.services.leasing_selection import VatStatus
-
     listing = CarListing(
         source="drom",
         external_id="610298140",

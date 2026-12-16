@@ -8,12 +8,34 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.accounts.models import SessionUser
 from app.api.dependencies import require_mail_history, same_origin
-from app.api.schemas.mail import MailHistoryResponse, MailRetryRequest, MailRetryResponse
-from app.domain.errors import InvalidInput
+from app.api.schemas.mail import (
+    MailCancelRequest,
+    MailCancelResponse,
+    MailHistoryResponse,
+    MailRetryRequest,
+    MailRetryResponse,
+)
+from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
 from app.mail.models import MailRetryResult
-from app.mail.ports import MailHistory, MailRetries
+from app.mail.ports import MailCancellations, MailHistory, MailRetries
 
 router = APIRouter(prefix="/api/mail", tags=["mail"], route_class=DishkaRoute)
+
+
+@router.post("/requests/cancel", dependencies=[Depends(same_origin)])
+async def cancel_request(
+    body: MailCancelRequest,
+    cancellations: FromDishka[MailCancellations],
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+) -> MailCancelResponse:
+    """Снимает заявку с очереди или останавливает обработку до постановки ответа на отправку."""
+    try:
+        await cancellations.cancel_request(body.message_id)
+    except EntityNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return MailCancelResponse()
 
 
 @router.post(

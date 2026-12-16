@@ -37,6 +37,7 @@ from app.services.trim_review import TrimCatalog
 
 log = logging.getLogger("app.mail.worker")
 MAX_TRANSIENT_RETRY_SECONDS = 300
+CANCELLATION_CHECK_SECONDS = 2
 
 
 class MailPricing(BaseSettings):
@@ -246,6 +247,23 @@ async def process_message(
             )
 
 
+async def monitor_cancellation(
+    task: asyncio.Task[None],
+    claim: ClaimedMail,
+    open_store: StoreScope,
+) -> None:
+    """Ждёт завершения обработки и проверяет отмену через отдельную сессию БД."""
+    while not task.done():
+        done, _ = await asyncio.wait({task}, timeout=CANCELLATION_CHECK_SECONDS)
+        if done:
+            return
+        async with open_store() as monitor:
+            if await monitor.is_cancelled(claim.message.message_id):
+                task.cancel()
+                log.info("Cancelled mail processing for UID %s", claim.message.uid)
+                return
+
+
 async def process_pending(
     store: MailStore,
     mailbox: Mailbox,
@@ -262,7 +280,9 @@ async def process_pending(
             claim = await message_store.claim_message(validity)
             if claim is None:
                 return False
-            await process_message(message_store, mailbox, claim, processing)
+            async with asyncio.TaskGroup() as work:
+                task = work.create_task(process_message(message_store, mailbox, claim, processing))
+                await monitor_cancellation(task, claim, open_store)
             return True
 
     while True:

@@ -3,6 +3,7 @@ import socket
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -350,6 +351,51 @@ def test_link_normalization():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("banner", "reason"),
+    [
+        (
+            '<div data-ftid="prevent_sold_archived-title">Автомобиль снят с продажи</div>',
+            "Автомобиль снят с продажи",
+        ),
+        (
+            '<div data-ftid="prevent_sold-title">Автомобиль снят с продажи</div>',
+            "Автомобиль снят с продажи",
+        ),
+        (
+            '<div data-ftid="prevent_sold-title">Автомобиль уже продан</div>',
+            "Автомобиль уже продан",
+        ),
+    ],
+)
+async def test_closed_drom_quote_reports_status_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    banner: str,
+    reason: str,
+) -> None:
+    """Отклоняет закрытую карточку даже со старой ценой и ценой менеджера."""
+    url = "https://auto.drom.ru/vladivostok/audi/q2/243401159.html"
+    html = (
+        '<script type="application/ld+json">{"@type":"Offer",'
+        f'"url":"{url}","price":2550000,"priceCurrency":"RUB"'
+        "}</script>" + banner
+    )
+    response = httpx.Response(200, text=html, headers={"content-type": "text/html"})
+    transport = httpx.MockTransport(lambda request: response)
+    monkeypatch.setattr("app.infra.listings.PinnedTransport", lambda: transport)
+    repo = MemoryQuotes()
+    quote = await repo.create(url, "drom", manual_price_rub=Decimal("2600000"))
+    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    await service.process(quote.id, 1)
+    result = await repo.get(quote.id)
+    assert result.status == Status.FAILED
+    assert result.error == f"{reason}. Для КП выберите другое объявление."
+    assert result.result_key is None
+    assert repo.outbox == [1]
+
+
+@pytest.mark.asyncio
 async def test_provider_restricted_and_unavailable(monkeypatch):
     class DeniedProvider:
         def __init__(self, **kwargs):
@@ -515,6 +561,51 @@ async def test_pinned_transport_rejects_private_dns(monkeypatch):
             await transport.handle_async_request(httpx.Request("GET", "https://auto.ru/cars/"))
     finally:
         await transport.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("html", "message"),
+    [
+        (
+            '<h1 class="CardHead__title">Volkswagen Teramont Pro II, 2026</h1>'
+            '<div class="CardSold-uNgNP"><div class="CardSold__title-ThR29">'
+            "Этот автомобиль уже продан</div></div>",
+            "Автомобиль уже продан. Для КП выберите другое объявление.",
+        ),
+        (
+            DETAIL_HTML + '<div class="CardSold__title-x">Этот автомобиль уже продан</div>',
+            "Автомобиль уже продан. Для КП выберите другое объявление.",
+        ),
+        (
+            '<div hidden><div class="CardSold__title-x">Этот автомобиль уже продан</div></div>'
+            '<div class="CardDescriptionHTML-x">Этот автомобиль уже продан</div>',
+            "Не удалось прочитать данные автомобиля на Авто.ру. "
+            "Проверьте ссылку и доступность объявления.",
+        ),
+    ],
+    ids=["sold", "sold-with-old-price", "unreadable"],
+)
+async def test_auto_ru_failure_in_quote_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    html: str,
+    message: str,
+) -> None:
+    """Сохраняет причину отказа в заявке без автоматического повтора и создания PDF."""
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    page = AutoRuPage(html=html, catalog_specs={})
+    monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader.load", AsyncMock(return_value=page))
+    repo = MemoryQuotes()
+    quote = await repo.create(URL, "auto_ru", include_company_details=True)
+    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    await service.process(quote.id, 1)
+    result = await repo.get(quote.id)
+    assert result.status == Status.FAILED
+    assert result.error == message
+    assert result.result_key is None
+    assert repo.outbox == [1]
 
 
 @pytest.mark.asyncio

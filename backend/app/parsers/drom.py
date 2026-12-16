@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
-from app.domain.errors import InvalidListing
+from app.domain.errors import ApplicationError, InvalidListing
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
@@ -172,14 +172,30 @@ def _detail_seller(soup: BeautifulSoup) -> str | None:
     return visible_seller_name(soup.select_one('[data-ftid="bulletin-seller-name"]'))
 
 
-def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
+class DromListingClosed(ApplicationError):
+    """Дром закрыл объявление, но продажа автомобиля подтверждена не всегда."""
+
+    def __init__(self, *, sold: bool) -> None:
+        """Сохраняет признак явного подтверждения продажи площадкой."""
+        self.sold = sold
+        super().__init__("Автомобиль уже продан" if sold else "Автомобиль снят с продажи")
+
+
+def _sale_notice(soup: BeautifulSoup) -> Tag | None:
+    """Находит отметку Дрома вне описания продавца и карточек других машин."""
+    for title in soup.select(
+        '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
+    ):
+        if not title.find_parent(attrs={"data-ftid": ["bulletin-description", "bulls-list_bull"]}):
+            return title
+    return None
+
+
+def _add_detail(record: dict[str, Any], soup: BeautifulSoup, sale_notice: Tag | None) -> None:
     """Добавляет данные страницы объявления к карточке."""
     location_banner = soup.select_one('[data-ftid="bulletin-location-banner"]')
     if (
-        soup.select_one(
-            '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
-        )
-        is not None
+        sale_notice is not None
         or "услуга покупки и привоза авто" in _text(location_banner).casefold()
     ):
         record["extra"][LISTING_IN_STOCK_FIELD] = False
@@ -228,8 +244,13 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup) -> None:
         record["photos"] = gallery
 
 
-def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListing]:
-    """Разбирает страницу Drom и возвращает карточки в порядке приоритета."""
+def parse_drom_html(
+    html: str,
+    *,
+    page_url: str | None = None,
+    require_active: bool = False,
+) -> list[CarListing]:
+    """Разбирает Дром и при требовании актуальности отклоняет закрытую карточку."""
     parser = JsonLdParser()
     parser.feed(html)
     nodes = [node for doc in parser.documents for node in walk_json_objects(doc)]
@@ -240,6 +261,14 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
     for hidden in soup.select('script, style, [hidden], [aria-hidden="true"]'):
         hidden.decompose()
     primary_url = validate_listing_url(page_url) if page_url else None
+    sale_notice = _sale_notice(soup) if primary_url else None
+    if require_active and sale_notice is not None:
+        sold = re.fullmatch(
+            r"(?:(?:этот )?автомобиль )?(?:уже )?продан[.!]?",
+            _text(sale_notice),
+            re.IGNORECASE,
+        )
+        raise DromListingClosed(sold=sold is not None)
     cards = {}
     for card in soup.select('[data-ftid="bulls-list_bull"]'):
         link = card.select_one('a[data-ftid="bull_title"][href]')
@@ -286,7 +315,7 @@ def parse_drom_html(html: str, *, page_url: str | None = None) -> list[CarListin
                     ),
                 )
             if record["source_url"] == primary_url:
-                _add_detail(record, soup)
+                _add_detail(record, soup, sale_notice)
             listings[record["external_id"]] = normalize_listing(record, source="drom")
         except (ValueError, TypeError, KeyError):
             continue

@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
-from app.parsers.drom import parse_drom_html, validate_listing_url
+from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.providers.drom import DromProvider, append_search_filters
 from app.services.leasing_selection import score_listing
@@ -166,6 +166,28 @@ async def test_search_in_stock_excludes_unavailable_detail(banner: str) -> None:
     provider = DromProvider(transport=httpx.MockTransport(handler))
     assert await provider.search(CarSearchFilters(search_in_stock=True)) == []
     assert (await provider.get_listing_by_url(URL)).source_url == URL
+
+
+def test_archived_drom_without_price_still_reports_withdrawal() -> None:
+    """Распознаёт архив без цены и не делает вывода о состоявшейся продаже."""
+    html = '<div data-ftid="prevent_sold_archived-title">Автомобиль снят с продажи</div>'
+    with pytest.raises(DromListingClosed) as error:
+        parse_drom_html(html, page_url=URL, require_active=True)
+    assert not error.value.sold
+
+
+def test_active_drom_ignores_unrelated_sale_notices() -> None:
+    """Исключает скрытые отметки, рекомендации, описание и предложение привоза."""
+    banner = '<div data-ftid="prevent_sold-title">Автомобиль продан</div>'
+    html = (
+        ld(vehicle())
+        + f"<div hidden>{banner}</div>"
+        + f'<div data-ftid="bulls-list_bull">{banner}</div>'
+        + '<div data-ftid="bulletin-description">Автомобиль снят с продажи</div>'
+        + '<div data-ftid="bulletin-location-banner">Услуга покупки и привоза авто</div>'
+    )
+    (car,) = parse_drom_html(html, page_url=URL, require_active=True)
+    assert car.source_url == URL
 
 
 def test_detail_reads_drom_seller_from_profile_link() -> None:

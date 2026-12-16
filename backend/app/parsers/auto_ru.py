@@ -476,20 +476,35 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
     return list(result.values())
 
 
+class AutoRuListingSold(InvalidListing):
+    """Авто.ру явно пометил автомобиль в карточке как проданный."""
+
+
+def _check_sale_status(page: BeautifulSoup, page_url: str | None) -> None:
+    """Проверяет только заголовок статуса самой карточки, исключая текст продавца."""
+    if not page_url or not listing_path(urlsplit(page_url).path):
+        return
+    title = page.select_one('[class*="CardSold__title"]')
+    if title and re.search(
+        r"\bавтомобиль\s+(?:уже\s+)?продан\b",
+        title.get_text(" ", strip=True),
+        re.IGNORECASE,
+    ):
+        raise AutoRuListingSold("Автомобиль уже продан")
+
+
 def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarListing]:
-    """Разбирает страницу Auto.ru по приоритету JSON-LD и HTML."""
+    """Разбирает JSON-LD и HTML, отклоняя карточки с явной отметкой о продаже."""
+    locations = BeautifulSoup(html, "html.parser")
+    for hidden in locations.select('script, style, [hidden], [aria-hidden="true"]'):
+        hidden.decompose()
+    _check_sale_status(locations, page_url)
     try:
         listings = parse_jsonld_listings(html)
     except InvalidListing:
-        soup = BeautifulSoup(html, "html.parser")
-        for hidden in soup.select('script, style, [hidden], [aria-hidden="true"]'):
-            hidden.decompose()
-        return _visible_listings(soup, page_url)
+        return _visible_listings(locations, page_url)
     if not listings and "ListingItemUniversal-" in html:
-        soup = BeautifulSoup(html, "html.parser")
-        for hidden in soup.select('script, style, [hidden], [aria-hidden="true"]'):
-            hidden.decompose()
-        return _visible_listings(soup, page_url)
+        return _visible_listings(locations, page_url)
     facts = VehicleFactsParser()
     facts.feed(html)
     # Detail facts belong to the primary vehicle, never recommendation Offers.
@@ -506,9 +521,6 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
             ),
             None,
         )
-    locations = BeautifulSoup(html, "html.parser")
-    for hidden in locations.select('script, style, [hidden], [aria-hidden="true"]'):
-        hidden.decompose()
     cities = {}
     for location_card in locations.select(
         '.ListingItem, [class^="ListingItem-"], [class*=" ListingItem-"]'

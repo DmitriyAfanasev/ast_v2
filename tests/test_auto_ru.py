@@ -7,6 +7,7 @@ Fixtures embedded here to keep changes within the three authorized files.
 import asyncio
 import json
 from decimal import Decimal
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -536,8 +537,6 @@ def test_seller_equipment_columns_are_not_confused_with_services() -> None:
 
 
 def test_description_contacts_and_recommendation_isolation():
-    import json
-
     recommendation = {
         "@type": "Offer",
         "url": URL,
@@ -574,7 +573,7 @@ def test_public_equipment_list_keeps_options_not_category_counts():
 @pytest.mark.parametrize(
     "model_link,expected_path",
     [
-        ('<a href="/cars/mazda/cx_5/all/">Mazda CX-5</a>', "/rossiya/cars/mazda/cx_5/all/"),
+        ('<a href="/cars/mazda/mx_30/all/">Mazda MX-30</a>', "/rossiya/cars/mazda/mx_30/all/"),
         ("", "/rossiya/cars/mazda/all/"),
     ],
 )
@@ -592,7 +591,7 @@ async def test_search_uses_all_russia_even_when_model_route_is_resolved(
         return []
 
     monkeypatch.setattr(provider, "fetch_listings", fetch)
-    await provider.search(CarSearchFilters(brand="Mazda", model="CX-5", sort_by_price=True))
+    await provider.search(CarSearchFilters(brand="Mazda", model="MX-30", sort_by_price=True))
     assert all(url.startswith("https://auto.ru/rossiya/cars/") for url in requested)
     assert expected_path in requested[-1]
     assert "sort=price-asc" in requested[-1]
@@ -620,8 +619,6 @@ async def test_auto_ru_search_uses_undiscounted_prices_and_recent_filter():
     await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
         CarSearchFilters(search_recent_days=14, search_max_mileage_km=10_000, year_from=2026)
     )
-    from urllib.parse import parse_qs
-
     query = parse_qs(requests[-1].url.query.decode())
     assert query == {
         "with_discount": ["false"],

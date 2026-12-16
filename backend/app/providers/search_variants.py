@@ -12,19 +12,27 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.model_identity import is_catalog_variant, resolve_catalog_model
 
 log = logging.getLogger(__name__)
 
 
 def engine_query(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос по марке и мощности, сохраняя исходные критерии для проверки карточек."""
+    filters = resolve_catalog_model(filters)
     if filters.model_year is not None:
         return filters.with_catalog_engine(None)
     engine = filters.catalog_engine
     if engine is None:
         return filters
     query = filters.model_copy()
-    if engine.power_hp and query.power_hp is None and not e_class_search_indexes(filters):
+    if (
+        engine.power_hp
+        and filters.generation is None
+        and query.power_hp is None
+        and not e_class_search_indexes(filters)
+        and not is_catalog_variant(filters.brand, filters.model)
+    ):
         query.model = None
     if not query.fuel_type and len(engine.marketplace_fuels) == 1:
         query.fuel_type = engine.marketplace_fuels[0]
@@ -37,6 +45,7 @@ async def search_with_engine(
     search: Callable[[CarSearchFilters], Awaitable[list[CarListing]]],
 ) -> list[CarListing]:
     """Дополняет выдачу поиском по модели, если версия не видна среди найденных машин."""
+    filters = resolve_catalog_model(filters)
     query = engine_query(filters)
     if query.catalog_engine is None:
         return await search_e_class_variants(query, search)

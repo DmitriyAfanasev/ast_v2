@@ -1,0 +1,210 @@
+"""Уточнение названия модели по общему набору имён для площадок."""
+
+import re
+from collections.abc import Iterator
+from functools import lru_cache
+
+from app.domain.generations import resolve_generation, split_generation
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import model_comparison_key
+from app.providers.auto_ru_catalog import AUTO_RU_MODELS
+from app.providers.drom_catalog import DROM_MODELS
+
+
+def _catalog_names() -> dict[str, dict[str, str]]:
+    """Индексирует имена внутри марки, оставляя выбор URL конкретной площадке."""
+    names: dict[str, dict[str, str]] = {}
+    for brand, model in AUTO_RU_MODELS | DROM_MODELS:
+        names.setdefault(brand, {}).setdefault(model_comparison_key(brand, model), model)
+    return names
+
+
+_NAMES = _catalog_names()
+
+
+def catalog_models() -> Iterator[tuple[str, str]]:
+    """Перечисляет пары марки и модели без повторов из-за разного написания."""
+    for brand, names in _NAMES.items():
+        for model in names.values():
+            yield brand, model
+
+
+def _catalog_slugs() -> dict[tuple[str, str, str], str]:
+    """Сопоставляет код из URL с моделью, если у страницы нет нескольких названий."""
+    slugs: dict[tuple[str, str, str], str] = {}
+    for source, catalog in (("auto_ru", AUTO_RU_MODELS), ("drom", DROM_MODELS)):
+        for (brand, name), path in catalog.items():
+            slug = model_comparison_key(brand, path.split("/")[1])
+            if slug in _NAMES[brand] or brand in {"Ferrari", "Lexus"}:
+                continue
+            key = source, brand, slug
+            slugs[key] = name if slugs.get(key, name) == name else ""
+    return {key: name for key, name in slugs.items() if name}
+
+
+_SLUGS = _catalog_slugs()
+
+
+def _model_families() -> dict[tuple[str, str], set[str]]:
+    """Связывает полные имена с их префиксами по границам слов, включая Pro Max."""
+    families: dict[tuple[str, str], set[str]] = {}
+    for brand, names in _NAMES.items():
+        for key, name in names.items():
+            tokens = re.sub(r"(?<=\d)(?=[xXlL]$)", " ", name).split()
+            for end in range(1, len(tokens)):
+                base = model_comparison_key(brand, " ".join(tokens[:end]))
+                if base != key:
+                    families.setdefault((brand, base), set()).add(key)
+    return families
+
+
+_FAMILIES = _model_families()
+_VARIANTS = {
+    (brand, key)
+    for (brand, base), keys in _FAMILIES.items()
+    if base in _NAMES[brand]
+    for key in keys
+}
+
+
+def is_catalog_variant(brand: str | None, model: str | None) -> bool:
+    """Проверяет, что запрос уже указывает конкретную версию семейства."""
+    return bool(brand and model and (brand, model_comparison_key(brand, model)) in _VARIANTS)
+
+
+def variant_key(brand: str, model: str, suffix: str) -> str | None:
+    """Возвращает ключ только для зарегистрированного продолжения модели данной марки."""
+    base = model_comparison_key(brand, model)
+    combined = model_comparison_key(brand, f"{model} {suffix}")
+    return combined if combined in _FAMILIES.get((brand, base), ()) else None
+
+
+@lru_cache(maxsize=1024)
+def _variant_pattern(brand: str, base: str) -> re.Pattern[str]:
+    """Ставит длинные названия первыми, чтобы Pro не перекрывал Pro Max."""
+    versions = _FAMILIES[brand, base]
+    expressions = []
+    for key in sorted(versions, key=len, reverse=True):
+        name = _NAMES[brand][key]
+        words = re.split(r"[\s_-]+|(?<=\d)(?=[xXlL]$)", name)
+        pattern = r"[ \t_‑–-]*".join(re.escape(word) for word in words)
+        expressions.append(pattern)
+    if brand == "Mercedes-Benz" and base == "gls":
+        expressions.append(r"Maybach[\s-]*GLS|GLS[\s-]*Maybach")
+    if brand == "Mercedes-Benz" and base == "s":
+        expressions.append(r"Maybach[\s-]*S(?:[\s-]*Class)?|S[\s-]*Class[\s-]*Maybach")
+    return re.compile(r"(?<!\w)(?:" + "|".join(expressions) + r")(?!\w)", re.I)
+
+
+def _explicit_variant(brand: str, base: str, text: str) -> str | None:
+    """Уточняет семейство только при однозначном упоминании версии в тексте."""
+    if not text or (brand, base) not in _FAMILIES:
+        return None
+    if brand == "Volkswagen":
+        text = re.sub(r"\b(?:terramont|террамонт|терамонт)", "Teramont", text, flags=re.I)
+    if brand == "Chery":
+        text = re.sub(r"\bтигг?о", "Tiggo", text, flags=re.I)
+    if brand == "Voyah":
+        text = re.sub(r"\b(?:free|фри)\s*(?:\+|плюс\b)", "Free Plus", text, flags=re.I)
+    if brand == "Mercedes-Benz":
+        text = re.sub(r"\bмайбах\b", "Maybach", text, flags=re.I)
+    if brand in {"Mercedes-Benz", "Porsche"}:
+        text = re.sub(r"\b(?:купе|coupé)\b", "Coupe", text, flags=re.I)
+    if brand == "Land Rover":
+        text = re.sub(r"\bре[йи]?ндж\s*ровер\s*спорт\b", "Range Rover Sport", text, flags=re.I)
+    text = re.sub(r"\bпро\b", "Pro", text, flags=re.I)
+    text = re.sub(r"\bмакс\b", "Max", text, flags=re.I)
+    text = re.sub(r"\b(?:х|икс)\b", "X", text, flags=re.I)
+    variants = set()
+    for match in _variant_pattern(brand, base).finditer(text):
+        before = text[max(0, match.start() - 50) : match.start()]
+        if re.search(r"\b(?:не|кроме|без|исключая|или|либо|желательно)\s*$", before, re.I):
+            continue
+        after = text[match.end() : match.end() + 40]
+        if re.match(r"\s+(?:или|либо|не нужен|не нужна|не брать)\b", after, re.I):
+            continue
+        # M Sport и R-Line обозначают пакеты оснащения.
+        if brand == "BMW" and re.match(r"[\s-]*sport\b", after, re.I):
+            continue
+        if re.match(r"[\s-]*line\b", after, re.I):
+            continue
+        variants.add(model_comparison_key(brand, match[0]))
+    return variants.pop() if len(variants) == 1 else None
+
+
+def resolve_catalog_model(filters: CarSearchFilters) -> CarSearchFilters:
+    """Уточняет модель до поиска, сохраняя исходные фильтры и отдельные условия по мотору."""
+    return _resolve_variant(resolve_generation(filters))
+
+
+def _resolve_variant(filters: CarSearchFilters) -> CarSearchFilters:
+    """Выбирает вариант семейства до привязки выпусков к окончательной модели."""
+    brand, model = filters.brand, filters.model
+    if not brand or not model or brand in {"Lexus", "Ferrari"}:
+        return filters
+    base = model_comparison_key(brand, model)
+    names = _NAMES.get(brand, {})
+    if (brand, base) not in _FAMILIES and (brand, base) not in _VARIANTS:
+        return filters
+    stated = _explicit_variant(brand, base, filters.search_request)
+    fields = {"modification": filters.modification, "trim": filters.trim}
+    candidates = {
+        field: key
+        for field, value in fields.items()
+        if value and (key := variant_key(brand, model, value))
+    }
+    if filters.modification and filters.trim:
+        suffix = f"{filters.modification} {filters.trim}"
+        if combined := variant_key(brand, model, suffix):
+            candidates = dict.fromkeys(fields, combined)
+    if len(set(candidates.values())) == 1:
+        candidate = next(iter(candidates.values()))
+        if not stated or candidate in _FAMILIES.get((brand, stated), ()):
+            stated = candidate
+    key = stated or base
+    if key not in names:
+        return filters
+    updates: dict[str, str | None] = {}
+    if names[key] != model:
+        updates["model"] = names[key]
+    for field, candidate in candidates.items():
+        if candidate == key:
+            updates[field] = None
+    result = filters.model_copy(update=updates) if updates else filters
+    if key != base:
+        # У версии могут быть собственные коды и выпуски, например GLE Coupe C167.
+        return resolve_generation(result.with_generation(None))
+    return result
+
+
+def catalog_listing_model(listing: CarListing) -> str:
+    """Уточняет модель из URL семейства по заголовку самой карточки."""
+    brand = listing.brand
+    name, _ = split_generation(brand, listing.model)
+    slug = model_comparison_key(brand, name)
+    model = _SLUGS.get((listing.source, brand, slug), name)
+    base = model_comparison_key(brand, model)
+    if (
+        brand == "Voyah"
+        and base == "free"
+        and (
+            re.search(r"\bFree\s*\+", listing.title, re.I)
+            or (
+                listing.source == "auto_ru"
+                and re.search(r"\bFree\s+I\s+Рестайлинг\s+2\b", listing.title, re.I)
+            )
+        )
+    ):
+        return "Free Plus"
+    if (
+        brand == "Mercedes-Benz"
+        and base in {"gls", "s"}
+        and re.search(
+            r"\b(?:Maybach|Майбах)\b",
+            listing.title,
+            re.I,
+        )
+    ):
+        return "Maybach GLS" if base == "gls" else "Maybach S-Class"
+    stated = _explicit_variant(brand, base, listing.title)
+    return _NAMES[brand].get(stated, model) if stated else model

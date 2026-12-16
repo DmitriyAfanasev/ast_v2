@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from app.domain.generation_catalog import model_generations
 from app.domain.mercedes import (
     E_CLASS,
     e_class_search_indexes,
@@ -23,6 +24,7 @@ from app.domain.taxonomy import (
 from app.domain.vehicle_request import catalog_model_year
 from app.providers.auto_ru_catalog import AUTO_RU_E_CLASS_INDEXES, AUTO_RU_MODELS
 from app.providers.drom_catalog import DROM_MODELS
+from app.providers.model_identity import resolve_catalog_model, variant_key
 
 type Marketplace = Literal["auto_ru", "drom"]
 
@@ -40,10 +42,6 @@ _MODEL_PATHS = {
 _BRAND_SLUGS = {
     provider: {brand: path.split("/", 1)[0] for (brand, _), path in catalog.items()}
     for provider, catalog in _CATALOGS.items()
-}
-_GENERATION_PATHS: dict[Marketplace, dict[tuple[str, str, str], str]] = {
-    "auto_ru": {("Audi", "q7", "G8"): "audi/q7/25061062"},
-    "drom": {("Audi", "q7", "G8"): "audi/q7/generation3"},
 }
 
 
@@ -70,8 +68,11 @@ def catalog_model_path(
     if brand == "Lexus" and (variant := lexus_search_variant(model, modification)):
         if path := paths.get((brand, variant)):
             return path
-    if brand == "Mercedes-Benz" and (variant := g_class_amg_model(model, modification)):
+    elif brand == "Mercedes-Benz" and (variant := g_class_amg_model(model, modification)):
         if path := paths.get((brand, model_comparison_key(brand, variant))):
+            return path
+    elif modification and (variant := variant_key(brand, model, modification)):
+        if path := paths.get((brand, variant)):
             return path
     if path := paths.get((brand, key)):
         return path
@@ -82,14 +83,60 @@ def catalog_model_path(
     return None
 
 
+def _route_filters(filters: CarSearchFilters) -> CarSearchFilters:
+    """Дополняет маршрут по подтверждённому индексу модельного года при отсутствии явного."""
+    filters = resolve_catalog_model(filters)
+    if filters.generation or not filters.brand or not filters.model:
+        return filters
+    if entry := catalog_model_year(filters):
+        labels = {label.strip().upper() for label in entry.generation_labels}
+        generations = [
+            generation
+            for generation in model_generations(filters.brand, filters.model)
+            if labels.intersection(generation.codes)
+        ]
+        if len(generations) == 1:
+            return filters.with_generation(generations[0])
+    return filters
+
+
+def auto_ru_generation_paths(filters: CarSearchFilters) -> tuple[str, ...]:
+    """Возвращает выпуски одного поколения от последнего рестайлинга к исходному."""
+    filters = _route_filters(filters)
+    generation = filters.generation
+    if not generation:
+        return ()
+    model = filters.model
+    if filters.brand == "Lexus" and model:
+        model = lexus_model_family(model_comparison_key(filters.brand, model)) or model
+    path = catalog_model_path(filters.brand, model, "auto_ru")
+    if not path:
+        return ()
+    ids = generation.auto_ru_ids
+    if filters.restyling == "any":
+        ids = ids[1:]
+    elif isinstance(filters.restyling, int):
+        ids = ids[filters.restyling : filters.restyling + 1]
+    return tuple(f"{path}/{identifier}" for identifier in reversed(ids))
+
+
 def catalog_search_path(filters: CarSearchFilters, provider: Marketplace) -> str | None:
     """Выбирает проверенный маршрут семейства, поколения или модификации."""
-    if entry := catalog_model_year(filters):
-        brand = filters.brand or ""
-        model = model_comparison_key(brand, filters.model or "")
-        for label in entry.generation_labels:
-            if path := _GENERATION_PATHS[provider].get((brand, model, label)):
-                return path
+    filters = _route_filters(filters)
+    if filters.generation:
+        if provider == "auto_ru":
+            paths = auto_ru_generation_paths(filters)
+            if paths:
+                return paths[0]
+        else:
+            path = catalog_model_path(
+                filters.brand,
+                filters.model,
+                provider,
+                modification=filters.modification,
+            )
+            if path:
+                return f"{path}/generation{filters.generation.number}"
     if filters.generation_code and filters.brand == "Toyota" and filters.model == "Camry":
         return "toyota/camry"
     indexes = e_class_search_indexes(filters)
@@ -126,7 +173,10 @@ def find_model_route(
         if parts.scheme != "https" or parts.netloc != host:
             continue
         if provider == "drom":
-            match = re.fullmatch(rf"/(?:[a-z0-9-]+/)?{re.escape(brand)}/([a-z0-9_-]+)/", parts.path)
+            match = re.fullmatch(
+                rf"/(?:[a-z0-9-]+/)?{re.escape(brand)}/([a-z0-9_~-]+)/",
+                parts.path,
+            )
         else:
             match = re.fullmatch(
                 rf"/(?:[a-z0-9_-]+/)?cars/{re.escape(brand)}/([a-z0-9_-]+)/(?:all|used|new)/",

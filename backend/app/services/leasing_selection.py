@@ -6,6 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from app.domain.fuel import matches_fuel
+from app.domain.generations import matches_generation, resolve_generation
 from app.domain.location import matches_city
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -27,6 +28,7 @@ from app.domain.vehicle_request import (
     generation_labels,
     matches_model_year,
 )
+from app.providers.model_identity import catalog_listing_model
 
 
 class VatStatus(StrEnum):
@@ -273,12 +275,13 @@ def matches_required_evidence(
 
 def _matches_model(listing: CarListing, requested_model: str, modification: str | None) -> bool:
     """Сверяет модель, обозначения семейства и индекс модификации."""
-    if matches_model_name(listing.brand, requested_model, listing.model, listing.title):
+    model = catalog_listing_model(listing)
+    if matches_model_name(listing.brand, requested_model, model, listing.title):
         return True
     if listing.brand == "Ferrari":
         return False
     requested = model_comparison_key(listing.brand, requested_model)
-    actual = model_comparison_key(listing.brand, listing.model)
+    actual = model_comparison_key(listing.brand, model)
     badge_match = re.match(r"^(\d{3})(?=\s|$)", modification or "")
     requested_full = (
         requested + badge_match[1]
@@ -311,6 +314,9 @@ def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
 
 def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
     """Проверяет пригодные факты и обязательные ограничения запроса перед оценкой пожеланий."""
+    filters = resolve_generation(filters)
+    if not matches_generation(listing, filters):
+        return None
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         return None
     if (

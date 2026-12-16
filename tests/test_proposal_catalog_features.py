@@ -1,13 +1,16 @@
+from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
 
 import pytest
+from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.quote_contacts import QuoteContacts
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment
 from app.quotes.models import QuoteBranding
 from app.services.leasing_selection import LeasingCandidate, VatStatus
+from app.services.leasing_workflow import prepare_offer
 from PIL import Image
 from pypdf import PdfReader
 
@@ -152,12 +155,6 @@ def test_long_equipment_list_prints_only_key_options() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_engine_catalog")
 async def test_offer_is_not_created_without_actual_equipment(monkeypatch):
-    from datetime import datetime
-
-    from app.core.config import Settings
-    from app.domain.schemas import CarSearchFilters
-    from app.services.leasing_workflow import prepare_offer
-
     car = CarListing(
         source="auto_ru",
         external_id="1",

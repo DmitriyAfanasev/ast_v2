@@ -22,6 +22,7 @@ from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import (
+    auto_ru_generation_paths,
     catalog_brand_slug,
     catalog_model_path,
     catalog_search_path,
@@ -298,6 +299,22 @@ class AutoRuProvider:
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
+        routes = auto_ru_generation_paths(filters)
+        if not routes:
+            return await self._search_page(filters, slug, catalog_search_path(filters, "auto_ru"))
+        listings: dict[str, CarListing] = {}
+        for route in routes:
+            for listing in await self._search_page(filters, slug, route):
+                listings.setdefault(listing.external_id, listing)
+        return list(listings.values())
+
+    async def _search_page(
+        self,
+        filters: CarSearchFilters,
+        slug: str | None,
+        route: str | None,
+    ) -> list[CarListing]:
+        """Читает страницу выпуска с возвратом к более общей выдаче при HTTP 404."""
         base_path, brand_path = build_brand_path(
             filters,
             f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
@@ -305,7 +322,7 @@ class AutoRuProvider:
         path = brand_path
         brand_slug = brand_path.removeprefix(base_path).strip("/")
         brand_listings = None
-        if route := catalog_search_path(filters, "auto_ru"):
+        if route:
             path = base_path + route + "/"
             brand_path = base_path + route.split("/", 1)[0] + "/"
             family = catalog_model_path(filters.brand, filters.model, "auto_ru")

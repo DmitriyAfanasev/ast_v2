@@ -12,6 +12,7 @@ from app.accounts.models import AccountIdentity, AccountProfile, SessionUser, Si
 from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
+from app.api.dependencies import require_mail_history
 from app.api.main import app
 from app.core.config import Settings
 from app.core.security import hash_password, session_hash, verify_password
@@ -20,6 +21,7 @@ from app.quotes.models import Quote, Status
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QuoteQuotaExceeded
 from app.quotes.user_ports import UserQuotes
 from app.services.mailbox import Mailbox
+from fastapi import HTTPException
 
 
 class MemoryAuth:
@@ -573,9 +575,6 @@ async def test_same_origin_with_port_and_cross_site_writes(monkeypatch, dishka_o
 @pytest.mark.asyncio
 async def test_permission_check_is_independent_of_role_name() -> None:
     """Разрешает доступ по праву независимо от присвоенной роли."""
-    from app.api.dependencies import require_mail_history
-    from fastapi import HTTPException
-
     user: SessionUser = {
         "id": uuid4(),
         "email": "user@example.com",

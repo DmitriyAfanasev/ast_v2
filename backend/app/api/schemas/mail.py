@@ -1,10 +1,23 @@
 """HTTP-схемы почты."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.services.offer_progress import OfferStage, ProviderProgress
+
+
+class MailCancelRequest(BaseModel):
+    """Содержит идентификатор письма для отмены поиска."""
+
+    message_id: str = Field(min_length=1, max_length=1000)
+
+
+class MailCancelResponse(BaseModel):
+    """Подтверждает снятие заявки с обработки."""
+
+    status: Literal["cancelled"] = "cancelled"
 
 
 class MailRetryRequest(BaseModel):

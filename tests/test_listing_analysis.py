@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 from app.domain.schemas import CarListing
-from app.llm.listing_analysis import analyze_listing
+from app.llm.listing_analysis import analyze_listing, explicit_price_vat
 from app.services.leasing_selection import VatStatus
 
 
@@ -162,8 +162,6 @@ async def test_reject_invalid_schema_response():
     ],
 )
 def test_explicit_vat_from_actual_listing_wording(text, expected):
-    from app.llm.listing_analysis import explicit_price_vat
-
     status, evidence = explicit_price_vat(text)
     assert status == expected
     assert (evidence in text and evidence) if status != VatStatus.UNKNOWN else not evidence

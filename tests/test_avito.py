@@ -152,6 +152,33 @@ def test_slide_urls_are_validated_and_deduplicated() -> None:
     assert car.photos == [PHOTO]
 
 
+def test_video_posters_do_not_return_through_other_sources() -> None:
+    """Исключает обложки из всех источников, сохраняя порядок обычных фотографий."""
+    html = CARD.replace(
+        "</head>",
+        f"""
+        <meta property="og:image" content="{PHOTO}-player">
+        <script type="application/ld+json">
+        {{"@type":"Product","image":["{PHOTO}-live","{PHOTO}-preview","{PHOTO}-side",
+          {{"@type":"VideoObject","thumbnailUrl":"{PHOTO}-duplicate"}},"{PHOTO}-duplicate"],
+          "video":{{"@type":"VideoObject","thumbnailUrl":["{PHOTO}-json"]}}}}
+        </script></head>""",
+    ).replace(
+        '<div data-marker="item-view/main-gallery">',
+        f"""<div data-marker="item-view/main-gallery">
+        <div data-marker="video-preview"><img src="{PHOTO.removeprefix("https:")}-preview"></div>
+        <video poster="{PHOTO}-player"></video>
+        <img src="{PHOTO}-json">""",
+    )
+    listing = parse_avito_listing(
+        Selector(html),
+        page_url=URL,
+        gallery_urls=[PHOTO, PHOTO + "-preview", PHOTO + "-player"],
+        video_urls=[PHOTO + "-live"],
+    )
+    assert listing.photos == [PHOTO, PHOTO + "-side"]
+
+
 def test_avito_thumbnail_is_not_a_cover(monkeypatch: pytest.MonkeyPatch) -> None:
     """Миниатюра из галереи не подменяет крупное фото на обложке."""
     data = BytesIO()
@@ -417,18 +444,21 @@ async def test_scrapling_persistent_profile(
     gallery = f"""
         <ul role="listbox"></ul>
         <div id="gallery-slider"><img src="{PHOTO}0"></div>
+        <meta property="og:image" content="{PHOTO}-poster">
         <script>
         document.cookie = 'session_test=warm; Path=/; Secure';
         const list = document.querySelector('[role="listbox"]');
-        for (let i = 0; i < 8; i++) {{
+        for (let i = 0; i < 9; i++) {{
             const option = document.createElement('li');
             option.setAttribute('role', 'option');
             option.setAttribute('aria-selected', String(i === 0));
+            if (i === 1) option.setAttribute('aria-label', 'Смотреть видео');
             option.innerHTML = '<button><img src="{PHOTO}-thumb' + i + '"></button>';
             option.querySelector('button').onclick = () => {{
                 list.querySelector('[aria-selected=true]').setAttribute('aria-selected', 'false');
                 option.setAttribute('aria-selected', 'true');
-                document.querySelector('#gallery-slider img').src = '{PHOTO}' + i;
+                const image = document.querySelector('#gallery-slider img');
+                image.src = '{PHOTO}' + (i === 1 ? '-poster' : i - 1);
             }};
             list.append(option);
         }}
@@ -681,3 +711,23 @@ def test_gallery_starts_with_selected_slide() -> None:
     urls: list[str] = []
     collect_gallery_photos(page, url=URL, urls=urls)
     assert urls == ["front", "side", "rear", "wheel"]
+
+
+def test_gallery_removes_neighbor_after_video_is_selected() -> None:
+    """Убирает обложку, которую удалось опознать лишь при открытии соседнего слайда."""
+    page = MagicMock(spec=Page)
+    page.url = URL
+    options, slides = MagicMock(), MagicMock()
+    page.locator.return_value.first.locator.side_effect = [slides, options]
+    options.count.return_value = 3
+    options.nth.return_value.get_attribute.return_value = "true"
+    slides.evaluate_all.side_effect = [
+        ["rear", "front", "poster"],
+        ["front", {"poster": "poster"}, "rear"],
+        ["poster", "rear", "front"],
+    ]
+    urls: list[str] = []
+    videos: list[str] = []
+    collect_gallery_photos(page, url=URL, urls=urls, video_urls=videos)
+    assert urls == ["front", "rear"]
+    assert videos == ["poster"]

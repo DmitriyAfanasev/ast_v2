@@ -1,0 +1,221 @@
+"""Проверки уточнения модели до запроса и после чтения карточек."""
+
+import json
+from decimal import Decimal
+from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
+
+import pytest
+from app.core.config import Settings
+from app.domain.catalog_engine import CatalogEngine
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.parsers.drom import validate_listing_url
+from app.providers.auto_ru import AutoRuProvider
+from app.providers.auto_ru_catalog import AUTO_RU_MODELS
+from app.providers.drom import DromProvider
+from app.providers.drom_catalog import DROM_MODELS
+from app.providers.model_identity import resolve_catalog_model
+from app.providers.model_routes import Marketplace, catalog_search_path
+from app.services import leasing_workflow as workflow
+from app.services.leasing_selection import score_listing
+
+
+def test_catalog_names_round_trip() -> None:
+    """Каждая пара справочника доступна по полному имени, включая составные марки."""
+    catalogs: dict[Marketplace, dict[tuple[str, str], str]] = {
+        "auto_ru": AUTO_RU_MODELS,
+        "drom": DROM_MODELS,
+    }
+    for provider, catalog in catalogs.items():
+        for (brand, model), path in catalog.items():
+            filters = CarSearchFilters(brand=f"{brand} {model}")
+            assert catalog_search_path(filters, provider) == path, (provider, brand, model)
+            separate = CarSearchFilters(brand=brand, model=model)
+            assert catalog_search_path(separate, provider) == path, (provider, brand, model)
+
+
+@pytest.mark.parametrize(
+    ("brand", "model", "suffix", "expected"),
+    [
+        ("VW", "Terramont", "Pro", "Teramont Pro"),
+        ("VW", "Терамонт", "Х", "Teramont X"),
+        ("Volkswagen", "Tiguan", "Allspace", "Tiguan Allspace"),
+        ("Haval", "F7", "X", "F7x"),
+        ("Chery", "Tiggo 7", "Pro Max", "Tiggo 7 Pro Max"),
+        ("Chery", "Тигго 8 Про", "Макс", "Tiggo 8 Pro Max"),
+        ("Geely", "Atlas", "Pro", "Atlas Pro"),
+        ("Land Rover", "Range Rover", "Sport", "Range Rover Sport"),
+        ("Toyota", "Land Cruiser", "Prado", "Land Cruiser Prado"),
+    ],
+)
+def test_split_model_variant(
+    brand: str,
+    model: str,
+    suffix: str,
+    expected: str,
+) -> None:
+    """Собирает имя из двух полей, не меняет исходный запрос и сохраняет комплектацию."""
+    filters = CarSearchFilters(brand=brand, model=model, modification=suffix, trim="Premium")
+    result = resolve_catalog_model(filters)
+    assert result.model == expected and result.modification is None
+    assert result.trim == "Premium"
+    assert resolve_catalog_model(result) == result
+    assert filters.modification == suffix
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Нужен VW Teramont",
+        "Нужен VW Teramont, не Teramont Pro",
+        "Teramont Pro или Teramont X",
+        "Teramont Pro, Teramont X",
+        "Teramont, комплектация ProLine",
+    ],
+)
+def test_no_guessing_from_ambiguous_request(text: str) -> None:
+    """Не выбирает версию из отрицания, альтернатив или части названия комплектации."""
+    filters = CarSearchFilters(brand="VW", model="Terramont", search_request=text)
+    assert catalog_search_path(filters, "auto_ru") == "volkswagen/teramont"
+    assert catalog_search_path(filters, "drom") == "volkswagen/teramont"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("BMW X5", "BMW X5 M Sport"),
+        ("Volkswagen Golf", "Volkswagen Golf R-Line"),
+        ("Mercedes-Benz GLE", "Mercedes-Benz GLE AMG Line"),
+    ],
+)
+def test_equipment_package_is_not_a_model_variant(name: str, text: str) -> None:
+    """Сохраняет базовую модель при упоминании спортивного пакета в письме."""
+    filters = CarSearchFilters(brand=name, search_request=text)
+    assert resolve_catalog_model(filters).model == filters.model
+
+
+def test_model_suffix_spans_modification_and_trim() -> None:
+    """Собирает Pro Max за один проход даже при разделении на два поля."""
+    filters = CarSearchFilters(brand="Chery", model="Tiggo 7", modification="Pro", trim="Max")
+    resolved = resolve_catalog_model(filters)
+    assert resolved.model == "Tiggo 7 Pro Max"
+    assert resolved.modification is None and resolved.trim is None
+    assert resolve_catalog_model(resolved) == resolved
+
+
+@pytest.mark.parametrize(
+    ("brand", "code", "model"),
+    [
+        ("Audi", "q4_sportback", "Q4 Sportback e-tron"),
+        ("Mercedes-Benz", "gle_klasse_coupe", "GLE Coupe"),
+        ("BMW", "2activetourer", "2-Series Active Tourer"),
+    ],
+)
+def test_model_code_in_auto_ru_card(brand: str, code: str, model: str) -> None:
+    """Проверяет соответствие кода из URL полному имени модели из заявки."""
+    listing = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand=brand,
+        model=code,
+        price=Decimal(5000000),
+        country="RU",
+        currency="RUB",
+    )
+    assert score_listing(listing, CarSearchFilters(brand=brand, model=model)) is not None
+
+
+def test_drom_ceed_listing_url() -> None:
+    """Принимает используемую Дромом тильду в коде модели Kia Ceed."""
+    url = "https://auto.drom.ru/moscow/kia/cee~d/123456789.html"
+    assert validate_listing_url(url) == url
+
+
+def test_suffix_must_belong_to_brand_and_model() -> None:
+    """Не назначает Volkswagen Atlas версию Atlas Pro другой марки."""
+    filters = CarSearchFilters(brand="VW", model="Atlas", trim="Pro")
+    assert resolve_catalog_model(filters).trim == "Pro"
+    assert catalog_search_path(filters, "auto_ru") == "volkswagen/atlas"
+    assert catalog_search_path(filters, "drom") == "volkswagen/atlas"
+
+
+async def test_email_resolves_longest_model_before_engine_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Возвращает пропущенное окончание модели до поиска двигателя и сохраняет его индекс."""
+    client = AsyncMock()
+    client.complete.return_value = json.dumps(
+        {"brand": "Chery", "model": "Tiggo 7", "modification": "1.6T"},
+    )
+    engine = AsyncMock(return_value=None)
+    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "lookup_engine", engine)
+    filters = await workflow._extract_filters("Подберите Чери Тигго 7 Про Макс 1.6T", Settings())
+    assert engine.await_args is not None
+    assert engine.await_args.args[0].model == "Tiggo 7 Pro Max"
+    assert filters.model == "Tiggo 7 Pro Max" and filters.modification == "1.6T"
+
+
+async def test_engine_badge_does_not_replace_catalog_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет маршрут Teramont Pro при наличии трёхзначного индекса двигателя."""
+    providers = {name: AsyncMock() for name in ("auto_ru", "drom")}
+    for provider in providers.values():
+        provider.search.return_value = []
+    monkeypatch.setattr(workflow, "get_provider", providers.__getitem__)
+    filters = CarSearchFilters(brand="VW", model="Terramont Pro", modification="380 TSI")
+    await workflow._search_marketplaces(list(providers), filters, None)
+    for provider in providers.values():
+        provider.search.assert_awaited_once()
+        assert provider.search.await_args.args[0].model == "Teramont Pro"
+
+
+async def test_teramont_variant_reaches_both_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет первый URL с мощностью и отбор по заголовку при общем пути объявления."""
+    filters = CarSearchFilters(
+        brand="VW",
+        model="Terramont",
+        trim="Pro",
+        city="Москва",
+        search_request="Volkswagen Terramont Pro, Москва",
+    ).with_catalog_engine(
+        CatalogEngine(
+            sources=[],
+            power_hp=[272],
+            displacement_cm3=None,
+            marketplace_fuels=[],
+            drive=None,
+        ),
+    )
+    base = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand="Volkswagen",
+        model="teramont",
+        title="Volkswagen Teramont",
+        city="Москва",
+        price=Decimal(5000000),
+        currency="RUB",
+        country="RU",
+    )
+    pro = base.model_copy(update={"external_id": "2", "title": "Volkswagen Teramont Pro II"})
+    other = base.model_copy(update={"external_id": "3", "title": "Volkswagen Teramont X"})
+    drom_pro = pro.model_copy(update={"source": "drom", "model": "teramont_pro"})
+    auto, drom = AutoRuProvider(), DromProvider()
+    fetch_auto = AsyncMock(return_value=[base, pro, other])
+    fetch_drom = AsyncMock(return_value=[base, drom_pro, other])
+    monkeypatch.setattr(auto, "fetch_listings", fetch_auto)
+    monkeypatch.setattr(drom, "_fetch", fetch_drom)
+
+    assert await auto.search(filters) == [pro]
+    assert await drom.search(filters) == [drom_pro]
+    assert urlsplit(fetch_auto.await_args_list[0].args[0]).path == (
+        "/moskva/cars/volkswagen/teramont-pro/all/"
+    )
+    assert (
+        urlsplit(fetch_drom.await_args_list[0].args[0]).path == "/moscow/volkswagen/teramont_pro/"
+    )
+    resolved = resolve_catalog_model(filters)
+    assert resolved.model == "Teramont Pro" and resolved.trim is None
+    assert score_listing(pro, resolved) is not None
+    assert score_listing(other, resolved) is None
+    assert score_listing(base, resolved) is None

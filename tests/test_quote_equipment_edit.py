@@ -15,9 +15,10 @@ from app.api.dependencies import current_user
 from app.api.main import app
 from app.documents.edit_equipment import EquipmentEditError, edit_equipment, read_equipment
 from app.documents.offer import render_offer
+from app.documents.pdf import COMPANY_DETAILS
 from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
-from app.quotes.models import EquipmentVersionConflict, Status
+from app.quotes.models import EquipmentVersionConflict, QuoteBranding, Status
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
 from app.services.leasing_selection import LeasingCandidate, VatStatus
@@ -25,7 +26,12 @@ from test_leasing_workflow import sample_photo
 from test_quotes import MemoryQuotes
 
 
-def original_pdf(equipment: tuple[str, ...] = ("Старая опция",)) -> bytes:
+def original_pdf(
+    equipment: tuple[str, ...] = ("Старая опция",),
+    *,
+    include_company_details: bool = False,
+    branding: QuoteBranding = QuoteBranding.AST,
+) -> bytes:
     """Создаёт готовое КП с указанным оснащением."""
     listing = CarListing(
         source="test",
@@ -41,7 +47,47 @@ def original_pdf(equipment: tuple[str, ...] = ("Старая опция",)) -> b
         LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(120),
         [sample_photo()],
+        branding=branding,
+        include_company_details=include_company_details,
     )
+
+
+def test_company_details_preserved_when_editing_equipment() -> None:
+    """Проверяет вид обеих страниц и сохранение слайда при изменении оснащения."""
+    original = original_pdf(include_company_details=True)
+    assert read_equipment(original)[0] == ["Старая опция"]
+    updated = edit_equipment(original, ["Камера"])
+    assert read_equipment(updated)[0] == ["Камера"]
+    with (
+        pymupdf.open(stream=original_pdf(), filetype="pdf") as plain,
+        pymupdf.open(stream=original, filetype="pdf") as before,
+        pymupdf.open(stream=updated, filetype="pdf") as after,
+        pymupdf.open(COMPANY_DETAILS) as details,
+    ):
+        assert len(plain) == len(details) == 1
+        assert len(before) == len(after) == 2
+        assert before[0].get_pixmap().digest == plain[0].get_pixmap().digest
+        assert "Камера" in after[0].get_text()
+        slide = details[0].get_pixmap().digest
+        assert before[1].get_pixmap().digest == after[1].get_pixmap().digest == slide
+
+
+def test_anonymous_pdf_never_includes_company_details() -> None:
+    """Защищает обезличенный PDF даже при передаче противоречивых настроек."""
+    content = original_pdf(include_company_details=True, branding=QuoteBranding.ANONYMOUS)
+    with pymupdf.open(stream=content, filetype="pdf") as document:
+        assert len(document) == 1
+
+
+def test_unknown_second_page_is_not_editable() -> None:
+    """Сохраняет запрет редактирования произвольных многостраничных документов."""
+    with pymupdf.open(stream=original_pdf(), filetype="pdf") as document:
+        document.new_page()
+        content = document.tobytes()
+    with pytest.raises(EquipmentEditError):
+        read_equipment(content)
+    with pytest.raises(EquipmentEditError):
+        edit_equipment(content, [])
 
 
 def test_wrapped_equipment_counts_as_one_option() -> None:

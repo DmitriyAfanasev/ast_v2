@@ -1,4 +1,4 @@
-"""Интерфейсы чтения и повторной обработки почтовых заявок."""
+"""Интерфейсы чтения и управления обработкой почтовых заявок."""
 
 from datetime import date
 from typing import Protocol
@@ -21,6 +21,14 @@ class MailHistory(Protocol):
 
     async def attachment(self, message_id: str) -> bytes | None:
         """Возвращает PDF ответа, если вложение есть у заявки в этом ящике."""
+        ...
+
+
+class MailCancellations(Protocol):
+    """Снимает почтовые заявки с обработки до постановки ответа в очередь."""
+
+    async def cancel_request(self, message_id: str) -> None:
+        """Отменяет заявку идемпотентно или сообщает об отсутствии либо конфликте состояния."""
         ...
 
 

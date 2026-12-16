@@ -3,12 +3,14 @@ from typing import Protocol, runtime_checkable
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
 from app.domain.fuel import matches_fuel
+from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock
 from app.domain.location import matches_city
 from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
 from app.pricing.engine import PricingEngine
+from app.providers.model_identity import catalog_listing_model
 
 
 class ProviderUnavailable(RuntimeError):
@@ -58,6 +60,8 @@ def matches_stock(listing: CarListing, filters: CarSearchFilters) -> bool:
 
 def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
     """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
+    if not matches_generation(listing, filters, allow_missing=allow_missing):
+        return False
     if not matches_stock(listing, filters) or not matches_fuel(
         listing,
         filters,
@@ -78,7 +82,12 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
                 wanted = lexus_search_variant(wanted, filters.modification) or wanted
             if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):
                 continue
-            if matches_model_name(listing.brand, str(wanted), str(actual), listing.title):
+            if matches_model_name(
+                listing.brand,
+                str(wanted),
+                catalog_listing_model(listing),
+                listing.title,
+            ):
                 continue
             return False
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):

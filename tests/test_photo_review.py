@@ -7,6 +7,7 @@ import pytest
 from app.documents.drom_watermark import remove_drom_watermark, watermark_templates
 from app.services.photo_review import (
     PhotoReview,
+    Region,
     covered_by_existing_mask,
     mask_photo,
     prepare_reviewed_photos,
@@ -68,6 +69,13 @@ def photo(color: str) -> bytes:
     return result.getvalue()
 
 
+def rgb_pixel(image: Image.Image, point: tuple[int, int]) -> tuple[int, ...]:
+    """Проверяет, что в контрольной точке снимка доступны три канала цвета."""
+    pixel = image.getpixel(point)
+    assert isinstance(pixel, tuple) and len(pixel) == 3
+    return pixel
+
+
 @pytest.mark.asyncio
 async def test_first_suitable_cover_and_redacted_gallery(monkeypatch: pytest.MonkeyPatch) -> None:
     photos = [photo("red"), photo("green"), photo("blue")]
@@ -101,8 +109,8 @@ async def test_first_suitable_cover_and_redacted_gallery(monkeypatch: pytest.Mon
     assert reviewer.calls == 2
     assert result[1:] == [photos[0], photos[2]]
     with Image.open(BytesIO(result[0] or b"")) as image:
-        assert all(value < 45 for value in image.getpixel((50, 50)))
-        assert image.getpixel((5, 5))[1] > 80
+        assert all(value < 45 for value in rgb_pixel(image, (50, 50)))
+        assert rgb_pixel(image, (5, 5))[1] > 80
 
 
 @pytest.mark.asyncio
@@ -292,12 +300,12 @@ def test_mask_is_opaque_and_keeps_unrelated_pixels() -> None:
     original = photo("white")
     masked = mask_photo(original, [(400, 400, 600, 600)])
     with Image.open(BytesIO(masked)) as image:
-        assert max(image.getpixel((50, 50))) < 40
-        assert min(image.getpixel((5, 5))) > 240
+        assert max(rgb_pixel(image, (50, 50))) < 40
+        assert min(rgb_pixel(image, (5, 5))) > 240
 
 
 def test_second_pass_skips_existing_mask_but_keeps_new_region() -> None:
-    original = [(400, 400, 600, 500)]
+    original: list[Region] = [(400, 400, 600, 500)]
     assert covered_by_existing_mask((410, 410, 590, 490), original)
     assert not covered_by_existing_mask((700, 100, 800, 200), original)
 
@@ -307,9 +315,9 @@ def test_mask_follows_perspective_instead_of_covering_bounding_box() -> None:
     polygon = ((300, 300), (700, 400), (700, 500), (300, 400))
     masked = mask_photo(original, [polygon])
     with Image.open(BytesIO(masked)) as image:
-        assert max(image.getpixel((50, 40))) < 45
-        assert min(image.getpixel((65, 32))) > 230
-        assert min(image.getpixel((35, 48))) > 230
+        assert max(rgb_pixel(image, (50, 40))) < 45
+        assert min(rgb_pixel(image, (65, 32))) > 230
+        assert min(rgb_pixel(image, (35, 48))) > 230
 
 
 @pytest.mark.asyncio
@@ -345,6 +353,7 @@ async def test_selection_finds_required_views_beyond_first_six(
                         "text_overlay": "none",
                         "cover_certain": True,
                         "view": labels[index],
+                        "vehicle_photo": True,
                         "view_certain": True,
                         "uncertain": False,
                         "regions": [],
@@ -404,6 +413,7 @@ async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
                             "text_overlay": "none",
                             "cover_certain": True,
                             "view": "front" if image == photos[0] else "other",
+                            "vehicle_photo": True,
                             "view_certain": True,
                             "uncertain": False,
                             "regions": [],
@@ -414,6 +424,77 @@ async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
             )
 
     assert await prepare_reviewed_photos([str(i) for i in range(6)], Reviewer()) == photos
+
+
+@pytest.mark.asyncio
+async def test_ad_is_not_a_cover_or_a_spare_photo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Запрет рекламы важнее ракурса, её цвет и надписи не участвуют в подготовке КП."""
+    ad, car = photo("yellow"), photo("red")
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo",
+        lambda urls: ad if urls[0] == "ad" else car,
+    )
+    front = PhotoReview(
+        cover=True,
+        cover_certain=True,
+        uncertain=False,
+        regions=[],
+        view="front",
+        view_certain=True,
+        categorized=True,
+        body_color="red",
+    )
+    poster = replace(front, vehicle_photo=False, body_color="yellow", dealer_brand_visible=True)
+    review = AsyncMock(side_effect=[[poster, front], [front]])
+    monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
+    client = AsyncMock()
+    client.edit_image = AsyncMock()
+    result = await prepare_reviewed_photos(["ad", "car"], client)
+    assert result == [car]
+    assert result.body_color == "red"
+    assert result.diagnostics["confirmed_cover_candidates"] == 1
+    client.edit_image.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected_at", ["initial", "final", "unconfirmed"])
+async def test_gallery_replaces_video_thumbnail_with_vehicle_photo(
+    monkeypatch: pytest.MonkeyPatch,
+    rejected_at: str,
+) -> None:
+    """Вместо второго слайда с рекламой берёт деталь из следующей партии."""
+    photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black", "purple")]
+    views = ["front", "other", "front", "dashboard", "rear_seats", "door", "other"]
+    monkeypatch.setattr(
+        "app.services.photo_review.proposal_photo",
+        lambda urls: photos[int(urls[0])],
+    )
+
+    class Reviewer:
+        """Различает подтверждённую деталь и рекламную заставку без значка плеера."""
+
+        async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
+            """Имитирует обнаружение рекламы на указанном этапе проверки."""
+            stage = "final" if "final check" in messages[1]["content"] else "initial"
+            entries = []
+            for index, image in enumerate(images):
+                position = photos.index(image)
+                entry = {
+                    "index": index,
+                    "cover": position == 0,
+                    "cover_certain": True,
+                    "view": views[position],
+                    "view_certain": True,
+                    "uncertain": False,
+                    "regions": [],
+                }
+                if position != 1 or rejected_at != "unconfirmed":
+                    entry["vehicle_photo"] = position != 1 or stage != rejected_at
+                entries.append(entry)
+            return json.dumps({"photos": entries})
+
+    result = await prepare_reviewed_photos([str(i) for i in range(len(photos))], Reviewer())
+    assert result == [photos[0], *photos[2:]]
 
 
 @pytest.mark.asyncio
@@ -1060,8 +1141,8 @@ async def test_watermark_backup_requires_no_dealer_branding(
         assert cover is None
         return
     with Image.open(BytesIO(cover or b"")) as image:
-        assert max(image.getpixel((50, 50))) < 45
-        assert image.getpixel((5, 5))[0] > 200
+        assert max(rgb_pixel(image, (50, 50))) < 45
+        assert rgb_pixel(image, (5, 5))[0] > 200
 
 
 @pytest.mark.parametrize("variant", [0, 1])

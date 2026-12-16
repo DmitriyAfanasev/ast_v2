@@ -184,6 +184,159 @@ BRANDS = {
     "land rover": "Land Rover",
     "great wall": "Great Wall",
     "alfa romeo": "Alfa Romeo",
+    "alfa_romeo": "Alfa Romeo",
+    "альфа ромео": "Alfa Romeo",
+    "бид": "BYD",
+    "биайди": "BYD",
+    "cadillac": "Cadillac",
+    "кадиллак": "Cadillac",
+    "changan": "Changan",
+    "чанган": "Changan",
+    "чангань": "Changan",
+    "chery": "Chery",
+    "чери": "Chery",
+    "черри": "Chery",
+    "chevrolet": "Chevrolet",
+    "шевроле": "Chevrolet",
+    "exeed": "Exeed",
+    "эксид": "Exeed",
+    "чериэксид": "Exeed",
+    "cheryexeed": "Exeed",
+    "gac": "GAC",
+    "гак": "GAC",
+    "geely": "Geely",
+    "джили": "Geely",
+    "genesis": "Genesis",
+    "генезис": "Genesis",
+    "дженезис": "Genesis",
+    "great_wall": "Great Wall",
+    "грейт волл": "Great Wall",
+    "грейт вол": "Great Wall",
+    "haval": "Haval",
+    "хавал": "Haval",
+    "хавейл": "Haval",
+    "хавэйл": "Haval",
+    "honda": "Honda",
+    "хонда": "Honda",
+    "хендай": "Hyundai",
+    "хёндай": "Hyundai",
+    "хенде": "Hyundai",
+    "хёндэ": "Hyundai",
+    "хендэ": "Hyundai",
+    "хундай": "Hyundai",
+    "infiniti": "Infiniti",
+    "инфинити": "Infiniti",
+    "jaecoo": "Jaecoo",
+    "джейку": "Jaecoo",
+    "джейко": "Jaecoo",
+    "jetour": "Jetour",
+    "джетур": "Jetour",
+    "киа": "Kia",
+    "кия": "Kia",
+    "land_rover": "Land Rover",
+    "ленд ровер": "Land Rover",
+    "лэнд ровер": "Land Rover",
+    "лендровер": "Land Rover",
+    "land-rover": "Land Rover",
+    "li auto": "Li Auto",
+    "lixiang": "Li Auto",
+    "лисян": "Li Auto",
+    "лисян авто": "Li Auto",
+    "ли авто": "Li Auto",
+    "ли": "Li Auto",
+    "li": "Li Auto",
+    "li xiang": "Li Auto",
+    "liauto": "Li Auto",
+    "mazda": "Mazda",
+    "мазда": "Mazda",
+    "nissan": "Nissan",
+    "ниссан": "Nissan",
+    "нисан": "Nissan",
+    "omoda": "Omoda",
+    "омода": "Omoda",
+    "renault": "Renault",
+    "рено": "Renault",
+    "skoda": "Skoda",
+    "шкода": "Skoda",
+    "škoda": "Skoda",
+    "subaru": "Subaru",
+    "субару": "Subaru",
+    "suzuki": "Suzuki",
+    "сузуки": "Suzuki",
+    "tank": "Tank",
+    "танк": "Tank",
+    "tesla": "Tesla",
+    "тесла": "Tesla",
+    "уаз": "УАЗ",
+    "uaz": "УАЗ",
+    "lada": "Lada",
+    "vaz": "Lada",
+    "лада": "Lada",
+    "ваз": "Lada",
+    "lada (ваз)": "Lada",
+    "лада (ваз)": "Lada",
+    "volvo": "Volvo",
+    "вольво": "Volvo",
+    "voyah": "Voyah",
+    "воя": "Voyah",
+    "воях": "Voyah",
+    "acura": "Acura",
+    "акура": "Acura",
+    "aito": "Aito",
+    "айто": "Aito",
+    "aito wenjie": "Aito",
+    "aurus": "Aurus",
+    "аурус": "Aurus",
+    "avatr": "Avatr",
+    "аватр": "Avatr",
+    "аватар": "Avatr",
+    "deepal": "Deepal",
+    "дипал": "Deepal",
+    "denza": "Denza",
+    "денза": "Denza",
+    "esteo": "Esteo",
+    "эстео": "Esteo",
+    "hongqi": "Hongqi",
+    "хончи": "Hongqi",
+    "хонци": "Hongqi",
+    "хонгчи": "Hongqi",
+    "jaguar": "Jaguar",
+    "ягуар": "Jaguar",
+    "lamborghini": "Lamborghini",
+    "ламборгини": "Lamborghini",
+    "ламборджини": "Lamborghini",
+    "lincoln": "Lincoln",
+    "линкольн": "Lincoln",
+    "lotus": "Lotus",
+    "лотус": "Lotus",
+    "lynk & co": "Lynk & Co",
+    "lynk_co": "Lynk & Co",
+    "lynk and co": "Lynk & Co",
+    "lynk&co": "Lynk & Co",
+    "lynk_and_co": "Lynk & Co",
+    "lynk co": "Lynk & Co",
+    "линк энд ко": "Lynk & Co",
+    "maserati": "Maserati",
+    "мазерати": "Maserati",
+    "mini": "MINI",
+    "мини": "MINI",
+    "nio": "NIO",
+    "нио": "NIO",
+    "polestar": "Polestar",
+    "полестар": "Polestar",
+    "rox": "ROX",
+    "рокс": "ROX",
+    "seres": "Seres",
+    "серес": "Seres",
+    "wey": "WEY",
+    "вей": "WEY",
+    "вэй": "WEY",
+    "xiaomi": "Xiaomi",
+    "сяоми": "Xiaomi",
+    "ксиаоми": "Xiaomi",
+    "xpeng": "XPeng",
+    "икспенг": "XPeng",
+    "экспенг": "XPeng",
 }
 
 _MODEL_ALIASES = {
@@ -195,7 +348,84 @@ _MODEL_ALIASES = {
     "Bentley": {"бентайга": "bentayga", "бентейга": "bentayga"},
     "Ferrari": {"пуросангве": "purosangue", "рома": "roma"},
     "Ford": {"ф150": "f150", "фокус": "focus", "мустанг": "mustang"},
-    "Mercedes-Benz": {"гелик": "g"},
+    "GAC": {"trumpchigs3": "gs3", "trumpchim8": "m8"},
+    "Geely": {
+        "атлас": "atlas",
+        "атласпро": "atlaspro",
+        "атласpro": "atlaspro",
+        "atlasпро": "atlaspro",
+        "кулрей": "coolray",
+        "sx11": "coolray",
+        "ex7": "emgrandx7",
+        "монжаро": "monjaro",
+        "тугелла": "tugella",
+    },
+    "Great Wall": {"hover2005": "hover"},
+    "Haval": {"джолион": "jolion", "джоллион": "jolion", "дарго": "dargo"},
+    "Honda": {"stepwagon": "stepwgn", "срв": "crv", "цивик": "civic", "аккорд": "accord"},
+    "Hyundai": {
+        "солярис": "solaris",
+        "крета": "creta",
+        "сантафе": "santafe",
+        "туссан": "tucson",
+        "туксон": "tucson",
+        "тусон": "tucson",
+        "палисад": "palisade",
+        "соната": "sonata",
+        "h1starex": "h1",
+    },
+    "Jetour": {"dasheng": "dashing", "x70+": "x70plus", "x90+": "x90plus"},
+    "Kia": {
+        "рио": "rio",
+        "сид": "ceed",
+        "cee'd": "ceed",
+        "cee~d": "ceed",
+        "спортейдж": "sportage",
+        "спортаж": "sportage",
+        "соренто": "sorento",
+        "селтос": "seltos",
+        "к5": "k5",
+        "карнивал": "carnival",
+    },
+    "Lada": {
+        "веста": "vesta",
+        "вестаспорт": "vestasport",
+        "гранта": "granta",
+        "грантакросс": "grantacross",
+        "калина": "kalina",
+        "ларгус": "largus",
+        "ларгускросс": "larguscross",
+        "приора": "priora",
+        "2170": "priora",
+        "нива": "niva",
+        "ниватревел": "nivatravel",
+        "нивалегенд": "nivalegend",
+        "искра": "iskra",
+    },
+    "Land Rover": {
+        "evoque": "rangeroverevoque",
+        "ренджровер": "rangerover",
+        "ренджроверспорт": "rangeroversport",
+        "рейнджровер": "rangerover",
+        "рейнджроверспорт": "rangeroversport",
+        "ренджроверэвок": "rangeroverevoque",
+        "ренджровервелар": "rangerovervelar",
+        "дискавери": "discovery",
+        "дефендер": "defender",
+    },
+    "Jaguar": {"фпейс": "fpace", "ефпейс": "fpace", "ипейс": "ipace"},
+    "Lamborghini": {"урус": "urus", "huracán": "huracan"},
+    "Maserati": {"леванте": "levante", "грекале": "grecale"},
+    "Mercedes-Benz": {
+        "гелик": "g",
+        "майбахглс": "maybachgls",
+        "майбахgls": "maybachgls",
+        "glsmaybach": "maybachgls",
+        "майбахs": "maybachsclass",
+        "maybachs": "maybachsclass",
+        "sclassmaybach": "maybachsclass",
+    },
+    "MINI": {"кантримен": "countryman", "кантримэн": "countryman", "клабмен": "clubman"},
     "Mitsubishi": {
         "аутлендер": "outlander",
         "мираждинго": "dingo",
@@ -204,6 +434,7 @@ _MODEL_ALIASES = {
         "паджероспорт": "pajerosport",
         "лансер": "lancer",
     },
+    "Nissan": {"кашкай": "qashqai", "икстрейл": "xtrail", "патрол": "patrol", "жук": "juke"},
     "Porsche": {
         "cayennecoupé": "cayennecoupe",
         "cayenneкупе": "cayennecoupe",
@@ -213,6 +444,7 @@ _MODEL_ALIASES = {
         "панамера": "panamera",
         "тайкан": "taycan",
     },
+    "Renault": {"логан": "logan", "дастер": "duster", "каптюр": "kaptur", "сандеро": "sandero"},
     "Rolls-Royce": {
         "куллинан": "cullinan",
         "каллинан": "cullinan",
@@ -220,6 +452,15 @@ _MODEL_ALIASES = {
         "гост": "ghost",
         "спектр": "spectre",
     },
+    "Skoda": {
+        "кодиак": "kodiaq",
+        "кодьяк": "kodiaq",
+        "карок": "karoq",
+        "октавия": "octavia",
+        "рапид": "rapid",
+        "суперб": "superb",
+    },
+    "Subaru": {"b9tribeca": "tribeca", "форестер": "forester", "аутбек": "outback"},
     "Toyota": {
         "камри": "camry",
         "кэмри": "camry",
@@ -235,9 +476,21 @@ _MODEL_ALIASES = {
         "джетта": "jetta",
         "пассат": "passat",
         "поло": "polo",
-        "тигуан": "tiguan",
+        "талагон": "talagon",
+        "таос": "taos",
         "туарег": "touareg",
     },
+    "Voyah": {
+        "dreamer": "dream",
+        "dreamer9": "dream9",
+        "фри": "free",
+        "дрим": "dream",
+        "free+": "freeplus",
+        "фри+": "freeplus",
+        "фриплюс": "freeplus",
+        "taishanl9": "taishan",
+    },
+    "УАЗ": {"patriot": "патриот", "pickup": "пикап", "hunter": "хантер"},
     "Zeekr": {"икс": "x", "микс": "mix", "х": "x"},
 }
 _LEXUS_VARIANT = re.compile(
@@ -291,10 +544,12 @@ def normalize_brand(value: str | None) -> str | None:
 def split_brand_model(value: str) -> tuple[str, str | None]:
     """Разделяет слитную строку марки и модели."""
     value = " ".join(value.split())
+    if brand := BRANDS.get(value.casefold()):
+        return brand, None
     for label in sorted(BRANDS, key=len, reverse=True):
         if value.casefold().startswith(label + " "):
             return BRANDS[label], value[len(label) :].strip()
-    return BRANDS.get(value.casefold(), value), None
+    return value, None
 
 
 def normalize_model(value: str | None) -> str | None:
@@ -316,7 +571,8 @@ def model_comparison_key(brand: str | None, model: str) -> str:
     if brand == "BMW":
         key = re.sub(r"^(?:bmw)?([1-8])(?:er|series|серии|серия)?$", r"\1series", key)
         key = re.sub(r"^([1-8])(?:series|серии|серия)", r"\1series", key)
-        key = re.sub(r"^(?:х|икс)(?=\d$)", "x", key)
+        key = re.sub(r"^(?:х|икс)(?=\d)", "x", key)
+        key = re.sub(r"(?<=\d)м$", "m", key)
     elif brand == "Mercedes-Benz":
         key = re.sub(
             r"^[авесм](?=класс|class|klasse|klass|$)",
@@ -324,7 +580,7 @@ def model_comparison_key(brand: str | None, model: str) -> str:
             key,
         )
         key = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass|класс)(?=amg$|$)", r"\1", key)
-        key = re.sub(r"^(gl[ce])(?:coupé|купе)$", r"\1coupe", key)
+        key = re.sub(r"^(gl[ce])(?:coupé|купе)(?=amg$|$)", r"\1coupe", key)
     elif brand == "Audi":
         key = re.sub(r"^(?:ку|кью)(?=\d)", "q", key)
         key = re.sub(r"^а(?=\d)", "a", key)
@@ -332,10 +588,25 @@ def model_comparison_key(brand: str | None, model: str) -> str:
         key = re.sub(r"(?<=\d)(?:х|икс)$", "x", key)
     elif brand == "Lexus":
         key = _LEXUS_RUSSIAN.get(key[:2], key[:2]) + key[2:]
+        key = re.sub(r"hplus$", "h+", key)
+    elif brand == "Lynk & Co":
+        key = re.sub(r"^([1-9])$", r"0\1", key)
     elif brand == "Mitsubishi":
         key = re.sub(r"^delicad:([235])$", r"delicad\1", key)
     elif brand == "Volkswagen":
-        key = re.sub(r"^id\.(?=\d$)", "id", key)
+        key = re.sub(r"^id\.(?=\d)", "id", key)
+        key = re.sub(r"^(?:terramont|террамонт|терамонт)", "teramont", key)
+        key = re.sub(r"^тигуан", "tiguan", key)
+        key = re.sub(r"^тайрон", "tayron", key)
+        key = re.sub(r"про$", "pro", key)
+        key = re.sub(r"(?:х|икс)$", "x", key)
+    elif brand == "Chery":
+        key = re.sub(r"^тигг?о", "tiggo", key).replace("про", "pro").replace("макс", "max")
+    elif brand == "Mazda":
+        key = re.sub(r"^mazda(?=\d$)", "", key)
+        key = re.sub(r"^(?:сх|сx|cх|цх)(?=\d)", "cx", key)
+    elif brand == "Li Auto":
+        key = re.sub(r"^л(?=\d$)", "l", key)
     return _MODEL_ALIASES.get(brand or "", {}).get(key, key)
 
 

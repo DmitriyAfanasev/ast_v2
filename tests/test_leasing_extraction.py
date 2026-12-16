@@ -115,19 +115,23 @@ async def test_optional_new_car_is_not_a_hard_requirement():
     assert result.vehicle_condition is None
 
 
-@pytest.mark.asyncio
-async def test_extraction_instructs_year_as_minimum_unless_explicitly_exact() -> None:
-    class YearClient(Client):
-        async def complete(self, messages: list[dict[str, str]]) -> str:
-            assert "goes in model_year only" in messages[0]["content"]
-            assert "exactly that year of production" in messages[0]["content"]
-            return await super().complete(messages)
-
-    result = await extract_request(
-        "Lexus RX 300, 2025 год",
-        YearClient({"brand": "Lexus", "model": "RX300", "year_from": 2025}),
-    )
-    assert result.year_from == 2025 and result.year_to is None
+@pytest.mark.parametrize(
+    ("text", "year_to", "expected"),
+    [
+        ("Lexus RX 300, 2025 год", None, (None, 2025, None)),
+        ("Lexus RX 300, MY2025", 2025, (2025, None, None)),
+        ("Lexus RX 300, MY2025, выпуск строго 2025 года", 2025, (2025, 2025, 2025)),
+    ],
+)
+async def test_extract_production_year_bounds(
+    text: str,
+    year_to: int | None,
+    expected: tuple[int | None, int | None, int | None],
+) -> None:
+    """Убирает ошибочные границы для модельного года, сохраняя явно указанный год выпуска."""
+    response = {"brand": "Lexus", "model": "RX300", "year_from": 2025, "year_to": year_to}
+    filters = await extract_request(text, Client(response))
+    assert (filters.model_year, filters.year_from, filters.year_to) == expected
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,8 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment, normalize_equipment
 from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
+from app.parsers.auto_ru import AutoRuListingSold
+from app.parsers.drom import DromListingClosed
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoAccessRestricted, AvitoProvider
 from app.providers.base import (
@@ -103,19 +105,31 @@ class DirectListingProcessor:
                     raise ProviderUnavailable("Auto.ru: недопустимый IP-адрес")
                 provider = AutoRuProvider()
                 page = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
-                listings = provider._parse_listings(
-                    page.html if isinstance(page, AutoRuPage) else page,
-                    page_url=canonical,
-                    catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
-                )
+                try:
+                    listings = provider._parse_listings(
+                        page.html if isinstance(page, AutoRuPage) else page,
+                        page_url=canonical,
+                        catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
+                    )
+                except AutoRuListingSold as exc:
+                    raise QuoteError(
+                        "Автомобиль уже продан. Для КП выберите другое объявление.",
+                    ) from exc
+                except InvalidListing as exc:
+                    raise QuoteError(
+                        "Не удалось прочитать данные автомобиля на Авто.ру. "
+                        "Проверьте ссылку и доступность объявления.",
+                    ) from exc
                 listing = next((item for item in listings if item.source_url == canonical), None)
                 if listing is None:
                     raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
                 if isinstance(page, AutoRuPage) and page.catalog_equipment:
                     listing.extra["catalog_equipment"] = [*page.catalog_equipment]
                 return listing
-            drom_provider = DromProvider(transport=PinnedTransport())
+            drom_provider = DromProvider(transport=PinnedTransport(), require_active=True)
             return await drom_provider.get_listing_by_url(canonical)
+        except DromListingClosed as exc:
+            raise QuoteError(f"{exc}. Для КП выберите другое объявление.") from exc
         except OSError as exc:
             raise QuoteError("Не удалось определить адрес площадки", temporary=True) from exc
         except AvitoAccessRestricted as exc:
@@ -222,6 +236,7 @@ class DirectListingProcessor:
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
         contacts: QuoteContacts | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
@@ -285,6 +300,7 @@ class DirectListingProcessor:
             photos,
             fixed_price=manual_price_rub is not None,
             branding=branding,
+            include_company_details=include_company_details,
             contacts=contacts,
         )
         return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))

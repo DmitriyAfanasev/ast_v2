@@ -2,12 +2,11 @@
 
 import hashlib
 import json
-import threading
 from pathlib import Path
 
 import pymupdf
 
-_PDF_LOCK = threading.RLock()
+from app.documents.pdf import PDF_LOCK, has_company_details
 
 FONT = Path(__file__).resolve().parents[3] / "vendor/ast-kp-standard/assets/fonts/Inter.ttf"
 
@@ -61,13 +60,19 @@ def _printed_options(page: pymupdf.Page, body: pymupdf.Rect) -> list[str]:
     return options
 
 
+def _vehicle_page(document: pymupdf.Document) -> pymupdf.Page:
+    """Выбирает страницу автомобиля и отклоняет неизвестные многостраничные КП."""
+    if len(document) != 1 and not has_company_details(document):
+        raise EquipmentEditError("Неизвестный формат страниц КП")
+    return document[0]
+
+
 def _read_equipment(content: bytes) -> tuple[list[str], str]:
     """Возвращает видимые строки оснащения и версию PDF для проверки изменений."""
     try:
         with pymupdf.open(stream=content, filetype="pdf") as document:
-            if len(document) != 1:
-                raise EquipmentEditError("Редактирование доступно для одностраничного КП")
-            _, body = _equipment_area(document[0])
+            page = _vehicle_page(document)
+            _, body = _equipment_area(page)
             stored = document.metadata.get("keywords", "")
             if stored.startswith("ast-equipment:"):
                 try:
@@ -78,7 +83,7 @@ def _read_equipment(content: bytes) -> tuple[list[str], str]:
                         return equipment, hashlib.sha256(content).hexdigest()
                 except ValueError:
                     pass
-            lines = [line.strip() for line in _printed_options(document[0], body)]
+            lines = [line.strip() for line in _printed_options(page, body)]
             equipment = [line for line in lines if line and line != "Оснащение требует уточнения"]
             return equipment, hashlib.sha256(content).hexdigest()
     except (pymupdf.FileDataError, pymupdf.EmptyFileError) as exc:
@@ -89,9 +94,7 @@ def _edit_equipment(content: bytes, equipment: list[str]) -> bytes:
     """Заменяет текст оснащения, сохраняя остальные данные и отклоняя переполнение."""
     try:
         with pymupdf.open(stream=content, filetype="pdf") as document:
-            if len(document) != 1:
-                raise EquipmentEditError("Редактирование доступно для одностраничного КП")
-            page = document[0]
+            page = _vehicle_page(document)
             _, body = _equipment_area(page)
             # Перед изменением проверяем размещение на отдельной странице того же размера.
             with pymupdf.open() as preview:
@@ -147,11 +150,11 @@ def _draw_equipment(page: pymupdf.Page, body: pymupdf.Rect, equipment: list[str]
 
 def read_equipment(content: bytes) -> tuple[list[str], str]:
     """Читает оснащение, не допуская одновременной работы PyMuPDF в потоках."""
-    with _PDF_LOCK:
+    with PDF_LOCK:
         return _read_equipment(content)
 
 
 def edit_equipment(content: bytes, equipment: list[str]) -> bytes:
     """Изменяет оснащение, последовательно выполняя операции PyMuPDF в процессе."""
-    with _PDF_LOCK:
+    with PDF_LOCK:
         return _edit_equipment(content, equipment)

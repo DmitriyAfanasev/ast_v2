@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Text,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -39,6 +40,7 @@ class QuoteRecord(Base):
     manual_price_rub: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     equipment: Mapped[list[str] | None] = mapped_column(JSON)
     branding: Mapped[str] = mapped_column(Text, server_default="ast")
+    include_company_details: Mapped[bool] = mapped_column(server_default=false())
     manager_name: Mapped[str | None] = mapped_column(Text)
     manager_phone: Mapped[str | None] = mapped_column(Text)
     manager_email: Mapped[str | None] = mapped_column(Text)

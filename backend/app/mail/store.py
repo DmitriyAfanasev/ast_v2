@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.domain.errors import EntityNotFound, StateConflict
 from app.infra.models import (
     MailCursor,
     MailMessage,
@@ -176,6 +177,54 @@ class MailStore:
                 )
             )
 
+    def has_outgoing(self) -> ColumnElement[bool]:
+        """Проверяет наличие исходящего письма для строки заявки в текущем ящике."""
+        return (
+            select(MailPendingOutgoing.message_id)
+            .where(
+                MailPendingOutgoing.mailbox == self.mailbox,
+                MailPendingOutgoing.message_id == MailMessage.message_id,
+            )
+            .exists()
+        )
+
+    async def cancel_request(self, message_id: str) -> None:
+        """Атомарно отзывает захват до отправки и сохраняет историю при повторной отмене."""
+        target = self.message_filter(MailMessage, message_id)
+        async with self.session.begin():
+            cancelled = await self.session.scalar(
+                update(MailMessage)
+                .where(
+                    *target,
+                    MailMessage.status.in_(("pending_processing", "processing")),
+                    ~self.has_outgoing(),
+                )
+                .values(
+                    status="cancelled",
+                    processing_claim=None,
+                    processing_stage=None,
+                    search_providers=None,
+                    updated_at=func.now(),
+                    **finish_timing(),
+                )
+                .returning(MailMessage.message_id),
+            )
+            if cancelled is not None:
+                return
+            current = await self.session.scalar(select(MailMessage.status).where(*target))
+            if current is None:
+                raise EntityNotFound("Заявка не найдена")
+            if current != "cancelled":
+                raise StateConflict("Обработка заявки уже завершена. Отменить поиск нельзя.")
+
+    async def is_cancelled(self, message_id: str) -> bool:
+        """Читает признак отмены в отдельной короткой транзакции воркера."""
+        async with self.session.begin():
+            current = await self.session.scalar(
+                select(MailMessage.status).where(*self.message_filter(MailMessage, message_id)),
+            )
+            return current == "cancelled"
+
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
         async with self.session.begin():
@@ -183,14 +232,6 @@ class MailStore:
             if cursor is None or cursor.validity is None:
                 return MailRetryResult.MAILBOX_UNAVAILABLE
 
-            has_outgoing = (
-                select(MailPendingOutgoing.message_id)
-                .where(
-                    MailPendingOutgoing.mailbox == self.mailbox,
-                    MailPendingOutgoing.message_id == MailMessage.message_id,
-                )
-                .exists()
-            )
             updated_id = await self.session.scalar(
                 update(MailMessage)
                 .where(
@@ -201,7 +242,7 @@ class MailStore:
                     MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
                     MailMessage.request_text.is_not(None),
                     MailMessage.request_text != "",
-                    ~has_outgoing,
+                    ~self.has_outgoing(),
                 )
                 .values(
                     status="pending_processing",

@@ -52,6 +52,7 @@ class QuoteService:
                 manual_price_rub=quote.manual_price_rub,
                 equipment=quote.equipment,
                 branding=quote.branding,
+                include_company_details=quote.include_company_details,
                 contacts=quote.contacts,
                 report_stage=report_stage,
             )

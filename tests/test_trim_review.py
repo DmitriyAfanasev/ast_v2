@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
 import pytest
 from app.core.config import Settings
@@ -131,7 +132,9 @@ async def test_camry_request_and_generation() -> None:
     assert search.restyling == "any" and search.trim_level == "maximum"
     assert filters.trim is filters.body_type is filters.modification is None
     assert (search.fuel_type, search.nominal_engine_volume_cm3) == ("hybrid", 2000)
-    assert all("toyota/camry/" in url for url in _search_pages(search))
+    pages = [urlsplit(url) for url in _search_pages(search)]
+    assert {page.hostname for page in pages} == {"auto.ru", "auto.drom.ru"}
+    assert all("/toyota/camry/" in page.path for page in pages)
     car = _car("Premium")
     assert score_listing(car, filters) is not None
     for changes, reason in (

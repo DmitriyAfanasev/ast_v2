@@ -2,7 +2,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from app.api.main import app
 from dishka import Provider, Scope, make_async_container
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.fixture
@@ -13,8 +15,6 @@ def offline_engine_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest_asyncio.fixture
 async def dishka_overrides(monkeypatch):
-    from app.api.main import app
-
     containers = []
 
     def make_factory(captured):
@@ -28,7 +28,6 @@ async def dishka_overrides(monkeypatch):
         for dependency_type, value in values.items():
             provider.provide(make_factory(value), provides=dependency_type, scope=Scope.APP)
         if sessions is not None:
-            from sqlalchemy.ext.asyncio import AsyncSession
 
             async def session():
                 async with sessions() as db:

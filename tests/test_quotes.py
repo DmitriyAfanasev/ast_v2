@@ -3,17 +3,21 @@ import socket
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
 import pytest
+from app.api.dependencies import current_user
 from app.api.main import app
+from app.api.schemas.quotes import CreateQuote
 from app.documents.offer import proposal_features
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
-from app.infra.listings import DirectListingProcessor, resolve_link
+from app.infra.listings import DirectListingProcessor, PinnedTransport, resolve_link
+from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
 from app.providers.playwright_pages import AutoRuPage
 from app.quotes.models import (
     PreparedQuote,
@@ -26,6 +30,9 @@ from app.quotes.models import (
 )
 from app.quotes.ports import Files
 from app.quotes.service import QuoteService
+from app.quotes.user_ports import UserQuotes
+from app.services.leasing_selection import VatStatus
+from pydantic import ValidationError
 from test_auto_ru import DETAIL_HTML, URL
 
 
@@ -43,6 +50,7 @@ class MemoryQuotes:
         manual_price_rub=None,
         equipment=None,
         branding=QuoteBranding.AST,
+        include_company_details: bool = False,
         enforce_daily_limit=False,
         contacts=None,
     ):
@@ -58,6 +66,7 @@ class MemoryQuotes:
             manual_price_rub=manual_price_rub,
             equipment=equipment,
             branding=branding,
+            include_company_details=include_company_details,
             contacts=contacts,
         )
         self.outbox.append(1)
@@ -158,6 +167,7 @@ class Processor:
         self.prices = []
         self.equipment = []
         self.branding = []
+        self.company_details: list[bool] = []
         self.contacts = []
 
     async def prepare(
@@ -168,6 +178,7 @@ class Processor:
         manual_price_rub=None,
         equipment=None,
         branding=QuoteBranding.AST,
+        include_company_details: bool = False,
         report_stage=None,
         contacts=None,
     ):
@@ -175,6 +186,7 @@ class Processor:
         self.prices.append(manual_price_rub)
         self.equipment.append(equipment)
         self.branding.append(branding)
+        self.company_details.append(include_company_details)
         self.contacts.append(contacts)
         if self.error:
             raise self.error
@@ -193,9 +205,6 @@ async def test_create_process_download_and_duplicate(
     branding,
     dishka_overrides,
 ):
-    from app.api.dependencies import current_user
-    from app.quotes.user_ports import UserQuotes
-
     repo, processor, files = MemoryQuotes(), Processor(), LocalFiles(str(tmp_path))
     dishka_overrides({UserQuotes: repo, Files: files})
     service = QuoteService(repo, processor, files)
@@ -213,6 +222,12 @@ async def test_create_process_download_and_duplicate(
                 "url": "https://auto.drom.ru/toyota/camry/12345678.html",
                 "equipment": [" Камера ", "Подогрев сидений"],
             }
+            if branding == "ast":
+                payload["include_company_details"] = True
+            else:
+                invalid = {**payload, "include_company_details": True}
+                assert (await client.post("/api/quotes", json=invalid)).status_code == 422
+                assert repo.outbox == []
             if manual_price:
                 payload["contacts"] = {
                     "manager_name": " Дмитрий ",
@@ -227,6 +242,7 @@ async def test_create_process_download_and_duplicate(
             assert response.status_code == 202
             assert response.json()["manual_price_rub"] == manual_price
             assert response.json()["branding"] == branding
+            assert response.json()["include_company_details"] is (branding == "ast")
             assert "contacts" not in response.json()
             assert response.json()["processing_started_at"] is None
             quote = repo.item
@@ -235,6 +251,7 @@ async def test_create_process_download_and_duplicate(
             await service.process(quote.id, 1)
             assert processor.equipment == [["Камера", "Подогрев сидений"]]
             assert processor.branding == [branding]
+            assert processor.company_details == [branding == "ast"]
             assert processor.contacts == [
                 QuoteContacts(
                     manager_name="Дмитрий",
@@ -294,9 +311,6 @@ async def test_failed_retry_and_temporary_limit(tmp_path):
 
 @pytest.mark.parametrize("price", ["0", "-1", "0.001", "10000000000", "NaN", "Infinity", True])
 def test_invalid_manual_price_is_rejected(price):
-    from app.api.schemas.quotes import CreateQuote
-    from pydantic import ValidationError
-
     with pytest.raises(ValidationError, match="manual_price_rub"):
         CreateQuote(url="https://auto.drom.ru/toyota/camry/12345678.html", manual_price_rub=price)
 
@@ -337,10 +351,52 @@ def test_link_normalization():
 
 
 @pytest.mark.asyncio
-async def test_provider_restricted_and_unavailable(monkeypatch):
-    from app.infra.listings import DirectListingProcessor
-    from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
+@pytest.mark.parametrize(
+    ("banner", "reason"),
+    [
+        (
+            '<div data-ftid="prevent_sold_archived-title">Автомобиль снят с продажи</div>',
+            "Автомобиль снят с продажи",
+        ),
+        (
+            '<div data-ftid="prevent_sold-title">Автомобиль снят с продажи</div>',
+            "Автомобиль снят с продажи",
+        ),
+        (
+            '<div data-ftid="prevent_sold-title">Автомобиль уже продан</div>',
+            "Автомобиль уже продан",
+        ),
+    ],
+)
+async def test_closed_drom_quote_reports_status_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    banner: str,
+    reason: str,
+) -> None:
+    """Отклоняет закрытую карточку даже со старой ценой и ценой менеджера."""
+    url = "https://auto.drom.ru/vladivostok/audi/q2/243401159.html"
+    html = (
+        '<script type="application/ld+json">{"@type":"Offer",'
+        f'"url":"{url}","price":2550000,"priceCurrency":"RUB"'
+        "}</script>" + banner
+    )
+    response = httpx.Response(200, text=html, headers={"content-type": "text/html"})
+    transport = httpx.MockTransport(lambda request: response)
+    monkeypatch.setattr("app.infra.listings.PinnedTransport", lambda: transport)
+    repo = MemoryQuotes()
+    quote = await repo.create(url, "drom", manual_price_rub=Decimal("2600000"))
+    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    await service.process(quote.id, 1)
+    result = await repo.get(quote.id)
+    assert result.status == Status.FAILED
+    assert result.error == f"{reason}. Для КП выберите другое объявление."
+    assert result.result_key is None
+    assert repo.outbox == [1]
 
+
+@pytest.mark.asyncio
+async def test_provider_restricted_and_unavailable(monkeypatch):
     class DeniedProvider:
         def __init__(self, **kwargs):
             pass
@@ -408,8 +464,6 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch,
     analysis_fails,
 ):
-    from app.services.leasing_selection import VatStatus
-
     listing = CarListing(
         source="drom",
         external_id="12345678",
@@ -454,8 +508,10 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
+        assert include_company_details
         assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
@@ -480,6 +536,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
             "https://auto.drom.ru/toyota/camry/12345678.html",
             "drom",
             equipment=["Камера"],
+            include_company_details=True,
             report_stage=report_stage,
         )
     ).content == b"pdf"
@@ -499,11 +556,6 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
 
 @pytest.mark.asyncio
 async def test_pinned_transport_rejects_private_dns(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import PinnedTransport
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
 
@@ -514,6 +566,51 @@ async def test_pinned_transport_rejects_private_dns(monkeypatch):
             await transport.handle_async_request(httpx.Request("GET", "https://auto.ru/cars/"))
     finally:
         await transport.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("html", "message"),
+    [
+        (
+            '<h1 class="CardHead__title">Volkswagen Teramont Pro II, 2026</h1>'
+            '<div class="CardSold-uNgNP"><div class="CardSold__title-ThR29">'
+            "Этот автомобиль уже продан</div></div>",
+            "Автомобиль уже продан. Для КП выберите другое объявление.",
+        ),
+        (
+            DETAIL_HTML + '<div class="CardSold__title-x">Этот автомобиль уже продан</div>',
+            "Автомобиль уже продан. Для КП выберите другое объявление.",
+        ),
+        (
+            '<div hidden><div class="CardSold__title-x">Этот автомобиль уже продан</div></div>'
+            '<div class="CardDescriptionHTML-x">Этот автомобиль уже продан</div>',
+            "Не удалось прочитать данные автомобиля на Авто.ру. "
+            "Проверьте ссылку и доступность объявления.",
+        ),
+    ],
+    ids=["sold", "sold-with-old-price", "unreadable"],
+)
+async def test_auto_ru_failure_in_quote_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    html: str,
+    message: str,
+) -> None:
+    """Сохраняет причину отказа в заявке без автоматического повтора и создания PDF."""
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    page = AutoRuPage(html=html, catalog_specs={})
+    monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader.load", AsyncMock(return_value=page))
+    repo = MemoryQuotes()
+    quote = await repo.create(URL, "auto_ru", include_company_details=True)
+    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    await service.process(quote.id, 1)
+    result = await repo.get(quote.id)
+    assert result.status == Status.FAILED
+    assert result.error == message
+    assert result.result_key is None
+    assert repo.outbox == [1]
 
 
 @pytest.mark.asyncio
@@ -562,9 +659,11 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
         """Проверяет опцию в данных, используемых шаблоном КП."""
+        assert not include_company_details
         assert "Подогрев сидений (по каталогу)" in proposal_features(candidate.listing)
         return b"pdf"
 
@@ -581,11 +680,6 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
 
 @pytest.mark.asyncio
 async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import DirectListingProcessor
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
 
@@ -598,12 +692,6 @@ async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auto_ru_browser_reports_captcha(monkeypatch):
-    import asyncio
-    import socket
-
-    from app.infra.listings import DirectListingProcessor
-    from app.providers.base import ProviderAccessRestricted
-
     async def lookup(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
 
@@ -645,8 +733,6 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     expected_vat,
     expected_price,
 ):
-    from app.services.leasing_selection import VatStatus
-
     listing = CarListing(
         source="drom",
         external_id="610298140",
@@ -685,8 +771,10 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
+        assert not include_company_details
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b"pdf"

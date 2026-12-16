@@ -19,6 +19,7 @@ type Quote = {
   created_at: string;
   error: string | null;
   result_key: string | null;
+  include_company_details: boolean;
   vehicle_make: string | null;
   vehicle_model: string | null;
   vehicle_year: number | null;
@@ -124,6 +125,7 @@ export default function QuoteWorkspace() {
   const [equipment, setEquipment] = useState('');
   const [contacts, setContacts] = useState<QuoteContacts>(emptyQuoteContacts);
   const [branding, setBranding] = useState<'ast' | 'anonymous'>('ast');
+  const [includeCompanyDetails, setIncludeCompanyDetails] = useState(false);
   const priceInputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Quote[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -265,6 +267,7 @@ export default function QuoteWorkspace() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           branding,
+          include_company_details: includeCompanyDetails,
           url: url.trim(),
           manual_price_rub: price || null,
           equipment: equipment.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
@@ -272,6 +275,7 @@ export default function QuoteWorkspace() {
         }),
       });
       setUrl('');
+      setIncludeCompanyDetails(false);
       setManualPrice('');
       setEquipment('');
       setContacts(emptyQuoteContacts);
@@ -358,12 +362,22 @@ export default function QuoteWorkspace() {
                   </span>
                 </label>
                 <label>
-                  <input type="radio" name="branding" value="anonymous" checked={branding === 'anonymous'} onChange={() => setBranding('anonymous')}/>
+                  <input type="radio" name="branding" value="anonymous" checked={branding === 'anonymous'} onChange={() => {
+                    setBranding('anonymous');
+                    setIncludeCompanyDetails(false);
+                  }}/>
                   <span className="quote-branding-option">
                     Обезличенное <span className="quote-branding-mark" aria-hidden="true"><Icon name="check"/></span>
                   </span>
                 </label>
               </div>
+              {branding === 'ast' && (
+                <label className="quote-company-details">
+                  <input type="checkbox" checked={includeCompanyDetails}
+                    onChange={event => setIncludeCompanyDetails(event.target.checked)}/>
+                  Добавить вторую страницу с реквизитами АСТ
+                </label>
+              )}
             </fieldset>
             <div className="quote-options">
               <details className="workspace-price-section">
@@ -411,7 +425,7 @@ export default function QuoteWorkspace() {
             {formError && <p className="workspace-form-error" role="alert">{formError}</p>}
           </form>
         </div>
-        <QuoteSample branded={branding === 'ast'} price={manualPrice}/>
+        <QuoteSample branded={branding === 'ast'} price={manualPrice} includeCompanyDetails={includeCompanyDetails}/>
       </section>
 
       <section id="history" className="history-section" aria-labelledby="history-title">
@@ -427,7 +441,12 @@ export default function QuoteWorkspace() {
             const fromUrl = parsedVehicle ? null : vehicleFromUrl(item);
             return <li className="history-row" key={item.id}>
               <div className="history-source"><div className="source-icon"><Icon name="link"/></div><div className="source-text"><strong>{platformLabels[item.platform] ?? item.platform}</strong><a href={item.url} target="_blank" rel="noopener noreferrer" title={item.url}>{item.url}<Icon name="external"/></a></div></div>
-              <div className="history-vehicle"><span className="row-label">Авто</span><strong>{parsedVehicle ?? fromUrl ?? 'Не определено'}</strong><small>{parsedVehicle ? (item.vehicle_year ? `${item.vehicle_year} г.` : 'Из объявления') : fromUrl ? 'По ссылке' : 'Ожидает данных'}</small></div>
+              <div className="history-vehicle">
+                <span className="row-label">Авто</span>
+                <strong>{parsedVehicle ?? fromUrl ?? 'Не определено'}</strong>
+                <small>{parsedVehicle ? (item.vehicle_year ? `${item.vehicle_year} г.` : 'Из объявления') : fromUrl ? 'По ссылке' : 'Ожидает данных'}</small>
+                {item.include_company_details && <small>С реквизитами АСТ</small>}
+              </div>
               <div className="history-date"><span className="row-label">Создано</span><time dateTime={item.created_at}><strong>{dateFormatter.format(date)}</strong><small>{timeFormatter.format(date)}</small></time></div>
               <div className="history-status"><span className="row-label">Статус</span><span className={`status-badge status-${item.status}`}><span/>{statusLabels[item.status]}</span><QuoteProgress quote={item} now={now}/>{item.error && <p className="row-error">{item.error}</p>}</div>
               <div className="history-action">

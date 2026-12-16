@@ -2,10 +2,10 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.api.schemas.quote_contacts import QuoteContactsFields
 from app.quotes.models import QuoteBranding, QuoteStage, Status
@@ -25,10 +25,22 @@ class CreateQuote(BaseModel):
     )
 
     branding: QuoteBranding = QuoteBranding.AST
+    include_company_details: bool = Field(
+        default=False,
+        strict=True,
+        description="Добавить вторую страницу с реквизитами ООО «АСТ» к фирменному КП",
+    )
     equipment: list[
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
     ] = Field(default_factory=list, max_length=100)
     contacts: QuoteContactsFields | None = None
+
+    @model_validator(mode="after")
+    def validate_company_details(self) -> Self:
+        """Исключает раскрытие реквизитов АСТ в обезличенном предложении."""
+        if self.include_company_details and self.branding == QuoteBranding.ANONYMOUS:
+            raise ValueError("Реквизиты АСТ доступны только для фирменного КП")
+        return self
 
 
 class QuoteResponse(BaseModel):
@@ -48,6 +60,7 @@ class QuoteResponse(BaseModel):
     vehicle_year: int | None = None
     manual_price_rub: Decimal | None = None
     branding: QuoteBranding = QuoteBranding.AST
+    include_company_details: bool = False
     processing_stage: QuoteStage | None = None
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None

@@ -11,14 +11,20 @@ from scrapling import Selector
 
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import split_brand_model
+from app.domain.taxonomy import normalize_brand, split_brand_model
 from app.domain.urls import validate_public_url
 from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
 from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
+from app.providers.avito_catalog import avito_listing_model, avito_search_text
 
 BASE_URL = "https://www.avito.ru"
 MAX_PHOTOS = 30
+VIDEO_SELECTOR = (
+    'video, [itemprop="video"], [data-marker*="video"], [data-type="video"], '
+    '[aria-label*="видео"], [aria-label*="Видео"], [title="Видео"], [alt="Видео"], '
+    '[class^="video-"], [class*=" video-"], [class*="videoPreview"], [class*="videoPlayer"]'
+)
 LISTING_HOSTS = frozenset({"www.avito.ru", "avito.ru", "m.avito.ru"})
 _PATH = re.compile(
     r"/[a-z0-9_-]+/avtomobili/[a-z0-9_-]+(?:\.[a-z0-9_-]+)*_[0-9]{6,12}",
@@ -27,12 +33,8 @@ _PATH = re.compile(
 
 
 def build_search_url(filters: CarSearchFilters) -> str:
-    """Составляет поисковый запрос по марке и модели без неподтверждённых фильтров."""
-    identity = " ".join(
-        part.strip() for part in (filters.brand, filters.model) if part and part.strip()
-    )
-    if not identity:
-        raise InvalidListing("Для поиска Avito нужна марка или модель")
+    """Кодирует уточнённую модель и поколение в публичном поиске автомобилей Авито."""
+    identity = avito_search_text(filters)
     return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
 
 
@@ -118,18 +120,21 @@ def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) 
         maxsplit=1,
         flags=re.I,
     )[0].strip()
+    title_brand, title_model = split_brand_model(label)
+    if title_model and (not brand or title_brand == normalize_brand(brand)):
+        brand = title_brand
+        model = model or title_model
     if not brand and model and label.casefold().endswith(" " + model.casefold()):
         brand = label[: -len(model)].strip()
-    if not brand and label.casefold().startswith("aston martin "):
-        brand = "Aston Martin"
     if brand:
         if not model and label.casefold().startswith(brand.casefold() + " "):
             model = label[len(brand) :].strip()
-    else:
-        brand, tail = split_brand_model(label)
-        if not tail and label != title:
-            brand, _, tail = label.partition(" ")
-        model = model or tail or ""
+        model_brand, tail = split_brand_model(model)
+        if tail and model_brand == normalize_brand(brand):
+            model = tail
+    elif label != title:
+        brand, _, tail = label.partition(" ")
+        model = model or tail
     if not brand or not model or brand.casefold() == model.casefold():
         raise InvalidListing("Авито не вернуло марку или модель")
     return brand, model
@@ -175,11 +180,54 @@ def _city(page: Selector) -> str | None:
     )
 
 
-def _photos(page: Selector, images: JsonValue, gallery_urls: Sequence[str]) -> list[str]:
+def _image_url(raw: str) -> str | None:
+    """Приводит адрес кадра или обложки видео к единому виду для сравнения."""
+    try:
+        url = validate_public_url("https:" + raw if raw.startswith("//") else raw)
+    except InvalidListing:
+        return None
+    if re.fullmatch(r"(?:[a-z0-9-]+\.)*img\.avito\.(?:st|ru)", urlsplit(url).hostname or ""):
+        return url
+    return None
+
+
+def _thumbnail_urls(video: dict[str, JsonValue]) -> set[str]:
+    """Читает один или несколько адресов обложки из объекта видео JSON-LD."""
+    thumbnail = video.get("thumbnailUrl")
+    values = thumbnail if isinstance(thumbnail, list) else [thumbnail]
+    return {value for value in values if isinstance(value, str)}
+
+
+def _video_posters(page: Selector, video: JsonValue) -> set[str]:
+    """Собирает обложки из разметки плеера и JSON-LD, включая списки миниатюр."""
+    posters: set[str] = set()
+    for marker in page.css(VIDEO_SELECTOR):
+        for tag in [marker, *marker.css("img, video[poster]")]:
+            for name in ("poster", "src", "data-src"):
+                if source := tag.attrib.get(name):
+                    posters.add(source)
+    for item in video if isinstance(video, list) else [video]:
+        if isinstance(item, dict):
+            posters.update(_thumbnail_urls(item))
+    return posters
+
+
+def _photos(
+    page: Selector,
+    product: dict[str, JsonValue],
+    gallery_urls: Sequence[str],
+    video_urls: Sequence[str],
+) -> list[str]:
     """Выбирает до 30 уникальных HTTPS-фотографий с серверов изображений Авито."""
     urls = list(gallery_urls)
+    posters = _video_posters(page, product.get("video"))
+    posters.update(video_urls)
+    images = product.get("image")
     for image in images if isinstance(images, list) else [images]:
         if isinstance(image, dict):
+            if image.get("@type") == "VideoObject":
+                posters.update(_thumbnail_urls(image))
+                continue
             image = image.get("contentUrl") or image.get("url")
         if isinstance(image, str):
             urls.append(image)
@@ -193,15 +241,12 @@ def _photos(page: Selector, images: JsonValue, gallery_urls: Sequence[str]) -> l
     for tag in [*slides, *other_images]:
         attrs = tag.attrib
         urls.append(str(attrs.get("content") or attrs.get("data-src") or attrs.get("src") or ""))
+    excluded = {_image_url(raw) for raw in posters}
     photos: list[str] = []
     for raw in urls:
-        try:
-            url = validate_public_url("https:" + raw if raw.startswith("//") else raw)
-        except InvalidListing:
-            continue
-        if re.fullmatch(r"(?:[a-z0-9-]+\.)*img\.avito\.(?:st|ru)", urlsplit(url).hostname or ""):
-            if url not in photos:
-                photos.append(url)
+        url = _image_url(raw)
+        if url and url not in excluded and url not in photos:
+            photos.append(url)
             if len(photos) == MAX_PHOTOS:
                 break
     return photos
@@ -213,6 +258,7 @@ def parse_avito_listing(
     page_url: str,
     gallery_urls: Sequence[str] = (),
     equipment_options: Sequence[str] = (),
+    video_urls: Sequence[str] = (),
 ) -> CarListing:
     """Разбирает одну карточку и отклоняет несовпадающий номер объявления."""
     url = validate_listing_url(page_url)
@@ -276,7 +322,7 @@ def parse_avito_listing(
     if volume := re.search(r"(\d+(?:[.,]\d+)?)\s*л\b", liters):
         extra["engine_volume_display"] = volume[1].replace(".", ",") + " л"
     try:
-        return CarListing.model_validate(
+        listing = CarListing.model_validate(
             {
                 "source": "avito",
                 "external_id": item_id,
@@ -295,10 +341,14 @@ def parse_avito_listing(
                         [*extract_seller_equipment(text.splitlines()), *equipment_options],
                     )
                 ),
-                "photos": _photos(page, product.get("image"), gallery_urls),
+                "photos": _photos(page, product, gallery_urls, video_urls),
                 "extra": extra,
                 **facts,
             },
         )
     except ValidationError as exc:
         raise InvalidListing("Авито вернуло некорректные данные автомобиля") from exc
+    refined = avito_listing_model(listing)
+    if refined == listing.model:
+        return listing
+    return listing.model_copy(update={"model": refined})

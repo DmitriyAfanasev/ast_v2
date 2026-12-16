@@ -143,6 +143,7 @@ async def create_quote(
             manual_price_rub=body.manual_price_rub,
             equipment=body.equipment,
             branding=body.branding,
+            include_company_details=body.include_company_details,
             enforce_daily_limit="admin" not in user["roles"],
             contacts=body.contacts.to_contacts() if body.contacts else None,
         )

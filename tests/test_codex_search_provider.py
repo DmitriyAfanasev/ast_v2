@@ -212,7 +212,9 @@ async def test_stock_filter_applies_to_initial_and_supplemental_results() -> Non
         year_from=2025,
     )
     assert [listing.source_url for listing in await provider.search(filters)] == [URL]
+    drom.get_listing_by_url.assert_awaited_once_with(sold_url)
     assert await provider.search_additional(filters) == []
+    assert drom.get_listing_by_url.await_args_list == [call(sold_url), call(order_url)]
     for request in client.complete_structured.await_args_list:
         prompt = request.args[0][0]["content"]
         assert "https://auto.drom.ru/moscow/bmw/x5/?whereabouts%5B%5D=0&unsold=1" in prompt

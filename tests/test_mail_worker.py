@@ -179,6 +179,7 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(
@@ -223,6 +224,7 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_stores_card_check_failures_from_both_search_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

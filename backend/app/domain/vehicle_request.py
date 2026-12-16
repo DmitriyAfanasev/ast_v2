@@ -198,6 +198,9 @@ def generation_labels(listing: CarListing) -> list[str]:
     labels = [listing.title, listing.model]
     attributes = listing.extra.get("attributes")
     if isinstance(attributes, dict):
+        if listing.source == "avito" and isinstance(number := attributes.get("Поколение"), str):
+            if re.fullmatch(r"[1-9]\d?", number.strip()):
+                labels.append(f"{number} поколение")
         labels.extend(
             value
             for key in ("Поколение", "Заголовок", "Код кузова")

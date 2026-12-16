@@ -8,7 +8,7 @@ def test_teramont_pro_uses_auto_ru_submodel_and_keeps_model_identity() -> None:
     """Ищет Pro в отдельной подмодели Auto.ru и не принимает обычный Teramont."""
     filters = CarSearchFilters(brand="Volkswagen", model="Teramont PRO", year_from=2026)
     assert catalog_search_path(filters, "auto_ru") == "volkswagen/teramont-pro"
-    assert catalog_search_path(filters, "drom") is None
+    assert catalog_search_path(filters, "drom") == "volkswagen/teramont_pro"
     assert matches_model_name(
         "Volkswagen", "Teramont PRO", "Teramont", "Volkswagen Teramont Pro II (China Market)"
     )
@@ -23,6 +23,27 @@ def test_teramont_pro_uses_auto_ru_submodel_and_keeps_model_identity() -> None:
         ("Мерседес С-класс", "mercedes/c_klasse", "mercedes-benz/c-class"),
         ("Зикр 001", "zeekr/001", "zeekr/001"),
         ("Фольксваген Туарег", "volkswagen/touareg", "volkswagen/touareg"),
+        ("VW Terramont", "volkswagen/teramont", "volkswagen/teramont"),
+        ("VW Terramont Pro", "volkswagen/teramont-pro", "volkswagen/teramont_pro"),
+        ("Фольксваген Терамонт Про", "volkswagen/teramont-pro", "volkswagen/teramont_pro"),
+        ("VW Терамонт Х", "volkswagen/teramont-x", "volkswagen/teramont_x"),
+        ("VW Tiguan L", "volkswagen/tiguan-l", "volkswagen/tiguan_l"),
+        ("VW Tayron X", "volkswagen/tayron-x", "volkswagen/tayron_x"),
+        ("Киа Спортейдж", "kia/sportage", "kia/sportage"),
+        ("Киа Сид", "kia/ceed", "kia/cee~d"),
+        ("Хендай Санта Фе", "hyundai/santa_fe", "hyundai/santa_fe"),
+        ("Мазда СХ-5", "mazda/cx_5", "mazda/cx-5"),
+        ("Мазда 6", "mazda/6", "mazda/mazda6"),
+        ("Ниссан X-Trail", "nissan/x_trail", "nissan/x-trail"),
+        ("Шкода Кодиак", "skoda/kodiaq", "skoda/kodiaq"),
+        ("Хавал Джолион", "haval/jolion", "haval/jolion"),
+        ("Джили Кулрей", "geely/coolray", "geely/sx11"),
+        ("Эксид VX", "exeed/vx", "cheryexeed/vx"),
+        ("Танк 500", "tank/500", "tank/500"),
+        ("Лисян L7", "lixiang/l7", "li/l7"),
+        ("Лада Нива Тревел", "vaz/niva_travel", "lada/niva_travel"),
+        ("УАЗ Пикап", "uaz/pickup", "uaz/pick-up"),
+        ("Ленд Ровер Range Rover Evoque", "land_rover/evoque", "land_rover/range_rover_evoque"),
         ("Порше Cayenne Coupé", "porsche/cayenne", "porsche/cayenne_coupe"),
         ("Астон Мартин Vanquish", "aston_martin/v12", "aston_martin/vanquish"),
         ("Лексус РХ 350h", "lexus/rx-350h", "lexus/rx350h"),

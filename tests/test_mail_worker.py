@@ -342,8 +342,7 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
     prompt = extractor.complete.await_args.args[0][-1]["content"]
     assert message.subject in prompt
     assert message.text in prompt
-    provider.search.assert_awaited_once()
-    filters: CarSearchFilters = provider.search.await_args.args[0]
+    filters: CarSearchFilters = provider.search.await_args_list[0].args[0]
     assert (filters.brand, filters.model) == ("Aston Martin", "DBX")
     assert filters.vat_required
     assert filters.preferences == "Новый или небольшой пробег"

@@ -25,6 +25,7 @@ from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.providers.model_routes import catalog_search_path
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import (
+    NoPreparedOffer,
     OfferPreparationError,
     PreparedOffer,
     _analysis_shortlist,
@@ -564,10 +565,11 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
         urls: list[str],
         client: object,
         *,
-        colors: PhotoColorRequirements,
+        colors: PhotoColorRequirements | None = None,
     ) -> ReviewedPhotos:
         """Подтверждает кузов, сохраняя проверку резервной обложки."""
-        assert colors.body.allowed == ("black",)
+        if colors is not None:
+            assert colors.body.allowed == ("black",)
         if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
             return ReviewedPhotos([None, b"gallery"], verified_body_color="black")
         return ReviewedPhotos([b"fake"], verified_body_color="black")
@@ -605,7 +607,10 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
 
 
 @pytest.mark.asyncio
-async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(monkeypatch):
+async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """В пределах периода сравнивает пятёрки площадок по цене независимо от свежести."""
     now = datetime.now(UTC)
     analyzed = []
 
@@ -619,7 +624,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
         async def search(self, filters):
             assert (
                 filters.vehicle_condition is None
-                and filters.search_max_mileage_km == 10_000
+                and filters.search_max_mileage_km == 1_000
                 and filters.sort_by_price
             )
             # Interleave prices so both sources appear among the five cheapest.
@@ -637,7 +642,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
                     description_original="Авто",
                     # The most expensive Drom listing is the newest.
                     published_at=now
-                    - timedelta(days=1 if self.source == "drom" and i == 5 else 30),
+                    - timedelta(days=1 if self.source == "drom" and i == 5 else 12),
                     photos=["https://example.com/a.jpg"],
                     mileage_km=15,
                     equipment=["Климат-контроль"],
@@ -649,7 +654,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
         async def get_listing(self, listing_id):
             return (
                 await self.search(
-                    CarSearchFilters(sort_by_price=True, search_max_mileage_km=10_000)
+                    CarSearchFilters(sort_by_price=True, search_max_mileage_km=1_000),
                 )
             )[int(listing_id)]
 
@@ -680,7 +685,15 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(m
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("requested", "mileage", "eligible"),
-    [(None, 10_001, False), (100, 16, True)],
+    [
+        (None, 1_000, True),
+        (None, 10_000, True),
+        (None, 10_001, False),
+        (15_000, 10_001, False),
+        (100, 16, True),
+        (100, 101, False),
+        (0, 1, False),
+    ],
 )
 async def test_new_car_mileage_limit(
     monkeypatch: pytest.MonkeyPatch,
@@ -709,7 +722,8 @@ async def test_new_car_mileage_limit(
         currency="RUB",
         country="RU",
         year=2025,
-        mileage_km=mileage,
+        mileage_km=None if mileage == 10_000 else mileage,
+        description_original="Пробег 10 000 км" if mileage == 10_000 else "",
         photos=["https://example.com/a.jpg"],
         equipment=["Климат-контроль"],
         extra={"vehicle_condition": "new"},
@@ -718,6 +732,13 @@ async def test_new_car_mileage_limit(
     provider = AsyncMock()
     provider.search.return_value = [listing]
     provider.get_listing.return_value = listing
+    if mileage == 10_000:
+        # Пробег из текста должен допустить машину при расширении лимита.
+        analyzed = listing.model_copy(update={"mileage_km": mileage})
+        monkeypatch.setattr(
+            "app.services.leasing_workflow.analyze_listing",
+            AsyncMock(return_value=(analyzed, VatStatus.UNKNOWN)),
+        )
 
     async def review(urls: list[str], client: object) -> list[bytes]:
         """Возвращает проверенное фото без обращения к сети."""
@@ -733,10 +754,151 @@ async def test_new_car_mileage_limit(
         Decimal("0.22"),
         Decimal(0),
     )
-    provider.search.assert_awaited_once()
-    query = provider.search.await_args.args[0]
-    assert query.search_max_mileage_km == (10_000 if requested is None else requested)
+    queries = [call.args[0] for call in provider.search.await_args_list]
+    limit = min(10_000, requested) if requested is not None else 10_000
+    assert queries[0].search_max_mileage_km == min(1_000, limit)
+    assert all(query.search_max_mileage_km <= limit for query in queries)
+    if mileage <= min(1_000, limit):
+        assert len(queries) == 1
+    else:
+        assert queries[1].search_max_mileage_km == limit
+        assert queries[1].search_recent_days == 30
     assert (result is not None) is eligible
+
+
+@pytest.fixture
+def fortuner() -> CarListing:
+    """Возвращает базовый Fortuner 2026 года без запрошенной комплектации."""
+    return CarListing(
+        source="auto_ru",
+        external_id="base",
+        source_url="https://example.com/base",
+        brand="Toyota",
+        model="Fortuner",
+        year=2026,
+        price=12_000_000,
+        currency="RUB",
+        country="RU",
+        published_at=datetime.now(UTC) - timedelta(days=5),
+        mileage_km=700,
+        color="blue",
+        equipment=["Обогрев руля"],
+        photos=["https://example.com/photo.jpg"],
+        extra={"attributes": {"Комплектация": "Base"}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("match", "attempts"),
+    [
+        ("initial", 1),
+        ("month", 2),
+        ("alternative", 3),
+        ("photo", 3),
+        ("previous", 5),
+        ("none", 5),
+    ],
+)
+async def test_offer_expands_search_before_changing_year(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+    match: str,
+    attempts: int,
+) -> None:
+    """Ищет точную версию и дешёвую замену того же года до перехода к 2024–2025 годам."""
+    filters = CarSearchFilters(
+        brand="Toyota",
+        model="Fortuner",
+        year_from=2026,
+        year_to=2026,
+        trim="Luxury",
+        color="black",
+        interior_colors=["white"],
+        preferred_body_colors=["black"],
+        budget_rub=15_000_000,
+    )
+    now = datetime.now(UTC)
+
+    def car(key: str, **changes: object) -> CarListing:
+        """Создаёт вариант одной модели с собственной ссылкой."""
+        return fortuner.model_copy(
+            update={"external_id": key, "source_url": f"https://example.com/{key}", **changes},
+        )
+
+    exact = car(
+        "exact",
+        color="black",
+        extra={"attributes": {"Комплектация": "Luxury"}},
+        price=Decimal(14_000_000),
+        published_at=now - timedelta(days=5 if match == "initial" else 21),
+    )
+    offers = [
+        car("wrong-model", model="Camry"),
+        car("wrong-brand", brand="BMW"),
+        car("old", published_at=now - timedelta(days=31)),
+        car("high-mileage", mileage_km=10_001),
+        car("over-budget", price=Decimal(16_000_000)),
+    ]
+    if match in {"initial", "month", "alternative", "photo"}:
+        offers.append(fortuner)
+    if match in {"initial", "month", "photo"}:
+        offers.append(exact)
+    extra = [car("black", color="black", price=Decimal(12_010_000))]
+    earlier = [
+        car("2025", year=2025, mileage_km=2_000, price=Decimal(9_500_000)),
+        car("2024", year=2024, mileage_km=8_000, price=Decimal(9_000_000)),
+        car("2023", year=2023, mileage_km=500, price=Decimal(8_000_000)),
+    ]
+    by_id = {item.external_id: item for item in [*offers, *extra, *earlier]}
+
+    async def search(query: CarSearchFilters) -> list[CarListing]:
+        """Имитирует выпадение базовой версии из расширенной выдачи."""
+        if query.year_from == 2024:
+            return earlier if match == "previous" else []
+        if query.trim is None:
+            return extra if match == "alternative" else []
+        return offers
+
+    provider = AsyncMock()
+    provider.search.side_effect = search
+    provider.get_listing.side_effect = by_id.__getitem__
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request",
+        AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(
+            return_value=ReviewedPhotos(
+                [b"cover"],
+                verified_body_color="black",
+                verified_interior_color="beige" if match == "photo" else "white",
+            ),
+        ),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    offer = await prepare_offer(
+        "Чёрная Toyota Fortuner Luxury 2026 на белом",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+    )
+    expected = {"initial": exact, "month": exact, "previous": earlier[1]}
+    if match == "none":
+        assert offer is None
+    else:
+        assert offer and offer.listing_url == expected.get(match, fortuner).source_url
+    queries = [call.args[0] for call in provider.search.await_args_list]
+    assert len(queries) == attempts
+    if match == "alternative":
+        assert not queries[-1].search_colors and not queries[-1].interior_colors
+        assert not queries[-1].preferred_body_colors and not queries[-1].search_request
+    if match == "previous":
+        assert [(q.year_from, q.year_to, q.search_max_mileage_km) for q in queries[-2:]] == [
+            (2024, 2025, 1_000),
+            (2024, 2025, 10_000),
+        ]
 
 
 def test_offer_has_key_vehicle_fields_on_one_page() -> None:
@@ -968,10 +1130,13 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
     with caplog.at_level(logging.INFO, logger="app.services.leasing_workflow"):
-        result = await prepare_offer(
-            "Audi A8", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(50)
-        )
-    assert result is None
+        with pytest.raises(NoPreparedOffer, match="оснащение"):
+            await prepare_offer(
+                "Audi A8",
+                Settings(enabled_providers="auto_ru"),
+                Decimal("0.22"),
+                Decimal(50),
+            )
     assert "id=wrong-color" in caplog.text
     assert "rejected: ['color']" in caplog.text
     assert "id=over-budget" in caplog.text
@@ -1021,13 +1186,17 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
 
     assert result is None
-    assert calls == expected
+    assert calls == expected * 4
     for name, provider in providers.items():
-        provider.search.assert_awaited_once()
-        query = provider.search.await_args.args[0]
-        assert query.countries == ["RU"], name
-        assert query.city == "Москва или Самара", name
-        assert (query.year_from, query.year_to) == (2026, 2027), name
+        queries = [call.args[0] for call in provider.search.await_args_list]
+        assert all(query.countries == ["RU"] for query in queries), name
+        assert all(query.city == "Москва или Самара" for query in queries), name
+        assert [(query.year_from, query.year_to) for query in queries] == [
+            (2026, 2027),
+            (2026, 2027),
+            (2024, 2025),
+            (2024, 2025),
+        ], name
 
 
 async def test_offer_checks_next_model_year_candidates(
@@ -1225,7 +1394,7 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
     )
     assert seen[0].year_to == year_to
     assert seen[0].search_recent_days == 14
-    assert seen[0].search_max_mileage_km == 10_000
+    assert seen[0].search_max_mileage_km == 1_000
     assert seen[0].vehicle_condition is None
     assert seen[0].city is None
     assert seen[0].search_no_damage is True
@@ -1238,8 +1407,10 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
         assert f"Год выпуска — от {year_from or datetime.now().year}" in summary
     else:
         assert f"Год выпуска — до {year_to}" in summary
+    assert "Пробег — до 1 000 км" in summary
     assert "Пробег — до 10 000 км" in summary
     assert "Период публикации — последние 14 дн." in summary
+    assert "Период публикации — последние 30 дн." in summary
     assert "Наличие — в наличии, непроданные" in summary
     assert "Состояние — не битые" in summary
     assert summary.endswith("Подходящих вариантов не найдено.")
@@ -1458,7 +1629,7 @@ async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch)
     )
     assert offer is not None and offer.pdf.decode() == "Климат-контроль"
     filters = calls[0][1]
-    assert filters.search_max_mileage_km == 10000 and filters.year_from == datetime.now().year
+    assert filters.search_max_mileage_km == 1_000 and filters.year_from == datetime.now().year
     assert (
         filters.engine_volume_cm3,
         filters.power_hp,

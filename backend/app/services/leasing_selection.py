@@ -1,6 +1,7 @@
 """Conservative selection rules for automated leasing offers."""
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -9,6 +10,7 @@ from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
 from app.domain.location import matches_city
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
+from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
     COLORS,
@@ -133,15 +135,71 @@ class LeasingCandidate:
     score: Decimal
 
 
+SEARCH_RECENT_DAYS = 14
+INITIAL_MILEAGE_KM = 1_000
+NEW_CAR_MAX_MILEAGE_KM = 10_000
+PREVIOUS_PRODUCTION_YEARS = 2
+POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
+
+
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     """Подставляет лимит 10 000 км для заявки без указанного пробега."""
     if filters.max_mileage_km is not None:
         return filters
-    return filters.model_copy(update={"max_mileage_km": 10_000})
+    return filters.model_copy(update={"max_mileage_km": NEW_CAR_MAX_MILEAGE_KM})
 
 
-NEW_CAR_MAX_MILEAGE_KM = 10_000
-POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
+def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
+    """Расширяет период и пробег, затем снимает пожелания до смены года выпуска."""
+    maximum = filters.max_mileage_km
+    limit = min(maximum, NEW_CAR_MAX_MILEAGE_KM) if maximum is not None else NEW_CAR_MAX_MILEAGE_KM
+    initial = min(limit, INITIAL_MILEAGE_KM)
+    days = filters.search_recent_days or SEARCH_RECENT_DAYS
+    yield filters.model_copy(update={"max_mileage_km": initial, "search_recent_days": days})
+    if not filters.brand or not filters.model:
+        return
+    extended = filters.model_copy(
+        update={"max_mileage_km": limit, "search_recent_days": max(days, RECENT_DAYS)},
+    )
+    if initial != limit or days < RECENT_DAYS:
+        yield extended
+
+    alternative = extended.model_copy(
+        update={
+            "color": None,
+            "preferred_body_colors": [],
+            "interior_colors": [],
+            "trim": None,
+            "trim_level": None,
+            "sort_by_price": True,
+        },
+    )
+    if (
+        filters.color
+        or filters.preferred_body_colors
+        or filters.interior_colors
+        or filters.trim
+        or filters.trim_level
+    ):
+        yield alternative
+
+    # При одной верхней границе более ранние годы уже входили в исходную выдачу.
+    if filters.year_from is not None and filters.year_from > 1886:
+        previous = alternative.model_copy(
+            update={
+                "year_from": max(1886, filters.year_from - PREVIOUS_PRODUCTION_YEARS),
+                "year_to": filters.year_from - 1,
+            },
+        )
+    elif filters.model_year is not None and filters.model_year > 1886:
+        previous = alternative.model_copy(update={"model_year": filters.model_year - 1})
+    else:
+        return
+    # Справочные характеристики выпуска из заявки могут отсечь более ранние машины.
+    previous = previous.with_catalog_engine(None)
+    yield previous.model_copy(update={"max_mileage_km": initial})
+    if initial != limit:
+        yield previous
 
 
 def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
@@ -502,7 +560,7 @@ def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal)
 
 def use_default_color_priority(filters: CarSearchFilters) -> bool:
     """Решает, применять ли приоритет популярных цветов."""
-    if filters.color:
+    if filters.color or filters.sort_by_price:
         return False
     words = set(re.findall(r"[\w-]{3,}", filters.preferences.casefold()))
     russian_color = re.compile(

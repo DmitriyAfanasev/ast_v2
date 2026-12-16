@@ -132,6 +132,48 @@ async def test_marketplace_keeps_filters_for_exact_year(
 
 
 @pytest.mark.usefixtures("offline_engine_catalog")
+async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет границы годов, пробега и периода в реальных запросах адаптера без сети."""
+    requests: list[httpx.Request] = []
+
+    def empty_page(request: httpx.Request) -> httpx.Response:
+        """Возвращает пустую выдачу Авто.ру без перехода к живому сайту."""
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text="<h2>Ничего не найдено</h2>",
+        )
+
+    filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request",
+        AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.get_provider",
+        lambda _: AutoRuProvider(transport=httpx.MockTransport(empty_page)),
+    )
+    offer = await prepare_offer(
+        "Toyota Fortuner 2026",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+    )
+
+    assert offer is None
+    queries = [request.url.params for request in requests]
+    assert all(request.url.path.endswith("/cars/toyota/fortuner/all/") for request in requests)
+    assert all(q["in_stock"] == "IN_STOCK" and q["with_discount"] == "false" for q in queries)
+    assert [(q["year_from"], q["km_age_to"], q["top_days"]) for q in queries] == [
+        ("2026", "1000", "14"),
+        ("2026", "10000", "30"),
+        ("2024", "1000", "30"),
+        ("2024", "10000", "30"),
+    ]
+
+
+@pytest.mark.usefixtures("offline_engine_catalog")
 @pytest.mark.parametrize("mileage", [100, None])
 async def test_workflow_marks_new_only_for_known_low_mileage(
     monkeypatch: pytest.MonkeyPatch,
@@ -173,7 +215,7 @@ async def test_workflow_marks_new_only_for_known_low_mileage(
 
     assert offer is not None and offer.pdf == b"pdf"
     query = provider.search.await_args.args[0]
-    assert query.vehicle_condition is None and query.search_max_mileage_km == 10_000
+    assert query.vehicle_condition is None and query.search_max_mileage_km == 1_000
     chosen = render.call_args.args[0].listing
     assert chosen.mileage_km == mileage
     if mileage is None:

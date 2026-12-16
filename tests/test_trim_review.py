@@ -205,21 +205,24 @@ async def test_camry_manual_review_and_confirmed_level() -> None:
 
 
 @pytest.mark.parametrize("changed", [None, "Sports Plus", ""])
-async def test_ambiguous_cards_stay_in_history_without_an_offer(
+async def test_unconfirmed_maximum_is_offered_only_as_an_alternative(
     monkeypatch: pytest.MonkeyPatch,
     changed: str | None,
 ) -> None:
-    """Не выпускает КП для Sports Plus, в том числе после изменения при перепроверке."""
+    """При смене версии не выдаёт Sports Plus за максимум, но допускает её как замену."""
     filters = await _filters()
     provider = AsyncMock()
     cards = [_car("Sports Plus", i) for i in (1, 2)]
     provider.search.return_value = cards
+    refreshed = _car(changed) if changed is not None else cards[0]
     provider.get_listing.side_effect = (
-        [_car("Premium"), cards[1], _car(changed)] if changed is not None else cards
+        [_car("Premium"), cards[1], refreshed, refreshed]
+        if changed is not None
+        else [*cards, refreshed]
     )
     monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
-    render = AsyncMock()
+    render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))
     monkeypatch.setattr(workflow, "_render_candidate", render)
     diagnostics = OfferDiagnostics()
     result = await workflow.prepare_offer(
@@ -229,8 +232,10 @@ async def test_ambiguous_cards_stay_in_history_without_an_offer(
         Decimal(0),
         diagnostics=diagnostics,
     )
-    assert result is None
-    render.assert_not_awaited()
+    assert result and result.pdf == b"pdf"
+    candidate, _, selected_filters, *_ = render.await_args.args
+    assert candidate.listing.external_id == "1"
+    assert selected_filters.trim_level is None and selected_filters.color is None
     summary = diagnostics.summary()
     assert "Карточек для ручной проверки комплектации — 2" in summary
     assert "Подходящих вариантов не найдено" not in summary

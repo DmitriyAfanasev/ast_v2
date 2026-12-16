@@ -143,9 +143,10 @@ class OfferDiagnostics:
 
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
     _search_lines: tuple[str, ...] = ()
+    _requested_options: bool = False
 
     def record_search(self, filters: CarSearchFilters) -> None:
-        """Запоминает параметры, с которыми начался поиск по площадкам."""
+        """Сохраняет исходные условия и краткую историю расширения поиска."""
         query = " ".join(part for part in (filters.brand, filters.model) if part)
         regions = filters.city or "все регионы России"
         lines = [
@@ -208,26 +209,41 @@ class OfferDiagnostics:
                 _FUELS.get(fuel, fuel) for fuel in fuel_alternatives(filters.fuel_type)
             )
             lines.append(f"• Топливо — {fuels}")
+        options = bool(
+            filters.trim
+            or filters.trim_level
+            or filters.search_colors
+            or requested.body.allowed
+            or requested.interior.allowed
+        )
+        attempt = []
         if filters.model_year is not None:
-            lines.append(f"• Модельный год — {filters.model_year}")
+            attempt.append(f"Модельный год — {filters.model_year}")
         if generation := catalog_model_year(filters):
-            lines.append(f"• Поколение по каталогу — {generation.generation_labels[0]}")
+            attempt.append(f"Поколение по каталогу — {generation.generation_labels[0]}")
         if filters.year_from is not None and filters.year_to is not None:
             year = (
                 str(filters.year_from)
                 if filters.year_from == filters.year_to
                 else f"{filters.year_from}–{filters.year_to}"
             )
-            lines.append(f"• Год выпуска — {year}")
+            attempt.append(f"Год выпуска — {year}")
         elif filters.year_from is not None:
-            lines.append(f"• Год выпуска — от {filters.year_from}")
+            attempt.append(f"Год выпуска — от {filters.year_from}")
         elif filters.year_to is not None:
-            lines.append(f"• Год выпуска — до {filters.year_to}")
+            attempt.append(f"Год выпуска — до {filters.year_to}")
         if filters.search_max_mileage_km is not None:
             mileage = f"{filters.search_max_mileage_km:,}".replace(",", " ")
-            lines.append(f"• Пробег — до {mileage} км")
+            attempt.append(f"Пробег — до {mileage} км")
         if filters.search_recent_days is not None:
-            lines.append(f"• Период публикации — последние {filters.search_recent_days} дн.")
+            attempt.append(f"Период публикации — последние {filters.search_recent_days} дн.")
+        if self._search_lines:
+            if self._requested_options and not options:
+                attempt.append("без пожеланий по цвету и комплектации")
+            self._search_lines += ("• Повторный поиск. " + ", ".join(attempt),)
+            return
+        self._requested_options = options
+        lines.extend(f"• {part}" for part in attempt)
         if filters.search_in_stock:
             lines.append("• Наличие — в наличии, непроданные")
         if filters.search_no_damage:

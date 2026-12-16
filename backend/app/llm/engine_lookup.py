@@ -40,6 +40,8 @@ async def lookup_engine(
     )
     if filters.generation_code:
         identity["generation_code"] = filters.generation_code
+    if filters.generation:
+        identity["generation"] = filters.generation.label
     if filters.model_year is not None:
         identity["model_year"] = filters.model_year
     if filters.nominal_engine_volume_cm3 is not None:

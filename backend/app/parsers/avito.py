@@ -11,11 +11,12 @@ from scrapling import Selector
 
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import split_brand_model
+from app.domain.taxonomy import normalize_brand, split_brand_model
 from app.domain.urls import validate_public_url
 from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
 from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
+from app.providers.avito_catalog import avito_listing_model, avito_search_text
 
 BASE_URL = "https://www.avito.ru"
 MAX_PHOTOS = 30
@@ -27,12 +28,8 @@ _PATH = re.compile(
 
 
 def build_search_url(filters: CarSearchFilters) -> str:
-    """Составляет поисковый запрос по марке и модели без неподтверждённых фильтров."""
-    identity = " ".join(
-        part.strip() for part in (filters.brand, filters.model) if part and part.strip()
-    )
-    if not identity:
-        raise InvalidListing("Для поиска Avito нужна марка или модель")
+    """Кодирует уточнённую модель и поколение в публичном поиске автомобилей Авито."""
+    identity = avito_search_text(filters)
     return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
 
 
@@ -118,18 +115,21 @@ def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) 
         maxsplit=1,
         flags=re.I,
     )[0].strip()
+    title_brand, title_model = split_brand_model(label)
+    if title_model and (not brand or title_brand == normalize_brand(brand)):
+        brand = title_brand
+        model = model or title_model
     if not brand and model and label.casefold().endswith(" " + model.casefold()):
         brand = label[: -len(model)].strip()
-    if not brand and label.casefold().startswith("aston martin "):
-        brand = "Aston Martin"
     if brand:
         if not model and label.casefold().startswith(brand.casefold() + " "):
             model = label[len(brand) :].strip()
-    else:
-        brand, tail = split_brand_model(label)
-        if not tail and label != title:
-            brand, _, tail = label.partition(" ")
-        model = model or tail or ""
+        model_brand, tail = split_brand_model(model)
+        if tail and model_brand == normalize_brand(brand):
+            model = tail
+    elif label != title:
+        brand, _, tail = label.partition(" ")
+        model = model or tail
     if not brand or not model or brand.casefold() == model.casefold():
         raise InvalidListing("Авито не вернуло марку или модель")
     return brand, model
@@ -275,7 +275,7 @@ def parse_avito_listing(
     if volume := re.search(r"(\d+(?:[.,]\d+)?)\s*л\b", liters):
         extra["engine_volume_display"] = volume[1].replace(".", ",") + " л"
     try:
-        return CarListing.model_validate(
+        listing = CarListing.model_validate(
             {
                 "source": "avito",
                 "external_id": item_id,
@@ -297,3 +297,7 @@ def parse_avito_listing(
         )
     except ValidationError as exc:
         raise InvalidListing("Авито вернуло некорректные данные автомобиля") from exc
+    refined = avito_listing_model(listing)
+    if refined == listing.model:
+        return listing
+    return listing.model_copy(update={"model": refined})

@@ -27,20 +27,35 @@ uv run python scripts/auto_ru_browser.py
 Другой адрес Auto.ru можно передать первым аргументом. Для Chrome укажите
 `--channel chrome`.
 
-## Локальные справочники моделей Auto.ru и Дрома
+## Локальные справочники моделей Auto.ru, Дрома и Авито
 
 Поиск использует пару «марка, модель» для выбора относительного пути из
 [справочника Auto.ru](backend/app/providers/auto_ru_catalog.py) или
-[справочника Дрома](backend/app/providers/drom_catalog.py). В справочниках есть
-популярные модели BMW, Audi, Mercedes-Benz, Zeekr, Volkswagen, Porsche,
-Aston Martin, Lexus, Mitsubishi, Ford, Toyota, Bentley, Rolls-Royce и Ferrari.
+[справочника Дрома](backend/app/providers/drom_catalog.py). Оба справочника
+охватывают 69 марок, включая BMW, Mercedes-Benz, Audi, Porsche, Land Rover,
+Lexus, Hongqi, Voyah, Avatr, Jaguar и Maserati.
 Город, раздел и остальные фильтры добавляются при построении запроса.
+
+Перед поиском двигателя и объявлений проект сверяет модель с текстом заявки,
+модификацией и комплектацией. Если в заявке указано «VW Terramont Pro», а при
+разборе осталось только «Teramont», поиск использует полное имя Teramont Pro.
+Для «Teramont» без уточнения сохраняется базовая модель. Если в адресе карточки
+указано только семейство, версия проверяется по заголовку. Правило использует
+названия из обоих справочников. Для неизвестных моделей поиск проверяет ссылки
+в выдаче марки.
 
 | Запрос | Путь Auto.ru | Путь Дрома |
 | --- | --- | --- |
 | БМВ 5 серии | `bmw/5er` | `bmw/5-series` |
+| VW Teramont Pro | `volkswagen/teramont-pro` | `volkswagen/teramont_pro` |
+| VW Teramont X | `volkswagen/teramont-x` | `volkswagen/teramont_x` |
+| Чери Тигго 7 Про Макс | `chery/tiggo_7_pro_max` | `chery/tiggo_7_pro_max` |
+| Лисян L7 | `lixiang/l7` | `li/l7` |
 | Audi A6 allroad | `audi/allroad` | `audi/a6_allroad_quattro` |
 | Mercedes-Benz GLE Coupe | `mercedes/gle_klasse_coupe` | `mercedes-benz/gle_coupe` |
+| Jaguar F-Pace | `jaguar/f_pace` | `jaguar/f-pace` |
+| Hongqi E-HS9 | `hongqi/e_hs9` | `hongqi/e-hs9` |
+| Mercedes-Benz Maybach GLS | `mercedes/maybach_gls` | `mercedes-benz/gls-class` с проверкой Maybach по заголовку |
 | Porsche Cayenne Coupe | `porsche/cayenne` с проверкой кузова по карточке | `porsche/cayenne_coupe` |
 | Lexus RX 350h | `lexus/rx-350h` | `lexus/rx350h` |
 | Ford F-150 | `ford/f_150` | `ford/f150` |
@@ -53,6 +68,51 @@ Aston Martin, Lexus, Mitsubishi, Ford, Toyota, Bentley, Rolls-Royce и Ferrari.
 Сегменты новых записей можно сверять по ссылкам из выдачи марки или каталога.
 [Выдача BMW на Auto.ru](https://auto.ru/cars/bmw/all/) и
 [каталог Lexus на Дроме](https://www.drom.ru/catalog/lexus/).
+
+### Поиск по поколению
+
+[Справочник поколений](backend/app/domain/generation_catalog.py) содержит 124 поколения
+для 57 моделей. Для каждой модели с общей нумерацией на двух площадках указаны
+номер поколения, известные индексы кузова и выпуски Auto.ru в порядке рестайлингов.
+Например, для BMW X5 G05 поиск проверяет [рестайлинг](https://auto.ru/cars/bmw/x5/23510867/all/)
+и [исходный выпуск](https://auto.ru/cars/bmw/x5/21307931/all/), удаляет дубли
+и запрашивает [четвёртое поколение на Дроме](https://auto.drom.ru/bmw/x5/generation4/).
+При явном запросе рестайлинга поиск ограничивается соответствующими выпусками.
+
+Индекс кузова, римский номер или запись «4-е поколение» уточняют поиск внутри модели.
+При явном выборе поколения в письме без года нижняя граница по текущему году
+не добавляется. Год сам по себе не определяет поколение. При конфликте кодов
+поиск не выбирает один из них автоматически. Неполную карточку можно дополнить
+на этапе загрузки деталей. Для итогового отбора указанное поколение должно
+подтверждаться заголовком, названием модели или характеристиками.
+
+### Поиск на Авито по справочнику
+
+[Справочник Авито](backend/app/providers/avito_catalog.py) формирует текстовый
+параметр `q` из общего списка названий проекта. В нём 1 014 пар «марка — модель»
+после объединения разных написаний. Для уточнения кузова и рестайлинга используется
+общий справочник поколений. Наличие каждой версии в каталоге Авито не проверено.
+Идентификаторы выпусков Auto.ru и номера страниц Дрома в URL Авито не переносятся.
+
+| Исходное название | Запрос Авито |
+| --- | --- |
+| VW Terramont Pro | Volkswagen Teramont Pro |
+| БМВ Х5 G18 | BMW X5 G18 |
+| БМВ Х5 4-е поколение | BMW X5 IV |
+| Мерседес GLE Купе C167 | Mercedes-Benz GLE Coupe C167 |
+| Ауди Q7 4M рестайлинг 2 | Audi Q7 4M рестайлинг 2 |
+| Лексус LX600 J300 | Lexus LX 600 J300 |
+
+Чтобы получить ссылку без браузера, прокси и запроса к площадке, выполните
+
+```sh
+uv run python scripts/avito_proxy_browser.py --car "БМВ Х5 G05" --print-url
+```
+
+Для открытия выдачи в браузере уберите `--print-url`. Без `--car` останется
+прежняя проверка на BMW X5. При подготовке КП по прямой ссылке версия уточняется
+по заголовку самой машины. Автоматический подбор из почты и веб-заявок
+по-прежнему использует Auto.ru и Дром.
 
 ## Проверка Авито через Scrapling
 

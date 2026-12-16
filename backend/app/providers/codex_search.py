@@ -36,7 +36,11 @@ from app.providers.base import (
 from app.providers.city_routes import city_slug
 from app.providers.drom import DROM_IN_STOCK_PARAMS, DromProvider, append_search_filters
 from app.providers.drom import build_brand_path as drom_brand_path
-from app.providers.model_routes import catalog_brand_slug, catalog_search_path
+from app.providers.model_routes import (
+    auto_ru_generation_paths,
+    catalog_brand_slug,
+    catalog_search_path,
+)
 from app.providers.playwright_pages import BrowserStartupError
 from app.providers.search_variants import engine_query, search_e_class_variants
 from app.quotes.links import resolve_link
@@ -130,11 +134,12 @@ def _search_pages(filters: CarSearchFilters, *, city: str | None = None) -> list
             _, auto_brand = auto_brand_path(route_filters, base_path="")
             auto_model = auto_brand.strip("/")
         auto_prefix = f"{auto_slug}/" if auto_slug else "rossiya/" if auto_model else ""
-        auto_path = f"{auto_model}/" if auto_model else ""
-        urls.append(
-            f"https://auto.ru/{auto_prefix}cars/{auto_path}{search_section(route_filters)}/"
-            f"{search_suffix(route_filters)}{search_query(route_filters)}"
-        )
+        for route in auto_ru_generation_paths(identity) or (auto_model,):
+            auto_path = f"{route}/" if route else ""
+            urls.append(
+                f"https://auto.ru/{auto_prefix}cars/{auto_path}{search_section(route_filters)}/"
+                f"{search_suffix(route_filters)}{search_query(route_filters)}"
+            )
     drom_slug = city_slug(city, "drom") if city else None
     if not city or drom_slug:
         drom_prefix = f"{drom_slug}/" if drom_slug else ""
@@ -243,6 +248,8 @@ class CodexSearchProvider:
             request["catalog_engine"] = filters.catalog_engine.model_dump(mode="json")
         if generation := catalog_model_year(filters):
             request["model_year_generation"] = generation.model_dump(mode="json")
+        if filters.generation:
+            request["generation"] = filters.generation.label
         request.update(
             {
                 "generation_code": filters.generation_code,

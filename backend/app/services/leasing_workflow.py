@@ -13,6 +13,7 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.documents.offer import proposal_features, render_offer
+from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.photo_colors import photo_color_requirements
@@ -32,6 +33,8 @@ from app.providers.base import (
     SupplementalSearchProvider,
 )
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
+from app.providers.model_identity import resolve_catalog_model
+from app.providers.model_routes import catalog_model_path
 from app.providers.registry import get_provider
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
@@ -168,8 +171,13 @@ async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -
         filters = await extract_request(text, client)
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
-    filters = apply_mileage_default(filters)
-    if filters.year_from is None and filters.year_to is None and filters.model_year is None:
+    filters = apply_mileage_default(resolve_catalog_model(filters))
+    if (
+        filters.year_from is None
+        and filters.year_to is None
+        and filters.model_year is None
+        and filters.generation is None
+    ):
         filters = filters.model_copy(update={"year_from": datetime.now().year})
     log.info("Leasing request parsed")
     engine = await lookup_engine(filters, leasing_client(settings, web_search=True))
@@ -178,12 +186,13 @@ async def _extract_filters(text: str | EmailSearchRequest, settings: Settings) -
 
 def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос площадки с учётом частично заполненных карточек."""
+    filters = resolve_catalog_model(filters)
     lexus_variant = (
         lexus_search_variant(filters.model, filters.modification)
         if filters.brand == "Lexus" and filters.model
         else None
     )
-    return CarSearchFilters(
+    search_filters = CarSearchFilters(
         brand=filters.brand,
         model=filters.model,
         modification=filters.modification
@@ -220,7 +229,11 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         search_recent_days=filters.search_recent_days or SEARCH_RECENT_DAYS,
         search_no_damage=True,
         search_in_stock=True,
-    ).with_catalog_engine(filters.catalog_engine)
+    )
+    return search_filters.with_catalog_engine(filters.catalog_engine).with_generation(
+        filters.generation,
+        body_code=filters.body_code,
+    )
 
 
 def _provider_names(settings: Settings) -> list[str]:
@@ -247,17 +260,23 @@ async def _search_provider(
     """Ищет объявления на одной площадке с повтором временного сбоя."""
     provider = get_provider(name)
     provider_filters = search_filters
-    model = (filters.model or "").replace(" ", "")
+    model = (search_filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
     combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
     if (
         name == "drom"
         and re.fullmatch(r"[a-zA-Z]{2,}", model)
         and badge
+        and not catalog_model_path(filters.brand, search_filters.model, "drom")
         and not (filters.brand == "Lexus" and lexus_search_variant(model, filters.modification))
     ):
         provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
-    elif name == "auto_ru" and combined and filters.brand != "Lexus":
+    elif (
+        name == "auto_ru"
+        and combined
+        and filters.brand != "Lexus"
+        and not catalog_model_path(filters.brand, search_filters.model, "auto_ru")
+    ):
         provider_filters = provider_filters.model_copy(update={"model": combined[1]})
     if name in {"drom", "auto_ru", "codex"} and (
         filters.year_from is not None or filters.year_to is not None
@@ -700,6 +719,8 @@ def _rejection_reasons(listing: CarListing, filters: CarSearchFilters) -> list[s
     # Otherwise every isolated check would appear to fail for the same reason.
     if reasons:
         return reasons
+    if not matches_generation(listing, filters):
+        reasons.append("generation_code")
     for key in FILTER_CRITERIA:
         if key == "model_year":
             if not matches_model_year(listing, filters):
@@ -1100,6 +1121,8 @@ async def _prepare_from_results(
             diagnostics.observe(detail, reason="Объявление опубликовано раньше заданного периода.")
         elif is_excluded_seller(detail, excluded_sellers):
             diagnostics.observe(detail, reason=EXCLUDED_SELLER_REASON)
+        elif not matches_generation(detail, filters):
+            diagnostics.observe(detail, reason=describe_filter_rejection(["generation_code"]))
         elif not matches_model_year(detail, filters):
             diagnostics.observe(detail, reason=describe_filter_rejection(["model_year"]))
         else:

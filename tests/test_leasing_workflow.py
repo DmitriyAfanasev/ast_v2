@@ -1320,7 +1320,7 @@ def test_vehicle_name_for_print(
 
 
 def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
-    """Печатает название из карточки дважды, оставляя исходные коды для поиска."""
+    """Печатает название дважды, сохраняя марку, модель и маршрут поиска после рендера."""
     url = "https://auto.ru/cars/new/group/aston_martin/dbx/24083480/24083482/1133747465-96acc877/"
     html = f"""
         <h1 class="CardHead__title">Aston Martin DBX S I, 2026</h1>
@@ -1329,6 +1329,7 @@ def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
         </script>
     """
     (listing,) = parse_auto_ru_html(html, page_url=url)
+    assert (listing.brand, listing.model) == ("Aston Martin", "dbx")
     listing.extra["equipment_display"] = "DBX S"
     pdf = render_offer(
         LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
@@ -1340,7 +1341,9 @@ def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
     text = "".join(pages[0].extract_text().split())
     assert text.count("AstonMartinDBX") == 2
     assert "Aston_Martin" not in text and "dbx" not in text
-    assert (listing.brand, listing.model) == ("aston_martin", "dbx")
+    assert (listing.brand, listing.model) == ("Aston Martin", "dbx")
+    filters = CarSearchFilters(brand=listing.brand, model=listing.model)
+    assert catalog_search_path(filters, "auto_ru") == "aston_martin/dbx"
 
 
 def test_model_slug_and_empty_equipment_are_presentable():

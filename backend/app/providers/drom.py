@@ -230,7 +230,7 @@ class DromProvider:
             parts = urlsplit(url)
             base_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
             match = re.fullmatch(
-                r"(https://auto\.drom\.ru/(?:[a-z0-9_-]+/)*?)(?:page(\d+)/)?", base_url
+                r"(https://auto\.drom\.ru/(?:[a-z0-9_~-]+/)*?)(?:page(\d+)/)?", base_url
             )
             if match:
                 next_path = f"{match[1]}page{int(match[2] or 1) + 1}/"
@@ -287,8 +287,13 @@ class DromProvider:
         brand_listings = None
         if route := catalog_search_path(filters, "drom"):
             path = base_url + route + "/"
-            family = catalog_model_path(filters.brand, filters.model, "drom")
-            if filters.model_year is not None and family is not None and family != route:
+            family = catalog_model_path(
+                filters.brand,
+                filters.model,
+                "drom",
+                modification=filters.modification,
+            )
+            if (filters.model_year or filters.generation) and family and family != route:
                 brand_path = base_url + family + "/"
         elif filters.model and brand_path != base_url:
             brand_listings = await self._fetch(brand_path)
@@ -319,6 +324,7 @@ class DromProvider:
             listings = await self._fetch(path)
         if (
             filters.model_year is not None
+            or filters.generation is not None
             or filters.year_from is not None
             or filters.year_to is not None
         ):

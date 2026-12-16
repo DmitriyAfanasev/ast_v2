@@ -153,6 +153,8 @@ class OfferDiagnostics:
         indexes = e_class_search_indexes(filters)
         if filters.generation_code:
             lines.append(f"• Поколение — {filters.generation_code}")
+        if filters.generation:
+            lines.append(f"• Поколение — {filters.generation.label}")
         if filters.restyling:
             number = "" if filters.restyling == "any" else f" № {filters.restyling}"
             lines.append(f"• Рестайлинг{number} обязателен")

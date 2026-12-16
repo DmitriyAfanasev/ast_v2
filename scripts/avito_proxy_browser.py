@@ -20,6 +20,12 @@ import numpy as np
 from dotenv import load_dotenv
 from scrapling.fetchers import StealthySession
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+from app.domain.errors import InvalidListing
+from app.domain.schemas import CarSearchFilters
+from app.parsers.avito import build_search_url
+
 DEFAULT_PROFILE_DIR = Path.home() / ".cache" / "ast-leasing" / "avito-profile"
 SEARCH_URL = "https://www.avito.ru/rossiya/avtomobili/bmw/x5?cd=1&q=BMW+X5"
 BLOCK_PHRASES = (
@@ -64,6 +70,7 @@ class BrowserOptions:
     captcha_attempts: int
     profile_dir: Path
     ephemeral: bool
+    search_url: str = SEARCH_URL
 
 
 @dataclass(frozen=True)
@@ -172,6 +179,15 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--car",
+        help="Марка, модель и при необходимости кузов, например BMW X5 G05",
+    )
+    parser.add_argument(
+        "--print-url",
+        action="store_true",
+        help="Вывести ссылку без запуска браузера",
+    )
+    parser.add_argument(
         "--proxy", default=os.environ.get("AVITO_PROXY_SERVER", ""), help="Адрес прокси"
     )
     parser.add_argument("--username", help="Логин прокси")
@@ -185,6 +201,15 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
     )
     parser.add_argument("--ephemeral", action="store_true", help="Временный профиль на один запуск")
     args = parser.parse_args(argv)
+    search_url = SEARCH_URL
+    if args.car is not None:
+        try:
+            search_url = build_search_url(CarSearchFilters(brand=args.car))
+        except InvalidListing as exc:
+            parser.error(str(exc))
+    if args.print_url:
+        print(search_url)
+        parser.exit()
     parts = urlsplit(args.proxy)
     if (
         parts.scheme not in {"http", "socks5"}
@@ -217,6 +242,7 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
             captcha_attempts=args.captcha_attempts,
             profile_dir=profile,
             ephemeral=args.ephemeral,
+            search_url=search_url,
         ),
         check_only=args.check_only,
     )
@@ -485,7 +511,7 @@ class AvitoBrowser:
 
     def run(self, session: StealthySession) -> int:
         """Загружает выдачу и открывает заданное число карточек."""
-        result = session.fetch(SEARCH_URL, page_action=self.search_action)
+        result = session.fetch(self.options.search_url, page_action=self.search_action)
         if not self.action_state["ok"]:
             return self.report.fail("Не удалось подтвердить доступ к выдаче.")
         if result.status >= 400 and not self.action_state["manual"]:

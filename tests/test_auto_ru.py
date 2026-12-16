@@ -554,7 +554,7 @@ def test_public_equipment_list_keeps_options_not_category_counts():
 @pytest.mark.parametrize(
     "model_link,expected_path",
     [
-        ('<a href="/cars/mazda/cx_5/all/">Mazda CX-5</a>', "/rossiya/cars/mazda/cx_5/all/"),
+        ('<a href="/cars/mazda/mx_30/all/">Mazda MX-30</a>', "/rossiya/cars/mazda/mx_30/all/"),
         ("", "/rossiya/cars/mazda/all/"),
     ],
 )
@@ -572,7 +572,7 @@ async def test_search_uses_all_russia_even_when_model_route_is_resolved(
         return []
 
     monkeypatch.setattr(provider, "fetch_listings", fetch)
-    await provider.search(CarSearchFilters(brand="Mazda", model="CX-5", sort_by_price=True))
+    await provider.search(CarSearchFilters(brand="Mazda", model="MX-30", sort_by_price=True))
     assert all(url.startswith("https://auto.ru/rossiya/cars/") for url in requested)
     assert expected_path in requested[-1]
     assert "sort=price-asc" in requested[-1]

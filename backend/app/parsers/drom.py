@@ -23,7 +23,7 @@ from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
 from app.parsers.seller import organization_from_offer, visible_seller_name
 
-SALE_PATH = re.compile(r"/(?:[a-z0-9-]+/)?[a-z0-9_-]+/[a-z0-9_-]+/([0-9]{6,12})\.html")
+SALE_PATH = re.compile(r"/(?:[a-z0-9-]+/)?[a-z0-9_-]+/[a-z0-9_~-]+/([0-9]{6,12})\.html")
 
 
 def validate_listing_url(url: str) -> str:

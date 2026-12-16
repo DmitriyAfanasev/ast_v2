@@ -19,6 +19,7 @@ from pydantic import (
 from app.domain.catalog_engine import CatalogEngine
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidInput
+from app.domain.generation_catalog import Generation
 from app.domain.taxonomy import (
     normalize_brand,
     normalize_model,
@@ -51,6 +52,30 @@ class CarSearchFilters(Schema):
     """Содержит параметры поиска и подбора автомобиля."""
 
     _catalog_engine: CatalogEngine | None = PrivateAttr(default=None)
+    _generation: Generation | None = PrivateAttr(default=None)
+    _body_code: str | None = PrivateAttr(default=None)
+
+    @property
+    def generation(self) -> Generation | None:
+        """Возвращает подтверждённое по заявке поколение без изменения HTTP-контракта."""
+        return self._generation
+
+    @property
+    def body_code(self) -> str | None:
+        """Возвращает только явно выбранный индекс кузова внутри поколения."""
+        return self._body_code
+
+    def with_generation(
+        self,
+        generation: Generation | None,
+        *,
+        body_code: str | None = None,
+    ) -> Self:
+        """Копирует запрос вместе с внутренней привязкой к поколению."""
+        result = self.model_copy()
+        result._generation = generation
+        result._body_code = body_code if generation and body_code in generation.codes else None
+        return result
 
     @property
     def catalog_engine(self) -> CatalogEngine | None:

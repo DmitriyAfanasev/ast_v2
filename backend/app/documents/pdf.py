@@ -1,0 +1,30 @@
+"""Операции с готовыми страницами КП под общей блокировкой PyMuPDF."""
+
+import threading
+from pathlib import Path
+
+import pymupdf
+
+PDF_LOCK = threading.RLock()
+COMPANY_DETAILS = Path(__file__).with_name("ast_company_details.pdf")
+_DETAILS_MARKER = "ASTCompanyDetails"
+
+
+def append_company_details(content: bytes) -> bytes:
+    """Добавляет к готовому КП исходный слайд АСТ без масштабирования."""
+    with (
+        PDF_LOCK,
+        pymupdf.open(stream=content, filetype="pdf") as document,
+        pymupdf.open(COMPANY_DETAILS) as details,
+    ):
+        document.insert_pdf(details)
+        document.xref_set_key(document[-1].xref, _DETAILS_MARKER, "true")
+        return document.tobytes()
+
+
+def has_company_details(document: pymupdf.Document) -> bool:
+    """Отличает КП с реквизитами от произвольного многостраничного документа."""
+    return len(document) == 2 and document.xref_get_key(document[1].xref, _DETAILS_MARKER) == (
+        "bool",
+        "true",
+    )

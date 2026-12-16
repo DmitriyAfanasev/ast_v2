@@ -35,7 +35,25 @@
 .quote-branding legend { margin-bottom: 8px; padding: 0; }
 .quote-branding-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .quote-branding label { position: relative; }
-.quote-branding input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.quote-branding-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.quote-company-details {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  min-height: 32px;
+  color: #344356;
+  cursor: pointer;
+}
+.quote-company-details input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--work-accent);
+  cursor: pointer;
+}
 .quote-branding-option {
   display: flex;
   min-height: 48px;

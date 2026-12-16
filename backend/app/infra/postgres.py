@@ -55,6 +55,7 @@ class PostgresQuotes:
             manual_price_rub=record.manual_price_rub,
             equipment=record.equipment,
             branding=QuoteBranding(record.branding),
+            include_company_details=record.include_company_details,
             processing_stage=QuoteStage(record.processing_stage)
             if record.processing_stage
             else None,
@@ -99,6 +100,7 @@ class PostgresQuotes:
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
         enforce_daily_limit: bool = False,
         contacts: QuoteContacts | None = None,
     ) -> Quote:
@@ -116,6 +118,7 @@ class PostgresQuotes:
                 manual_price_rub=manual_price_rub,
                 equipment=equipment,
                 branding=branding.value,
+                include_company_details=include_company_details,
                 manager_name=contacts.manager_name,
                 manager_phone=contacts.manager_phone,
                 manager_email=contacts.manager_email,

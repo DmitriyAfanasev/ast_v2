@@ -142,6 +142,7 @@ class DirectListingProcessor:
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
         contacts: QuoteContacts | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:
@@ -203,6 +204,7 @@ class DirectListingProcessor:
             photos,
             fixed_price=manual_price_rub is not None,
             branding=branding,
+            include_company_details=include_company_details,
             contacts=contacts,
         )
         return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))

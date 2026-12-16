@@ -24,6 +24,7 @@ class UserQuotes(Protocol):
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
         enforce_daily_limit: bool = False,
         contacts: QuoteContacts | None = None,
     ) -> Quote:

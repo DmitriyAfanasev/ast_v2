@@ -22,6 +22,7 @@ class Quotes(Protocol):
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
     ) -> Quote:
         """Создаёт заявку и запись outbox в одной транзакции."""
         ...
@@ -79,6 +80,7 @@ class ListingProcessor(Protocol):
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
+        include_company_details: bool = False,
         contacts: QuoteContacts | None = None,
         report_stage: ReportStage | None = None,
     ) -> PreparedQuote:

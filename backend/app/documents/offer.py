@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
 from weasyprint import HTML, default_url_fetcher
 
+from app.documents.pdf import append_company_details
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidDocument
 from app.domain.quote_contacts import QuoteContacts
@@ -587,9 +588,10 @@ def render_offer(
     *,
     fixed_price: bool = False,
     branding: QuoteBranding = QuoteBranding.AST,
+    include_company_details: bool = False,
     contacts: QuoteContacts | None = None,
 ) -> bytes:
-    """Формирует PDF с автомобилем, оснащением и указанными контактами."""
+    """Формирует PDF и по запросу добавляет реквизиты только к фирменному КП."""
     listing = candidate.listing
     gallery = _gallery(proposal_photos(listing.photos) if images is None else images)
     price, price_note = _price_fields(total, fixed_price)
@@ -598,8 +600,11 @@ def render_offer(
         fields["COMPANY_NAME"] = ""
     features = proposal_features(listing)
     html = _cover_html(fields, gallery, features, fixed_price, price, branding, contacts)
-    return HTML(
+    content = HTML(
         string=html,
         base_url=str(STANDARD / "templates") + "/",
         url_fetcher=_asset_fetcher(gallery),
     ).write_pdf()
+    if include_company_details and branding == QuoteBranding.AST:
+        return append_company_details(content)
+    return content

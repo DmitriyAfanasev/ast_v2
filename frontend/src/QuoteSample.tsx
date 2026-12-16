@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import Icon from './WorkspaceIcon';
 
-type Props = { branded: boolean; price: string };
+type Props = { branded: boolean; price: string; includeCompanyDetails: boolean };
 
-export default function QuoteSample({ branded, price }: Props) {
+export default function QuoteSample({ branded, price, includeCompanyDetails }: Props) {
   const [expanded, setExpanded] = useState(false);
   const samplePrice = price && price.length <= 16 ? price : '4 200 000';
   return (
@@ -68,6 +68,7 @@ export default function QuoteSample({ branded, price }: Props) {
         <figcaption>
           <strong>Пример оформления</strong>
           <span>{branded ? 'С логотипом и контактами АСТ' : 'Без логотипа и контактов АСТ'}</span>
+          {includeCompanyDetails && <span>На второй странице — реквизиты ООО «АСТ»</span>}
         </figcaption>
       </figure>
     </aside>

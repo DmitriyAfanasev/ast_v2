@@ -59,6 +59,7 @@ class Quote:
     search_finished_at: datetime | None = None
     processing_finished_at: datetime | None = None
     contacts: QuoteContacts | None = None
+    include_company_details: bool = False
 
 
 @dataclass(frozen=True)

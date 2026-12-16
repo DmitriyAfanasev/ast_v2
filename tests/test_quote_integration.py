@@ -40,10 +40,11 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             manual_price_rub=None,
             equipment=None,
             branding="ast",
+            include_company_details: bool = False,
             report_stage=None,
             contacts=None,
         ):
-            Processor.prices.append((url, manual_price_rub))
+            Processor.prices.append((url, manual_price_rub, include_company_details))
             await report_stage(QuoteStage.PREPARING_PHOTOS)
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
@@ -59,7 +60,10 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     await redis.xgroup_create("test:queue:quotes", "ast-quote-workers", id="0", mkstream=True)
     price = Decimal("1250000.57")
     quote = await repo.create(
-        "https://auto.drom.ru/toyota/camry/12345678.html", "drom", manual_price_rub=price
+        "https://auto.drom.ru/toyota/camry/12345678.html",
+        "drom",
+        manual_price_rub=price,
+        include_company_details=True,
     )
     async with pool.acquire() as c:
         assert (
@@ -111,7 +115,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
         assert (tmp_path / result.result_key).read_bytes() == b"%PDF-integration"
         await asyncio.sleep(0.5)
         assert result.manual_price_rub == price
-        assert sorted(Processor.prices) == [(quote.url, price), (second.url, None)]
+        assert sorted(Processor.prices) == [(quote.url, price, True), (second.url, None, False)]
         assert (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"] == 0
     finally:
         task.cancel()
@@ -130,7 +134,11 @@ async def test_quote_progress_and_timing_follow_current_attempt():
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             repo = PostgresQuotes(session)
-            quote = await repo.create("https://auto.drom.ru/toyota/camry/12345680.html", "drom")
+            quote = await repo.create(
+                "https://auto.drom.ru/toyota/camry/12345680.html",
+                "drom",
+                include_company_details=True,
+            )
             started = await repo.begin(quote.id, 1)
             assert started.processing_stage == QuoteStage.LOADING_LISTING
             await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
@@ -145,6 +153,7 @@ async def test_quote_progress_and_timing_follow_current_attempt():
             assert failed.search_finished_at <= failed.processing_finished_at
 
             queued = await repo.retry(quote.id)
+            assert queued.include_company_details
             assert queued.attempt == 2
             assert queued.processing_stage is None
             assert queued.processing_started_at is None
@@ -160,6 +169,7 @@ async def test_quote_progress_and_timing_follow_current_attempt():
             await repo.fail(quote.id, 2, "Площадка недоступна", retry=True)
             queued = await repo.get(quote.id)
             assert queued.attempt == 3
+            assert queued.include_company_details
             assert queued.processing_started_at is None
             assert queued.search_finished_at is None
             assert queued.processing_finished_at is None

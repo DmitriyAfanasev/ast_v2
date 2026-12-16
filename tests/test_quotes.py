@@ -49,6 +49,7 @@ class MemoryQuotes:
         manual_price_rub=None,
         equipment=None,
         branding=QuoteBranding.AST,
+        include_company_details: bool = False,
         enforce_daily_limit=False,
         contacts=None,
     ):
@@ -64,6 +65,7 @@ class MemoryQuotes:
             manual_price_rub=manual_price_rub,
             equipment=equipment,
             branding=branding,
+            include_company_details=include_company_details,
             contacts=contacts,
         )
         self.outbox.append(1)
@@ -164,6 +166,7 @@ class Processor:
         self.prices = []
         self.equipment = []
         self.branding = []
+        self.company_details: list[bool] = []
         self.contacts = []
 
     async def prepare(
@@ -174,6 +177,7 @@ class Processor:
         manual_price_rub=None,
         equipment=None,
         branding=QuoteBranding.AST,
+        include_company_details: bool = False,
         report_stage=None,
         contacts=None,
     ):
@@ -181,6 +185,7 @@ class Processor:
         self.prices.append(manual_price_rub)
         self.equipment.append(equipment)
         self.branding.append(branding)
+        self.company_details.append(include_company_details)
         self.contacts.append(contacts)
         if self.error:
             raise self.error
@@ -216,6 +221,12 @@ async def test_create_process_download_and_duplicate(
                 "url": "https://auto.drom.ru/toyota/camry/12345678.html",
                 "equipment": [" Камера ", "Подогрев сидений"],
             }
+            if branding == "ast":
+                payload["include_company_details"] = True
+            else:
+                invalid = {**payload, "include_company_details": True}
+                assert (await client.post("/api/quotes", json=invalid)).status_code == 422
+                assert repo.outbox == []
             if manual_price:
                 payload["contacts"] = {
                     "manager_name": " Дмитрий ",
@@ -230,6 +241,7 @@ async def test_create_process_download_and_duplicate(
             assert response.status_code == 202
             assert response.json()["manual_price_rub"] == manual_price
             assert response.json()["branding"] == branding
+            assert response.json()["include_company_details"] is (branding == "ast")
             assert "contacts" not in response.json()
             assert response.json()["processing_started_at"] is None
             quote = repo.item
@@ -238,6 +250,7 @@ async def test_create_process_download_and_duplicate(
             await service.process(quote.id, 1)
             assert processor.equipment == [["Камера", "Подогрев сидений"]]
             assert processor.branding == [branding]
+            assert processor.company_details == [branding == "ast"]
             assert processor.contacts == [
                 QuoteContacts(
                     manager_name="Дмитрий",
@@ -449,8 +462,10 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
+        assert include_company_details
         assert stages[-1] == QuoteStage.CREATING_PDF
         assert not fixed_price
         captured.update(vat=candidate.vat, equipment=candidate.listing.equipment, price=price)
@@ -470,6 +485,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
             "https://auto.drom.ru/toyota/camry/12345678.html",
             "drom",
             equipment=["Камера"],
+            include_company_details=True,
             report_stage=report_stage,
         )
     ).content == b"pdf"
@@ -542,9 +558,11 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
         """Проверяет опцию в данных, используемых шаблоном КП."""
+        assert not include_company_details
         assert "Подогрев сидений (по каталогу)" in proposal_features(candidate.listing)
         return b"pdf"
 
@@ -646,8 +664,10 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
         *,
         fixed_price,
         branding,
+        include_company_details: bool,
         contacts,
     ):
+        assert not include_company_details
         assert fixed_price == (manual_price is not None)
         captured.update(vat=candidate.vat, price=price)
         return b"pdf"

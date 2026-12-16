@@ -21,7 +21,7 @@ from app.core.config import Settings
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing
 from app.domain.urls import validate_public_url
-from app.parsers.avito import MAX_PHOTOS, parse_avito_listing, validate_listing_url
+from app.parsers.avito import MAX_PHOTOS, VIDEO_SELECTOR, parse_avito_listing, validate_listing_url
 from app.providers.avito_check import ACCESS_CHECK, AvitoCheck
 from app.providers.avito_check.results import (
     CheckProgress,
@@ -106,7 +106,13 @@ def route_listing_request(route: Route, url: str) -> None:
         route.abort()
 
 
-def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
+def collect_gallery_photos(
+    page: Page,
+    *,
+    url: str,
+    urls: list[str],
+    video_urls: list[str] | None = None,
+) -> None:
     """Собирает крупные кадры при переключении слайдов до закрытия вкладки Scrapling."""
     page.wait_for_timeout(1500)
     if page.url != url:
@@ -116,6 +122,7 @@ def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
     options = gallery.locator('[role="listbox"] [role="option"]')
     if not slides.count():
         return
+    posters: set[str] = set()
     last_slide: str | None = None
     try:
         for index in range(min(options.count(), MAX_PHOTOS)):
@@ -127,9 +134,33 @@ def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
                     timeout=800,
                 )
             # В DOM остаются текущий кадр и два соседних, включая последний перед первым.
-            sources = slides.evaluate_all(
-                "images => images.map(image => image.src)",
+            frames = slides.evaluate_all(
+                """(images, videoSelector) => {
+                    const selected = document.querySelector(
+                        '[data-marker="item-view/main-gallery"] [role="option"][aria-selected="true"]'
+                    );
+                    const videoSelected = selected && (selected.matches(videoSelector) ||
+                        selected.querySelector(videoSelector));
+                    const current = images.length === 3 ? 1 : images.length === 1 ? 0 : -1;
+                    return images.map((image, index) => {
+                        const parent = image.parentElement;
+                        const video = (videoSelected && index === current) ||
+                            image.closest(videoSelector) ||
+                            (parent.querySelectorAll('img').length === 1 &&
+                                parent.querySelector(videoSelector));
+                        return video ? {poster: image.src} : image.src;
+                    });
+                }""",
+                VIDEO_SELECTOR,
             )
+            # Не сдвигаем позиции соседей, даже если на месте одного из них видео.
+            sources: list[str | None] = []
+            for frame in frames:
+                if isinstance(frame, dict):
+                    posters.add(frame["poster"])
+                    sources.append(None)
+                else:
+                    sources.append(frame)
             if index == 0 and len(sources) == 3:
                 last_slide, *sources = sources
             for source in sources:
@@ -141,6 +172,10 @@ def collect_gallery_photos(page: Page, *, url: str, urls: list[str]) -> None:
         log.warning("Не удалось пролистать всю галерею Авито, собрано кадров: %s", len(urls))
     if last_slide and last_slide not in urls and len(urls) < MAX_PHOTOS:
         urls.append(last_slide)
+    if posters:
+        urls[:] = [source for source in urls if source not in posters]
+        if video_urls is not None:
+            video_urls.extend(sorted(posters))
 
 
 class AvitoBrowser:
@@ -253,7 +288,8 @@ class AvitoBrowser:
     def fetch_listing(self, url: str) -> CarListing:
         """Загружает карточку и при ограничении один раз открывает её для проверки."""
         gallery_urls: list[str] = []
-        collect = partial(collect_gallery_photos, url=url, urls=gallery_urls)
+        video_urls: list[str] = []
+        collect = partial(collect_gallery_photos, url=url, urls=gallery_urls, video_urls=video_urls)
         try:
             self.route_target = url
             session = self.get_or_open_session()
@@ -276,7 +312,12 @@ class AvitoBrowser:
             validate_listing_response(page, url)
         except AvitoAccessRestricted as restriction:
             return self.retry_in_visible_browser(url, gallery_urls, restriction)
-        return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
+        return parse_avito_listing(
+            page,
+            page_url=url,
+            gallery_urls=gallery_urls,
+            video_urls=video_urls,
+        )
 
     def verify_open_page(
         self,
@@ -284,6 +325,7 @@ class AvitoBrowser:
         *,
         url: str,
         gallery_urls: list[str],
+        video_urls: list[str],
         progress: CheckProgress,
     ) -> None:
         """При отказе передаёт ту же вкладку пользователю, если ожидание включено."""
@@ -306,7 +348,7 @@ class AvitoBrowser:
                     progress.mode = "manual"
                     progress.failure = CheckResult.REJECTED
                     wait_for_manual_check(page, timeout_seconds=timeout)
-            collect_gallery_photos(page, url=url, urls=gallery_urls)
+            collect_gallery_photos(page, url=url, urls=gallery_urls, video_urls=video_urls)
         except (BrowserError, OSError, RuntimeError, InvalidListing) as exc:
             # Scrapling перехватывает исключения page_action и всё равно возвращает ответ.
             progress.action_error = exc
@@ -336,17 +378,24 @@ class AvitoBrowser:
         try:
             with self.check_statistics.track("automatic") as progress:
                 session = self.get_or_open_session(require_visible=True)
+                video_urls: list[str] = []
                 action = partial(
                     self.verify_open_page,
                     url=url,
                     gallery_urls=gallery_urls,
+                    video_urls=video_urls,
                     progress=progress,
                 )
                 page = session.fetch(url, page_action=action)
                 if progress.action_error is not None:
                     raise progress.action_error
                 validate_listing_response(page, url, after_check=True)
-                return parse_avito_listing(page, page_url=url, gallery_urls=gallery_urls)
+                return parse_avito_listing(
+                    page,
+                    page_url=url,
+                    gallery_urls=gallery_urls,
+                    video_urls=video_urls,
+                )
         except ManualCheckTimeout as exc:
             if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
                 self._save_error_screenshot(progress.browser_page)

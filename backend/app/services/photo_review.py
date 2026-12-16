@@ -118,6 +118,7 @@ class PhotoReview:
     body_color: str | None = None
     interior_color: str | None = None
     dealer_brand_visible: bool | None = None
+    vehicle_photo: bool = True
 
 
 def region_bounds(region: Region) -> tuple[int, int, int, int]:
@@ -200,7 +201,8 @@ def _verified_color(reviews: Iterable[PhotoReview], *, interior: bool) -> str | 
     colors = [
         color
         for review in reviews
-        if not review.review_failed
+        if review.vehicle_photo
+        and not review.review_failed
         and review.view_certain
         and review.view in views
         and review.view_quality >= 3
@@ -226,12 +228,19 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
             "role": "system",
             "content": (
                 "Review each attached listing photo in order. Return only JSON: "
-                '{"photos":[{"index":0,"cover":false,"cover_certain":true,'
+                '{"photos":[{"index":0,"vehicle_photo":true,"cover":false,"cover_certain":true,'
                 '"view":"other","view_certain":true,"view_quality":3,"uncertain":false,'
                 '"regions":[],"text_regions":[],"text_unsafe":false,"drom_watermark_only":false,'
                 '"dealer_brand_visible":false,'
                 '"body_color":null,"interior_color":null}]}. '
                 "Return one object per image with zero-based index. "
+                "Set vehicle_photo true only for an actual listing photograph of the vehicle, "
+                "its interior or a detail such as a wheel. Set it false if unsure, or for video "
+                "thumbnails (even without a play icon), screenshots, collages, promotional "
+                "banners, dealer ads with large slogans, or unrelated vehicles. Reject these "
+                "even if cars are visible or the text could be removed. For rejected images "
+                "use cover false, view other, no regions and null colors. A normal vehicle "
+                "photo with a showroom sign, plate or watermark still qualifies for retouching. "
                 "cover is true only for the whole uncropped car "
                 "seen diagonally from the front with its front and side visible. "
                 "view must be exactly one of: front (whole car diagonally from front), "
@@ -316,6 +325,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
     result: dict[int, PhotoReview] = {}
     required = {"index", "cover", "cover_certain", "uncertain", "regions"}
     optional = {
+        "vehicle_photo",
         "view",
         "view_certain",
         "view_quality",
@@ -337,6 +347,11 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
         idx, regions = entry["index"], entry["regions"]
         categorized = "view" in entry and "view_certain" in entry
         view, view_certain = entry.get("view", "other"), entry.get("view_certain", False)
+        # Старые ответы без классификации ракурсов сохраняют прежний порядок отбора.
+        vehicle_photo = entry.get(
+            "vehicle_photo",
+            "view" not in entry or (view != "other" and view_certain),
+        )
         view_quality = entry.get("view_quality", 3)
         text_overlay = entry.get("text_overlay", "uncertain")
         text_regions = entry.get("text_regions", [])
@@ -351,6 +366,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
             or type(entry["cover"]) is not bool
             or type(entry["cover_certain"]) is not bool
             or type(entry["uncertain"]) is not bool
+            or type(vehicle_photo) is not bool
             or type(view_certain) is not bool
             or type(view_quality) is not int
             or not 1 <= view_quality <= 5
@@ -390,6 +406,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
             text_unsafe=text_unsafe,
             drom_watermark_only=drom_watermark_only,
             dealer_brand_visible=dealer_brand_visible,
+            vehicle_photo=vehicle_photo,
             body_color=parse_photo_color(entry.get("body_color")),
             interior_color=parse_photo_color(entry.get("interior_color")),
         )
@@ -598,7 +615,7 @@ async def _finish_photo_review(
         if agent_edited or initial.drom_watermark_only or _needs_text_retouch(initial):
             return FinalPhotoCheck.REJECTED, None
         return FinalPhotoCheck.ACCEPTED, image
-    if review.uncertain:
+    if not review.vehicle_photo or review.uncertain:
         return FinalPhotoCheck.REJECTED, None
     if review.dealer_brand_visible or (
         (agent_edited or initial.dealer_brand_visible) and review.dealer_brand_visible is None
@@ -705,7 +722,12 @@ async def retouch_with_editor(
             initial.text_regions,
         )
         (review,) = await review_in_batches([edited], reviewer, already_masked=True)
-        if review.text_unsafe is False and review.text_regions and not review.uncertain:
+        if (
+            review.vehicle_photo
+            and review.text_unsafe is False
+            and review.text_regions
+            and not review.uncertain
+        ):
             edited = await asyncio.to_thread(
                 mask_photo, edited, review.regions, text_regions=review.text_regions
             )
@@ -1015,7 +1037,8 @@ async def prepare_reviewed_photos(
         safe_indexes = [
             i
             for i, review in enumerate(reviews)
-            if not (review.review_failed or review.uncertain)
+            if review.vehicle_photo
+            and not (review.review_failed or review.uncertain)
             and (i not in processed or processed[i] is not None)
         ]
         safe = [reviews[i] for i in safe_indexes]
@@ -1092,9 +1115,10 @@ async def prepare_reviewed_photos(
         selected_images = [None]
     return ReviewedPhotos(
         selected_images,
-        body_color=paint or consensus_color(review.body_color for review in reviews),
+        body_color=paint or consensus_color(r.body_color for r in reviews if r.vehicle_photo),
         verified_body_color=paint,
-        interior_color=seats or consensus_color(review.interior_color for review in reviews),
+        interior_color=seats
+        or consensus_color(r.interior_color for r in reviews if r.vehicle_photo),
         verified_interior_color=seats,
         diagnostics={
             "photo_urls": len(urls),
@@ -1106,7 +1130,8 @@ async def prepare_reviewed_photos(
             "text_unsafe": sum(review.text_unsafe is True for review in reviews),
             "final_check_rejected": sum(image is None for image in processed.values()),
             "confirmed_cover_candidates": sum(
-                select_cover([i], reviews) is not None for i in range(len(reviews))
+                r.vehicle_photo and select_cover([i], reviews) is not None
+                for i, r in enumerate(reviews)
             ),
         },
     )

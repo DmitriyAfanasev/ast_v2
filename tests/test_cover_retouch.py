@@ -40,7 +40,7 @@ async def test_first_front_before_side_and_cache(
     review = AsyncMock(side_effect=reviews)
     monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
     client = AsyncMock()
-    client.edit_image.return_value = photo("green")
+    client.edit_image = AsyncMock(return_value=photo("green"))
     client.run.return_value = '{"vehicle_unchanged":true,"same_framing":true}'
     storage = AsyncMock()
     storage.get.return_value = None

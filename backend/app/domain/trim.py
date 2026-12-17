@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.domain.schemas import CarListing
-from app.domain.taxonomy import restyling_from_label
+from app.domain.taxonomy import model_comparison_key, restyling_from_label
 from app.domain.vehicle_request import camry_generation, engine_volume, generation_labels
 
 
@@ -34,12 +34,46 @@ class TrimScope:
 type TrimTable = dict[str, TrimRank]
 
 
+_DROM_FIELD = re.compile(r"(модель|комплектация)\s*[:–—-]\s*(.+)", re.I)
+_LC300_MODEL = re.compile(
+    r"(?:(?:toyota|тойота)\s+)?(?:land\s*cruiser|л[еа]нд\s*крузер|lc|лк)[ -]*300"
+    r"(?:\s+series)?(?:\s+(.+))?",
+    re.I,
+)
+
+
+def _drom_lc300_trim(listing: CarListing) -> str:
+    """Читает явное название версии у продавца, исключая рекламу и противоречивые строки."""
+    if listing.source != "drom" or listing.brand != "Toyota":
+        return ""
+    if model_comparison_key(listing.brand, listing.model) not in {"landcruiser", "landcruiser300"}:
+        return ""
+    premium = False
+    for line in listing.description_original.splitlines():
+        field = _DROM_FIELD.fullmatch(line.strip().lstrip("•*-–— ").strip())
+        if not field:
+            continue
+        value = field[2].strip()
+        if field[1].casefold() == "модель":
+            model = _LC300_MODEL.fullmatch(value)
+            if not model:
+                return ""
+            if not model[1]:
+                continue
+            value = model[1]
+        if value.strip(' «»".').casefold() != "премиум":
+            return ""
+        premium = True
+    return "Премиум" if premium else ""
+
+
 def trim_name(listing: CarListing) -> str:
-    """Читает обозначение комплектации из структурированных полей карточки."""
+    """Предпочитает характеристики карточки явной строке из описания продавца."""
     attrs = listing.extra.get("attributes")
     value = attrs.get("Комплектация") if isinstance(attrs, dict) else None
     value = value or listing.extra.get("equipment_display")
-    return " ".join(value.split())[:150] if isinstance(value, str) else ""
+    name = " ".join(value.split())[:150] if isinstance(value, str) else ""
+    return name or _drom_lc300_trim(listing)
 
 
 def trim_key(name: str) -> str:

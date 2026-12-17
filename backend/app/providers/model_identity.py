@@ -208,7 +208,14 @@ def matches_land_cruiser_300(
     if isinstance(attributes, dict):
         for key in ("Поколение", "Код кузова"):
             value = str(attributes.get(key, "")).strip()
-            if re.fullmatch(r"\d{2,3}", value):
+            # Нумерация поколений относится только к каталогу Land Cruiser на Дроме.
+            if (
+                listing.source == "drom"
+                and key == "Поколение"
+                and re.fullmatch(r"12(?:[- ]?е)?(?:\s+поколение)?", value, re.I)
+            ):
+                series.add("300")
+            elif re.fullmatch(r"\d{2,3}", value):
                 series.add(value)
     for label in generation_labels(listing):
         if re.search(r"\b(?:prado|прадо)\b", label, re.I):

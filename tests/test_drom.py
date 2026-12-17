@@ -9,7 +9,7 @@ import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
-from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
+from app.providers.base import ProviderAccessRestricted, ProviderUnavailable, matches
 from app.providers.drom import DromProvider, append_search_filters
 from app.services.leasing_selection import score_listing
 
@@ -254,6 +254,49 @@ def test_active_drom_ignores_unrelated_sale_notices() -> None:
     )
     (car,) = parse_drom_html(html, page_url=URL, require_active=True)
     assert car.source_url == URL
+
+
+@pytest.mark.parametrize(
+    ("description", "trim", "accepted"),
+    [
+        ("— Модель: Toyota LC 300 Премиум", "", True),
+        ("Модель: Toyota Land Cruiser 300<br>• Комплектация: «Премиум»", "", True),
+        ("Премиальный внедорожник. Продаём премиум автомобили", "", False),
+        ("Комплектация: Премиум за доплату", "", False),
+        ("Модель: Toyota LC 300 Премиум<br>Комплектация: Комфорт", "", False),
+        ("Модель: Toyota LC 300 Премиум", "Комфорт", False),
+        ("Комплектация: Комфорт", "Премиум", True),
+    ],
+)
+def test_drom_lc300_premium(description: str, trim: str, accepted: bool) -> None:
+    """Проверяет 12-е поколение и комплектацию от разбора карточки до отбора предложения."""
+    url = "https://auto.drom.ru/novosibirsk/toyota/land_cruiser/427417370.html"
+    record = vehicle(name="Toyota Land Cruiser", model="Land Cruiser", vehicleModelDate="2026")
+    record["offers"]["url"] = url
+    markup = (
+        ld(record)
+        + f"""
+        <table data-ftid="bulletin-specifications">
+        <tr><th>Поколение</th><td><a>12 поколение</a></td></tr>
+        <tr><th>Комплектация</th><td>{trim}</td></tr>
+        </table><div data-ftid="bulletin-description"><span data-ftid="value">
+        Продаём премиум авто<br>{description}</span></div>"""
+    )
+    (car,) = parse_drom_html(markup, page_url=url)
+    filters = CarSearchFilters(brand="Toyota Land Cruiser 300", trim="премиум")
+    assert matches(car, filters)
+    assert (score_listing(car, filters) is not None) == accepted
+    assert score_listing(car, filters.model_copy(update={"trim": None})) is not None
+    for update in (
+        {"source": "auto_ru"},
+        {"model": "Land Cruiser Prado"},
+        {"title": "Land Cruiser 200 Series"},
+        {"extra": {"attributes": {"Поколение": "11 поколение"}}},
+        {"extra": {}},
+    ):
+        other = car.model_copy(update=update)
+        assert not matches(other, filters)
+        assert score_listing(other, filters) is None
 
 
 def test_detail_reads_drom_seller_from_profile_link() -> None:

@@ -1,9 +1,12 @@
+import asyncio
 import json
+from base64 import b64encode
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from app.core.config import Settings
 from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -12,6 +15,69 @@ from app.services.leasing_selection import score_listing
 
 URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
 PHOTO = "https://s12.auto.drom.ru/photo/v2/example/gen600.jpg"
+
+
+@pytest.mark.parametrize("detail", [False, True])
+async def test_drom_uses_shared_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+    detail: bool,
+) -> None:
+    """Проверяет CONNECT к тестовому прокси и отсутствие прямого повтора при отказе."""
+    requests: list[bytes] = []
+
+    async def reject(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Принимает только заголовки туннеля без соединения с площадкой."""
+        try:
+            requests.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(reject, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        prefix = "http://" if detail else ""
+        settings = Settings(
+            _env_file=None,
+            marketplace_transport="http",
+            auto_ru_proxy_server=f"{prefix}127.0.0.1:{port}",
+            auto_ru_proxy_username="user",
+            auto_ru_proxy_password="p@ss:/#",
+        )
+        monkeypatch.setattr("app.providers.drom.get_settings", lambda: settings)
+        provider = DromProvider()
+        with pytest.raises(ProviderUnavailable, match="через прокси"):
+            if detail:
+                await provider.get_listing_by_url(URL)
+            else:
+                await provider.search(CarSearchFilters(brand="Toyota", model="Camry"))
+    assert len(requests) == 1
+    assert requests[0].startswith(b"CONNECT auto.drom.ru:443 HTTP/1.1")
+    assert b"Proxy-Authorization: Basic " + b64encode(b"user:p@ss:/#") in requests[0]
+
+
+async def test_drom_explicit_transport_takes_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не заменяет проверяющий IP транспорт прокси и не выводит ошибочный адрес."""
+    settings = Settings(
+        _env_file=None,
+        marketplace_transport="http",
+        auto_ru_proxy_server="http://user:secret@localhost:bad",
+    )
+    monkeypatch.setattr("app.providers.drom.get_settings", lambda: settings)
+    with pytest.raises(ProviderUnavailable, match="адрес HTTP-прокси") as error:
+        await DromProvider().get_listing_by_url(URL)
+    assert "secret" not in str(error.value)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Возвращает карточку только при прямом вызове переданного транспорта."""
+        assert "Proxy-Authorization" not in request.headers
+        return httpx.Response(
+            200, text=ld(vehicle()) + SPECS, headers={"content-type": "text/html"}
+        )
+
+    provider = DromProvider(transport=httpx.MockTransport(handle))
+    assert (await provider.get_listing_by_url(URL)).source_url == URL
 
 
 def vehicle(**changes):

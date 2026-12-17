@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
 from app.domain.listing_data import merge_listing_data
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
@@ -128,6 +128,24 @@ def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str)
     return path, brand_path
 
 
+def _drom_proxy(settings: Settings) -> httpx.Proxy | None:
+    """Использует HTTP-прокси Авто.ру для выдачи и карточек Дрома."""
+    server = settings.auto_ru_proxy_server.strip()
+    if not server:
+        return None
+    if "://" not in server:
+        server = "http://" + server
+    username = settings.auto_ru_proxy_username
+    password = settings.auto_ru_proxy_password.get_secret_value()
+    try:
+        url = httpx.URL(server)
+        if url.scheme not in ("http", "https") or not url.host:
+            raise ValueError
+        return httpx.Proxy(url, auth=(username, password) if username or password else None)
+    except (httpx.InvalidURL, ValueError):
+        raise ProviderUnavailable("Проверьте адрес HTTP-прокси для Дрома") from None
+
+
 class DromProvider:
     """Ищет и импортирует объявления Drom через доступный транспорт."""
 
@@ -152,7 +170,8 @@ class DromProvider:
         """Загружает страницу выдачи или объявления и разбирает её."""
         if not detail:
             log_search_request("drom", url)
-        if self._transport is None and get_settings().marketplace_transport == "selenium":
+        settings = get_settings() if self._transport is None else None
+        if settings is not None and settings.marketplace_transport == "selenium":
             try:
                 listings: list[CarListing] = []
 
@@ -171,7 +190,9 @@ class DromProvider:
                     timeout=20,
                     follow_redirects=False,
                     trust_env=False,
+                    # Явный транспорт проверяет IP при импорте по ссылке и имеет приоритет.
                     transport=self._transport,
+                    proxy=_drom_proxy(settings) if settings is not None else None,
                     headers={
                         "Accept": "text/html",
                     },
@@ -179,6 +200,7 @@ class DromProvider:
             ):
                 async with client.stream("GET", url) as response:
                     if response.status_code in {401, 403, 429, 439}:
+                        log.warning("Drom access restricted: HTTP %s", response.status_code)
                         raise ProviderAccessRestricted(
                             f"Drom ограничил доступ (HTTP {response.status_code})"
                         )
@@ -204,8 +226,12 @@ class DromProvider:
                     html,
                     re.IGNORECASE,
                 ):
+                    log.warning("Drom access restricted: security check")
                     raise ProviderAccessRestricted("Drom запросил проверку безопасности")
                 return self._parse_listings(html, url, detail=detail)
+        except httpx.ProxyError as exc:
+            log.warning("Drom proxy connection failed")
+            raise ProviderUnavailable("Не удалось подключиться к Дрому через прокси") from exc
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError) as exc:
             log.warning(
                 "Drom fetch failed url=%s detail=%s error=%s",

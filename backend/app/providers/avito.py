@@ -48,6 +48,13 @@ from app.providers.browser_profile import lock_browser_profile
 
 log = logging.getLogger(__name__)
 CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
+PUZZLE_LOADERS = frozenset(
+    {"gcaptcha4.geetest.com", "gcaptcha4.geevisit.com", "gcaptcha4.gsensebot.com"},
+)
+PUZZLE_STATIC_HOSTS = frozenset({"static.geetest.com", "static.geevisit.com"})
+AVITO_CHECK_PATHS = frozenset(
+    {"/web/5/firewallCaptcha/get", "/web/3/firewallPow/get", "/web/3/firewallPow/verify"},
+)
 
 
 class AvitoAccessRestricted(ProviderAccessRestricted):
@@ -93,16 +100,39 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
         raise InvalidListing("Авито перенаправило запрос на другую страницу")
 
 
+def _allows_puzzle_resource(
+    method: str,
+    resource_type: str,
+    host: str,
+    path: str,
+) -> bool:
+    """Разрешает только инициализацию проверки Авито и загрузку ресурсов пазла."""
+    if method == "POST":
+        return (
+            host == "www.avito.ru"
+            and path in AVITO_CHECK_PATHS
+            and resource_type in {"fetch", "xhr"}
+        )
+    if method != "GET":
+        return False
+    if host in PUZZLE_LOADERS:
+        return resource_type == "script" and path == "/load"
+    return host in PUZZLE_STATIC_HOSTS and resource_type in {"script", "stylesheet", "image"}
+
+
 def route_listing_request(route: Route, url: str) -> None:
-    """Разрешает исходную карточку или выдачу, ресурсы Авито и изображения пазла."""
+    """Разрешает исходную карточку или выдачу, ресурсы Авито и загрузку пазла."""
     request = route.request
     try:
         target = validate_public_url(request.url)
     except InvalidListing:
         route.abort()
         return
-    host = urlsplit(target).hostname or ""
-    if request.method == "GET" and (
+    parts = urlsplit(target)
+    host = parts.hostname or ""
+    if _allows_puzzle_resource(request.method, request.resource_type, host, parts.path):
+        route.continue_()
+    elif request.method == "GET" and (
         (
             request.resource_type == "document"
             and (target == url or is_search_destination(url, target))
@@ -220,9 +250,15 @@ class AvitoBrowser:
         headless: bool,
         interactive: bool = False,
     ) -> tuple[StealthySession, BrowserContext]:
-        """Открывает браузер с общим профилем и необязательным прокси."""
+        """Открывает профиль Авито. При ручной проверке Chrome загружает GeeTest напрямую."""
         settings = self.settings
         proxy = None
+        context_options: dict[str, object] = {
+            "service_workers": "block",
+            "ignore_https_errors": False,
+            "accept_downloads": False,
+            "permissions": [],
+        }
         if settings.avito_proxy_server:
             proxy = {"server": settings.avito_proxy_server}
             if settings.avito_proxy_username:
@@ -230,6 +266,12 @@ class AvitoBrowser:
                     username=settings.avito_proxy_username,
                     password=settings.avito_proxy_password.get_secret_value(),
                 )
+            if interactive:
+                # Scrapling удаляет bypass из обычного proxy при валидации.
+                context_options["proxy"] = {
+                    **proxy,
+                    "bypass": ",".join(sorted(PUZZLE_LOADERS | PUZZLE_STATIC_HOSTS)),
+                }
         session = StealthySession(
             real_chrome=True,
             headless=headless,
@@ -243,12 +285,7 @@ class AvitoBrowser:
             timeout=45_000,
             retries=1,
             google_search=False,
-            additional_args={
-                "service_workers": "block",
-                "ignore_https_errors": False,
-                "accept_downloads": False,
-                "permissions": [],
-            },
+            additional_args=context_options,
         )
         session.start()
         context = session.context

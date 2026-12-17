@@ -252,25 +252,42 @@ def mock_browser_session(
     return factory
 
 
-def test_route_allows_avito_puzzle_images() -> None:
-    """Изображения пазла с доменов Авито доступны в фоновом браузере."""
+@pytest.mark.parametrize(
+    ("method", "kind", "target", "allowed"),
+    [
+        ("GET", "image", "https://www.avito.ru/captcha/bg.png", True),
+        ("POST", "fetch", "https://www.avito.ru/web/5/firewallCaptcha/get", True),
+        ("POST", "fetch", "https://www.avito.ru/web/3/firewallPow/get", True),
+        ("POST", "fetch", "https://www.avito.ru/web/3/firewallPow/verify", True),
+        ("GET", "script", "https://gcaptcha4.geetest.com/load?lang=ru", True),
+        ("GET", "script", "https://gcaptcha4.geevisit.com/load", True),
+        ("GET", "script", "https://gcaptcha4.gsensebot.com/load", True),
+        ("GET", "image", "https://static.geetest.com/puzzle/bg.png", True),
+        ("GET", "script", "https://static.geevisit.com/v4/bypass.js", True),
+        ("GET", "image", "https://example.org/captcha/bg.png", False),
+        ("GET", "script", "https://gcaptcha4.geetest.com.example.org/load", False),
+        ("GET", "script", "http://gcaptcha4.geetest.com/load", False),
+        ("GET", "document", "https://static.geetest.com/puzzle/", False),
+        ("GET", "script", "https://gcaptcha4.geetest.com/other", False),
+        ("POST", "fetch", "https://www.avito.ru/web/5/firewallCaptcha/other", False),
+        ("POST", "fetch", "https://static.geetest.com/web/5/firewallCaptcha/get", False),
+        ("POST", "document", "https://www.avito.ru/web/5/firewallCaptcha/get", False),
+    ],
+)
+def test_route_allows_avito_puzzle_resources(
+    method: str,
+    kind: str,
+    target: str,
+    allowed: bool,
+) -> None:
+    """Фильтр пропускает загрузку пазла, сохраняя запрет чужих хостов, переходов и записей."""
     url = "https://www.avito.ru/rossiya/avtomobili?q=BMW+X5"
-
-    def route_for(target: str) -> MagicMock:
-        """Готовит запрос изображения без обращения к сети."""
-        route = MagicMock(spec=Route)
-        route.request.url = target
-        route.request.method = "GET"
-        route.request.resource_type = "image"
-        return route
-
-    allowed = route_for("https://www.avito.ru/captcha/bg.png")
-    route_listing_request(allowed, url)
-    allowed.continue_.assert_called_once()
-
-    blocked = route_for("https://example.org/captcha/bg.png")
-    route_listing_request(blocked, url)
-    blocked.abort.assert_called_once()
+    route = MagicMock(spec=Route)
+    route.request.url = target
+    route.request.method = method
+    route.request.resource_type = kind
+    route_listing_request(route, url)
+    assert (route.continue_.called, route.abort.called) == (allowed, not allowed)
 
 
 async def test_profile_and_proxy_reused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -298,24 +315,29 @@ async def test_profile_and_proxy_reused(monkeypatch: pytest.MonkeyPatch, tmp_pat
             "username": "user",
             "password": "test",
         }
+        assert "proxy" not in factory.call_args.kwargs["additional_args"]
         assert factory.call_args.kwargs["retries"] == 1
     finally:
         await provider.aclose()
     factory.return_value.close.assert_called_once()
 
 
+@pytest.mark.parametrize("proxy_server", ["", "http://proxy.example.org:8080"])
 async def test_manual_check_waits_for_card_in_worker_profile(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    proxy_server: str,
 ) -> None:
-    """Проверка ждёт карточку в открытой вкладке, даже когда ресурсы ещё загружаются."""
+    """Ручная проверка ждёт карточку и исключает из прокси только ресурсы GeeTest."""
     factory = mock_browser_session(monkeypatch, "<title>Доступ ограничен</title>", 429)
     session = factory.return_value
     tab = session.context.new_page.return_value
     tab.url = URL
     tab.content.return_value = CARD
     settings = Settings(
-        avito_proxy_server="",
+        avito_proxy_server=proxy_server,
+        avito_proxy_username="user",
+        avito_proxy_password=SecretStr("test"),
         avito_browser_profile_path=tmp_path,
         avito_wayland=True,
     )
@@ -328,6 +350,19 @@ async def test_manual_check_waits_for_card_in_worker_profile(
     assert factory.call_args.kwargs["headless"] is False
     assert factory.call_args.kwargs["user_data_dir"] == str(tmp_path)
     assert factory.call_args.kwargs["extra_flags"] == ["--ozone-platform=wayland"]
+    proxy = factory.call_args.kwargs["additional_args"].get("proxy")
+    if proxy_server:
+        assert proxy["server"] == proxy_server
+        assert (proxy["username"], proxy["password"]) == ("user", "test")
+        assert set(proxy["bypass"].split(",")) == {
+            "gcaptcha4.geetest.com",
+            "gcaptcha4.geevisit.com",
+            "gcaptcha4.gsensebot.com",
+            "static.geetest.com",
+            "static.geevisit.com",
+        }
+    else:
+        assert proxy is None
     tab.goto.assert_called_once_with(URL, wait_until="commit", timeout=45_000)
     tab.locator.return_value.first.wait_for.assert_called_once_with(
         state="visible", timeout=180_000

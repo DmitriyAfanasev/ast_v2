@@ -204,7 +204,7 @@ def parse_configuration(argv: Sequence[str] | None = None) -> Configuration:
     search_url = SEARCH_URL
     if args.car is not None:
         try:
-            search_url = build_search_url(CarSearchFilters(brand=args.car))
+            search_url = build_search_url(CarSearchFilters(brand=args.car), prefer_catalog=True)
         except InvalidListing as exc:
             parser.error(str(exc))
     if args.print_url:

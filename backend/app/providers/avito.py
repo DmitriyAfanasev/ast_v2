@@ -22,6 +22,7 @@ from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.parsers.avito import (
+    GENERATION_INPUT,
     MAX_PHOTOS,
     VIDEO_SELECTOR,
     AvitoSearchPage,
@@ -37,6 +38,7 @@ from app.providers.avito_check.results import (
     CheckResult,
     CheckStatistics,
 )
+from app.providers.avito_filters import AppliedFilters, apply_avito_filters
 from app.providers.avito_options import collect_equipment_options
 from app.providers.base import (
     ProviderAccessRestricted,
@@ -135,7 +137,7 @@ def route_listing_request(route: Route, url: str) -> None:
     elif request.method == "GET" and (
         (
             request.resource_type == "document"
-            and (target == url or is_search_destination(url, target))
+            and (target == url or is_search_destination(url, target, navigation=True))
         )
         or (
             request.resource_type in {"script", "stylesheet", "xhr", "fetch", "image"}
@@ -145,6 +147,19 @@ def route_listing_request(route: Route, url: str) -> None:
         route.continue_()
     else:
         route.abort()
+
+
+def _wait_for_generation_filter(tab: Page, url: str) -> None:
+    """Дожидается выбранного поколения, если Авито перенесло его из адреса в форму."""
+    target = tab.url
+    if is_search_destination(url, target):
+        return
+    if not is_search_destination(url, target, navigation=True):
+        return
+    tab.locator(f'{GENERATION_INPUT}[value]:not([value=""])').first.wait_for(
+        state="attached",
+        timeout=10_000,
+    )
 
 
 def collect_gallery_photos(
@@ -348,18 +363,27 @@ class AvitoBrowser:
         except (BrowserError, OSError, RuntimeError) as exc:
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
 
-    def fetch_search(self, url: str) -> AvitoSearchPage:
+    def fetch_search(self, url: str, filters: CarSearchFilters | None = None) -> AvitoSearchPage:
         """Загружает выдачу по построенному адресу и различает отказ и пустой результат."""
         self.route_target = url
         log_search_request("avito", url)
         result: CheckResult | None = None
+        applied: AppliedFilters | None = None
         action_error: BrowserError | OSError | RuntimeError | None = None
+
+        def filter_results(tab: Page) -> None:
+            """Дожидается исходного поколения и применяет условия текущей попытки."""
+            nonlocal applied
+            _wait_for_generation_filter(tab, url)
+            if filters is not None:
+                applied = apply_avito_filters(tab, url, filters)
 
         def verify_search(tab: Page) -> None:
             """Сохраняет результат проверки, поскольку Scrapling перехватывает ошибки действия."""
             nonlocal result, action_error
             try:
                 if not self.check_access.is_search_restricted(tab):
+                    filter_results(tab)
                     return
                 check = checks.enter_context(self.check_statistics.track("automatic"))
                 if self.check_access.is_check_required(tab):
@@ -374,6 +398,8 @@ class AvitoBrowser:
                     tab.goto(url, wait_until="commit", timeout=45_000)
                 result = self.check_access.check_page(tab, search=True)
                 check.failure = result
+                if result is CheckResult.SUCCESS:
+                    filter_results(tab)
             except (BrowserError, OSError, RuntimeError) as exc:
                 action_error = exc
 
@@ -383,14 +409,21 @@ class AvitoBrowser:
                 page = session.fetch(url, page_action=verify_search)
                 if action_error is not None:
                     raise action_error
+            except ProviderUnavailable:
+                raise
             except (BrowserError, OSError, RuntimeError) as exc:
                 self.close_session()
                 raise ProviderUnavailable("Не удалось загрузить выдачу Авито") from exc
             if result is not None and result is not CheckResult.SUCCESS:
                 raise AvitoAccessRestricted(page.status)
-            return self._parse_search_response(page, url)
+            return self._parse_search_response(page, url, applied)
 
-    def _parse_search_response(self, page: Response, url: str) -> AvitoSearchPage:
+    def _parse_search_response(
+        self,
+        page: Response,
+        url: str,
+        applied: AppliedFilters | None = None,
+    ) -> AvitoSearchPage:
         """Принимает только итоговую выдачу исходного запроса, включая подтверждённую пустую."""
         heading = " ".join(page.css("title::text, h1::text").getall())
         if page.status in RESTRICTED_STATUSES or ACCESS_CHECK.search(heading):
@@ -403,12 +436,19 @@ class AvitoBrowser:
             raise ProviderUnavailable("Авито временно недоступно")
         if page.status != 200:
             raise ProviderRequestRejected("Авито отклонило запрос", status_code=page.status)
-        if not is_search_destination(url, page.url):
+        if applied and page.url != applied.url:
+            raise ProviderRequestRejected("Авито изменило выдачу после выбора фильтров")
+        if not is_search_destination(url, page.url, page=page, filtered=applied is not None):
             raise ProviderRequestRejected("Авито перенаправило поиск на другую страницу")
         try:
-            return parse_avito_search(page)
+            results = parse_avito_search(page)
         except InvalidListing as exc:
             raise ProviderUnavailable("Не удалось разобрать выдачу Авито") from exc
+        if applied and applied.dates:
+            for listing in results.listings:
+                if listing.published_at is None:
+                    listing.published_at = applied.dates.get(listing.external_id)
+        return results
 
     def fetch_listing(self, url: str) -> CarListing:
         """Загружает карточку и при ограничении один раз открывает её для проверки."""
@@ -613,8 +653,8 @@ class AvitoProvider:
         page: int,
     ) -> AvitoSearchPage:
         """Строит адрес выдачи из фильтров и открывает его в том же профиле, что и карточки."""
-        url = build_search_url(filters, city_slug=slug, page=page)
-        return await self._execute(partial(self.browser.fetch_search, url))
+        url = build_search_url(filters, city_slug=slug, page=page, prefer_catalog=True)
+        return await self._execute(partial(self.browser.fetch_search, url, filters))
 
     async def _execute[T](self, operation: Callable[[], T]) -> T:
         """Последовательно выполняет операции в профиле и продлевает его срок простоя."""

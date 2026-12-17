@@ -313,62 +313,140 @@ class AvitoCheck:
                 continue
             area, part = window.bounding_box(), piece.bounding_box()
             if not area or not part:
+                log.warning("Не удалось измерить область пазла Авито")
                 continue
             raw = window.screenshot()
             image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
             if image is None:
+                log.warning("Не удалось декодировать снимок пазла Авито")
                 return None
             scale_x = image.shape[1] / area["width"]
             scale_y = image.shape[0] / area["height"]
-            x = round((part["x"] - area["x"]) * scale_x)
-            y = round((part["y"] - area["y"]) * scale_y)
+            raw_x = round((part["x"] - area["x"]) * scale_x)
+            raw_y = round((part["y"] - area["y"]) * scale_y)
             width = round(part["width"] * scale_x)
             height = round(part["height"] * scale_y)
-            if (
-                min(x, y) < 0
-                or width < 10
-                or height < 10
-                or x + width > image.shape[1]
-                or y + height > image.shape[0]
-            ):
+            x = max(0, raw_x)
+            y = max(0, raw_y)
+            width = min(width - (x - raw_x), image.shape[1] - x)
+            height = min(height - (y - raw_y), image.shape[0] - y)
+            if width < 10 or height < 10:
+                log.warning(
+                    "Область детали пазла Авито слишком мала: x=%s y=%s w=%s h=%s",
+                    x,
+                    y,
+                    width,
+                    height,
+                )
                 return None
-            edges = cv2.Canny(image, 70, 160)
-            template = edges[y : y + height, x : x + width]
-            if cv2.countNonZero(template) < 15:
-                return None
-            scores = cv2.matchTemplate(edges, template, cv2.TM_CCOEFF_NORMED)
-            # Деталь движется горизонтально. Не рассматриваем её исходное положение.
-            row_min, row_max = max(0, y - 3), min(scores.shape[0], y + 4)
-            left = min(scores.shape[1], x + max(15, width // 2))
-            if row_min >= row_max or left >= scores.shape[1]:
-                return None
-            search = scores[row_min:row_max, left:].copy()
-            unfiltered = search.copy()
-            # Вырез для детали должен совпадать без поворота. Исключаем позиции,
-            # где повёрнутый шаблон совпадает заметно лучше исходного.
-            rotations = [cv2.ROTATE_180]
-            if template.shape[0] == template.shape[1]:
-                rotations.extend((cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE))
-            for rotation in rotations:
-                rotated = cv2.rotate(template, rotation)
-                rotated_scores = cv2.matchTemplate(edges, rotated, cv2.TM_CCOEFF_NORMED)
-                rotated_search = rotated_scores[row_min:row_max, left:]
-                search[rotated_search > search + 0.03] = -1
-            _, best, _, where = cv2.minMaxLoc(search)
-            if best <= -1:
-                search = unfiltered
-                _, best, _, where = cv2.minMaxLoc(search)
-            best_x = left + where[0]
-            radius = max(10, width // 2)
-            search[:, max(0, where[0] - radius) : where[0] + radius + 1] = -1
-            _, second, _, _ = cv2.minMaxLoc(search)
-            log.debug("Оценка совпадения пазла Авито: %s; следующий вариант: %s", best, second)
-            if not np.isfinite(best):
-                return None
-            if best < 0.45 or best - second < 0.08:
-                log.warning("Совпадение пазла Авито неуверенное, пробую лучший вариант")
-            return (best_x - x) / scale_x
+            log.debug(
+                "Область пазла Авито: image=%sx%s piece=%s,%s,%s,%s crop=%s,%s,%s,%s",
+                image.shape[1],
+                image.shape[0],
+                raw_x,
+                raw_y,
+                round(part["width"] * scale_x),
+                round(part["height"] * scale_y),
+                x,
+                y,
+                width,
+                height,
+            )
+            distance = self._match_slider_distance(image, x, y, width, height, scale_x)
+            if distance is None:
+                log.warning(
+                    "Не удалось подобрать смещение пазла Авито: image=%sx%s crop=%s,%s,%s,%s",
+                    image.shape[1],
+                    image.shape[0],
+                    x,
+                    y,
+                    width,
+                    height,
+                )
+            return distance
         return None
+
+    def _match_slider_distance(
+        self,
+        image: np.ndarray,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        scale_x: float,
+    ) -> float | None:
+        """Ищет смещение пазла по контурам и по оттенкам серого."""
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        candidates: list[tuple[float, float, int]] = []
+        for low, high in ((70, 160), (40, 120), (20, 90)):
+            edges = cv2.Canny(gray, low, high)
+            template = edges[y : y + height, x : x + width]
+            edge_count = int(cv2.countNonZero(template))
+            log.debug("Контур пазла Авито (%s, %s): %s пикселей", low, high, edge_count)
+            if edge_count < 10:
+                continue
+            match = self._best_template_match(edges, template, x, y, width, height)
+            if match is not None:
+                best, second, best_x = match
+                candidates.append((best, second, best_x))
+                if best >= 0.45 and best - second >= 0.08:
+                    return (best_x - x) / scale_x
+
+        gray_template = gray[y : y + height, x : x + width]
+        gray_std = float(np.std(gray_template))
+        if gray_std >= 5:
+            match = self._best_template_match(gray, gray_template, x, y, width, height)
+            if match is not None:
+                candidates.append(match)
+
+        if not candidates:
+            log.warning("Контур или область поиска пазла Авито не подходят; контраст: %.1f", gray_std)
+            return None
+        best, second, best_x = max(candidates, key=lambda item: (item[0] - item[1], item[0]))
+        log.debug("Оценка совпадения пазла Авито: %s; следующий вариант: %s", best, second)
+        if not np.isfinite(best):
+            return None
+        if best < 0.35 or best - second < 0.03:
+            log.warning("Совпадение пазла Авито неуверенное, пробую лучший вариант")
+        return (best_x - x) / scale_x
+
+    def _best_template_match(
+        self,
+        image: np.ndarray,
+        template: np.ndarray,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> tuple[float, float, int] | None:
+        """Возвращает лучшую позицию шаблона пазла в пределах горизонтальной полосы."""
+        scores = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
+        row_min = max(0, y - 8)
+        row_max = min(scores.shape[0], y + 9)
+        left = min(scores.shape[1], x + max(15, width // 2))
+        if row_min >= row_max or left >= scores.shape[1]:
+            return None
+        search = scores[row_min:row_max, left:].copy()
+        unfiltered = search.copy()
+        rotations = [cv2.ROTATE_180]
+        if template.shape[0] == template.shape[1]:
+            rotations.extend((cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE))
+        for rotation in rotations:
+            rotated = cv2.rotate(template, rotation)
+            rotated_scores = cv2.matchTemplate(image, rotated, cv2.TM_CCOEFF_NORMED)
+            rotated_search = rotated_scores[row_min:row_max, left:]
+            search[rotated_search > search + 0.03] = -1
+        _, best, _, where = cv2.minMaxLoc(search)
+        if best <= -1:
+            search = unfiltered
+            _, best, _, where = cv2.minMaxLoc(search)
+        best_x = left + where[0]
+        radius = max(10, width // 2)
+        search[:, max(0, where[0] - radius) : where[0] + radius + 1] = -1
+        _, second, _, _ = cv2.minMaxLoc(search)
+        if not np.isfinite(best):
+            return None
+        return float(best), float(second), best_x
 
     def drag_slider(
         self,

@@ -12,6 +12,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.avito import AvitoProvider
 from app.providers.base import matches
 from app.providers.city_routes import search_city_pages
+from app.providers.model_identity import resolve_catalog_model
 from app.providers.search_variants import search_e_class_variants
 
 
@@ -43,6 +44,7 @@ class AvitoSearchProvider:
             raise InvalidProviderFilters("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
+        filters = resolve_catalog_model(filters)
         candidates = await search_e_class_variants(filters, self._search_variant)
         if filters.sort_by_price:
             candidates.sort(key=lambda listing: listing.price or Decimal("Infinity"))
@@ -72,10 +74,9 @@ class AvitoSearchProvider:
                         and car.mileage_km > filters.search_max_mileage_km
                     ):
                         continue
-                    if (
-                        filters.search_recent_days
-                        and car.published_at
-                        and not is_recent_publication(car.published_at, filters.search_recent_days)
+                    if filters.search_recent_days and not is_recent_publication(
+                        car.published_at,
+                        filters.search_recent_days,
                     ):
                         continue
                     found.setdefault(car.external_id, car)

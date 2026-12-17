@@ -6,8 +6,9 @@ import pytest
 from app.domain.errors import InvalidListing
 from app.domain.generation_catalog import model_generations
 from app.domain.schemas import CarSearchFilters
-from app.parsers.avito import build_search_url, parse_avito_listing
+from app.parsers.avito import build_search_url, is_search_destination, parse_avito_listing
 from app.providers.avito_catalog import AVITO_MODELS, avito_search_text
+from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
 from app.providers.model_identity import resolve_catalog_model
 from app.services.leasing_selection import score_listing
 from scrapling import Selector
@@ -30,6 +31,43 @@ def test_catalog_queries() -> None:
         expected = f"{brand} {label}"
         assert _query(CarSearchFilters(brand=brand, model=model)) == expected
         assert _query(CarSearchFilters(brand=f"{brand} {model}")) == expected
+
+
+def test_direct_catalog_preserves_vehicle_and_page() -> None:
+    """Прямые ссылки остаются в заданной марке и не разрешают сменить страницу или сортировку."""
+    for (brand, model), label in AVITO_MODELS.items():
+        filters = CarSearchFilters(brand=brand, model=model, sort_by_price=True)
+        url = build_search_url(filters, page=2, prefer_catalog=True)
+        path = AVITO_MODEL_PATHS.get((brand, label))
+        if not path:
+            assert url == build_search_url(filters, page=2)
+            continue
+        assert path.split("/")[0] == AVITO_BRAND_PATHS[brand].partition("-ASg")[0]
+        assert urlsplit(url).path == f"/all/avtomobili/{path}"
+        assert parse_qs(urlsplit(url).query) == {"s": ["1"], "p": ["2"]}
+        assert is_search_destination(url, url.replace("s=1", "f=ASgBAg"))
+        assert not is_search_destination(url, url.replace("p=2", "p=3"))
+        assert not is_search_destination(url, url.replace("s=1", "s=2"))
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("Lada Vesta", "vaz_lada/vesta"),
+        ("Li Auto L7", "lixiang/l7"),
+        ("BMW 5-Series", "bmw/5_seriya"),
+        ("Mercedes-Benz S-Class", "mercedes-benz/s-klass"),
+        ("Toyota RAV4", "toyota/rav4"),
+        ("Geely Monjaro", "geely/monjaro"),
+    ],
+)
+def test_avito_model_paths(name: str, path: str) -> None:
+    """Проверяет названия каталога с нестандартными сегментами марки или модели."""
+    url = build_search_url(CarSearchFilters(brand=name), city_slug="samara", prefer_catalog=True)
+    assert url.startswith(f"https://www.avito.ru/samara/avtomobili/{path}-ASg")
+    assert not is_search_destination(url, url.replace("samara", "moskva"))
+    assert not is_search_destination(url, url + "x")
+    assert not is_search_destination(url, url + "?q=another")
 
 
 def test_catalog_generations() -> None:

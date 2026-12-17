@@ -339,6 +339,15 @@ async def _search_provider(
                 "year_to": filters.year_to,
             }
         )
+    if name == "avito" and filters.currency == "RUB":
+        # Цена объявления и бюджет КП с учётом наценки имеют разные границы.
+        provider_filters = provider_filters.model_copy(
+            update={
+                "price_min": filters.price_min,
+                "price_max": filters.price_max,
+                "currency": filters.currency,
+            },
+        )
     logged_fields = {
         "brand",
         "model",

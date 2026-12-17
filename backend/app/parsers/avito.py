@@ -11,6 +11,7 @@ from pydantic import JsonValue, ValidationError
 from scrapling import Selector
 
 from app.domain.errors import InvalidListing
+from app.domain.generation_catalog import model_generations
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.publication import parse_publication_date
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -20,13 +21,39 @@ from app.domain.urls import validate_public_url
 from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
 from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
-from app.providers.avito_catalog import avito_listing_model, avito_search_text
+from app.providers.avito_catalog import (
+    avito_catalog_path,
+    avito_listing_model,
+    avito_search_text,
+    is_avito_catalog_path,
+)
 
 BASE_URL = "https://www.avito.ru"
 MAX_PHOTOS = 30
 SEARCH_ITEM_LINK = 'a[data-marker="item-title"][href], a[itemprop="url"][href]'
 SEARCH_EMPTY = '[data-marker="search-results/empty"], [data-marker="catalog-serp/empty"]'
 SEARCH_EMPTY_TEXT = re.compile(r"ничего не (?:найдено|нашли)|объявлений не найдено", re.I)
+GENERATION_INPUT = 'input[data-marker="hierarchy-multiselect/toggle-params[110005]"]'
+_FORM_SEGMENTS = {
+    "benzin",
+    "dizel",
+    "gibrid",
+    "elektro",
+    "gaz",
+    "polnyy_privod",
+    "peredniy_privod",
+    "zadniy_privod",
+    "avtomat",
+    "mehanika",
+    "variator",
+    "robot",
+    "novye",
+    "s_probegom",
+    "sedan",
+    "kupe",
+    "vnedorozhnik",
+    "hetchbek",
+}
 VIDEO_SELECTOR = (
     'video, [itemprop="video"], [data-marker*="video"], [data-type="video"], '
     '[aria-label*="видео"], [aria-label*="Видео"], [title="Видео"], [alt="Видео"], '
@@ -44,66 +71,170 @@ def build_search_url(
     *,
     city_slug: str | None = None,
     page: int = 1,
+    prefer_catalog: bool = False,
 ) -> str:
-    """Кодирует уточнённую модель и поколение в публичном поиске автомобилей Авито."""
+    """Строит адрес выдачи, сохраняя текст запроса при отсутствии точной ссылки каталога."""
     region = city_slug or "rossiya"
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", region):
         raise InvalidListing("Некорректный регион Авито")
-    params = {"q": avito_search_text(filters)}
+    query = avito_search_text(filters)
+    catalog = avito_catalog_path(query) if prefer_catalog else None
+    params = {} if catalog else {"q": query}
     if filters.sort_by_price:
         params["s"] = "1"
     if page > 1:
         params["p"] = str(page)
-    return f"{BASE_URL}/{region}/avtomobili?{urlencode(params)}"
+    if catalog and region == "rossiya":
+        region = "all"
+    path = f"/{region}/avtomobili"
+    if catalog:
+        path += f"/{catalog}"
+    return f"{BASE_URL}{path}" + (f"?{urlencode(params)}" if params else "")
 
 
 def _catalog_key(value: str) -> str:
-    """Сравнивает слова запроса и сегменты каталога без учёта регистра и разделителей."""
+    """Сопоставляет название с сегментами каталога, не включая служебный код ссылки."""
+    path = avito_catalog_path(value)
+    if path:
+        value = path.partition("-ASg")[0]
     return re.sub(r"[\s/_-]+", " ", value.casefold()).strip()
 
 
-def is_search_destination(requested: str, actual: str) -> bool:
-    """Разрешает канонизацию выдачи Авито без смены региона, запроса и страницы."""
+def _catalog_body_code(query: str, catalog: str) -> str | None:
+    """Возвращает код кузова, если из адреса каталога исчез только он."""
+    identity, _, code = query.rpartition(" ")
+    if not identity or _catalog_key(identity) != catalog:
+        return None
+    brand, model = split_brand_model(identity)
+    code = code.upper()
+    if (brand, model, code) == ("Toyota", "Land Cruiser", "300"):
+        return code
+    if brand == "Toyota" and model == "Camry" and code in {"XV70", "XV80"}:
+        return code
+    if model and any(code in generation.codes for generation in model_generations(brand, model)):
+        return code
+    return None
+
+
+def _matches_generation_filter(page: Selector, code: str) -> bool:
+    """Проверяет все выбранные версии поколения, включая отдельный пункт рестайлинга."""
+    values = page.css(f"{GENERATION_INPUT}::attr(value)").getall()
+    return bool(values) and all(
+        code in label.strip().upper().split(" ", 1)[0].split("/")
+        for value in values
+        for label in value.split(",")
+    )
+
+
+def _filtered_catalog_path(path: str, page: Selector) -> str:
+    """Восстанавливает модель, если после выбора условий Авито вынесло их в путь вместо неё."""
+    location, separator, suffix = path.partition("/avtomobili/")
+    parts, service, code = suffix.partition("-ASg")
+    if not separator or not service or not re.fullmatch(r"[a-zA-Z0-9_~-]+", code):
+        return path
+    segments = parts.split("/")
+    if len(segments) >= 3 and segments[-2] == "color" and re.fullmatch("[a-z_]+", segments[-1]):
+        del segments[-2:]
+    while len(segments) > 1 and segments[-1] in _FORM_SEGMENTS:
+        segments.pop()
+    if parts == "/".join(segments):
+        return path
+    brand, model = (
+        page.css(
+            f'input[data-marker="params[{key}]/multiselect-outline-input/input"]::attr(value)',
+        ).get()
+        for key in ("110000", "110001")
+    )
+    selected = avito_catalog_path(f"{brand} {model}") if brand and model else None
+    if selected and selected.partition("-ASg")[0].split("/")[: len(segments)] == segments:
+        return location + separator + selected
+    return location + separator + "/".join(segments)
+
+
+def is_search_destination(
+    requested: str,
+    actual: str,
+    *,
+    navigation: bool = False,
+    page: Selector | None = None,
+    filtered: bool = False,
+) -> bool:
+    """Сверяет выдачу с запросом. При навигации позволяет отложить проверку фильтра до загрузки."""
     origin = urlsplit(requested)
-    if not re.fullmatch(r"/[a-z0-9_-]+/avtomobili", origin.path):
-        return False
     try:
         target = urlsplit(validate_public_url(actual, {"www.avito.ru"}))
     except InvalidListing:
         return False
     path = target.path.removesuffix("/")
-    if origin.path == "/rossiya/avtomobili" and path.startswith("/all/"):
-        path = "/rossiya/" + path.removeprefix("/all/")
-    if path != origin.path and not path.startswith(origin.path + "/"):
-        return False
-    suffix = path[len(origin.path) :]
-    if not re.fullmatch(r"(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*){0,2}", suffix) or _PATH.fullmatch(path):
-        return False
     expected = parse_qs(origin.query, keep_blank_values=True)
     received = parse_qs(target.query, keep_blank_values=True)
     if received.get("p", ["1"]) != expected.get("p", ["1"]):
         return False
-    # При переходе на общероссийскую выдачу Авито может убрать сортировку.
-    # AvitoSearchProvider сам сортирует собранные карточки до ограничения их числа.
+    base, _, direct = origin.path.partition("/avtomobili/")
+    national_redirect = origin.path == "/rossiya/avtomobili" and path.startswith("/all/")
+    # На сайте сортировка может перейти в f при открытии каталога или смене /rossiya на /all.
     omitted_price_sort = (
-        origin.path == "/rossiya/avtomobili"
-        and target.path.removesuffix("/") == "/all/avtomobili"
+        (national_redirect or ("/avtomobili/" in path and any(received.get("f", []))))
         and expected.get("s") == ["1"]
         and "s" not in received
     )
     if received.get("s") != expected.get("s") and not omitted_price_sort:
         return False
+    # После проверки формы Авито может заменить поколение на сегмент цвета.
+    # Поколение в этом случае всё равно должно подтверждаться выбранным полем.
+    if filtered and page is not None and any(received.get("f", [])):
+        path = _filtered_catalog_path(path, page)
+        if direct and path == origin.path.partition("-ASg")[0]:
+            path = origin.path
+    if direct:
+        return (
+            re.fullmatch(r"/[a-z0-9_-]+", base) is not None
+            and is_avito_catalog_path(direct)
+            and path == origin.path
+            and "q" not in received
+        )
+    if not re.fullmatch(r"/[a-z0-9_-]+/avtomobili", origin.path):
+        return False
+    if national_redirect:
+        path = "/rossiya/" + path.removeprefix("/all/")
+    if path != origin.path and not path.startswith(origin.path + "/"):
+        return False
+    suffix = path[len(origin.path) :]
+    # Служебный код Авито завершает последний сегмент и не должен скрывать смену поколения.
+    catalog_path, _, service_code = suffix.partition("-ASg")
+    if not re.fullmatch(r"(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*){0,3}", catalog_path):
+        return False
+    if not re.fullmatch(r"[a-zA-Z0-9_~-]*", service_code) or _PATH.fullmatch(path):
+        return False
     query = expected.get("q")
     if not query or len(query) != 1 or not query[0]:
         return False
-    # В каталоге марка и модель могут заменить q, например /bmw/x5-ASg…
-    catalog = _catalog_key(suffix.partition("-ASg")[0])
+    catalog = _catalog_key(catalog_path)
     key = _catalog_key(query[0])
+    if catalog_path.count("/") == 3:
+        # Например, BMW 5 серия G60 получает путь bmw/5_seriya/g60_2023_2023.
+        family, _, version = catalog_path.rpartition("/")
+        code = _catalog_body_code(query[0], _catalog_key(family))
+        if code and re.sub(r"_\d{4}_\d{4}$", "", version).upper() == code:
+            catalog = key
     if "q" not in received:
-        return bool(catalog) and catalog == key
+        if catalog and catalog == key:
+            return True
+        # Авито может объединить W223 и его рестайлинг на странице модели с фильтром f.
+        if not any(received.get("f", [])):
+            return False
+        code = _catalog_body_code(query[0], catalog)
+        return code is not None and (
+            navigation or (page is not None and _matches_generation_filter(page, code))
+        )
     if [value.casefold() for value in received["q"]] != [query[0].casefold()]:
         return False
-    return not suffix or catalog == key or key.startswith(catalog + " ")
+    return (
+        not suffix
+        or catalog == key
+        or key.startswith(catalog + " ")
+        or _catalog_body_code(query[0], catalog) is not None
+    )
 
 
 def validate_listing_url(value: str) -> str:
@@ -152,7 +283,10 @@ def _search_item(item: Selector) -> CarListing:
         amount, _ = parse_price(price, "RUB", country="RU")
     year = re.search(r",\s*((?:19|20)\d{2})\b", title)
     distance = re.search(r",\s*(\d[\d ]{0,12})\s*км\b", title, re.I)
-    city = _value(item, '[itemprop="addressLocality"], [data-marker="item-address"]')
+    city = _value(
+        item,
+        '[itemprop="addressLocality"], [data-marker="item-address"], [data-marker="item-location"]',
+    )
     date = _value(item, '[data-marker="item-date"], [itemprop="datePosted"]')
     listing = CarListing(
         source="avito",
@@ -179,7 +313,11 @@ def parse_avito_search(page: Selector) -> AvitoSearchPage:
     if empty or SEARCH_EMPTY_TEXT.search(headings):
         return AvitoSearchPage([], False)
     listings: dict[str, CarListing] = {}
-    for item in page.css('[data-marker="item"]'):
+    # Рекомендации из других городов и похожие автомобили находятся за пределами каталога.
+    catalog = page.css('[data-marker="catalog-serp"]').first
+    results = catalog if catalog is not None else page
+    items = results.css('[data-marker="item"]')
+    for item in items:
         try:
             listing = _search_item(item)
         except (InvalidListing, ValidationError):
@@ -188,6 +326,10 @@ def parse_avito_search(page: Selector) -> AvitoSearchPage:
     if not listings:
         raise InvalidListing("Не удалось разобрать выдачу Авито")
     more = page.css('a[data-marker="pagination-button/nextPage"][href], a[rel="next"][href]')
+    # После основной выдачи Авито добавляет вторую ленту из других городов.
+    # Счётчик в заголовке может включать уже снятые объявления.
+    if catalog is not None and len(page.css('[data-marker="item"]')) > len(items):
+        return AvitoSearchPage(list(listings.values()), False)
     return AvitoSearchPage(list(listings.values()), bool(more))
 
 

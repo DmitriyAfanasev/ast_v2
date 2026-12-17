@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
+import cv2
+import numpy as np
 import pytest
 from app.cli.avito_verify import wait_for_listing
 from app.core.config import Settings
@@ -766,6 +768,31 @@ def test_check_attempts_per_listing(
     assert browser.check_access(MagicMock(spec=Page)) is success
     assert attempt.call_count == wait.call_count == len(outcomes)
     assert f"Попытка проверки Авито {len(outcomes)} из 2" in caplog.messages
+
+
+def test_puzzle_distance_when_piece_extends_past_window() -> None:
+    """Деталь у края окна не должна останавливать проверку из-за отрицательного crop."""
+    image = np.full((201, 302, 3), 170, dtype=np.uint8)
+    pattern = np.full((80, 80, 3), 170, dtype=np.uint8)
+    cv2.rectangle(pattern, (15, 18), (43, 40), (20, 20, 20), 2)
+    cv2.circle(pattern, (52, 55), 11, (40, 40, 40), 2)
+    image[30:110, :80] = pattern
+    image[30:110, 140:220] = pattern
+    encoded, buffer = cv2.imencode(".png", image)
+    assert encoded
+    window, piece, frame = MagicMock(), MagicMock(), MagicMock()
+    frame.locator.side_effect = [window, piece]
+    window.first = window
+    piece.first = piece
+    window.count.return_value = piece.count.return_value = 1
+    window.is_visible.return_value = True
+    window.bounding_box.return_value = {"x": 10, "y": 10, "width": 302, "height": 201}
+    piece.bounding_box.return_value = {"x": 6, "y": 40, "width": 80, "height": 80}
+    window.screenshot.return_value = buffer.tobytes()
+    page = MagicMock(spec=Page)
+    page.frames = [frame]
+
+    assert AvitoCheck().estimate_slider_distance(page) == pytest.approx(140, abs=2)
 
 
 def test_gallery_starts_with_selected_slide() -> None:

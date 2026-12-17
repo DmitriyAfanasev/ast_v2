@@ -7,6 +7,7 @@ from app.domain.generations import generation_search_label, split_generation
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, model_comparison_key
+from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
 from app.providers.model_identity import (
     catalog_listing_model,
     catalog_models,
@@ -33,6 +34,21 @@ _BY_MODEL = {
     (brand, model_comparison_key(brand, model)): name
     for (brand, model), name in AVITO_MODELS.items()
 }
+_CATALOG_PATHS = {
+    **{brand.casefold(): path for brand, path in AVITO_BRAND_PATHS.items()},
+    **{f"{brand} {name}".casefold(): path for (brand, name), path in AVITO_MODEL_PATHS.items()},
+}
+_KNOWN_PATHS = frozenset(_CATALOG_PATHS.values())
+
+
+def avito_catalog_path(query: str) -> str | None:
+    """Возвращает только точный путь из каталога, не теряя уточнения текстового запроса."""
+    return _CATALOG_PATHS.get(query.casefold())
+
+
+def is_avito_catalog_path(path: str) -> bool:
+    """Проверяет путь марки или модели вместе с идентификатором площадки."""
+    return path in _KNOWN_PATHS
 
 
 def _model_name(filters: CarSearchFilters) -> str:

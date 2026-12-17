@@ -5,6 +5,7 @@ import json
 import os
 from collections.abc import Callable
 from contextlib import aclosing
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -17,17 +18,19 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.container import ApplicationProvider
 from app.llm.leasing import EmailSearchRequest
 from app.mail.worker import MailProcessing, MailWorkerProvider
-from app.parsers.avito import is_search_destination
+from app.parsers.avito import build_search_url, is_search_destination
 from app.providers.avito import AvitoAccessRestricted, AvitoBrowser, AvitoProvider
 from app.providers.avito_check.results import CheckResult
 from app.providers.avito_check.solver import AvitoCheck
-from app.providers.base import ProviderUnavailable
+from app.providers.avito_filters import avito_form_fields
+from app.providers.base import ProviderRequestRejected, ProviderUnavailable
 from app.providers.registry import get_provider
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import PreparedOffer, prepare_offer
 from app.services.offer_progress import OfferStage, ProviderProgress
 from dishka import make_async_container
 from patchright.sync_api import Page, Route
+from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
 from test_avito import CARD, URL, mock_browser_session
@@ -44,6 +47,118 @@ ITEM = f"""
 """
 
 
+def _filtered_catalog(city: str, item_id: str) -> str:
+    """Моделирует отложенное обновление выдачи и рекомендации за пределами города."""
+    item = (
+        ITEM.replace("8219686430", item_id)
+        .replace("Aston Martin DBX", "Mercedes-Benz S-Класс W223")
+        .replace("item-address", "item-location")
+        .replace("Москва", city + ", Центр")
+        .replace("Сегодня", "")
+    )
+    recommendation = item.replace(item_id, "8219686439").replace(
+        'item-date"></span>',
+        'item-date">Сегодня</span>',
+    )
+    return f"""
+        <input data-marker="params[110000]/multiselect-outline-input/input" value="Mercedes-Benz">
+        <input data-marker="hierarchy-multiselect/toggle-params[110005]" value="W223/V223 (2020)">
+        <input id="km" data-marker="params[2687]-to/input" onchange="update()">
+        <label data-marker="params[697]/option(8856)">Кроме битых
+            <input id="damage" type="radio" onchange="update()"></label>
+        <label data-marker="params[130109]/option(3075828)">В наличии
+            <input id="stock" type="radio" onchange="update()"></label>
+        <button id="black" role="checkbox" aria-checked="false"
+            onclick="this.setAttribute('aria-checked','true');update()">Чёрный</button>
+        <button data-marker="sort/title" id="sort">По умолчанию</button>
+        <button data-marker="sort/custom-option(1)"
+            onclick="sort.innerText='Дешевле';update()">Дешевле</button>
+        <span data-marker="page-title/count">2</span>
+        <div data-marker="catalog-serp" id="results"></div>
+        {recommendation}
+        <a data-marker="pagination-button/nextPage" href="?p=2">Далее</a>
+        <script>
+        let revision = 0;
+        const city = location.pathname.split('/')[1];
+        const model = '/' + city + '/avtomobili/mercedes-benz/s-klass/';
+        history.replaceState(null, '', model + 'w223-ASgBAg?f=initial');
+        async function update() {{
+            const response = await fetch('/web/1/js/items?revision=' + (++revision));
+            await response.json();
+            const color = black.getAttribute('aria-checked') === 'true';
+            const suffix = color ? 'color/chernyy' : 'w223';
+            if (km.value === '1000' && stock.checked && damage.checked &&
+                color && sort.innerText === 'Дешевле') {{
+                results.innerHTML = {json.dumps(item)};
+            }}
+            history.replaceState(null, '', model + suffix + '-ASgBAg?f=' + revision);
+        }}
+        </script>
+    """
+
+
+def test_extended_avito_form() -> None:
+    """Сохраняет альтернативы топлива и цвета, границы года и номинальный объём мотора."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz S-Class W223",
+        year_from=2024,
+        year_to=2026,
+        search_colors=["black", "white"],
+        nominal_engine_volume_cm3=3000,
+        power_hp=Decimal(300),
+        drive="full",
+        fuel_type="petrol",
+        transmission="automatic",
+        body_type="седан",
+        steering_wheel="left",
+    )
+    fields = avito_form_fields(filters)
+    assert {field.value for field in fields if field.kind == "checkbox"} == {
+        "Полный",
+        "Бензин",
+        "Гибрид",
+        "Автоматическая",
+    }
+    assert [field.value for field in fields if field.kind == "color"] == ["Чёрный", "Белый"]
+    assert [field.value for field in fields if field.kind == "volume"] == ["3.0 л", "3.0 л"]
+    assert [field.value for field in fields if field.kind == "number"] == ["2024", "2026", "300"]
+    strict = filters.model_copy(update={"preferences": "без гибридов", "search_colors": []})
+    assert not any(
+        field.value == "Гибрид" or field.kind == "color" for field in avito_form_fields(strict)
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "generation", "accepted"),
+    [
+        ("S-класс", "W223/V223 (2020—2026)", True),
+        ("E-класс", "W223/V223 (2020—2026)", False),
+        ("S-класс", "W222", False),
+        ("", "W223", False),
+    ],
+)
+def test_filtered_catalog_keeps_selected_model(
+    model: str,
+    generation: str,
+    accepted: bool,
+) -> None:
+    """Дизель и привод в адресе не должны скрывать смену машины или региона."""
+    origin = build_search_url(
+        CarSearchFilters(brand="Mercedes-Benz S-Класс W223", sort_by_price=True),
+        city_slug="moskva",
+    )
+    target = "https://www.avito.ru/moskva/avtomobili/mercedes-benz/dizel/polnyy_privod-ASgBAg?f=x"
+    page = Selector(f"""
+        <input data-marker="params[110000]/multiselect-outline-input/input" value="Mercedes-Benz">
+        <input data-marker="params[110001]/multiselect-outline-input/input" value="{model}">
+        <input data-marker="hierarchy-multiselect/toggle-params[110005]" value="{generation}">
+    """)
+    assert not is_search_destination(origin, target, page=page)
+    assert is_search_destination(origin, target, page=page, filtered=True) is accepted
+    wrong_city = target.replace("moskva", "samara")
+    assert not is_search_destination(origin, wrong_city, page=page, filtered=True)
+
+
 @pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_offer_refreshes_avito_price(
     monkeypatch: pytest.MonkeyPatch,
@@ -55,7 +170,13 @@ async def test_mail_offer_refreshes_avito_price(
         enabled_providers="avito",
         avito_browser_profile_path=tmp_path / "profile",
     )
-    filters = CarSearchFilters(brand="Aston Martin DBX", city="Москва", year_from=2026)
+    filters = CarSearchFilters(
+        brand="Aston Martin DBX",
+        city="Москва",
+        year_from=2026,
+        price_max=Decimal(45000000),
+        currency="RUB",
+    )
     cards = iter([CARD, CARD.replace("43046600", "45000000")])
     progress: list[ProviderProgress] = []
 
@@ -65,10 +186,11 @@ async def test_mail_offer_refreshes_avito_price(
             html = next(cards)
         else:
             parts = urlsplit(url)
-            assert parts.path == "/moskva/avtomobili"
-            assert parse_qs(parts.query) == {"q": ["Aston Martin DBX"], "s": ["1"]}
-            url = "https://www.avito.ru/moskva/avtomobili/aston_martin/dbx-ASgBAg?s=1&cd=1"
-            html = ITEM
+            assert parts.path.startswith("/moskva/avtomobili/aston_martin/dbx-ASg")
+            assert parse_qs(parts.query) == {"s": ["1"]}
+            url = url + "&cd=1"
+            expensive = ITEM.replace("8219686430", "8219686431").replace("41000000", "46000000")
+            html = expensive + ITEM
         return Response(url, html, 200, "", {}, {}, {})
 
     async def report(stage: OfferStage, providers: ProviderProgress | None) -> None:
@@ -131,6 +253,93 @@ def test_avito_national_redirect_without_sort(destination: str, accepted: bool) 
 
 
 @pytest.mark.parametrize(
+    ("catalog", "accepted"),
+    [
+        ("mercedes-benz/s-klass/w223-ASgBAg?context=abc&f=ASgBAg", True),
+        ("mercedes-benz/s-klass/w223-ASgBAg?cd=1&f=ASgBAg", True),
+        ("mercedes-benz/s-klass/w223?s=1", True),
+        ("mercedes-benz/s-klass-ASgBAg?q=Mercedes-Benz+S-Класс+W223", True),
+        ("mercedes-benz/s-klass/w222-ASgBAg", False),
+        ("mercedes-benz/e-klass/w223-ASgBAg", False),
+        ("mercedes-benz/s-klass-ASgBAg", False),
+        ("mercedes-benz/s-klass/w223-ASgBAg?s=2", False),
+        ("mercedes-benz/s-klass/w223-ASgBAg?p=2", False),
+        ("mercedes-benz/s-klass/w223-ASgBAg?q=Mercedes-Benz+S-Класс+W222", False),
+        ("mercedes-benz/s-klass-ASgBAg/w222?q=Mercedes-Benz+S-Класс+W223", False),
+    ],
+)
+def test_avito_generation_redirect(catalog: str, accepted: bool) -> None:
+    """Каталог W223 заменяет текст запроса только при совпадении модели и поколения."""
+    origin = build_search_url(
+        CarSearchFilters(brand="Mercedes-Benz", model="S-Class W223", sort_by_price=True),
+    )
+    target = "https://www.avito.ru/all/avtomobili/" + catalog
+    assert is_search_destination(origin, target) is accepted
+
+
+@pytest.mark.parametrize(
+    ("name", "catalog", "accepted"),
+    [
+        ("BMW 5-Series G60", "bmw/5_seriya/g60_2023_2023", True),
+        ("BMW 5-Series G60", "bmw/5_seriya/g30_2016_2020", False),
+        ("BMW X5 G05", "bmw/x5/g05", True),
+        ("Audi Q7 4M", "audi/q7/4m", True),
+        ("Audi Q7 4M", "audi/q8/4m", False),
+        ("Toyota Land Cruiser 300", "toyota/land_cruiser/300", True),
+        ("Toyota Land Cruiser 300", "toyota/land_cruiser/200", False),
+    ],
+)
+def test_catalog_generation_keeps_model(name: str, catalog: str, accepted: bool) -> None:
+    """Код кузова и годы выпуска в адресе не разрешают сменить поколение или модель."""
+    origin = build_search_url(CarSearchFilters(brand=name, sort_by_price=True))
+    target = f"https://www.avito.ru/all/avtomobili/{catalog}-ASgBAg?f=ASgBAg"
+    assert is_search_destination(origin, target) is accepted
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "selected", "accepted"),
+    [
+        (
+            "Mercedes-Benz S-Class W223",
+            "mercedes-benz/s-klass",
+            "W223/V223 (2020—2026), W223/V223 рестайлинг (2026—2026)",
+            True,
+        ),
+        ("Mercedes-Benz S-Class W223", "mercedes-benz/s-klass", "W222, W223/V223", False),
+        ("Mercedes-Benz S-Class W223", "mercedes-benz/s-klass", "W2230", False),
+        ("Mercedes-Benz S-Class W223", "mercedes-benz/s-klass", "", False),
+        ("Audi Q7 4M", "audi/q7", "4M (2015—2020), 4M рестайлинг 2 (2024—2026)", True),
+        ("Toyota Land Cruiser 300", "toyota/land_cruiser", "300 (2021—2026)", True),
+        ("Toyota Land Cruiser 300", "toyota/land_cruiser", "200 (2007—2021)", False),
+    ],
+)
+def test_avito_generation_in_active_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    path: str,
+    selected: str,
+    accepted: bool,
+) -> None:
+    """Сокращённый адрес можно открыть, но выдачу подтверждает только выбранное поколение."""
+    origin = build_search_url(CarSearchFilters(brand=name, sort_by_price=True), prefer_catalog=True)
+    target = f"https://www.avito.ru/all/avtomobili/{path}-ASgBAg?f=ASgBAg"
+    assert is_search_destination(origin, target, navigation=True)
+    assert not is_search_destination(origin, target)
+    html = ITEM.replace("Aston Martin DBX", name)
+    if selected:
+        marker = "hierarchy-multiselect/toggle-params[110005]"
+        html += f'<input data-marker="{marker}" value="{selected}">'
+    session = mock_browser_session(monkeypatch, html).return_value
+    session.fetch.return_value = Response(target, html, 200, "", {}, {}, {})
+    browser = AvitoBrowser(Settings(avito_proxy_server=""))
+    if accepted:
+        assert len(browser.fetch_search(origin).listings) == 1
+    else:
+        with pytest.raises(ProviderRequestRejected):
+            browser.fetch_search(origin)
+
+
+@pytest.mark.parametrize(
     ("destination", "accepted"),
     [
         ("www.avito.ru/moskva/avtomobili/?p=2&cd=1&s=1&q=BMW%20X5", True),
@@ -170,9 +379,29 @@ async def test_avito_search_to_card_in_chromium(
         second_url: CARD.replace(URL, second_url).replace("43046600", "45000000"),
     }
     results = ITEM + ITEM.replace("8219686430", "8219686431")
+    dbx = build_search_url(CarSearchFilters(brand="Aston Martin DBX"), prefer_catalog=True)
+    x5 = build_search_url(CarSearchFilters(brand="BMW X5"), prefer_catalog=True)
+    generation = CarSearchFilters(brand="BMW X5 G05", sort_by_price=True)
+    filtered = CarSearchFilters(
+        brand="Mercedes-Benz S-Класс W223",
+        city="Москва, Санкт-Петербург",
+        sort_by_price=True,
+        search_in_stock=True,
+        search_no_damage=True,
+        search_colors=["black"],
+        search_max_mileage_km=1000,
+        search_recent_days=14,
+    )
+    cities = {
+        build_search_url(filtered, city_slug="moskva"): _filtered_catalog("Москва", "8219686432"),
+        build_search_url(filtered, city_slug="sankt-peterburg"): _filtered_catalog(
+            "Санкт-Петербург",
+            "8219686433",
+        ),
+    }
     canonicalize = """
         <script>
-          history.replaceState(null, '', '/all/avtomobili/aston_martin/dbx-ASgBAg?cd=1');
+          history.replaceState(null, '', location.pathname + '?cd=1');
         </script>
     """
 
@@ -181,25 +410,39 @@ async def test_avito_search_to_card_in_chromium(
         url = route.request.url
         if url in cards and route.request.header_value("cookie") == "search=ok":
             body = cards[url]
-        elif url == "https://www.avito.ru/rossiya/avtomobili?q=Aston+Martin+DBX":
+        elif url in cities:
+            body = cities[url]
+        elif urlsplit(url).path == "/web/1/js/items":
+            items = [
+                {
+                    "id": item_id,
+                    "allowTimeStamp": int(
+                        (datetime.now(UTC) - timedelta(days=days)).timestamp() * 1000
+                    ),
+                }
+                for item_id, days in ((8219686432, 10), (8219686433, 5))
+            ]
+            route.fulfill(status=200, json={"catalog": {"items": items}})
+            return
+        elif url == dbx:
             if not headless:
                 route.fulfill(
                     status=439,
                     content_type="text/html; charset=utf-8",
                     body=(
                         "<script>setTimeout(() => "
-                        "location.replace(location.href + '&cd=1'), 900)</script>"
+                        "location.replace(location.href + '?cd=1'), 900)</script>"
                     ),
                 )
                 return
             body = results + canonicalize
-        elif url == "https://www.avito.ru/rossiya/avtomobili?q=Aston+Martin+DBX&cd=1":
+        elif url == dbx + "?cd=1":
             body = """
                 <title>Доступ ограничен</title>
                 <p>Проверка пройдена, перенаправление…</p>
                 <script>setTimeout(() => location.replace(location.href + '&ready=1'), 1800)</script>
             """
-        elif url == "https://www.avito.ru/rossiya/avtomobili?q=Aston+Martin+DBX&cd=1&ready=1":
+        elif url == dbx + "?cd=1&ready=1":
             body = f"""
                 <img src="/pending.jpg">
                 <div id="loading">Загрузка...</div>
@@ -213,7 +456,20 @@ async def test_avito_search_to_card_in_chromium(
         elif url == "https://www.avito.ru/pending.jpg":
             # Оставляем ресурс без ответа до закрытия вкладки. Событие load не наступит.
             return
-        elif url == "https://www.avito.ru/rossiya/avtomobili?q=BMW+X5":
+        elif url == build_search_url(generation):
+            body = """
+                <h1>Ничего не найдено</h1>
+                <script>
+                  history.replaceState(null, '', '/all/avtomobili/bmw/x5-ASgBAg?f=ASgBAg');
+                  setTimeout(() => {
+                    const input = document.createElement('input');
+                    input.dataset.marker = 'hierarchy-multiselect/toggle-params[110005]';
+                    input.setAttribute('value', 'G05 (2018—2023), G05 рестайлинг (2023—2026)');
+                    document.body.appendChild(input);
+                  }, 700);
+                </script>
+            """
+        elif url == x5:
             route.fulfill(
                 status=200 if headless else 429,
                 content_type="text/html; charset=utf-8",
@@ -265,6 +521,12 @@ async def test_avito_search_to_card_in_chromium(
             (URL, 43046600),
             (second_url, 45000000),
         ]
+        assert await provider.search(generation) == []
+        cars = await provider.search(filtered)
+        assert [(car.external_id, car.city) for car in cars] == [
+            ("8219686432", "Москва"),
+            ("8219686433", "Санкт-Петербург"),
+        ]
         # При явном запросе подтверждения не расходуем 20 секунд на ожидание перехода.
         with pytest.raises(AvitoAccessRestricted) as error:
             async with asyncio.timeout(10):
@@ -296,7 +558,8 @@ async def test_search_puzzle_continues_in_same_session(
 
     def fetch(url: str, *, page_action: Callable[[Page], None]) -> Response:
         """Отдаёт выдачу после проверки во вкладке и карточку из того же сеанса."""
-        if urlsplit(url).path.endswith("/avtomobili"):
+        if url != URL:
+            tab.url = url
             page_action(tab)
             return Response(url, ITEM, 200, "", {}, {}, {})
         return Response(url, CARD, 200, "", {}, {}, {})
@@ -332,6 +595,7 @@ async def test_avito_search_filters_pages_and_isolates_links(
             + ITEM.replace("8219686430", "8219686432").replace("50 км", "25 000 км")
             + ITEM.replace("8219686430", "8219686433").replace("DBX", "Vantage")
             + ITEM.replace("8219686430", "8219686434").replace("Сегодня", "50 дней назад")
+            + ITEM.replace("8219686430", "8219686436").replace("Сегодня", "")
             + ITEM.replace("8219686430", "8219686435").replace('href="/', 'href="https://bad.ru/')
             + '<a data-marker="pagination-button/nextPage" href="?p=2">Далее</a>'
         ),

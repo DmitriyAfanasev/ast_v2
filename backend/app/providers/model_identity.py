@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 
 from app.domain.generations import resolve_generation, split_generation
+from app.domain.mercedes import s_class_listing_family
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
 from app.providers.auto_ru_catalog import AUTO_RU_MODELS
@@ -181,6 +182,8 @@ def catalog_listing_model(listing: CarListing) -> str:
     """Уточняет модель из URL семейства по заголовку самой карточки."""
     brand = listing.brand
     name, _ = split_generation(brand, listing.model)
+    if brand == "Mercedes-Benz":
+        name = s_class_listing_family(name)
     slug = model_comparison_key(brand, name)
     model = _SLUGS.get((listing.source, brand, slug), name)
     base = model_comparison_key(brand, model)

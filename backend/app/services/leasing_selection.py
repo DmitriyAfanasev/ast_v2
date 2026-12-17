@@ -9,7 +9,11 @@ from enum import StrEnum
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
 from app.domain.location import matches_city
-from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
+from app.domain.mercedes import (
+    e_class_listing_index,
+    e_class_search_indexes,
+    s_class_long_confirmed,
+)
 from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
@@ -404,8 +408,18 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         return None
     if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
         return None
-    if filters.modification and not indexes and not lexus_variant:
-        badge = re.escape(filters.modification.casefold())
+    modification = filters.modification
+    if (
+        modification
+        and listing.brand == "Mercedes-Benz"
+        and model_comparison_key(listing.brand, catalog_listing_model(listing)) == "s"
+        and re.search(r"\bLong\b", modification, re.I)
+    ):
+        if not s_class_long_confirmed(listing):
+            return None
+        modification = re.sub(r"\bLong\b", "", modification, flags=re.I).strip()
+    if modification and not indexes and not lexus_variant:
+        badge = re.escape(modification.casefold())
         text = (
             f"{listing.title} {listing.model} {listing.description_original} "
             f"{listing.extra.get('equipment_display', '')}"
@@ -415,14 +429,14 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             f"{listing.title} {listing.model} {listing.extra.get('equipment_display', '')}"
         ).casefold()
         structured = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", structured)
-        parts = filters.modification.casefold().split()
+        parts = modification.casefold().split()
         split_match = len(parts) > 1 and all(
             re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", structured) for part in parts
         )
         if (
             not re.search(r"(?<!\w)" + badge + r"(?!\w)", text)
             and not split_match
-            and not _bmw_x3_long_30l(listing, filters.modification)
+            and not _bmw_x3_long_30l(listing, modification)
         ):
             return None
     if filters.trim:

@@ -11,11 +11,12 @@ from app.domain.generation_catalog import model_generations
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.auto_ru_catalog import AUTO_RU_MODELS
+from app.providers.avito_catalog import avito_search_text
 from app.providers.drom import DromProvider
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths, catalog_search_path
 from app.services import leasing_workflow as workflow
-from app.services.leasing_selection import score_listing
+from app.services.leasing_selection import offer_search_attempts, score_listing
 
 
 @pytest.mark.parametrize(
@@ -138,6 +139,116 @@ def _listing(title: str) -> CarListing:
         currency="RUB",
         country="RU",
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "modification", "text"),
+    [
+        ("S-Class Long 223", None, ""),
+        ("S-Класс Long", None, "Mercedes - Benz S -Класс Long 223 > дизель"),
+        ("S-Класс", None, "S-Класс Лонг 223"),
+        ("S-Class", "Long 223", ""),
+        ("S-Класс 223 Long", None, ""),
+        ("S-Class Long (W223)", None, ""),
+        ("S-Class W223", "Long", ""),
+    ],
+)
+def test_s_class_long_routes(model: str, modification: str | None, text: str) -> None:
+    """Одинаково обрабатывает составное имя из кэша, письма и отдельной модификации."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model=model,
+        modification=modification,
+        search_request=text,
+    )
+    resolved = resolve_catalog_model(filters)
+    assert (resolved.model, resolved.modification, resolved.body_code) == (
+        "S-Class",
+        "Long",
+        "W223",
+    )
+    search = workflow._marketplace_filters(resolved)
+    assert auto_ru_generation_paths(search) == (
+        "mercedes/s_klasse/24988866",
+        "mercedes/s_klasse/22491729",
+    )
+    assert catalog_search_path(search, "drom") == "mercedes-benz/s-class/generation7"
+    assert avito_search_text(search) == "Mercedes-Benz S-Класс W223"
+
+
+async def test_s_class_long_from_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет пригодность реального варианта названия и запреты на всех этапах расширения."""
+    client = AsyncMock()
+    client.complete.return_value = json.dumps(
+        {
+            "brand": "Mercedes-Benz",
+            "model": "S-Class Long 223",
+            "vehicle_condition": "new",
+            "fuel_type": "diesel",
+            "drive": "full",
+            "excluded_interior_colors": ["black"],
+        }
+    )
+    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "lookup_engine", AsyncMock(return_value=None))
+    filters = await workflow._extract_filters(
+        "Mercedes - Benz S -Класс Long 223 > дизель, полный привод, салон не черный > новый",
+        Settings(_env_file=None),
+    )
+    title = "Mercedes-Benz S-Класс 450 d Long 4MATIC VII (W223) Рестайлинг, 2026"
+    car = _listing(title).model_copy(
+        update={
+            "brand": "Mercedes-Benz",
+            "model": "s_klasse",
+            "fuel_type": "diesel",
+            "year": 2026,
+            "mileage_km": 10,
+            "extra": {"attributes": {"Привод": "Полный"}},
+        }
+    )
+    for attempt in offer_search_attempts(filters):
+        assert "black" in attempt.excluded_interior_colors
+        assert score_listing(car, attempt) is not None
+        assert (
+            score_listing(car.model_copy(update={"title": title.replace("450", "350")}), attempt)
+            is not None
+        )
+        for changes in (
+            {"title": title.replace("VII (W223)", "VI (W222)")},
+            {"title": title.replace("VII (W223)", "")},
+            {"title": title.replace("Long", ""), "description_original": "В наличии также Long"},
+            {"title": title.replace("Long", "не Long")},
+            {"title": title.replace("S-Класс", "Maybach S-Класс")},
+            {"model": "e_klasse"},
+            {"fuel_type": "petrol"},
+            {"extra": {"attributes": {"Привод": "Задний"}}},
+        ):
+            assert score_listing(car.model_copy(update=changes), attempt) is None, changes
+
+
+def test_s_class_long_in_listing_model() -> None:
+    """Проверяет базу и индекс по полю модели при сокращённом заголовке карточки."""
+    filters = CarSearchFilters(brand="Mercedes-Benz S-Class Long 223")
+    car = _listing("Mercedes-Benz S-Класс").model_copy(
+        update={"brand": "Mercedes-Benz", "model": "S-Class Long W223"},
+    )
+    assert score_listing(car, filters) is not None
+    assert score_listing(car.model_copy(update={"model": "S-Class W223"}), filters) is None
+    assert score_listing(car.model_copy(update={"model": "S-Class Long W222"}), filters) is None
+
+
+def test_s_class_long_keeps_badge_and_does_not_infer_from_power() -> None:
+    """Сохраняет отдельный индекс двигателя и не путает мощность с кузовом."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="S-Class Long",
+        modification="450 d",
+        search_request="S-Class Long 223 л.с.",
+    )
+    result = resolve_catalog_model(filters)
+    assert result.generation is None
+    assert result.model == "S-Class" and result.modification == "450 d Long"
+    assert resolve_catalog_model(result).modification == "450 d Long"
 
 
 def test_drom_maybach() -> None:

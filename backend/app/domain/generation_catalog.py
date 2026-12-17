@@ -98,7 +98,7 @@ _GENERATIONS: dict[tuple[str, str], tuple[Generation, ...]] = {
         Generation(4, ("W212", "S212", "C207"), (4593251, 9259583)),
     ),
     ("Mercedes-Benz", "S-Class"): (
-        Generation(7, ("W223", "Z223"), (22491729, 24988866)),
+        Generation(7, ("W223", "V223", "Z223"), (22491729, 24988866)),
         Generation(6, ("W222", "C217", "A217", "X222"), (10380501, 21016128)),
         Generation(5, ("W221",), (2307743, 4863733)),
     ),

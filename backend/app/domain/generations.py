@@ -4,6 +4,7 @@ import re
 from functools import lru_cache
 
 from app.domain.generation_catalog import Generation, model_generations
+from app.domain.mercedes import normalize_s_class_request
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import split_model_restyling
 from app.domain.vehicle_request import generation_labels
@@ -97,8 +98,11 @@ def split_generation(brand: str, model: str) -> tuple[str, Generation | None]:
 
 def resolve_generation(filters: CarSearchFilters) -> CarSearchFilters:
     """Отделяет однозначное поколение от названия, сохраняя исходные параметры при сомнении."""
+    if filters.generation or filters.generation_code:
+        return filters
+    filters = normalize_s_class_request(filters)
     brand = filters.brand
-    if not brand or not filters.model or filters.generation or filters.generation_code:
+    if not brand or not filters.model:
         return filters
     model, restyling = split_model_restyling(filters.model)
     model, generation = split_generation(brand, model)

@@ -1,5 +1,6 @@
 """Проверки изменения оснащения без повторного получения объявления."""
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -53,7 +54,7 @@ def original_pdf(
 
 
 def test_company_details_preserved_when_editing_equipment() -> None:
-    """Проверяет вид обеих страниц и сохранение слайда при изменении оснащения."""
+    """Проверяет формат страниц и сохранение читаемых реквизитов при изменении оснащения."""
     original = original_pdf(include_company_details=True)
     assert read_equipment(original)[0] == ["Старая опция"]
     updated = edit_equipment(original, ["Камера"])
@@ -68,6 +69,10 @@ def test_company_details_preserved_when_editing_equipment() -> None:
         assert len(before) == len(after) == 2
         assert before[0].get_pixmap().digest == plain[0].get_pixmap().digest
         assert "Камера" in after[0].get_text()
+        assert after[1].rect == after[0].rect
+        # Номера всех четырёх счетов должны копироваться целиком, без пробелов и переносов.
+        accounts = re.findall(r"\b\d{20}\b", after[1].get_text())
+        assert len(set(accounts)) == 4
         slide = before[1].get_pixmap()
         assert slide.digest == after[1].get_pixmap().digest == details[0].get_pixmap().digest
         # Над текстом шапка должна занимать всю ширину без боковых полос.

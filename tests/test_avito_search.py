@@ -115,6 +115,24 @@ async def test_mail_offer_refreshes_avito_price(
 @pytest.mark.parametrize(
     ("destination", "accepted"),
     [
+        ("all/avtomobili?f=ASgBAg&q=Mercedes-Benz+S-Class+Long+223", True),
+        ("all/avtomobili?q=Mercedes-Benz+S-Class+Long+223&s=2", False),
+        ("all/avtomobili?q=Mercedes-Benz+S-Class+Long+223&p=2", False),
+        ("all/avtomobili?q=Mercedes-Benz+S-Class+Long+222", False),
+        ("all/avtomobili?f=ASgBAg", False),
+        ("moskva/avtomobili?q=Mercedes-Benz+S-Class+Long+223", False),
+        ("rossiya/avtomobili?q=Mercedes-Benz+S-Class+Long+223", False),
+    ],
+)
+def test_avito_national_redirect_without_sort(destination: str, accepted: bool) -> None:
+    """Разрешает потерю сортировки при смене /rossiya на /all только для той же выдачи."""
+    origin = "https://www.avito.ru/rossiya/avtomobili?q=Mercedes-Benz+S-Class+Long+223&s=1"
+    assert is_search_destination(origin, "https://www.avito.ru/" + destination) is accepted
+
+
+@pytest.mark.parametrize(
+    ("destination", "accepted"),
+    [
         ("www.avito.ru/moskva/avtomobili/?p=2&cd=1&s=1&q=BMW%20X5", True),
         ("www.avito.ru/moskva/avtomobili/bmw/x5-ASgBAg?p=2&s=1", True),
         ("www.avito.ru/moskva/avtomobili/bmw/x5?q=bmw+x5&s=1&p=2", True),

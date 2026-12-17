@@ -83,7 +83,15 @@ def is_search_destination(requested: str, actual: str) -> bool:
     received = parse_qs(target.query, keep_blank_values=True)
     if received.get("p", ["1"]) != expected.get("p", ["1"]):
         return False
-    if received.get("s") != expected.get("s"):
+    # При переходе на общероссийскую выдачу Авито может убрать сортировку.
+    # AvitoSearchProvider сам сортирует собранные карточки до ограничения их числа.
+    omitted_price_sort = (
+        origin.path == "/rossiya/avtomobili"
+        and target.path.removesuffix("/") == "/all/avtomobili"
+        and expected.get("s") == ["1"]
+        and "s" not in received
+    )
+    if received.get("s") != expected.get("s") and not omitted_price_sort:
         return False
     query = expected.get("q")
     if not query or len(query) != 1 or not query[0]:

@@ -34,7 +34,7 @@ from app.domain.vehicle_request import (
     generation_labels,
     matches_model_year,
 )
-from app.providers.model_identity import catalog_listing_model
+from app.providers.model_identity import catalog_listing_model, matches_land_cruiser_300
 
 
 class VatStatus(StrEnum):
@@ -337,6 +337,9 @@ def matches_required_evidence(
 
 def _matches_model(listing: CarListing, requested_model: str, modification: str | None) -> bool:
     """Сверяет модель, обозначения семейства и индекс модификации."""
+    series = matches_land_cruiser_300(listing, requested_model)
+    if series is not None:
+        return series
     model = catalog_listing_model(listing)
     if matches_model_name(listing.brand, requested_model, model, listing.title):
         return True
@@ -429,6 +432,8 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             f"{listing.title} {listing.model} {listing.extra.get('equipment_display', '')}"
         ).casefold()
         structured = re.sub(r"\b([a-z]{2,})(\d{3})\b", r"\1 \2", structured)
+        if listing.brand == "Mercedes-Benz":
+            structured = re.sub(r"\b[gг][ -]?(55|63|65)\b", r"g \1", structured)
         parts = modification.casefold().split()
         split_match = len(parts) > 1 and all(
             re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", structured) for part in parts

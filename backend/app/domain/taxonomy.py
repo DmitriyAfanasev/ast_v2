@@ -138,6 +138,11 @@ BRANDS = {
     "mercedes_benz": "Mercedes-Benz",
     "mercedes benz": "Mercedes-Benz",
     "мерседес": "Mercedes-Benz",
+    "мерс": "Mercedes-Benz",
+    "мб": "Mercedes-Benz",
+    "mb": "Mercedes-Benz",
+    "мерседес-бенз": "Mercedes-Benz",
+    "мерседес бенз": "Mercedes-Benz",
     "мерседес-бенц": "Mercedes-Benz",
     "мерседес бенц": "Mercedes-Benz",
     "toyota": "Toyota",
@@ -418,12 +423,28 @@ _MODEL_ALIASES = {
     "Maserati": {"леванте": "levante", "грекале": "grecale"},
     "Mercedes-Benz": {
         "гелик": "g",
-        "майбахглс": "maybachgls",
-        "майбахgls": "maybachgls",
+        "геликamg": "gamg",
+        "гелендваген": "g",
+        "гелентваген": "g",
+        "gwagen": "g",
+        "gwagon": "g",
+        "geländewagen": "g",
+        "gelandewagen": "g",
+        "вито": "vito",
+        "виано": "viano",
+        "ванео": "vaneo",
+        "метрис": "metris",
+        "маркополо": "marcopolo",
+        "цитан": "citan",
+        "ml": "m",
+        "мл": "m",
+        "w201": "190",
+        "190(w201)": "190",
+        "190w201": "190",
+        "w187": "220(w187)",
+        "slr": "slrmclaren",
+        "maybachg650": "maybachg650landaulet",
         "glsmaybach": "maybachgls",
-        "майбахs": "maybachsclass",
-        "maybachs": "maybachsclass",
-        "sclassmaybach": "maybachsclass",
     },
     "MINI": {"кантримен": "countryman", "кантримэн": "countryman", "клабмен": "clubman"},
     "Mitsubishi": {
@@ -469,6 +490,12 @@ _MODEL_ALIASES = {
         "хайлюкс": "hilux",
         "хайлендер": "highlander",
         "лендкрузер": "landcruiser",
+        "лендкрузер300": "landcruiser300",
+        "ландкрузер300": "landcruiser300",
+        "lc300": "landcruiser300",
+        "лк300": "landcruiser300",
+        "landcruiserj300": "landcruiser300",
+        "landcruiser300series": "landcruiser300",
         "лендкрузерпрадо": "landcruiserprado",
     },
     "Volkswagen": {
@@ -497,6 +524,27 @@ _LEXUS_VARIANT = re.compile(
     r"(ct|es|gs|gx|hs|is|lc|lm|ls|lx|nx|rc|rx|rz|sc|tx|ux)\d{3}(?:h(?:l|\+)?|[cdelt])?"
 )
 _LEXUS_RUSSIAN = {"рх": "rx", "нх": "nx", "лх": "lx", "гх": "gx"}
+_MERCEDES_NAMES = {
+    "глс": "gls",
+    "гле": "gle",
+    "глц": "glc",
+    "глк": "glk",
+    "гла": "gla",
+    "глб": "glb",
+    "гл": "gl",
+    "г": "g",
+    "эс": "s",
+    "ви": "v",
+    "цлс": "cls",
+    "цла": "cla",
+    "цлк": "clk",
+    "цл": "cl",
+    "слк": "slk",
+    "сл": "sl",
+}
+_MERCEDES_RUSSIAN = re.compile(
+    r"^(" + "|".join(_MERCEDES_NAMES) + r")(?=класс|class|klasse|klass|coupe|amg|$)"
+)
 _MERCEDES_CLASS_LETTERS = str.maketrans("авесм", "abecm")
 _FERRARI_FAMILIES = {
     "296gtb": "296",
@@ -533,17 +581,27 @@ def normalize_taxonomy(field: str, value: str | None) -> str | None:
     return token
 
 
+def _brand_spacing(value: str) -> str:
+    """Убирает лишние пробелы вокруг дефиса в составном названии Mercedes-Benz."""
+    return re.sub(
+        r"^(mercedes|мерседес)\s*[-‑–]\s*(benz|бенц|бенз)\b",
+        r"\1-\2",
+        " ".join(value.split()),
+        flags=re.I,
+    )
+
+
 def normalize_brand(value: str | None) -> str | None:
     """Нормализует марку автомобиля."""
     if value is None:
         return None
-    value = " ".join(value.split())
+    value = _brand_spacing(value)
     return BRANDS.get(value.casefold(), value)
 
 
 def split_brand_model(value: str) -> tuple[str, str | None]:
     """Разделяет слитную строку марки и модели."""
-    value = " ".join(value.split())
+    value = _brand_spacing(value)
     if brand := BRANDS.get(value.casefold()):
         return brand, None
     for label in sorted(BRANDS, key=len, reverse=True):
@@ -574,13 +632,19 @@ def model_comparison_key(brand: str | None, model: str) -> str:
         key = re.sub(r"^(?:х|икс)(?=\d)", "x", key)
         key = re.sub(r"(?<=\d)м$", "m", key)
     elif brand == "Mercedes-Benz":
+        key = key.replace("амг", "amg").replace("купе", "coupe").replace("coupé", "coupe")
+        key = key.replace("майбах", "maybach").replace("сув", "suv")
+        key = _MERCEDES_RUSSIAN.sub(lambda match: _MERCEDES_NAMES[match[1]], key)
+        key = re.sub(r"^(gl[ce])(?:класс|class|klasse|klass)(?=coupe)", r"\1", key)
+        key = re.sub(r"^maybach(?:s|эс)(?:класс|class|klasse|klass)?$", "maybachsclass", key)
+        key = re.sub(r"^(?:s|эс)(?:класс|class|klasse|klass)?maybach$", "maybachsclass", key)
+        key = re.sub(r"^maybachглс$", "maybachgls", key)
         key = re.sub(
             r"^[авесм](?=класс|class|klasse|klass|$)",
             lambda match: match[0].translate(_MERCEDES_CLASS_LETTERS),
             key,
         )
         key = re.sub(r"^([a-z]{1,3})(?:class|klasse|klass|класс)(?=amg$|$)", r"\1", key)
-        key = re.sub(r"^(gl[ce])(?:coupé|купе)(?=amg$|$)", r"\1coupe", key)
     elif brand == "Audi":
         key = re.sub(r"^(?:ку|кью)(?=\d)", "q", key)
         key = re.sub(r"^а(?=\d)", "a", key)
@@ -657,6 +721,8 @@ def matches_model_name(brand: str | None, wanted: str, actual: str, title: str =
             )
             return expected == stated
     if expected == found:
+        return True
+    if brand == "Toyota" and (expected, found) == ("landcruiser", "landcruiser300"):
         return True
     # Авто.ру хранит AMG-версию G-Class в отдельном семействе G-Class AMG.
     if brand == "Mercedes-Benz" and (expected, found) == ("g", "gamg"):

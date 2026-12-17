@@ -10,7 +10,7 @@ from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
 from app.pricing.engine import PricingEngine
-from app.providers.model_identity import catalog_listing_model
+from app.providers.model_identity import catalog_listing_model, matches_land_cruiser_300
 
 
 class ProviderUnavailable(RuntimeError):
@@ -81,6 +81,11 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
             if filters.brand == "Lexus":
                 wanted = lexus_search_variant(wanted, filters.modification) or wanted
             if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):
+                continue
+            series = matches_land_cruiser_300(listing, str(wanted), allow_missing=allow_missing)
+            if series is not None:
+                if not series:
+                    return False
                 continue
             if matches_model_name(
                 listing.brand,

@@ -5,7 +5,7 @@ import re
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
 
-_S_FAMILY = r"s(?:[ \t_‑–-]*(?:class|klasse|klass|класс))?"
+_S_FAMILY = r"(?:s|эс)(?:[ \t_‑–-]*(?:class|klasse|klass|класс))?"
 _LONG = r"(?:long|лонг|lwb|(?:удлин[её]нная|длинная) база)"
 _S_CODE = r"(?:w?22[123]|v223)"
 _S_SUFFIX = (
@@ -44,6 +44,20 @@ _LISTING_INDEX = re.compile(
     r"(\d{3})(?:[\s-]*(de|d|e|l|h))?(?!\w)",
     re.IGNORECASE,
 )
+
+
+def normalize_mercedes_request(filters: CarSearchFilters) -> CarSearchFilters:
+    """Отделяет модификацию G-Класса и уточняет кузов и базу S-Класса."""
+    if filters.brand != "Mercedes-Benz" or not filters.model:
+        return filters
+    if not filters.modification and (
+        badge := re.fullmatch(
+            r"(?:[gг]|гелик)[ -]*(55|63|65)(?:[ -]*(amg|амг))?", filters.model, re.I
+        )
+    ):
+        modification = f"G {badge[1]}" + (" AMG" if badge[2] else "")
+        return filters.model_copy(update={"model": "G-Class", "modification": modification})
+    return normalize_s_class_request(filters)
 
 
 def normalize_s_class_request(filters: CarSearchFilters) -> CarSearchFilters:

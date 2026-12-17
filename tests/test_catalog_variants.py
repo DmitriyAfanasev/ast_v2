@@ -45,6 +45,7 @@ def test_catalog_names_round_trip() -> None:
         ("Chery", "Тигго 8 Про", "Макс", "Tiggo 8 Pro Max"),
         ("Geely", "Atlas", "Pro", "Atlas Pro"),
         ("Land Rover", "Range Rover", "Sport", "Range Rover Sport"),
+        ("Toyota", "Land Cruiser", "300", "Land Cruiser 300"),
         ("Toyota", "Land Cruiser", "Prado", "Land Cruiser Prado"),
     ],
 )

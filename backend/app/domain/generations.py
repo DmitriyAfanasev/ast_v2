@@ -4,7 +4,7 @@ import re
 from functools import lru_cache
 
 from app.domain.generation_catalog import Generation, model_generations
-from app.domain.mercedes import normalize_s_class_request
+from app.domain.mercedes import normalize_mercedes_request
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import split_model_restyling
 from app.domain.vehicle_request import generation_labels
@@ -86,6 +86,20 @@ def _suffix_number(value: str, entries: tuple[Generation, ...]) -> int | None:
 
 def split_generation(brand: str, model: str) -> tuple[str, Generation | None]:
     """Отделяет от полного имени только известное для этой модели поколение."""
+    if brand == "Mercedes-Benz":
+        # Нормализация модели может объединить буквы с индексом, например GLE 167 → GLE167.
+        suffix = re.fullmatch(
+            r"(.+?)(?:[\s_-]+(?:кузов\s*)?|\s*\(|(?<=[a-z]))(\d{3})\)?", model, re.I
+        )
+        if suffix:
+            family, digits = suffix.groups()
+            matches = [
+                entry
+                for entry in model_generations(brand, family)
+                if any(code[1:] == digits for code in entry.codes)
+            ]
+            if len(matches) == 1:
+                return family, matches[0]
     for separator in reversed(list(re.finditer(r"[\s(]+", model))):
         family = model[: separator.start()]
         entries = model_generations(brand, family)
@@ -100,7 +114,7 @@ def resolve_generation(filters: CarSearchFilters) -> CarSearchFilters:
     """Отделяет однозначное поколение от названия, сохраняя исходные параметры при сомнении."""
     if filters.generation or filters.generation_code:
         return filters
-    filters = normalize_s_class_request(filters)
+    filters = normalize_mercedes_request(filters)
     brand = filters.brand
     if not brand or not filters.model:
         return filters

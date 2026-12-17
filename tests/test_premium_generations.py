@@ -9,9 +9,11 @@ import pytest
 from app.core.config import Settings
 from app.domain.generation_catalog import model_generations
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.avito_catalog import avito_search_text
+from app.providers.base import matches
 from app.providers.drom import DromProvider
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths, catalog_search_path
@@ -28,6 +30,26 @@ from app.services.leasing_selection import offer_search_attempts, score_listing
         ("Ламборгини Урус", "lamborghini/urus", "lamborghini/urus"),
         ("Аватр 12", "avatr/12", "avatr/12"),
         ("Lynk & Co 900", "lynk_co/900", "lynk_and_co/900"),
+        ("MB 190 (W201)", "mercedes/w201", "mercedes-benz/190"),
+        ("МБ Ванео", "mercedes/vaneo", "mercedes-benz/vaneo"),
+        ("Мерс ЦЛК", "mercedes/clk_klasse", "mercedes-benz/clk-class"),
+        ("МБ ГЛЕ 167", "mercedes/gle_klasse/25021776", "mercedes-benz/gle-class/generation2"),
+        ("MB GLE167", "mercedes/gle_klasse/25021776", "mercedes-benz/gle-class/generation2"),
+        (
+            "Mercedes - Benz ГЛС 167",
+            "mercedes/gls_klasse/25021753",
+            "mercedes-benz/gls-class/generation2",
+        ),
+        (
+            "Мерс ГЛЕ Купе 167",
+            "mercedes/gle_klasse_coupe/25023238",
+            "mercedes-benz/gle_coupe/generation2",
+        ),
+        ("МБ ГЛЦ Купе 254", "mercedes/glc_coupe/23556639", "mercedes-benz/glc_coupe/generation2"),
+        ("Мерседес Гелик 465", "mercedes/g_klasse/23919023", "mercedes-benz/g-class/generation3"),
+        ("Мерседес E-Класс 214", "mercedes/e_klasse/23584850", "mercedes-benz/e-class/generation6"),
+        ("МБ V-Класс 447", "mercedes/v_klasse/23963589", "mercedes-benz/v-class/generation3"),
+        ("Toyota LC300", "toyota/land_cruiser", "toyota/land_cruiser"),
         ("Мерседес Майбах GLS", "mercedes/maybach_gls", "mercedes-benz/gls-class"),
         ("Voyah Free+", "voyah/free/24088497", "voyah/free_plus"),
         ("БМВ Х5 G05", "bmw/x5/23510867", "bmw/x5/generation4"),
@@ -249,6 +271,102 @@ def test_s_class_long_keeps_badge_and_does_not_infer_from_power() -> None:
     assert result.generation is None
     assert result.model == "S-Class" and result.modification == "450 d Long"
     assert resolve_catalog_model(result).modification == "450 d Long"
+
+
+@pytest.mark.parametrize("name", ["MB G63", "МБ Гелик 63", "Мерседес G 63 AMG"])
+def test_mercedes_amg_badge(name: str) -> None:
+    """Разделяет серию и индекс, сохраняя проверку модификации на обеих площадках."""
+    filters = resolve_catalog_model(CarSearchFilters(brand=name))
+    assert catalog_search_path(filters, "auto_ru") == "mercedes/g_klasse_amg"
+    assert catalog_search_path(filters, "drom") == "mercedes-benz/g-class"
+    car = _listing("Mercedes-Benz G63 AMG").model_copy(
+        update={"brand": "Mercedes-Benz", "model": "g_klasse_amg"}
+    )
+    assert score_listing(car, filters) is not None
+    assert score_listing(car.model_copy(update={"title": "G 55 AMG"}), filters) is None
+
+
+def test_mercedes_numeric_body() -> None:
+    """Сохраняет точную модель и поколение, отличает индекс мотора от кузова."""
+    filters = resolve_catalog_model(CarSearchFilters(brand="МБ ГЛЕ 167"))
+    car = _listing("Mercedes-Benz GLE II (V167)").model_copy(
+        update={"brand": "Mercedes-Benz", "model": "gle_klasse"}
+    )
+    assert score_listing(car, filters) is not None
+    assert score_listing(car.model_copy(update={"title": "GLE I (W166)"}), filters) is None
+    assert score_listing(car.model_copy(update={"model": "gls_klasse"}), filters) is None
+    for name in ("GLE 450", "E 300", "GLC 167", "GLE 167 л.с."):
+        assert resolve_catalog_model(CarSearchFilters(brand="MB", model=name)).generation is None
+
+
+def test_lc300_premium_detail() -> None:
+    """Проверяет разбор карточки с общим URL и комплектацией только в характеристиках."""
+    url = (
+        "https://auto.ru/cars/new/group/toyota/land_cruiser/22905534/23504067/1160463945-2c014914/"
+    )
+    html = """<h1 class="CardHead__title">Toyota Land Cruiser 300 Series, 2026</h1>
+      <div class="CardHead__infoItem CardHead__year">Новый</div>
+      <div class="PriceUsedOfferNew-x">от 13 890 000 ₽ <div>14 490 000 ₽ без скидок</div></div>
+      <li class="CardInfoSummaryComplexRow-x"><div class="CardInfoSummaryComplexRow__cellTitle-x">
+      Комплектация</div><div class="CardInfoSummaryComplexRow__cellValue-x"><a>Премиум</a></div></li>
+      <li class="CardInfoSummaryComplexRow-x"><div class="CardInfoSummaryComplexRow__cellTitle-x">
+      Двигатель</div><div class="CardInfoSummaryComplexRow__cellValue-x">3.4 л, 415 л.с., бензин</div></li>
+      <li class="CardInfoSummaryComplexRow-x"><div class="CardInfoSummaryComplexRow__cellTitle-x">
+      Привод</div><div class="CardInfoSummaryComplexRow__cellValue-x">Полный</div></li>"""
+    filters = resolve_catalog_model(
+        CarSearchFilters(
+            brand="Toyota",
+            model="Land Cruiser",
+            trim="премиум",
+            fuel_type="petrol",
+            drive="full",
+            year_from=2026,
+            search_request="Срочный поиск Toyota Land Cruiser 300 комплектация премиум. Ближе к Омску!",
+        )
+    )
+    assert filters.model == "Land Cruiser 300" and filters.trim == "премиум"
+    (car,) = parse_auto_ru_html(html, page_url=url)
+    assert car.price == 14_490_000 and car.extra["equipment_display"] == "Премиум"
+    assert matches(car, workflow._marketplace_filters(filters), allow_missing=True)
+    assert score_listing(car, filters) is not None
+    assert not workflow._rejection_reasons(car, filters)
+    (wrong,) = parse_auto_ru_html(html.replace("Премиум", "Комфорт"), page_url=url)
+    assert score_listing(wrong, filters) is None
+    for attempt in offer_search_attempts(filters):
+        assert attempt.model == "Land Cruiser 300"
+        other = car.model_copy(update={"title": "Toyota Land Cruiser 79 70 Series", "extra": {}})
+        assert score_listing(other, attempt) is None
+
+
+def test_lc300_requires_series() -> None:
+    """Не подменяет серию мощностью и проверяет код из деталей при кратком заголовке."""
+    filters = CarSearchFilters(brand="Toyota Land Cruiser 300")
+    base = _listing("Toyota Land Cruiser").model_copy(
+        update={"brand": "Toyota", "model": "land_cruiser", "source": "drom"}
+    )
+    assert matches(base, filters, allow_missing=True)
+    assert not matches(base, filters)
+    for title in ("Land Cruiser 300 3.4 AT", "LC300 2026", "Toyota Land Cruiser 300 Series"):
+        assert score_listing(base.model_copy(update={"title": title}), filters) is not None
+    for code in ("300", "J300", "VJA300", "FJA300W", "300 Series"):
+        detail = base.model_copy(update={"extra": {"attributes": {"Поколение": code}}})
+        assert matches(detail, filters) and score_listing(detail, filters) is not None
+    for title in (
+        "Land Cruiser 200 Series",
+        "Land Cruiser 79 70 Series",
+        "Land Cruiser Prado",
+        "Land Cruiser 300 л.с.",
+        "Land Cruiser 300 км",
+        "Land Cruiser 300 000 ₽",
+        "Land Cruiser",
+        "LC300 J200",
+    ):
+        car = base.model_copy(update={"title": title, "description_original": "Также есть LC300"})
+        assert not matches(car, filters)
+        assert score_listing(car, filters) is None
+    for text in ("Land Cruiser 300 л.с.", "Land Cruiser 300 км", "не Land Cruiser 300"):
+        plain = CarSearchFilters(brand="Toyota Land Cruiser", search_request=text)
+        assert resolve_catalog_model(plain).model == "Land Cruiser"
 
 
 def test_drom_maybach() -> None:

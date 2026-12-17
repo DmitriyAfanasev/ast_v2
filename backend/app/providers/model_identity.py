@@ -8,6 +8,7 @@ from app.domain.generations import resolve_generation, split_generation
 from app.domain.mercedes import s_class_listing_family
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
+from app.domain.vehicle_request import generation_labels
 from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.drom_catalog import DROM_MODELS
 
@@ -101,6 +102,10 @@ def _explicit_variant(brand: str, base: str, text: str) -> str | None:
     """Уточняет семейство только при однозначном упоминании версии в тексте."""
     if not text or (brand, base) not in _FAMILIES:
         return None
+    if brand == "Toyota" and base == "landcruiser":
+        text = re.sub(
+            r"\b(?:LC|ЛК|л[еа]нд\s*крузер)[ -]*300\b", "Land Cruiser 300", text, flags=re.I
+        )
     if brand == "Volkswagen":
         text = re.sub(r"\b(?:terramont|террамонт|терамонт)", "Teramont", text, flags=re.I)
     if brand == "Chery":
@@ -123,6 +128,8 @@ def _explicit_variant(brand: str, base: str, text: str) -> str | None:
             continue
         after = text[match.end() : match.end() + 40]
         if re.match(r"\s+(?:или|либо|не нужен|не нужна|не брать)\b", after, re.I):
+            continue
+        if brand == "Toyota" and match[0].endswith("300") and _NUMERIC_UNIT.match(after):
             continue
         # M Sport и R-Line обозначают пакеты оснащения.
         if brand == "BMW" and re.match(r"[\s-]*sport\b", after, re.I):
@@ -176,6 +183,41 @@ def _resolve_variant(filters: CarSearchFilters) -> CarSearchFilters:
         # У версии могут быть собственные коды и выпуски, например GLE Coupe C167.
         return resolve_generation(result.with_generation(None))
     return result
+
+
+_NUMERIC_UNIT = re.compile(r"\s*(?:л\.?\s*с\b|кВт\b|км\b|тыс|руб|₽|hp\b|\d{3}\b)", re.I)
+_LC_SERIES = re.compile(
+    r"(?<!\w)(?:land[\s_-]*cruiser|л[еа]нд[\s_-]*крузер|lc|лк)[\s_-]*(?P<model>\d{2,3})\b"
+    r"|(?<!\w)(?P<series>\d{2,3})\s+series\b"
+    r"|(?<!\w)(?:J|FJA|VJA|GRJ|VJH)(?P<code>\d{3})W?\b",
+    re.I,
+)
+
+
+def matches_land_cruiser_300(
+    listing: CarListing, wanted: str, *, allow_missing: bool = False
+) -> bool | None:
+    """Проверяет серию LC300 по данным машины, допуская неполную сводку до чтения карточки."""
+    if listing.brand != "Toyota" or model_comparison_key("Toyota", wanted) != "landcruiser300":
+        return None
+    model = model_comparison_key("Toyota", listing.model)
+    if model not in {"landcruiser", "landcruiser300"}:
+        return False
+    series = {"300"} if model == "landcruiser300" else set()
+    attributes = listing.extra.get("attributes")
+    if isinstance(attributes, dict):
+        for key in ("Поколение", "Код кузова"):
+            value = str(attributes.get(key, "")).strip()
+            if re.fullmatch(r"\d{2,3}", value):
+                series.add(value)
+    for label in generation_labels(listing):
+        if re.search(r"\b(?:prado|прадо)\b", label, re.I):
+            return False
+        for match in _LC_SERIES.finditer(label):
+            if match["model"] and _NUMERIC_UNIT.match(label, match.end()):
+                continue
+            series.add(match["model"] or match["series"] or match["code"])
+    return series == {"300"} if series else allow_missing
 
 
 def catalog_listing_model(listing: CarListing) -> str:

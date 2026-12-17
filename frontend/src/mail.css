@@ -74,6 +74,25 @@
 .mail-progress strong { color: #435467; font-size: 13px; }
 .mail-timing { display: flex; flex-wrap: wrap; gap: 3px 12px; font-variant-numeric: tabular-nums; }
 .mail-provider-result { margin: 0 0 12px; color: var(--work-muted); font-size: 13px; }
+.mail-decision { align-self: start; padding: 16px; border-radius: 10px; background: #f6f7f9; }
+.mail-decision p { margin: 0; color: var(--work-muted); font-size: 14px; line-height: 1.5; }
+.mail-decision p[role="status"] { font-size: 13px; }
+.mail-decision-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 10px; }
+.mail-decision-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid #ccd3db;
+  border-radius: 8px;
+  background: white;
+  color: var(--work-ink);
+  font-size: 13px;
+  font-weight: 750;
+}
+.mail-decision-actions button:first-child { background: var(--work-accent); border-color: var(--work-accent); color: white; }
+.mail-decision-actions button:hover:not(:disabled) { filter: brightness(.94); }
 .mail-retry {
   display: inline-flex;
   align-items: center;

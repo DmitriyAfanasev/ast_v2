@@ -9,13 +9,17 @@ import cv2
 import numpy as np
 from patchright.sync_api import Error as BrowserError
 from patchright.sync_api import Page
+from patchright.sync_api import TimeoutError as BrowserTimeout
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
 
+from app.parsers.avito import SEARCH_EMPTY, SEARCH_EMPTY_TEXT, SEARCH_ITEM_LINK
 from app.providers.avito_check.results import CheckResult
 from app.providers.browser_diagnostics import screenshot_path
 
 log = logging.getLogger(__name__)
+RESTRICTED_STATUSES = frozenset({401, 403, 429, 439})
+SEARCH_REDIRECT_TIMEOUT_SECONDS = 20
 ACCESS_CHECK = re.compile(
     r"captcha|капч|доступ ограничен|проблем\w* с\s*ip|проверка безопасности"
     r"|подтвердите,? что вы не робот|слишком много запросов|проверяем браузер|проверка браузера",
@@ -52,16 +56,63 @@ class AvitoCheck:
         """Возвращает признак доступа для вызова проверки как действия над страницей."""
         return self.check_page(page) == CheckResult.SUCCESS
 
-    def check_page(self, page: Page) -> CheckResult:
-        """Различает снятие ограничения, отказ и истечение времени ожидания во вкладке."""
+    def check_page(self, page: Page, *, search: bool = False) -> CheckResult:
+        """Проверяет доступ к карточке или загрузку выдачи и сохраняет снимок при отказе."""
         try:
-            result = self._check_page(page)
+            result = self._wait_for_search_access(page) if search else self._check_page(page)
         except Exception:
             self._save_error_screenshot(page)
             raise
         if result is not CheckResult.SUCCESS:
             self._save_error_screenshot(page)
         return result
+
+    def is_search_restricted(self, page: Page) -> bool:
+        """Проверяет статус основного документа и признаки ограничения до закрытия вкладки."""
+        status = page.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus")
+        if status in RESTRICTED_STATUSES:
+            return True
+        heading = " ".join(page.locator("h1").all_text_contents())
+        return bool(ACCESS_CHECK.search(heading)) or self.is_access_restricted(page)
+
+    def is_check_required(self, page: Page) -> bool:
+        """Сообщает, есть ли на вкладке пазл или кнопка автоматического прохождения."""
+        for frame in page.frames:
+            try:
+                puzzle = frame.locator(".geetest_box").first
+                if puzzle.count() and puzzle.is_visible():
+                    return True
+                button = frame.get_by_text("Пройти проверку", exact=True).first
+                if button.count() and button.is_visible():
+                    return True
+            except BrowserError:
+                continue
+        return False
+
+    def _wait_for_search_access(self, page: Page) -> CheckResult:
+        """Ждёт загрузки документа с выдачей, включая переходы без изменения адреса."""
+        # Локаторы заново разрешаются после смены документа. Промежуточный HTTP 200
+        # с сообщением о перенаправлении ещё не подтверждает доступ к объявлениям.
+        links = page.locator('[data-marker="item"]').locator(SEARCH_ITEM_LINK)
+        empty = page.locator(SEARCH_EMPTY).filter(has_text=re.compile(r"\S"))
+        heading = page.locator("h1, h2, h3").filter(has_text=SEARCH_EMPTY_TEXT)
+        confirmation = page.get_by_text("Пройти проверку", exact=True).filter(visible=True)
+        ready = links.or_(empty).or_(heading).or_(confirmation).first
+        deadline = time.monotonic() + SEARCH_REDIRECT_TIMEOUT_SECONDS
+        try:
+            ready.wait_for(state="attached", timeout=SEARCH_REDIRECT_TIMEOUT_SECONDS * 1000)
+            if confirmation.first.is_visible():
+                return CheckResult.REJECTED
+            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+            # Рекламные ресурсы и картинки могут задержать load при уже полной выдаче.
+            page.wait_for_load_state("domcontentloaded", timeout=remaining_ms)
+        except BrowserTimeout:
+            if not self.is_search_restricted(page):
+                raise
+            return CheckResult.REJECTED
+        if self.is_search_restricted(page):
+            return CheckResult.REJECTED
+        return CheckResult.SUCCESS
 
     def _check_page(self, page: Page) -> CheckResult:
         """Выполняет проверку доступа без обработки диагностического снимка."""
@@ -174,22 +225,22 @@ class AvitoCheck:
         body = page.locator("body").inner_text(timeout=5000).lower()[:3000]
         if any(phrase in body for phrase in BLOCK_PHRASES):
             return True
-        return self.check_puzzle_visible(page)
+        return self.is_check_required(page)
 
     def click_verification_button(self, page: Page) -> bool:
         """Нажимает кнопку прохождения проверки, если она есть."""
 
         for frame in page.frames:
             try:
-                button = frame.get_by_text( "Пройти проверку", exact=True).first
+                button = frame.get_by_text("Пройти проверку", exact=True).first
                 if button.count() and button.is_visible():
-                    button.click(timeout=3000, force=True)
-                    log.info("Нажата кнопка проверки Авито: %s",  "Пройти проверку")
+                    button.click(timeout=5000, force=True)
+                    log.info("Нажата кнопка проверки Авито: %s", "Пройти проверку")
                     return True
             except BrowserError as exc:
                 log.warning(
                     "Не удалось нажать кнопку проверки Авито %s: %s",
-                     "Пройти проверку",
+                    "Пройти проверку",
                     type(exc).__name__,
                 )
                 continue

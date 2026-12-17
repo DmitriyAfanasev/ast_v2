@@ -1,4 +1,4 @@
-"""Построение городских путей в публичной выдаче Дрома и Авто.ру."""
+"""Построение городских путей в публичной выдаче площадок."""
 
 import re
 from collections.abc import Awaitable, Callable
@@ -52,18 +52,20 @@ _CYRILLIC = str.maketrans(
 )
 _DROM_CITY_SLUGS = {"москва": "moscow", "санкт-петербург": "spb", "тольятти": "togliatti"}
 _AUTO_RU_CITY_SLUGS = {"нижний новгород": "nizhniy_novgorod"}
+type CityProvider = Literal["auto_ru", "drom", "avito"]
 
 
-def city_slug(city: str, provider: Literal["auto_ru", "drom"]) -> str | None:
+def city_slug(city: str, provider: CityProvider) -> str | None:
     """Получает сегмент URL для нормализованного названия города."""
     overrides = _DROM_CITY_SLUGS if provider == "drom" else _AUTO_RU_CITY_SLUGS
-    slug = overrides.get(city, city.translate(_CYRILLIC).replace(" ", "-"))
+    separator = "_" if provider == "avito" else "-"
+    slug = overrides.get(city, city.translate(_CYRILLIC).replace(" ", separator))
     return slug if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", slug) else None
 
 
 async def search_city_pages(
     filters: CarSearchFilters,
-    provider: Literal["auto_ru", "drom"],
+    provider: CityProvider,
     search: Callable[[CarSearchFilters, str | None], Awaitable[list[CarListing]]],
 ) -> list[CarListing]:
     """Запрашивает выдачу по каждому городу и объединяет объявления по идентификатору."""

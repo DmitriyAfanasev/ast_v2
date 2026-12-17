@@ -21,6 +21,7 @@ from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.parsers.auto_ru import parse_auto_ru_html
+from app.providers.base import Provider as MarketplaceProvider
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.providers.model_routes import catalog_search_path
 from app.services.leasing_selection import LeasingCandidate, VatStatus
@@ -97,19 +98,26 @@ def test_excluded_location_before_loading_and_analysis() -> None:
     ]
 
 
-async def test_provider_failure_logs_safe_reason_and_cause(monkeypatch, caplog):
+async def test_provider_failure_logs_safe_reason_and_cause(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Диагностика сохраняет причину без текста исключения и данных письма."""
 
-    async def failing_search(name, filters, search_filters):
+    def failing_provider(name: str) -> MarketplaceProvider:
+        """Имитирует сбой источника с конфиденциальной первопричиной."""
         try:
             raise ValueError("secret from provider")
         except ValueError as exc:
             raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
 
-    monkeypatch.setattr("app.services.leasing_workflow._search_provider", failing_search)
     with caplog.at_level(logging.WARNING), log_context(mail_uid=315):
         with pytest.raises(OfferPreparationError):
-            await _search_marketplaces(["auto_ru"], CarSearchFilters(), None)
+            await _search_marketplaces(
+                ["auto_ru"],
+                CarSearchFilters(),
+                None,
+                provider_factory=failing_provider,
+            )
         record = next(record for record in caplog.records if "exceptions=" in record.getMessage())
         formatted = JsonFormatter("leasing").format(record)
     payload = json.loads(formatted)
@@ -1149,7 +1157,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     ("enabled", "expected"),
     [
         ("encar,auto.ru,auto_ru,drom,mobile_de", ["auto_ru", "drom"]),
-        ("drom,auto_ru,codex", ["drom", "auto_ru", "codex"]),
+        ("drom,auto_ru,codex,avito,avito", ["drom", "auto_ru", "codex", "avito"]),
     ],
 )
 async def test_leasing_search_uses_only_configured_russian_providers(

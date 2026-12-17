@@ -11,15 +11,35 @@ from app.api.dependencies import require_mail_history, same_origin
 from app.api.schemas.mail import (
     MailCancelRequest,
     MailCancelResponse,
+    MailDecisionRequest,
+    MailDecisionResponse,
     MailHistoryResponse,
     MailRetryRequest,
     MailRetryResponse,
 )
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
-from app.mail.models import MailRetryResult
-from app.mail.ports import MailCancellations, MailHistory, MailRetries
+from app.mail.models import MailDecision, MailRetryResult
+from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRetries
 
 router = APIRouter(prefix="/api/mail", tags=["mail"], route_class=DishkaRoute)
+
+
+@router.post("/requests/classify", dependencies=[Depends(same_origin)])
+async def classify_request(
+    body: MailDecisionRequest,
+    decisions: FromDishka[MailDecisions],
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+) -> MailDecisionResponse:
+    """Сохраняет ручное решение только для ещё не классифицированного письма."""
+    try:
+        await decisions.decide(body.message_id, body.category)
+    except EntityNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return MailDecisionResponse(
+        status="pending_processing" if body.category == MailDecision.REQUEST else "ignored_other",
+    )
 
 
 @router.post("/requests/cancel", dependencies=[Depends(same_origin)])

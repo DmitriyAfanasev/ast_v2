@@ -48,7 +48,7 @@ const stageLabels: Record<MailStage, string> = {
   creating_pdf: 'Создаём PDF',
   preparing_reply: 'Готовим ответ',
 };
-const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', codex: 'Codex' };
+const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', avito: 'Авито', codex: 'Codex' };
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };
@@ -110,7 +110,7 @@ function listingLink(url: string | null) {
 }
 
 function reviewReason(reason: string) {
-  return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru)\/[^\s,]+)/g).map((part, index) => {
+  return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru|www\.avito\.ru)\/[^\s,]+)/g).map((part, index) => {
     const url = index % 2 === 1 ? listingLink(part) : null;
     return url ? <a key={index} href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a> : part;
   });
@@ -198,20 +198,24 @@ export default function MailWorkspace() {
     finally { if (!signal.aborted) setNavigating(false); }
   }
 
-  async function runAction(item: MailItem, action: 'retry' | 'cancel') {
+  async function runAction(item: MailItem, action: 'retry' | 'cancel' | 'request' | 'other') {
     const signal = historyRequest.current?.signal;
     if (!signal || signal.aborted) return;
     if (action === 'cancel' && !window.confirm('Отменить поиск? Письмо останется в истории. Ответ клиенту не отправится.')) return;
+    if (action === 'other' && !window.confirm('Отметить как «Другое»? Сервис удалит текст из истории заявок и отметит письмо прочитанным в почте. Ответ не отправится.')) return;
+    const decision = action === 'request' || action === 'other';
     setBusyMessageId(item.message_id);
     setActionError('');
     try {
-      await request<{ status: string }>(`/api/mail/requests/${action}`, {
+      await request<{ status: string }>(`/api/mail/requests/${decision ? 'classify' : action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: item.message_id }),
+        body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined }),
       });
       if (signal.aborted) return;
-      if (action === 'cancel') await loadPage(pageCursors);
+      if (action === 'other' && page?.items.length === 1 && pageCursors.length > 1) {
+        await loadPage(pageCursors.slice(0, -1));
+      } else if (action === 'cancel' || decision) await loadPage(pageCursors);
       else setRevision(value => value + 1);
     } catch (value) {
       if (signal.aborted) return;
@@ -270,6 +274,9 @@ export default function MailWorkspace() {
         {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <div className="mail-list">{page.items.map(item => {
           const status = statusFor(item);
           const reason = attentionReason(item);
+          const undecided = status === 'classification_uncertain' && item.category === 'uncertain'
+            && !item.outgoing_state && !item.sent_at && !item.response_has_pdf && !item.response_text;
+          const canQueue = Boolean(item.request_text?.trim() && item.sender);
           const noOffer = status === 'no_offer';
           const cancelled = status === 'cancelled';
           const canCancel = (status === 'pending_processing' || status === 'processing') && !item.outgoing_state;
@@ -311,12 +318,24 @@ export default function MailWorkspace() {
               <div className="mail-entry-content">
                 {noOffer && review}
                 <div>
-                  {!noOffer && review}
+                  {!noOffer && !undecided && review}
                   {providers && <p className="mail-provider-result">{providers}</p>}
                   <h3>Текст обращения</h3>
                   <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>
                 </div>
-                <div>
+                {undecided ? <div className="mail-decision" aria-busy={busyMessageId === item.message_id}>
+                  <h3>Как обработать письмо?</h3>
+                  <p>{canQueue
+                    ? 'Заявка попадёт в очередь на поиск. Если получится подготовить КП, сервис отправит его автоматически.'
+                    : 'Для поиска нужны текст письма и адрес отправителя.'}</p>
+                  <div className="mail-decision-actions">
+                    <button disabled={controlsDisabled || !canQueue} onClick={() => void runAction(item, 'request')}>
+                      <Icon name="check"/>Это заявка — в очередь
+                    </button>
+                    <button disabled={controlsDisabled} onClick={() => void runAction(item, 'other')}>Другое</button>
+                  </div>
+                  <p role="status">{busyMessageId === item.message_id ? 'Сохраняем выбор…' : '«Другое» уберёт письмо из истории без ответа.'}</p>
+                </div> : <div>
                   <h3>{noOffer || cancelled ? 'Ответ клиенту' : status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3>
                   <p className="mail-message">{noOffer || cancelled ? 'Ответ не отправлялся.' : item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>
                   {canCancel && <button className="mail-retry" onClick={() => void runAction(item, 'cancel')} disabled={controlsDisabled}>
@@ -331,7 +350,7 @@ export default function MailWorkspace() {
                   )}
                   {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a></p>}
                   {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
-                </div>
+                </div>}
               </div>
             </details>
           );

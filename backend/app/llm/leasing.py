@@ -81,7 +81,15 @@ async def classify_mail(subject: str, text: str, client: CompletionClient) -> Ma
                     "A request need not mention leasing or identify the sender's job title. "
                     "Other includes advertisements, newsletters, invoices, auto-replies, "
                     "sales offers, and questions that do not ask for a car search. "
-                    "Do not classify based solely on quoted older correspondence. "
+                    "Read the subject and body together. For a forward (Fwd:, FW:, "
+                    "Пересылаемое сообщение, Forwarded message), treat the newest forwarded "
+                    "message as the current request when the sender adds no substantive note. "
+                    "Ignore mobile signatures and quote markers like >. A forwarded request "
+                    "to find a car is a request even without a new comment, including nested "
+                    "forwards. For example, 'Fwd: FW: Поиск Zeekr X' with '> Прошу помочь "
+                    "с поиском' is a request. Forwarded ads and sales offers remain other. "
+                    "An explicit new comment takes priority, including cancellations or FYI. "
+                    "In replies (Re:), never infer a request solely from older quoted text. "
                     "Use uncertain when the current intent is unclear."
                 ),
             },

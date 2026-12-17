@@ -3,14 +3,18 @@
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
-from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from pydantic import JsonValue, ValidationError
 from scrapling import Selector
 
 from app.domain.errors import InvalidListing
+from app.domain.listing_data import LISTING_IN_STOCK_FIELD
+from app.domain.publication import parse_publication_date
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.taxonomy import normalize_brand, split_brand_model
 from app.domain.urls import validate_public_url
 from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
@@ -20,6 +24,9 @@ from app.providers.avito_catalog import avito_listing_model, avito_search_text
 
 BASE_URL = "https://www.avito.ru"
 MAX_PHOTOS = 30
+SEARCH_ITEM_LINK = 'a[data-marker="item-title"][href], a[itemprop="url"][href]'
+SEARCH_EMPTY = '[data-marker="search-results/empty"], [data-marker="catalog-serp/empty"]'
+SEARCH_EMPTY_TEXT = re.compile(r"ничего не (?:найдено|нашли)|объявлений не найдено", re.I)
 VIDEO_SELECTOR = (
     'video, [itemprop="video"], [data-marker*="video"], [data-type="video"], '
     '[aria-label*="видео"], [aria-label*="Видео"], [title="Видео"], [alt="Видео"], '
@@ -32,10 +39,63 @@ _PATH = re.compile(
 )
 
 
-def build_search_url(filters: CarSearchFilters) -> str:
+def build_search_url(
+    filters: CarSearchFilters,
+    *,
+    city_slug: str | None = None,
+    page: int = 1,
+) -> str:
     """Кодирует уточнённую модель и поколение в публичном поиске автомобилей Авито."""
-    identity = avito_search_text(filters)
-    return f"{BASE_URL}/rossiya/avtomobili?{urlencode({'q': identity})}"
+    region = city_slug or "rossiya"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", region):
+        raise InvalidListing("Некорректный регион Авито")
+    params = {"q": avito_search_text(filters)}
+    if filters.sort_by_price:
+        params["s"] = "1"
+    if page > 1:
+        params["p"] = str(page)
+    return f"{BASE_URL}/{region}/avtomobili?{urlencode(params)}"
+
+
+def _catalog_key(value: str) -> str:
+    """Сравнивает слова запроса и сегменты каталога без учёта регистра и разделителей."""
+    return re.sub(r"[\s/_-]+", " ", value.casefold()).strip()
+
+
+def is_search_destination(requested: str, actual: str) -> bool:
+    """Разрешает канонизацию выдачи Авито без смены региона, запроса и страницы."""
+    origin = urlsplit(requested)
+    if not re.fullmatch(r"/[a-z0-9_-]+/avtomobili", origin.path):
+        return False
+    try:
+        target = urlsplit(validate_public_url(actual, {"www.avito.ru"}))
+    except InvalidListing:
+        return False
+    path = target.path.removesuffix("/")
+    if origin.path == "/rossiya/avtomobili" and path.startswith("/all/"):
+        path = "/rossiya/" + path.removeprefix("/all/")
+    if path != origin.path and not path.startswith(origin.path + "/"):
+        return False
+    suffix = path[len(origin.path) :]
+    if not re.fullmatch(r"(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*){0,2}", suffix) or _PATH.fullmatch(path):
+        return False
+    expected = parse_qs(origin.query, keep_blank_values=True)
+    received = parse_qs(target.query, keep_blank_values=True)
+    if received.get("p", ["1"]) != expected.get("p", ["1"]):
+        return False
+    if received.get("s") != expected.get("s"):
+        return False
+    query = expected.get("q")
+    if not query or len(query) != 1 or not query[0]:
+        return False
+    # В каталоге марка и модель могут заменить q, например /bmw/x5-ASg…
+    catalog = _catalog_key(suffix.partition("-ASg")[0])
+    key = _catalog_key(query[0])
+    if "q" not in received:
+        return bool(catalog) and catalog == key
+    if [value.casefold() for value in received["q"]] != [query[0].casefold()]:
+        return False
+    return not suffix or catalog == key or key.startswith(catalog + " ")
 
 
 def validate_listing_url(value: str) -> str:
@@ -56,6 +116,71 @@ def _value(page: Selector, selector: str) -> str:
     if tag is None:
         return ""
     return " ".join((tag.attrib.get("content") or tag.get_all_text(" ", strip=True)).split())
+
+
+@dataclass(frozen=True)
+class AvitoSearchPage:
+    """Содержит объявления одной страницы и признак доступности следующей."""
+
+    listings: list[CarListing]
+    has_next: bool
+
+
+def _search_item(item: Selector) -> CarListing:
+    """Извлекает данные одного результата без подстановки параметров заявки."""
+    link = item.css(SEARCH_ITEM_LINK).first
+    if link is None:
+        raise InvalidListing("У объявления Авито нет ссылки")
+    url = validate_listing_url(link.attrib["href"])
+    item_id = url.rsplit("_", 1)[1]
+    if item.attrib.get("data-item-id", item_id) != item_id:
+        raise InvalidListing("Ссылка Авито ведёт на другое объявление")
+    title = _value(item, '[data-marker="item-title"], [itemprop="name"]')
+    title = title or link.attrib.get("title", "") or _value(item, "h2, h3")
+    brand, model = _identity({}, {}, title)
+    price = _value(item, '[itemprop="price"]') or _value(item, '[data-marker="item-price"]')
+    amount = Decimal(0)
+    if re.fullmatch(r"[\d\s.,]{1,24}(?:\s*(?:₽|руб\.?|RUB))?", price, re.I):
+        amount, _ = parse_price(price, "RUB", country="RU")
+    year = re.search(r",\s*((?:19|20)\d{2})\b", title)
+    distance = re.search(r",\s*(\d[\d ]{0,12})\s*км\b", title, re.I)
+    city = _value(item, '[itemprop="addressLocality"], [data-marker="item-address"]')
+    date = _value(item, '[data-marker="item-date"], [itemprop="datePosted"]')
+    listing = CarListing(
+        source="avito",
+        source_url=url,
+        external_id=item_id,
+        title=title,
+        brand=brand,
+        model=model,
+        country="RU",
+        currency="RUB",
+        price=amount,
+        city=parse_city(city),
+        year=int(year[1]) if year else None,
+        mileage_km=int(distance[1].replace(" ", "")) if distance else None,
+        published_at=parse_publication_date(date),
+    )
+    return listing.model_copy(update={"model": avito_listing_model(listing)})
+
+
+def parse_avito_search(page: Selector) -> AvitoSearchPage:
+    """Отличает подтверждённую пустую выдачу от неизвестной или повреждённой разметки."""
+    empty = _value(page, SEARCH_EMPTY)
+    headings = " ".join(page.css("h1::text, h2::text, h3::text").getall())
+    if empty or SEARCH_EMPTY_TEXT.search(headings):
+        return AvitoSearchPage([], False)
+    listings: dict[str, CarListing] = {}
+    for item in page.css('[data-marker="item"]'):
+        try:
+            listing = _search_item(item)
+        except (InvalidListing, ValidationError):
+            continue
+        listings.setdefault(listing.external_id, listing)
+    if not listings:
+        raise InvalidListing("Не удалось разобрать выдачу Авито")
+    more = page.css('a[data-marker="pagination-button/nextPage"][href], a[rel="next"][href]')
+    return AvitoSearchPage(list(listings.values()), bool(more))
 
 
 def _attributes(page: Selector) -> dict[str, str]:
@@ -307,6 +432,21 @@ def parse_avito_listing(
         if re.fullmatch(r"\d{1,9}", distance):
             facts.setdefault("mileage_km", int(distance))
     extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
+    seller = _name(offer.get("seller")) or _value(
+        page,
+        '[data-marker="seller-info/name"], [data-marker="seller-info/link"]',
+    )
+    if seller:
+        extra[SELLER_NAME_FIELD] = mask_contacts(seller)
+    availability = _name(offer.get("availability")).rsplit("/", 1)[-1].casefold()
+    if availability in {"outofstock", "preorder", "soldout", "discontinued", "backorder"} or (
+        attrs.get("Наличие", "").casefold() in {"под заказ", "на заказ", "нет в наличии", "в пути"}
+    ):
+        extra[LISTING_IN_STOCK_FIELD] = False
+    date = _name(product.get("datePosted")) or _value(
+        page,
+        '[data-marker="item-view/item-date"], [itemprop="datePosted"]',
+    )
     caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
     caption = " ".join(caption.split())
     city = _city(page)
@@ -332,6 +472,7 @@ def parse_avito_listing(
                 "model": model,
                 "country": "RU",
                 "city": city,
+                "published_at": parse_publication_date(date),
                 "price": price,
                 "currency": currency,
                 "color": attrs.get("Цвет") or _name(product.get("color")) or None,

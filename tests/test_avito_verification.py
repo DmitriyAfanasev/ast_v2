@@ -11,7 +11,7 @@ from app.cli.avito_verify import wait_for_listing
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
 from app.providers.avito import AvitoAccessRestricted, AvitoBrowser, AvitoProvider
-from app.providers.avito_check.results import CheckResult, ManualCheckTimeout
+from app.providers.avito_check.results import CheckResult
 from app.providers.avito_check.solver import AvitoCheck
 from app.providers.base import ProviderUnavailable
 from app.providers.browser_profile import lock_browser_profile
@@ -52,26 +52,25 @@ def simulate_check(
     return factory, tab
 
 
-def create_provider(profile: Path, *, timeout: int = 45) -> AvitoProvider:
-    """Создаёт провайдер с наблюдаемым временем ожидания и отдельным профилем."""
+def create_provider(profile: Path) -> AvitoProvider:
+    """Создаёт провайдер с отдельным профилем и тёплой сессией."""
     return AvitoProvider(
         Settings(
             browser_headless=False,
             avito_browser_profile_path=profile,
-            avito_manual_check_timeout_seconds=timeout,
             avito_session_idle_seconds=300,
         ),
     )
 
 
-async def test_manual_fallback_reuses_confirmed_session(
+async def test_worker_reuses_confirmed_session(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Отказ и ручной успех учитываются отдельно, следующая карточка использует тот же сеанс."""
+    """Воркер учитывает один успех и использует тот же сеанс для следующей карточки."""
     caplog.set_level(logging.INFO, logger="app.providers.avito_check.results")
-    factory, tab = simulate_check(monkeypatch)
+    factory, _ = simulate_check(monkeypatch, automatic=CheckResult.SUCCESS)
     provider = create_provider(tmp_path)
     try:
         for _ in range(2):
@@ -79,10 +78,6 @@ async def test_manual_fallback_reuses_confirmed_session(
         factory.assert_called_once()
         factory.return_value.close.assert_not_called()
         assert factory.return_value.fetch.call_count == 3
-        tab.locator.return_value.first.wait_for.assert_called_once_with(
-            state="visible",
-            timeout=45_000,
-        )
         events = [
             fields
             for record in caplog.records
@@ -90,31 +85,28 @@ async def test_manual_fallback_reuses_confirmed_session(
             == "avito_check_finished"
         ]
         assert [(e["check_mode"], e["check_result"]) for e in events] == [
-            ("automatic", "rejected"),
-            ("manual", "success"),
+            ("automatic", "success"),
         ]
-        assert events[-1]["checks_succeeded"] == events[-1]["checks_failed"] == 1
+        assert events[-1]["checks_succeeded"] == 1
+        assert events[-1]["checks_failed"] == 0
     finally:
         await provider.aclose()
 
 
-async def test_manual_timeout_wins_over_stale_card(
+async def test_card_load_timeout_wins_over_stale_card(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Таймаут исключает ложный успех, сохраняет запрет повтора и освобождает профиль."""
-    factory, tab = simulate_check(monkeypatch)
+    factory, tab = simulate_check(monkeypatch, automatic=CheckResult.SUCCESS)
     tab.locator.return_value.first.wait_for.side_effect = BrowserTimeout("timeout")
     provider = create_provider(tmp_path)
     try:
         with pytest.raises(AvitoAccessRestricted) as error:
             await provider.get_listing_by_url(URL)
         assert error.value.status_code == 439
-        assert isinstance(error.value.__cause__, ManualCheckTimeout)
-        assert provider.browser.check_statistics.counts == {
-            CheckResult.REJECTED: 1,
-            CheckResult.TIMEOUT: 1,
-        }
+        assert isinstance(error.value.__cause__, BrowserTimeout)
+        assert provider.browser.check_statistics.counts == {CheckResult.TIMEOUT: 1}
         async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
             factory.return_value.close.assert_called_once()
     finally:
@@ -127,14 +119,17 @@ async def test_unattended_worker_never_waits_for_manual_input(
     tmp_path: Path,
     reason: CheckResult,
 ) -> None:
-    """При нулевом ожидании фиксирует только результат автоматического этапа."""
-    _, tab = simulate_check(monkeypatch, automatic=reason, html="<title>Доступ ограничен</title>")
-    provider = create_provider(tmp_path, timeout=0)
+    """Старая настройка не включает ручной ввод, а устаревшая карточка не отменяет отказ."""
+    monkeypatch.setenv("AVITO_MANUAL_CHECK_TIMEOUT_SECONDS", "45")
+    _, tab = simulate_check(monkeypatch, automatic=reason)
+    provider = create_provider(tmp_path)
     try:
         with pytest.raises(AvitoAccessRestricted):
             await provider.get_listing_by_url(URL)
         tab.locator.return_value.first.wait_for.assert_not_called()
         assert provider.browser.check_statistics.counts == {reason: 1}
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+            assert provider.browser.session is None
     finally:
         await provider.aclose()
 
@@ -177,7 +172,7 @@ async def test_manual_browser_failures(
 
 
 @pytest.mark.skipif(not os.getenv("TEST_PROFILE_CHROMIUM"), reason="Нужен тестовый Chromium")
-async def test_manual_confirmation_cookies_in_chrome(
+async def test_confirmed_session_cookies_in_chrome(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -187,7 +182,7 @@ async def test_manual_confirmation_cookies_in_chrome(
     original_open = AvitoBrowser.open_session
 
     def serve(route: Route) -> None:
-        """Подменяет сеть и имитирует появление карточки после ручного подтверждения."""
+        """Подменяет сеть и имитирует отложенное появление карточки после проверки."""
         if route.request.url != URL:
             route.abort()
             return
@@ -220,11 +215,10 @@ async def test_manual_confirmation_cookies_in_chrome(
         return session, context
 
     monkeypatch.setattr(AvitoBrowser, "open_session", open_test_browser)
-    monkeypatch.setattr(AvitoCheck, "check_page", MagicMock(return_value=CheckResult.REJECTED))
+    monkeypatch.setattr(AvitoCheck, "check_page", MagicMock(return_value=CheckResult.SUCCESS))
     settings = Settings(
         avito_proxy_server="",
         avito_browser_profile_path=tmp_path,
-        avito_manual_check_timeout_seconds=5,
         avito_session_idle_seconds=300,
         browser_headless=False,
     )

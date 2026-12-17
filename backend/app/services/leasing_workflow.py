@@ -65,7 +65,7 @@ from app.services.result_cache import read_result, result_key, save_result
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
-RUSSIAN_PROVIDERS = frozenset({"auto_ru", "drom", "codex"})
+PROVIDER_LABELS = {"auto_ru": "Auto.ru", "drom": "Дром", "avito": "Авито", "codex": "Codex"}
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
@@ -166,6 +166,7 @@ def prioritize_search_results(
 
 
 type SearchResult = tuple[Provider, list[CarListing]]
+type ProviderFactory = Callable[[str], Provider]
 type ReportStage = Callable[[OfferStage], Awaitable[None]]
 
 
@@ -296,7 +297,7 @@ def _provider_names(settings: Settings) -> list[str]:
         dict.fromkeys(
             canonical
             for name in configured
-            if (canonical := PROVIDER_ALIASES.get(name, name)) in RUSSIAN_PROVIDERS
+            if (canonical := PROVIDER_ALIASES.get(name, name)) in PROVIDER_LABELS
         )
     )
     if not names:
@@ -307,11 +308,11 @@ def _provider_names(settings: Settings) -> list[str]:
 
 async def _search_provider(
     name: str,
+    provider: Provider,
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
 ) -> SearchResult:
     """Ищет объявления на одной площадке с повтором временного сбоя."""
-    provider = get_provider(name)
     provider_filters = search_filters
     model = (search_filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
@@ -331,9 +332,7 @@ async def _search_provider(
         and not catalog_model_path(filters.brand, search_filters.model, "auto_ru")
     ):
         provider_filters = provider_filters.model_copy(update={"model": combined[1]})
-    if name in {"drom", "auto_ru", "codex"} and (
-        filters.year_from is not None or filters.year_to is not None
-    ):
+    if filters.year_from is not None or filters.year_to is not None:
         provider_filters = provider_filters.model_copy(
             update={
                 "year_from": filters.year_from,
@@ -381,7 +380,12 @@ async def _search_provider(
         try:
             found = await asyncio.wait_for(provider.search(provider_filters), timeout=timeout)
             break
-        except (ProviderUnavailable, TimeoutError) as exc:
+        except (
+            ProviderUnavailable,
+            TimeoutError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+        ) as exc:
             if isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
                 raise
             if attempt:
@@ -413,8 +417,9 @@ async def _search_marketplaces(
     report_progress: ReportProgress | None,
     *,
     diagnostics: OfferDiagnostics | None = None,
+    provider_factory: ProviderFactory | None = None,
 ) -> dict[str, SearchResult]:
-    """Дожидается всех площадок и последовательно записывает их прогресс."""
+    """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
     search_filters = _marketplace_filters(filters)
     if diagnostics is not None:
         diagnostics.record_search(search_filters)
@@ -433,7 +438,13 @@ async def _search_marketplaces(
     async def search_with_progress(name: str) -> SearchResult | Exception:
         """Выполняет поиск и обновляет статус одной площадки."""
         try:
-            result: SearchResult | Exception = await _search_provider(name, filters, search_filters)
+            provider = (provider_factory or get_provider)(name)
+            result: SearchResult | Exception = await _search_provider(
+                name,
+                provider,
+                filters,
+                search_filters,
+            )
         except Exception as exc:
             result = exc
         if report_progress is not None:
@@ -450,6 +461,7 @@ async def _search_marketplaces(
     search_tasks = [asyncio.create_task(search_with_progress(name)) for name in names]
     await asyncio.gather(*search_tasks, return_exceptions=True)
     results = [task.result() for task in search_tasks]
+    successful: dict[str, SearchResult] = {}
     failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
@@ -462,7 +474,7 @@ async def _search_marketplaces(
             if isinstance(result, CodexSearchError):
                 failed_sources.append(str(result))
                 continue
-            source = {"auto_ru": "Auto.ru", "drom": "Дром", "codex": "Codex"}.get(name, name)
+            source = PROVIDER_LABELS.get(name, name)
             if isinstance(result, ProviderAccessRestricted):
                 reason = "площадка ограничила доступ"
             elif isinstance(result, (TimeoutError, httpx.TimeoutException)) or isinstance(
@@ -477,16 +489,13 @@ async def _search_marketplaces(
                 reason = "ошибка поиска на площадке"
             failed_sources.append(f"{source} — {reason}")
         else:
+            successful[name] = result
             log.info("Leasing provider %s returned %s listings", name, len(result[1]))
-    if failed_sources:
+    if failed_sources and not successful:
         raise OfferPreparationError(
             "\n".join((*failed_sources, "Сравнить цены и подготовить КП не получилось.")),
         )
-    return {
-        name: result
-        for name, result in zip(names, results, strict=True)
-        if isinstance(result, tuple)
-    }
+    return successful
 
 
 def _provider_failure_reason(error: BaseException) -> str:
@@ -1373,6 +1382,7 @@ async def prepare_offer(
     excluded_sellers: frozenset[str] = frozenset(),
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
+    provider_factory: ProviderFactory | None = None,
 ) -> PreparedOffer | None:
     """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
 
@@ -1431,6 +1441,7 @@ async def prepare_offer(
             attempt,
             report_progress,
             diagnostics=diagnostics,
+            provider_factory=provider_factory,
         )
         if offer := await try_results(results, attempt):
             return offer

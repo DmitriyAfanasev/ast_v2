@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Protocol
 
-from app.mail.models import MailHistoryPage, MailRetryResult
+from app.mail.models import MailDecision, MailHistoryPage, MailRetryResult
 
 
 class MailHistory(Protocol):
@@ -29,6 +29,14 @@ class MailCancellations(Protocol):
 
     async def cancel_request(self, message_id: str) -> None:
         """Отменяет заявку идемпотентно или сообщает об отсутствии либо конфликте состояния."""
+        ...
+
+
+class MailDecisions(Protocol):
+    """Принимает решение оператора по письму с неопределённым типом."""
+
+    async def decide(self, message_id: str, category: MailDecision) -> None:
+        """Ставит заявку в очередь или исключает письмо из истории без ответа."""
         ...
 
 

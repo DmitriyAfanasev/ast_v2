@@ -7,6 +7,13 @@ from typing import TypedDict
 NO_OFFER_STATUS = "no_offer"
 
 
+class MailDecision(StrEnum):
+    """Определяет допустимый ручной выбор для письма с неясным назначением."""
+
+    REQUEST = "request"
+    OTHER = "other"
+
+
 class MailRetryResult(StrEnum):
     """Описывает итог попытки поставить почтовую заявку в очередь."""
 

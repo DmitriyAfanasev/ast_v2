@@ -14,6 +14,7 @@ from app.providers.base import ProviderUnavailable
 log = logging.getLogger(__name__)
 _WORKER_PROFILE = Path("/data/browser-profiles/auto-ru")
 _AVITO_PROFILE = Path("/data/browser-profiles/avito")
+_AVITO_MAIL_PROFILE = Path("/data/browser-profiles/avito-mail")
 
 
 def _recover_worker_profile(directory: Path) -> None:
@@ -22,7 +23,9 @@ def _recover_worker_profile(directory: Path) -> None:
     Только штатный том Compose принадлежит исключительно этим воркерам. Произвольный
     профиль, локальный процесс и неизвестные форматы блокировки оставляем Chromium.
     """
-    if directory not in {_WORKER_PROFILE, _AVITO_PROFILE} or directory.resolve() != directory:
+    if directory not in {_WORKER_PROFILE, _AVITO_PROFILE, _AVITO_MAIL_PROFILE}:
+        return
+    if directory.resolve() != directory:
         return
     lock = directory / "SingletonLock"
     if not lock.is_symlink():

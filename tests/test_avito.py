@@ -22,6 +22,7 @@ from app.providers.avito import (
     AvitoBrowser,
     AvitoProvider,
     collect_gallery_photos,
+    route_listing_request,
 )
 from app.providers.avito_check.solver import AvitoCheck, CheckOutcome
 from app.providers.base import (
@@ -249,6 +250,27 @@ def mock_browser_session(
     session.fetch.return_value = Response(URL, html, status, "", {}, {}, {})
     monkeypatch.setattr("app.providers.avito.StealthySession", factory)
     return factory
+
+
+def test_route_allows_avito_puzzle_images() -> None:
+    """Изображения пазла с доменов Авито доступны в фоновом браузере."""
+    url = "https://www.avito.ru/rossiya/avtomobili?q=BMW+X5"
+
+    def route_for(target: str) -> MagicMock:
+        """Готовит запрос изображения без обращения к сети."""
+        route = MagicMock(spec=Route)
+        route.request.url = target
+        route.request.method = "GET"
+        route.request.resource_type = "image"
+        return route
+
+    allowed = route_for("https://www.avito.ru/captcha/bg.png")
+    route_listing_request(allowed, url)
+    allowed.continue_.assert_called_once()
+
+    blocked = route_for("https://example.org/captcha/bg.png")
+    route_listing_request(blocked, url)
+    blocked.abort.assert_called_once()
 
 
 async def test_profile_and_proxy_reused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -660,6 +682,24 @@ def test_check_attempts_reject_invalid_settings(
     monkeypatch.setenv("AVITO_CHECK_ATTEMPTS", value)
     with pytest.raises(ValidationError, match="avito_check_attempts"):
         Settings()
+
+
+def test_verification_button_blocks_access() -> None:
+    """Кнопка проверки означает ограничение даже без текста блокировки."""
+    page = MagicMock(spec=Page)
+    frame = MagicMock()
+    button = MagicMock()
+    button.count.return_value = 1
+    button.is_visible.return_value = True
+    frame.get_by_text.return_value.first = button
+    frame.locator.return_value.first.count.return_value = 0
+    page.frames = [frame]
+    page.title.return_value = ""
+    page.locator.return_value.inner_text.return_value = ""
+
+    check = AvitoCheck()
+    assert check.is_check_required(page)
+    assert check.is_access_restricted(page)
 
 
 @pytest.mark.parametrize(

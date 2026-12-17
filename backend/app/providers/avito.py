@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, closing
+from contextlib import AsyncExitStack, ExitStack, closing
 from contextvars import copy_context
 from functools import partial
 from urllib.parse import urlsplit
@@ -19,16 +19,23 @@ from scrapling.fetchers import StealthySession
 
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
-from app.parsers.avito import MAX_PHOTOS, VIDEO_SELECTOR, parse_avito_listing, validate_listing_url
-from app.providers.avito_check import ACCESS_CHECK, AvitoCheck
+from app.parsers.avito import (
+    MAX_PHOTOS,
+    VIDEO_SELECTOR,
+    AvitoSearchPage,
+    build_search_url,
+    is_search_destination,
+    parse_avito_listing,
+    parse_avito_search,
+    validate_listing_url,
+)
+from app.providers.avito_check import ACCESS_CHECK, RESTRICTED_STATUSES, AvitoCheck
 from app.providers.avito_check.results import (
     CheckProgress,
     CheckResult,
     CheckStatistics,
-    ManualCheckTimeout,
-    wait_for_manual_check,
 )
 from app.providers.avito_options import collect_equipment_options
 from app.providers.base import (
@@ -36,7 +43,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
-from app.providers.browser_diagnostics import screenshot_path
+from app.providers.browser_diagnostics import log_search_request, screenshot_path
 from app.providers.browser_profile import lock_browser_profile
 
 log = logging.getLogger(__name__)
@@ -62,7 +69,7 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
     """
     heading = " ".join(page.css("title::text, h1::text").getall())
     restricted = ACCESS_CHECK.search(heading)
-    if restricted or (not after_check and page.status in {401, 403, 429, 439}):
+    if restricted or (not after_check and page.status in RESTRICTED_STATUSES):
         log.warning(
             "Авито ограничило загрузку объявления",
             extra={"event_fields": {"platform": "avito", "http_status": page.status}},
@@ -87,7 +94,7 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
 
 
 def route_listing_request(route: Route, url: str) -> None:
-    """Разрешает только исходную карточку и ресурсы Авито, исключая сторонние страницы."""
+    """Разрешает исходную карточку или выдачу, ресурсы Авито и изображения пазла."""
     request = route.request
     try:
         target = validate_public_url(request.url)
@@ -96,9 +103,12 @@ def route_listing_request(route: Route, url: str) -> None:
         return
     host = urlsplit(target).hostname or ""
     if request.method == "GET" and (
-        (request.resource_type == "document" and target == url)
+        (
+            request.resource_type == "document"
+            and (target == url or is_search_destination(url, target))
+        )
         or (
-            request.resource_type in {"script", "stylesheet", "xhr", "fetch"}
+            request.resource_type in {"script", "stylesheet", "xhr", "fetch", "image"}
             and (host == "www.avito.ru" or host.endswith(".avito.st"))
         )
     ):
@@ -259,10 +269,7 @@ class AvitoBrowser:
             self.close_session()
 
         self.headless = self.settings.browser_headless and not require_visible
-        self.session, context = self.open_session(
-            headless=self.headless,
-            interactive=not self.headless and self.settings.avito_manual_check_timeout_seconds > 0,
-        )
+        self.session, context = self.open_session(headless=self.headless)
         if self.headless:
             context.route("**/*", lambda route: route_listing_request(route, self.route_target))
         return self.session
@@ -303,6 +310,68 @@ class AvitoBrowser:
                     )
         except (BrowserError, OSError, RuntimeError) as exc:
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
+
+    def fetch_search(self, url: str) -> AvitoSearchPage:
+        """Загружает выдачу по построенному адресу и различает отказ и пустой результат."""
+        self.route_target = url
+        log_search_request("avito", url)
+        result: CheckResult | None = None
+        action_error: BrowserError | OSError | RuntimeError | None = None
+
+        def verify_search(tab: Page) -> None:
+            """Сохраняет результат проверки, поскольку Scrapling перехватывает ошибки действия."""
+            nonlocal result, action_error
+            try:
+                if not self.check_access.is_search_restricted(tab):
+                    return
+                check = checks.enter_context(self.check_statistics.track("automatic"))
+                if self.check_access.is_check_required(tab):
+                    log.info(
+                        "Прохожу проверку Авито на выдаче в текущем сеансе",
+                        extra={"event_fields": {"platform": "avito"}},
+                    )
+                    check.failure = self.check_access.check_page(tab)
+                    if check.failure is not CheckResult.SUCCESS:
+                        result = check.failure
+                        return
+                    tab.goto(url, wait_until="commit", timeout=45_000)
+                result = self.check_access.check_page(tab, search=True)
+                check.failure = result
+            except (BrowserError, OSError, RuntimeError) as exc:
+                action_error = exc
+
+        with ExitStack() as checks:
+            try:
+                session = self.get_or_open_session()
+                page = session.fetch(url, page_action=verify_search)
+                if action_error is not None:
+                    raise action_error
+            except (BrowserError, OSError, RuntimeError) as exc:
+                self.close_session()
+                raise ProviderUnavailable("Не удалось загрузить выдачу Авито") from exc
+            if result is not None and result is not CheckResult.SUCCESS:
+                raise AvitoAccessRestricted(page.status)
+            return self._parse_search_response(page, url)
+
+    def _parse_search_response(self, page: Response, url: str) -> AvitoSearchPage:
+        """Принимает только итоговую выдачу исходного запроса, включая подтверждённую пустую."""
+        heading = " ".join(page.css("title::text, h1::text").getall())
+        if page.status in RESTRICTED_STATUSES or ACCESS_CHECK.search(heading):
+            log.warning(
+                "Авито ограничило доступ к поиску",
+                extra={"event_fields": {"platform": "avito", "http_status": page.status}},
+            )
+            raise AvitoAccessRestricted(page.status)
+        if page.status >= 500 or page.status == 408 or page.url.startswith("chrome-error:"):
+            raise ProviderUnavailable("Авито временно недоступно")
+        if page.status != 200:
+            raise ProviderRequestRejected("Авито отклонило запрос", status_code=page.status)
+        if not is_search_destination(url, page.url):
+            raise ProviderRequestRejected("Авито перенаправило поиск на другую страницу")
+        try:
+            return parse_avito_search(page)
+        except InvalidListing as exc:
+            raise ProviderUnavailable("Не удалось разобрать выдачу Авито") from exc
 
     def fetch_listing(self, url: str) -> CarListing:
         """Загружает карточку и при ограничении один раз открывает её для проверки."""
@@ -356,26 +425,19 @@ class AvitoBrowser:
         video_urls: list[str],
         progress: CheckProgress,
     ) -> None:
-        """При отказе передаёт ту же вкладку пользователю, если ожидание включено."""
+        """Собирает данные исходной карточки только при подтверждённом доступе."""
         progress.browser_page = page
         try:
             result = self.check_access.check_page(page)
             progress.failure = result
-            if result == CheckResult.SUCCESS:
-                if page.url != url:
-                    page.goto(url, wait_until="commit", timeout=45_000)
-                page.locator('[data-marker="item-view/title-info"]').first.wait_for(
-                    state="visible",
-                    timeout=self.check_access.verification_result_timeout_ms,
-                )
-            else:
-                progress.failure = result
-                timeout = self.settings.avito_manual_check_timeout_seconds
-                if timeout:
-                    self.check_statistics.record("automatic", result)
-                    progress.mode = "manual"
-                    progress.failure = CheckResult.REJECTED
-                    wait_for_manual_check(page, timeout_seconds=timeout)
+            if result != CheckResult.SUCCESS:
+                return
+            if page.url != url:
+                page.goto(url, wait_until="commit", timeout=45_000)
+            page.locator('[data-marker="item-view/title-info"]').first.wait_for(
+                state="visible",
+                timeout=self.check_access.verification_result_timeout_ms,
+            )
             collect_listing_details(
                 page,
                 url=url,
@@ -425,6 +487,8 @@ class AvitoBrowser:
                 page = session.fetch(url, page_action=action)
                 if progress.action_error is not None:
                     raise progress.action_error
+                if progress.browser_page is not None and progress.failure != CheckResult.SUCCESS:
+                    raise restriction
                 validate_listing_response(page, url, after_check=True)
                 return parse_avito_listing(
                     page,
@@ -433,11 +497,6 @@ class AvitoBrowser:
                     equipment_options=equipment_options,
                     video_urls=video_urls,
                 )
-        except ManualCheckTimeout as exc:
-            if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
-                self._save_error_screenshot(progress.browser_page)
-            self.close_session()
-            raise restriction from exc
         except (InvalidListing, ProviderUnavailable):
             if progress.browser_page is not None and progress.failure is CheckResult.SUCCESS:
                 self._save_error_screenshot(progress.browser_page)
@@ -504,6 +563,24 @@ class AvitoProvider:
     ) -> CarListing:
         """Переиспользует открытый профиль. После ручной проверки сразу освобождает его."""
         canonical = validate_listing_url(url)
+        if manual_check is not None:
+            return await self._execute(
+                partial(self.browser.fetch_with_manual_check, canonical, manual_check),
+            )
+        return await self._execute(partial(self.browser.fetch_listing, canonical))
+
+    async def search_page(
+        self,
+        filters: CarSearchFilters,
+        slug: str | None,
+        page: int,
+    ) -> AvitoSearchPage:
+        """Строит адрес выдачи из фильтров и открывает его в том же профиле, что и карточки."""
+        url = build_search_url(filters, city_slug=slug, page=page)
+        return await self._execute(partial(self.browser.fetch_search, url))
+
+    async def _execute[T](self, operation: Callable[[], T]) -> T:
+        """Последовательно выполняет операции в профиле и продлевает его срок простоя."""
         async with self.request_lock:
             if self.closed:
                 raise ProviderUnavailable("Провайдер Авито уже закрыт")
@@ -511,13 +588,7 @@ class AvitoProvider:
             if self.browser.session is None:
                 await self.profile.enter_async_context(lock_browser_profile(self.profile_path))
             try:
-                if manual_check is not None:
-                    return await self.run_in_browser_thread(
-                        partial(self.browser.fetch_with_manual_check, canonical, manual_check),
-                    )
-                return await self.run_in_browser_thread(
-                    partial(self.browser.fetch_listing, canonical),
-                )
+                return await self.run_in_browser_thread(operation)
             finally:
                 if self.browser.session is None or self.idle_seconds == 0:
                     await self.release_profile()

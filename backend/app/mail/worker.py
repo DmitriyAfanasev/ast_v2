@@ -10,6 +10,7 @@ from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from functools import partial
 from pathlib import Path
 from time import monotonic
 
@@ -31,10 +32,17 @@ from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore
+from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
+from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
-from app.services.leasing_workflow import NoPreparedOffer, OfferPreparationError, prepare_offer
+from app.services.leasing_workflow import (
+    NoPreparedOffer,
+    OfferPreparationError,
+    ProviderFactory,
+    prepare_offer,
+)
 from app.services.mailbox import Mailbox, RetryableSendError
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -63,10 +71,24 @@ class MailProcessing:
     seller_exclusions: SellerExclusions | None = None
     trim_catalog: TrimCatalog | None = None
     result_cache: Cache | None = None
+    provider_factory: ProviderFactory | None = None
 
 
 class MailWorkerProvider(Provider):
     """Собирает зависимости IMAP, SMTP и обработки писем при запуске воркера."""
+
+    @provide(scope=Scope.APP)
+    async def avito(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
+        """Держит отдельный профиль почтового поиска до остановки воркера."""
+        path = settings.avito_browser_profile_path
+        mail_settings = settings.model_copy(
+            update={"avito_browser_profile_path": path.with_name(path.name + "-mail")},
+        )
+        browser = AvitoProvider(mail_settings)
+        try:
+            yield browser
+        finally:
+            await browser.aclose()
 
     @provide(scope=Scope.APP)
     def mailbox(self, settings: Settings) -> Mailbox:
@@ -94,6 +116,7 @@ class MailWorkerProvider(Provider):
         seller_exclusions: SellerExclusions,
         result_cache: Cache,
         reference_search: ReferenceSearch,
+        avito: AvitoProvider,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
@@ -110,10 +133,13 @@ class MailWorkerProvider(Provider):
                     web_search=True,
                 ),
                 cache=result_cache,
-                browser=reference_search if settings.reference_search_engine != "disabled" else None,
+                browser=reference_search
+                if settings.reference_search_engine != "disabled"
+                else None,
                 interpretation_client=leasing_client(settings),
             ),
             result_cache,
+            provider_factory=partial(get_provider, avito=avito),
         )
 
 
@@ -210,12 +236,14 @@ async def process_message(
                     claim, "invalid_message", processing_error="Не удалось прочитать письмо."
                 )
                 return
-            kind = (
-                MailKind.OTHER
-                if message.automated or is_login_notification(message.sender, message.subject)
-                else await classify_mail(message.subject, message.text, processing.classifier)
-            )
-            await store.set_category(claim, kind.value)
+            if message.automated or is_login_notification(message.sender, message.subject):
+                kind = MailKind.OTHER
+            elif claim.confirmed_request:
+                kind = MailKind.REQUEST
+            else:
+                kind = await classify_mail(message.subject, message.text, processing.classifier)
+            if not claim.confirmed_request or kind != MailKind.REQUEST:
+                await store.set_category(claim, kind.value)
             if kind != MailKind.REQUEST:
                 status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
                 await store.finish_message(
@@ -247,6 +275,7 @@ async def process_message(
                 excluded_sellers=excluded_sellers,
                 trim_catalog=processing.trim_catalog,
                 result_cache=processing.result_cache,
+                provider_factory=processing.provider_factory,
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(

@@ -26,6 +26,13 @@ x-worker-environment: &worker-environment
   AUTO_RU_PROXY_USERNAME:
   AUTO_RU_PROXY_PASSWORD:
   AUTO_RU_BROWSER_PROFILE_PATH: ${AUTO_RU_BROWSER_PROFILE_PATH-/data/browser-profiles/auto-ru}
+  AVITO_PROXY_SERVER:
+  AVITO_PROXY_USERNAME:
+  AVITO_PROXY_PASSWORD:
+  AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+  AVITO_CHECK_ATTEMPTS:
+  AVITO_SESSION_IDLE_SECONDS:
+  SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
   BROWSER_HEADLESS:
   BROWSER_EXECUTABLE_PATH:
   BROWSER_ERROR_SCREENSHOT_DIR: /data/browser-errors
@@ -132,15 +139,6 @@ services:
       STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
       QUOTE_WORKER_CONCURRENCY:
       QUOTE_PENDING_IDLE_MS:
-      AVITO_PROXY_SERVER:
-      AVITO_PROXY_USERNAME:
-      AVITO_PROXY_PASSWORD:
-      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
-      AVITO_CHECK_ATTEMPTS:
-      # На виртуальном экране Xvfb ручной ввод недоступен.
-      AVITO_MANUAL_CHECK_TIMEOUT_SECONDS: "0"
-      AVITO_SESSION_IDLE_SECONDS:
-      SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium
     command: ["xvfb-run", "--auto-servernum", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}

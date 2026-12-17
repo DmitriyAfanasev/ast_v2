@@ -21,7 +21,7 @@ from app.infra.models import (
     MailPendingReadFlag,
     MailPendingSentCopy,
 )
-from app.mail.models import NO_OFFER_STATUS, MailRetryResult
+from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
@@ -29,6 +29,37 @@ DELIVERY_UNKNOWN = (
     "Почтовый сервер не подтвердил отправку ответа. Проверьте доставку перед повторной отправкой."
 )
 _LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущей выборке объявлений не найден."
+
+
+def pending_request() -> dict[str, object]:
+    """Сбрасывает состояние попытки и сохраняет подтверждённый тип заявки."""
+    return {
+        "category": "request",
+        "status": "pending_processing",
+        "processing_error": None,
+        "processing_claim": None,
+        "processing_stage": None,
+        "search_providers": None,
+        "processing_started_at": None,
+        "processing_finished_at": None,
+        "search_started_at": None,
+        "search_finished_at": None,
+        "incoming_references": func.coalesce(MailMessage.incoming_references, ""),
+        "updated_at": func.now(),
+    }
+
+
+def ignored_fields() -> dict[str, object]:
+    """Очищает личные данные писем, не требующих ответа."""
+    return {
+        "sender": None,
+        "subject": None,
+        "request_text": None,
+        "incoming_participants": None,
+        "incoming_references": None,
+        "incoming_automated": None,
+        "incoming_parse_error": None,
+    }
 
 
 def search_end() -> ColumnElement[datetime | None]:
@@ -58,6 +89,7 @@ class ClaimedMail:
     message: IncomingMail
     validity: int
     token: UUID
+    confirmed_request: bool = False
 
 
 class MailStore:
@@ -226,6 +258,56 @@ class MailStore:
             )
             return current == "cancelled"
 
+    async def _schedule_read(self, validity: int, uid: int) -> None:
+        """Ставит отметку прочтения в очередь текущей транзакции."""
+        await self.session.execute(
+            insert(MailPendingReadFlag)
+            .values(mailbox=self.mailbox, validity=validity, uid=uid)
+            .on_conflict_do_nothing()
+        )
+
+    async def decide(self, message_id: str, category: MailDecision) -> None:
+        """Применяет только первое решение по неопределённому письму текущего ящика."""
+        target = self.message_filter(MailMessage, message_id)
+        async with self.session.begin():
+            cursor = await self.session.get(MailCursor, self.mailbox)
+            if cursor is None or cursor.validity is None:
+                raise StateConflict("Почтовый ящик ещё не готов к обработке.")
+            change = update(MailMessage).where(
+                *target,
+                MailMessage.validity == cursor.validity,
+                MailMessage.status == "classification_uncertain",
+                MailMessage.category == "uncertain",
+                MailMessage.sent_at.is_(None),
+                MailMessage.response_pdf.is_(None),
+                MailMessage.response_text.is_(None),
+                ~self.has_outgoing(),
+            )
+            if category == MailDecision.REQUEST:
+                change = change.where(
+                    MailMessage.request_text.regexp_match(r"\S"),
+                    MailMessage.sender.is_not(None),
+                ).values(**pending_request())
+            else:
+                change = change.values(
+                    category="other",
+                    status="ignored_other",
+                    processing_error=None,
+                    processing_stage=None,
+                    updated_at=func.now(),
+                    **ignored_fields(),
+                )
+            uid = await self.session.scalar(change.returning(MailMessage.uid))
+            if uid is None:
+                existing = await self.session.scalar(select(MailMessage.status).where(*target))
+                if existing is None:
+                    raise EntityNotFound("Письмо не найдено.")
+                if existing != "classification_uncertain":
+                    raise StateConflict("Тип письма уже определён.")
+                raise StateConflict("Проверьте ящик, отправителя, текст письма и наличие ответа.")
+            if category == MailDecision.OTHER:
+                await self._schedule_read(cursor.validity, uid)
+
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
         async with self.session.begin():
@@ -245,18 +327,7 @@ class MailStore:
                     MailMessage.request_text != "",
                     ~self.has_outgoing(),
                 )
-                .values(
-                    status="pending_processing",
-                    processing_error=None,
-                    processing_claim=None,
-                    processing_stage=None,
-                    search_providers=None,
-                    processing_started_at=None,
-                    processing_finished_at=None,
-                    search_started_at=None,
-                    search_finished_at=None,
-                    updated_at=func.now(),
-                )
+                .values(**pending_request())
                 .returning(MailMessage.message_id)
             )
             if updated_id is not None:
@@ -288,7 +359,10 @@ class MailStore:
             token = uuid4()
             row.status = "processing"
             row.processing_claim = token
-            row.processing_stage = OfferStage.CLASSIFYING
+            confirmed = row.category == "request"
+            row.processing_stage = (
+                OfferStage.EXTRACTING_REQUEST if confirmed else OfferStage.CLASSIFYING
+            )
             row.processing_started_at = func.now()
             row.updated_at = func.now()
             message = IncomingMail(
@@ -303,7 +377,7 @@ class MailStore:
                 participants=tuple(row.incoming_participants or ()),
                 received_at=row.received_at,
             )
-            return ClaimedMail(message, validity, token)
+            return ClaimedMail(message, validity, token, confirmed_request=confirmed)
 
     def processing_update(self, claim: ClaimedMail) -> Update:
         """Строит обновление только для действующего захвата письма."""
@@ -357,21 +431,12 @@ class MailStore:
                 **finish_timing(),
             }
             if status == "ignored_other":
-                values.update(
-                    sender=None,
-                    subject=None,
-                    request_text=None,
-                    incoming_participants=None,
-                )
+                values.update(ignored_fields())
             message_id = await self.session.scalar(
                 self.processing_update(claim).values(**values).returning(MailMessage.message_id)
             )
             if message_id is not None and status == "ignored_other":
-                await self.session.execute(
-                    insert(MailPendingReadFlag)
-                    .values(mailbox=self.mailbox, validity=claim.validity, uid=claim.message.uid)
-                    .on_conflict_do_nothing()
-                )
+                await self._schedule_read(claim.validity, claim.message.uid)
 
     async def queue_reply(
         self,

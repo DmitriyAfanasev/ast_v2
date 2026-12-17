@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.mail.models import MailDecision
 from app.services.offer_progress import OfferStage, ProviderProgress
 
 
@@ -18,6 +19,19 @@ class MailCancelResponse(BaseModel):
     """Подтверждает снятие заявки с обработки."""
 
     status: Literal["cancelled"] = "cancelled"
+
+
+class MailDecisionRequest(BaseModel):
+    """Содержит идентификатор письма и выбранный оператором тип."""
+
+    message_id: str = Field(min_length=1, max_length=1000)
+    category: MailDecision
+
+
+class MailDecisionResponse(BaseModel):
+    """Подтверждает постановку в очередь или исключение из истории."""
+
+    status: Literal["pending_processing", "ignored_other"]
 
 
 class MailRetryRequest(BaseModel):

@@ -18,7 +18,7 @@ from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import RuntimeSettings, Settings
@@ -71,7 +71,10 @@ class QuoteMessage:
         return cls(quote_id, attempt)
 
 
-async def publish_outbox(container: AsyncContainer, queue: StreamQueue) -> None:
+OUTBOX_BATCH = 20
+
+
+async def publish_outbox(container: AsyncContainer, queue: StreamQueue) -> int:
     """Публикует неотправленные задания outbox и фиксирует время публикации."""
     async with container() as scope:
         session = await scope.get(AsyncSession)
@@ -82,20 +85,26 @@ async def publish_outbox(container: AsyncContainer, queue: StreamQueue) -> None:
                     .where(QuoteOutbox.published_at.is_(None))
                     .order_by(QuoteOutbox.id)
                     .with_for_update(skip_locked=True)
-                    .limit(20)
+                    .limit(OUTBOX_BATCH)
                 )
             ).all()
             for row in rows:
                 await queue.publish(row.quote_id, row.attempt)
-                row.published_at = await session.scalar(select(func.now()))
+            if rows:
+                await session.execute(
+                    update(QuoteOutbox)
+                    .where(QuoteOutbox.id.in_([row.id for row in rows]))
+                    .values(published_at=func.now()),
+                )
+            return len(rows)
 
 
 async def publish_outbox_forever(container: AsyncContainer, queue: StreamQueue) -> None:
     """Повторяет публикацию outbox с паузой после временного сбоя хранилища."""
     while True:
         try:
-            await publish_outbox(container, queue)
-            await asyncio.sleep(1)
+            if await publish_outbox(container, queue) < OUTBOX_BATCH:
+                await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

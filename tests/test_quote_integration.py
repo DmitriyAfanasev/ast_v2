@@ -113,7 +113,14 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             2021,
         )
         assert (tmp_path / result.result_key).read_bytes() == b"%PDF-integration"
-        await asyncio.sleep(0.5)
+        async with asyncio.timeout(5):
+            while (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"]:
+                await asyncio.sleep(0.05)
+        async with pool.acquire() as connection:
+            assert await connection.fetchval(
+                "SELECT published_at IS NOT NULL FROM quote_outbox WHERE quote_id=$1",
+                second.id,
+            )
         assert result.manual_price_rub == price
         assert sorted(Processor.prices) == [(quote.url, price, True), (second.url, None, False)]
         assert (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"] == 0

@@ -1,5 +1,6 @@
 """Проверка комплектаций перед автоматическим выпуском КП."""
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -32,6 +33,15 @@ class TrimCatalog(Protocol):
 
     async def equipment(self, scopes: list[TrimScope]) -> dict[TrimScope, list[TrimEquipment]]:
         """Возвращает наборы штатных опций верхних версий."""
+        ...
+
+
+@runtime_checkable
+class RequestCatalog(Protocol):
+    """Изолирует временные страницы разных писем."""
+
+    def for_request(self) -> TrimCatalog:
+        """Создаёт каталог с пустым кэшем."""
         ...
 
 
@@ -85,6 +95,11 @@ class TrimReview:
     request_benchmark_result: TrimBenchmark | None = None
     request_filters: CarSearchFilters | None = None
 
+    def __post_init__(self) -> None:
+        """Ограничивает повторное использование страниц текущим подбором."""
+        if isinstance(self.catalog, RequestCatalog):
+            self.catalog = self.catalog.for_request()
+
     async def load_request(self, filters: CarSearchFilters) -> None:
         """Загружает один предварительный ориентир, если в заявке просят максимум."""
         if filters.trim_level == "maximum" and isinstance(self.catalog, PreliminaryTrimCatalog):
@@ -107,14 +122,15 @@ class TrimReview:
                 continue
             if not has_factory_name(listing):
                 if scope not in self.options and not known_trim_table(scope):
-                    self.options[scope] = []
-                    unnamed.append(scope)
+                    if scope not in unnamed:
+                        unnamed.append(scope)
                 continue
             if scope in self.tables:
                 continue
             table = known_trim_table(scope)
-            self.tables[scope] = table or {}
-            if table is None:
+            if table is not None:
+                self.tables[scope] = table
+            elif scope not in missing:
                 missing.append(scope)
         if missing and unnamed and isinstance(self.catalog, CombinedTrimCatalog):
             details = await self.catalog.details(missing, unnamed)
@@ -126,6 +142,7 @@ class TrimReview:
             if unnamed and self.catalog:
                 self.options.update(await self.catalog.equipment(unnamed))
         if isinstance(self.catalog, PreliminaryTrimCatalog):
+            pending: dict[str, CarListing] = {}
             for listing in listings:
                 scope = trim_scope(listing)
                 rank = self.tables.get(scope, {}).get(trim_key(trim_name(listing))) if scope else None
@@ -144,7 +161,19 @@ class TrimReview:
                         and request.engine_volume_cm3 is not None
                     ):
                         reference = None
-                    self.benchmarks[key] = reference or await self.catalog.benchmark(listing)
+                    if reference:
+                        self.benchmarks[key] = reference
+                    else:
+                        pending[key] = listing
+            catalog = self.catalog
+            slots = asyncio.Semaphore(2)
+
+            async def compare(key: str, car: CarListing) -> None:
+                """Ограничивает число одновременно открытых браузеров."""
+                async with slots:
+                    self.benchmarks[key] = await catalog.benchmark(car)
+
+            await asyncio.gather(*(compare(key, car) for key, car in pending.items()))
 
     def _comparison(self, listing: CarListing, scope: TrimScope | None) -> str:
         """Показывает совпавшие признаки одной версии, не подтверждая её по списку опций."""

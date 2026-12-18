@@ -1,18 +1,20 @@
 """Регрессии по заявке Camry и автоматическому подтверждению уровня комплектации."""
 
+import asyncio
 import json
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import TrimRank, TrimScope
 from app.llm.leasing import EmailSearchRequest, extract_request
 from app.providers.codex_search import _search_pages
-from app.providers.trim_catalog import DromTrimCatalog, parse_trim_table
+from app.providers.trim_catalog import DromTrimCatalog, _download_pages, parse_trim_table
 from app.services import leasing_workflow as workflow
 from app.services.leasing_selection import score_listing
 from app.services.offer_diagnostics import OfferDiagnostics
@@ -369,3 +371,41 @@ async def test_catalog_is_shared_by_scope_and_only_for_named_versions() -> None:
     await review.load(cars[1:])
     catalog.lookup.assert_awaited_once_with([SCOPE])
     assert [review.confirmed(car, diagnostics) for car in cars] == [False, True, False, False]
+
+
+async def test_catalog_waits_for_a_free_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Четвёртая страница дожидается соединения, одинаковые URL читаются однократно."""
+    active = 0
+    calls: list[str] = []
+
+    async def read(http: httpx.AsyncClient, url: str) -> str:
+        """Моделирует три занятых соединения на время переключения задач."""
+        nonlocal active
+        calls.append(url)
+        active += 1
+        try:
+            if active > 3:
+                return ""
+            await asyncio.sleep(0)
+            return url
+        finally:
+            active -= 1
+
+    monkeypatch.setattr("app.providers.trim_catalog._load_page", read)
+    urls = list("abcdefg")
+    assert await _download_pages([*urls, "a"]) == {url: url for url in urls}
+    assert sorted(calls) == urls
+
+
+async def test_catalog_retries_unavailable_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """После временной ошибки получает таблицу и повторно использует её страницу."""
+    client = AsyncMock()
+    url = "https://www.drom.ru/catalog/bmw/x3/g_2021_123/"
+    client.complete_structured.return_value = json.dumps({"pages": [{"index": 0, "url": url}]})
+    catalog = DromTrimCatalog(client).for_request()
+    load = AsyncMock(side_effect=["", HTML, HTML, HTML, HTML])
+    monkeypatch.setattr("app.providers.trim_catalog._load_page", load)
+    assert not await catalog.lookup([SCOPE])
+    assert (await catalog.lookup([SCOPE]))[SCOPE]["pro"] == TrimRank.MAXIMUM
+    assert (await catalog.equipment([SCOPE]))[SCOPE] == []
+    assert sum(call.args[1] == url for call in load.await_args_list) == 2

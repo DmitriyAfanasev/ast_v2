@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from time import monotonic
 from urllib.parse import urljoin
@@ -175,6 +175,12 @@ class DromTrimCatalog:
     browser: ReferenceSearch | None = None
     interpretation_client: StructuredClient | None = None
 
+    generation_pages: dict[TrimScope, tuple[str, str]] | None = None
+
+    def for_request(self) -> "DromTrimCatalog":
+        """Даёт одному подбору отдельный кэш доступных страниц поколений."""
+        return replace(self, generation_pages={})
+
     async def _reference(self, listing: CarListing, prompt: str) -> WebTrimBenchmark | None:
         """Читает браузерную справку локальным разбором без автономного веб-поиска модели."""
         if self.browser is None:
@@ -322,6 +328,14 @@ class DromTrimCatalog:
 
     async def _pages(self, scopes: list[TrimScope]) -> dict[TrimScope, tuple[str, str]]:
         """Ищет каталог для каждой версии без отправки текста письма или описаний продавца."""
+        saved = self.generation_pages if self.generation_pages is not None else {}
+        missing = [scope for scope in scopes if scope not in saved]
+        if missing:
+            saved.update(await self._find_pages(missing))
+        return {scope: saved[scope] for scope in scopes if scope in saved}
+
+    async def _find_pages(self, scopes: list[TrimScope]) -> dict[TrimScope, tuple[str, str]]:
+        """Принимает только однозначные ссылки с загруженным содержимым."""
         prompt = (
             "Найди через веб-поиск в каталоге Дром страницы поколений для этих автомобилей. "
             "Верни для каждого индекса от 0 не более одной ссылки вида "
@@ -345,7 +359,7 @@ class DromTrimCatalog:
                 urls.setdefault(scopes[page.index], set()).add(page.url)
         chosen = {scope: next(iter(items)) for scope, items in urls.items() if len(items) == 1}
         html = await _download_pages(list(chosen.values()))
-        return {scope: (url, html[url]) for scope, url in chosen.items()}
+        return {scope: (url, html[url]) for scope, url in chosen.items() if html[url]}
 
     async def details(self, named: list[TrimScope], unnamed: list[TrimScope]) -> CatalogDetails:
         """Получает единый каталог и разбирает пересекающиеся запросы за один проход."""
@@ -368,8 +382,13 @@ class DromTrimCatalog:
                 if re.fullmatch(re.escape(base) + r"\d+/", address):
                     requests.append((scope, name, address))
         documents = await _download_pages([url for _, _, url in requests])
-        options: dict[TrimScope, list[TrimEquipment]] = {}
+        unavailable = {scope for scope, _, url in requests if not documents[url]}
+        options: dict[TrimScope, list[TrimEquipment]] = {
+            scope: [] for scope in unnamed if scope in pages and scope not in unavailable
+        }
         for scope, name, url in requests:
+            if scope in unavailable:
+                continue
             if equipment := parse_equipment(documents[url], scope, name):
                 options.setdefault(scope, []).append(equipment)
         return CatalogDetails(tables, options)
@@ -391,5 +410,20 @@ async def _download_pages(urls: list[str]) -> dict[str, str]:
     async with httpx.AsyncClient(
         follow_redirects=False, trust_env=False, limits=httpx.Limits(max_connections=3),
     ) as http:
-        results = await asyncio.gather(*(_load_page(http, url) for url in unique))
-    return dict(zip(unique, results, strict=True))
+        slots = asyncio.Semaphore(3)
+
+        async def fetch(url: str) -> str:
+            """Запускает таймер отдельного запроса после получения свободного слота."""
+            async with slots:
+                return await _load_page(http, url)
+
+        tasks = {url: asyncio.create_task(fetch(url)) for url in unique}
+        try:
+            done, pending = await asyncio.wait(tasks.values(), timeout=36)
+            if pending:
+                log.warning("Истёк срок загрузки каталога, осталось страниц=%s", len(pending))
+            return {url: task.result() if task in done else "" for url, task in tasks.items()}
+        finally:
+            for task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)

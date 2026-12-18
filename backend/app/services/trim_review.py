@@ -1,7 +1,8 @@
 """Проверка комплектаций перед автоматическим выпуском КП."""
 
 import asyncio
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
 from typing import Protocol, runtime_checkable
 
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -22,6 +23,17 @@ from app.domain.trim_equipment import (
     seller_claims_maximum,
 )
 from app.services.offer_diagnostics import OfferDiagnostics
+
+
+def benchmark_identity(listing: CarListing) -> str:
+    """Различает двигатели и рынки, не включая время загрузки и данные продавца."""
+    identity = listing.model_dump(
+        mode="json",
+        include={"brand", "model", "title", "year", "fuel_type", "engine_volume_cm3", "country"},
+    )
+    if scope := trim_scope(listing):
+        identity["scope"] = asdict(scope)
+    return json.dumps(identity, sort_keys=True, ensure_ascii=False)
 
 
 class TrimCatalog(Protocol):
@@ -106,12 +118,6 @@ class TrimReview:
             self.request_benchmark_result = await self.catalog.request_benchmark(filters)
             self.request_filters = filters
 
-    def _benchmark_key(self, listing: CarListing) -> str:
-        """Группирует ориентиры по идентичности, сохраняя различия рынков и версий."""
-        return listing.model_dump_json(include={
-            "brand", "model", "title", "year", "fuel_type", "extra",
-        })
-
     async def load(self, listings: list[CarListing]) -> None:
         """Загружает один раз все необходимые справочники текущей выборки."""
         missing = []
@@ -148,7 +154,7 @@ class TrimReview:
                 rank = self.tables.get(scope, {}).get(trim_key(trim_name(listing))) if scope else None
                 if rank in (TrimRank.MAXIMUM, TrimRank.LOWER):
                     continue
-                key = self._benchmark_key(listing)
+                key = benchmark_identity(listing)
                 if key not in self.benchmarks:
                     reference = self.request_benchmark_result
                     request = self.request_filters
@@ -198,7 +204,7 @@ class TrimReview:
         rank = table.get(key, TrimRank.UNKNOWN)
         if rank == TrimRank.MAXIMUM:
             return True
-        benchmark = self.benchmarks.get(self._benchmark_key(listing))
+        benchmark = self.benchmarks.get(benchmark_identity(listing))
         if rank != TrimRank.LOWER and benchmark:
             matches = matching_options(listing, benchmark.equipment)
             if len(matches) >= 2 and len(matches) == len(benchmark.equipment.features):

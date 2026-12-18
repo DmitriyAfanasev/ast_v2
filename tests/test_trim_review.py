@@ -12,13 +12,14 @@ import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import TrimRank, TrimScope
+from app.domain.trim_equipment import TrimEquipment
 from app.llm.leasing import EmailSearchRequest, extract_request
 from app.providers.codex_search import _search_pages
 from app.providers.trim_catalog import DromTrimCatalog, _download_pages, parse_trim_table
 from app.services import leasing_workflow as workflow
 from app.services.leasing_selection import score_listing
 from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.trim_review import TrimReview
+from app.services.trim_review import TrimBenchmark, TrimReview
 
 REQUEST = EmailSearchRequest(
     subject="Camry",
@@ -409,3 +410,42 @@ async def test_catalog_retries_unavailable_generation(monkeypatch: pytest.Monkey
     assert (await catalog.lookup([SCOPE]))[SCOPE]["pro"] == TrimRank.MAXIMUM
     assert (await catalog.equipment([SCOPE]))[SCOPE] == []
     assert sum(call.args[1] == url for call in load.await_args_list) == 2
+
+
+async def test_trim_benchmarks_group_by_engine_and_ignore_fetch_time() -> None:
+    """Два двигателя сверяются независимо, повторное чтение машины не требует новой справки."""
+    car = _car("740d").model_copy(update={
+        "brand": "BMW", "model": "7 серии", "title": "BMW G70", "engine_volume_cm3": 2993,
+        "equipment": ["Вентиляция передних сидений", "Проекционный дисплей"],
+    })
+    other = car.model_copy(update={"external_id": "2", "engine_volume_cm3": 1998})
+    again = car.model_copy(update={"extra": {**car.extra, "details_fetched_at": "later"}})
+    started = asyncio.Event()
+    calls: list[int] = []
+
+    class Catalog(DromTrimCatalog):
+        """Отвечает справкой только для трёхлитровой версии."""
+
+        async def benchmark(self, listing: CarListing) -> TrimBenchmark | None:
+            """Не даёт первому запросу завершиться до начала второго."""
+            engine = listing.engine_volume_cm3
+            assert engine is not None
+            calls.append(engine)
+            if len(calls) == 2:
+                started.set()
+            await started.wait()
+            if engine != 2993:
+                return None
+            return TrimBenchmark(
+                TrimEquipment("Пакет", tuple(car.equipment)),
+                "Справочник",
+                ("https://example.com/spec",),
+            )
+
+    review = TrimReview(Catalog(AsyncMock()))
+    async with asyncio.timeout(3):
+        await review.load([car, other])
+        await review.load([again])
+    assert sorted(calls) == [1998, 2993]
+    assert review.confirmed(again, OfferDiagnostics())
+    assert not review.confirmed(other, OfferDiagnostics())

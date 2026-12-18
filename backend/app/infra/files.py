@@ -1,6 +1,7 @@
 """Атомарная запись результатов в отдельный постоянный каталог."""
 
 import asyncio
+import logging
 import os
 import re
 import tempfile
@@ -8,14 +9,51 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
-from app.documents.edit_equipment import edit_equipment, read_equipment
+from app.documents.edit_equipment import EquipmentEditError, edit_equipment, read_equipment
 from app.infra.file_lock import exclusive_file
 from app.quotes.models import EquipmentVersionConflict
+
+
+log = logging.getLogger(__name__)
+
+
+def _publish(path: Path, content: bytes) -> os.stat_result:
+    """Публикует готовый файл и возвращает версию временного файла до переименования."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".quote-")
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        version = os.stat(name)
+        os.replace(name, path)
+        return version
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _remember_count(path: Path, version: os.stat_result, count: int) -> None:
+    """Потеря подсказки для API не мешает выпуску или замене самого документа."""
+    try:
+        current = path.stat()
+        if not os.path.samestat(version, current) or version.st_mtime_ns != current.st_mtime_ns:
+            return
+        record = f"{current.st_ino} {current.st_mtime_ns} {current.st_ctime_ns} {current.st_size}"
+        _publish(path.with_suffix(".count"), f"{record} {count}".encode("ascii"))
+    except OSError:
+        log.warning("Не удалось сохранить число опций для %s", path.name)
 
 
 @lru_cache(maxsize=2048)
 def _equipment_count(path: Path, version: tuple[int, int, int, int]) -> int:
     """Запоминает только число напечатанных опций конкретной версии PDF, без его содержимого."""
+    try:
+        with path.with_suffix(".count").open("rb") as file:
+            *saved, count = map(int, file.read(160).split())
+        if tuple(saved) == version and count >= 0:
+            return count
+    except (OSError, ValueError):
+        pass
     equipment, _ = read_equipment(path.read_bytes())
     return len(equipment)
 
@@ -39,16 +77,13 @@ class LocalFiles:
 
         def write() -> None:
             """Атомарно записывает содержимое на диск."""
-            fd, name = tempfile.mkstemp(dir=self.root, prefix=".quote-")
+            path = self.root / key
+            version = _publish(path, content)
             try:
-                with os.fdopen(fd, "wb") as file:
-                    file.write(content)
-                    file.flush()
-                    os.fsync(file.fileno())
-                os.replace(name, self.root / key)
-            finally:
-                if os.path.exists(name):
-                    os.unlink(name)
+                options, _ = read_equipment(content)
+            except (EquipmentEditError, RuntimeError, ValueError):
+                return
+            _remember_count(path, version, len(options))
 
         await asyncio.to_thread(write)
         return key
@@ -98,14 +133,7 @@ class LocalFiles:
             if current != version:
                 raise EquipmentVersionConflict
             updated = edit_equipment(content, equipment)
-            fd, name = tempfile.mkstemp(dir=self.root, prefix=".quote-")
-            try:
-                with os.fdopen(fd, "wb") as file:
-                    file.write(updated)
-                    file.flush()
-                    os.fsync(file.fileno())
-                os.replace(name, path)
-            finally:
-                if os.path.exists(name):
-                    os.unlink(name)
-            return read_equipment(updated)
+            options, digest = read_equipment(updated)
+            snapshot = _publish(path, updated)
+            _remember_count(path, snapshot, len(options))
+            return options, digest

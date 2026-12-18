@@ -82,18 +82,29 @@ async def quote_equipment_warnings(
 ) -> QuoteEquipmentWarnings:
     """Проверяет оснащение готовых PDF владельца, пропуская недоступные файлы."""
     response.headers["Cache-Control"] = "no-store"
-    counts: dict[UUID, int] = {}
-    for quote in await repo.get_many_for_user(user["id"], ids):
-        if quote.status != Status.READY or not quote.result_key:
-            continue
+    ready = [
+        (quote.id, quote.result_key)
+        for quote in await repo.get_many_for_user(user["id"], ids)
+        if quote.status == Status.READY and quote.result_key
+    ]
+    slots = asyncio.Semaphore(4)
+
+    async def count_options(quote_id: UUID, key: str) -> int | None:
+        """Читает версию документа и пропускает отдельные недоступные файлы."""
         try:
-            counts[quote.id] = await files.equipment_count(quote.result_key)
+            async with slots:
+                return await files.equipment_count(key)
         except (EquipmentEditError, OSError):
             log.debug(
                 "Could not check quote equipment",
-                extra={"event_fields": {"quote_id": str(quote.id)}},
+                extra={"event_fields": {"quote_id": str(quote_id)}},
             )
-            continue
+            return None
+
+    values = await asyncio.gather(*(count_options(*item) for item in ready))
+    counts = {
+        key: count for (key, _), count in zip(ready, values, strict=True) if count is not None
+    }
     return QuoteEquipmentWarnings(
         missing_ids=[key for key, count in counts.items() if count == 0],
         counts=counts,

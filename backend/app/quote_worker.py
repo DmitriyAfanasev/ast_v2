@@ -25,7 +25,7 @@ from app.core.config import RuntimeSettings, Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput
 from app.infra.container import ApplicationProvider
-from app.infra.file_cache import FileCache
+from app.infra.file_cache import FileCache, managed_cache
 from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
@@ -218,28 +218,31 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
             except ResponseError as exc:
                 if "BUSYGROUP" not in str(exc):
                     raise
-            worker = QuoteWorker(
-                container=container,
-                processor=DirectListingProcessor(
-                    avito=await container.get(AvitoProvider),
-                    cover_cache=CoverCache(RedisCache(redis)),
-                    reference_cache=FileCache(
-                        Path(os.getenv("STORAGE_PATH", "/data/documents")) / ".result-cache"
+            files = await container.get(LocalFiles)
+            async with managed_cache(files.root / ".result-cache") as cache:
+                worker = QuoteWorker(
+                    container=container,
+                    processor=DirectListingProcessor(
+                        avito=await container.get(AvitoProvider),
+                        cover_cache=CoverCache(cache, legacy=RedisCache(redis)),
+                        analysis_cache=cache,
+                        reference_cache=FileCache(
+                            Path(os.getenv("STORAGE_PATH", "/data/documents")) / ".result-cache"
+                        ),
                     ),
-                ),
-                files=LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes")),
-                queue=queue,
-                redis=redis,
-            )
-            state.worker = worker
-            task = asyncio.create_task(publish_outbox_forever(container, queue))
-            try:
-                yield
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
-                state.worker = None
+                    files=files,
+                    queue=queue,
+                    redis=redis,
+                )
+                state.worker = worker
+                task = asyncio.create_task(publish_outbox_forever(container, queue))
+                try:
+                    yield
+                finally:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                    state.worker = None
         finally:
             await redis.aclose()
     finally:

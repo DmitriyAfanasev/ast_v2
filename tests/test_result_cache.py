@@ -116,3 +116,21 @@ async def test_gallery_cache_rechecks_new_bytes_and_never_skips_final_review(tmp
     assert (await review_images([b"a"], client, cache=cache))[0].cover
     assert not (await review_images([b"b"], client, cache=cache))[0].cover
     assert not (await review_images([b"a"], client, cache=cache, already_masked=True))[0].cover
+
+
+async def test_prune_preserves_replaced_entries_and_unrelated_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Убирает старые ключи без повторного чтения и сохраняет новые версии."""
+    cache = FileCache(tmp_path)
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 10)
+    await cache.set("old", b"old", 2)
+    await cache.set("replaced", b"old", 2)
+    other = tmp_path / "note"
+    other.write_bytes(b"keep")
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 15)
+    await cache.set("replaced", b"new", 10)
+    cache.prune()
+    assert len(list(tmp_path.iterdir())) == 2
+    assert await cache.get("replaced") == b"new" and other.read_bytes() == b"keep"

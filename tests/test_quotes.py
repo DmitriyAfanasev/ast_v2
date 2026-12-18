@@ -487,7 +487,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         async def get_listing_by_url(self, url):
             return listing
 
-    async def analyze(car, client):
+    async def analyze(car, client, cache=None):
         assert stages == [QuoteStage.ANALYZING_LISTING]
         if analysis_fails:
             raise TimeoutError("temporary")
@@ -497,7 +497,7 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
         assert items[0] == "Камера"
         return ["Камера кругового обзора", *items[1:]]
 
-    async def photos(*args):
+    async def photos(*args, **kwargs):
         assert stages[-1] == QuoteStage.PREPARING_PHOTOS
         return [b"cover"]
 
@@ -644,11 +644,11 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
                 ],
             )
 
-    async def analyze(car, client):
+    async def analyze(car, client, cache=None):
         """Сохраняет разобранные данные объявления."""
         return car, None
 
-    async def photos(*args):
+    async def photos(*args, **kwargs):
         """Исключает загрузку фотографий в проверке."""
         return [b"cover"]
 
@@ -761,7 +761,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     async def unavailable(*args):
         raise TimeoutError("temporary")
 
-    async def photos(*args):
+    async def photos(*args, **kwargs):
         return [b"cover"]
 
     def render(

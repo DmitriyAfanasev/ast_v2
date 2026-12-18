@@ -26,7 +26,7 @@ from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
-from app.infra.file_cache import FileCache
+from app.infra.file_cache import managed_cache
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
@@ -96,9 +96,10 @@ class MailWorkerProvider(Provider):
         return Mailbox.from_settings(settings)
 
     @provide(scope=Scope.APP)
-    def result_cache(self, settings: Settings) -> Cache:
+    async def result_cache(self, settings: Settings) -> AsyncIterator[Cache]:
         """Хранит успешные результаты в постоянном томе документов."""
-        return FileCache(Path(settings.storage_path) / ".result-cache")
+        async with managed_cache(Path(settings.storage_path) / ".result-cache") as cache:
+            yield cache
 
     @provide(scope=Scope.APP)
     def reference_search(self, settings: Settings) -> ReferenceSearch:

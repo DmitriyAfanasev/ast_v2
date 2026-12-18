@@ -11,9 +11,10 @@ class CoverCache:
     TTL_SECONDS = 24 * 60 * 60
     MAX_BYTES = 1_000_000
 
-    def __init__(self, cache: Cache) -> None:
+    def __init__(self, cache: Cache, *, legacy: Cache | None = None) -> None:
         """Принимает необязательное для работы очереди хранилище."""
         self.cache = cache
+        self.legacy = legacy
 
     def key(self, original: bytes) -> str:
         """Разделяет версии правил ретуши и разные снимки даже при одинаковом URL."""
@@ -23,6 +24,8 @@ class CoverCache:
         """Отбрасывает повреждённую запись или обложку от другого исходника."""
         key = self.key(original)
         entry = await self.cache.get(key)
+        if not entry and self.legacy is not None:
+            entry = await self.legacy.get(key)
         if not entry:
             return None
         checksum, photo = entry[:32], entry[32:]

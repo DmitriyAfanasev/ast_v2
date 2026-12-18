@@ -36,6 +36,7 @@ from app.services.equipment_enrichment import MIN_PROPOSAL_FEATURES, matching_eq
 from app.services.equipment_reference_cache import read_equipment_reference
 from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
+from app.services.result_cache import AnalysisCache
 
 log = logging.getLogger(__name__)
 
@@ -125,11 +126,13 @@ class DirectListingProcessor:
         avito: AvitoProvider | None = None,
         cover_cache: CoverCache | None = None,
         reference_cache: Cache | None = None,
+        analysis_cache: Cache | None = None,
     ) -> None:
         """Принимает адаптер Авито и кеши обложек и проверенного оснащения."""
         self._avito = avito
         self.cover_cache = cover_cache
         self.reference_cache = reference_cache
+        self.analysis_cache = analysis_cache
 
     async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
@@ -272,8 +275,17 @@ class DirectListingProcessor:
             raise QuoteError("В объявлении недостаточно данных для расчёта КП")
         if report_stage is not None:
             await report_stage(QuoteStage.ANALYZING_LISTING)
+        settings = get_settings()
+        text_cache = gallery_cache = None
+        if self.analysis_cache:
+            text_cache = AnalysisCache(
+                self.analysis_cache, settings.codex_text_model, settings.codex_text_reasoning_effort,
+            )
+            gallery_cache = AnalysisCache(
+                self.analysis_cache, settings.codex_photo_model, settings.codex_photo_reasoning_effort,
+            )
         try:
-            listing, _ = await analyze_listing(listing, leasing_client(get_settings()))
+            listing, _ = await analyze_listing(listing, leasing_client(settings), text_cache)
         except Exception:
             log.warning(
                 "Codex listing analysis failed for %s; using parsed details",
@@ -307,6 +319,7 @@ class DirectListingProcessor:
             listing.photos,
             photo_client(get_settings()),
             self.cover_cache if platform == "avito" else None,
+            cache=gallery_cache,
         )
         if not photos or not photos[0]:
             raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")

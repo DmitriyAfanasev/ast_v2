@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -656,71 +656,58 @@ async def _load_detail(
         return None
 
 
-def _analysis_shortlist(
+def _analysis_batches(
     details: Sequence[CarListing | None],
     filters: CarSearchFilters,
     vat: Decimal,
     markup: Decimal,
-) -> list[CarListing]:
-    """Отбирает до пяти карточек на площадку с учётом совпадения, цвета и итоговой цены."""
+) -> Iterator[tuple[list[CarListing], Decimal | None]]:
+    """Выдаёт пятёрки источников и минимальную цену ещё не разобранных карточек."""
     unique = {
         (listing.source, listing.external_id): listing
         for listing in details
         if listing is not None and not _excluded_location(listing)
     }
 
-    analysis_minima: dict[tuple[str, bool], Decimal] = {}
-    for listing in unique.values():
-        complete = score_listing(listing, filters) is not None
-        price = final_price(
-            LeasingCandidate(listing, listing_vat(listing), Decimal(0)), vat, markup
-        )
-        key = (listing.source, complete)
-        analysis_minima[key] = min(analysis_minima.get(key, price), price)
+    # Анализ описания не меняет цену объявления и исходные признаки НДС.
+    prices = {
+        key: final_price(LeasingCandidate(car, listing_vat(car), Decimal(0)), vat, markup)
+        for key, car in unique.items()
+    }
+    complete = {
+        key: filters.sort_by_price or score_listing(car, filters) is not None
+        for key, car in unique.items()
+    }
+    use_color = use_default_color_priority(filters)
+    minima: dict[tuple[str, bool], Decimal] = {}
 
-    def analysis_priority(listing: CarListing) -> tuple[bool, bool, int, Decimal, str, str]:
-        """Сравнивает объявления внутри группы полноты и источника."""
-        complete = score_listing(listing, filters) is not None
-        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
-        price = final_price(candidate, vat, markup)
-        use_color = use_default_color_priority(filters)
-        within = (
-            use_color
-            and price <= analysis_minima[(listing.source, complete)] + POPULAR_COLOR_PREMIUM_RUB
-        )
+    def priority(key: tuple[str, str]) -> tuple[bool, bool, int, Decimal, str, str]:
+        """Сравнивает карточки с учётом цветовой надбавки в оставшейся группе."""
+        price = prices[key]
+        within = use_color and price <= minima[key[0], complete[key]] + POPULAR_COLOR_PREMIUM_RUB
         return (
-            not complete,
-            not within if use_color else False,
-            color_priority(listing, within),
+            not complete[key],
+            not within,
+            color_priority(unique[key], within),
             price,
-            listing.source,
-            listing.external_id,
+            *key,
         )
 
-    ranked = sorted(unique.values(), key=analysis_priority)
-    counts: dict[str, int] = {}
-    shortlist = []
-    skipped = []
-    for listing in ranked:
-        if counts.get(listing.source, 0) < 5:
-            shortlist.append(listing)
-            counts[listing.source] = counts.get(listing.source, 0) + 1
-        else:
-            skipped.append(listing)
-    for listing in skipped:
-        log.info(
-            "Leasing candidate source=%s id=%s url=%s skipped in current batch: "
-            "description analysis limit=5 per source",
-            listing.source,
-            listing.external_id,
-            listing.source_url,
-        )
-    log.info(
-        "Leasing shortlist: candidates=%s selected=%s (max 5 per source)",
-        len(unique),
-        len(shortlist),
-    )
-    return shortlist
+    while unique:
+        minima.clear()
+        if use_color:
+            for key in unique:
+                group = (key[0], complete[key])
+                minima[group] = min(prices[key], minima.get(group, prices[key]))
+        counts: dict[str, int] = {}
+        batch = []
+        for key in sorted(unique, key=priority):
+            source = key[0]
+            if counts.get(source, 0) < 5:
+                batch.append(unique.pop(key))
+                counts[source] = counts.get(source, 0) + 1
+        floor = min((prices[key] for key in unique), default=None) if filters.sort_by_price else None
+        yield batch, floor
 
 
 async def _analyze_detail(
@@ -1069,12 +1056,13 @@ async def _select_offer(
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str],
     trim_review: TrimReview | None,
+    refreshed: set[tuple[str, str]],
+    remaining_price: Decimal | None,
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     had_confirmed_candidate = False
     needs_color_check = photo_color_requirements(filters).requested
     missing_equipment = False
-    refreshed: set[tuple[str, str]] = set()
     detail_limit = asyncio.Semaphore(1)
     while candidates:
         confirmed = [
@@ -1088,6 +1076,9 @@ async def _select_offer(
         )
         if chosen is None:
             break
+        if remaining_price is not None and final_price(chosen, vat, markup) >= remaining_price:
+            # Сохраняем обновлённых кандидатов до сравнения со следующей группой.
+            return None
         if trim_review is None:
             had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         identity = (chosen.listing.source, chosen.listing.external_id)
@@ -1305,9 +1296,7 @@ async def _prepare_from_results(
         await asyncio.gather(
             *(save_equipment_reference(result_cache, listing) for listing in details)
         )
-    await report_stage(OfferStage.ANALYZING_LISTINGS)
     detail_count = len(details)
-    shortlist = _analysis_shortlist(details, filters, vat, markup)
     timeout = max(settings.codex_timeout_seconds, 90)
     analysis_client = leasing_client(settings.model_copy(update={"codex_timeout_seconds": timeout}))
     analysis_limit = asyncio.Semaphore(3)
@@ -1325,10 +1314,12 @@ async def _prepare_from_results(
             return listing
         return await _analyze_detail(listing, analysis_client, timeout + 5, analysis_limit)
 
-    remaining = details
+    refreshed: set[tuple[str, str]] = set()
+    candidates: list[LeasingCandidate] = []
     colors = photo_color_requirements(filters)
     failure: NoPreparedOffer | None = None
-    while shortlist:
+    for shortlist, remaining_price in _analysis_batches(details, filters, vat, markup):
+        await report_stage(OfferStage.ANALYZING_LISTINGS)
         analyzed = await asyncio.gather(
             *(cards.analyze(listing, filters, analyze_detail) for listing in shortlist),
         )
@@ -1336,7 +1327,7 @@ async def _prepare_from_results(
             await asyncio.gather(
                 *(save_equipment_reference(result_cache, listing) for listing in analyzed)
             )
-        candidates = _eligible_candidates(analyzed, filters, vat, markup, diagnostics)
+        candidates.extend(_eligible_candidates(analyzed, filters, vat, markup, diagnostics))
         if trim_review:
             candidates = await _confirmed_trims(candidates, trim_review, diagnostics)
         log.info(
@@ -1347,12 +1338,6 @@ async def _prepare_from_results(
             len(candidates),
             len(candidates) if colors.requested else 0,
         )
-        examined = {(listing.source, listing.external_id) for listing in shortlist}
-        remaining = [
-            listing
-            for listing in remaining
-            if (listing.source, listing.external_id) not in examined
-        ]
         try:
             offer = await _select_offer(
                 candidates,
@@ -1366,15 +1351,14 @@ async def _prepare_from_results(
                 diagnostics,
                 excluded_sellers,
                 trim_review,
+                refreshed,
+                remaining_price,
             )
         except NoPreparedOffer as error:
             failure = error
             offer = None
         if offer is not None:
             return offer
-        if remaining:
-            await report_stage(OfferStage.ANALYZING_LISTINGS)
-        shortlist = _analysis_shortlist(remaining, filters, vat, markup)
     if failure:
         raise failure
     return None

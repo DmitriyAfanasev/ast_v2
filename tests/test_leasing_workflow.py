@@ -29,7 +29,7 @@ from app.services.leasing_workflow import (
     NoPreparedOffer,
     OfferPreparationError,
     PreparedOffer,
-    _analysis_shortlist,
+    _analysis_batches,
     _eligible_candidates,
     _excluded_location,
     _prioritize_details,
@@ -93,7 +93,7 @@ def test_excluded_location_before_loading_and_analysis() -> None:
     ) == [
         (None, allowed),
     ]
-    assert _analysis_shortlist([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)) == [
+    assert next(_analysis_batches([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)))[0] == [
         allowed,
     ]
 
@@ -1742,3 +1742,51 @@ def test_bmw_xm_model_and_trim_are_not_repeated_in_hero() -> None:
     assert "BMW xm" not in text
     assert "Привод Полный" in text
     assert "Комплектация XM 50e" in text
+
+
+async def test_cheapest_after_refresh_can_be_in_next_batch(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+) -> None:
+    """После подорожания первой пятёрки выбирает шестую машину до рендера КП."""
+    filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026, trim="Luxury")
+    offers = {
+        str(i): fortuner.model_copy(
+            update={
+                "external_id": str(i),
+                "source_url": f"https://example.com/{i}",
+                "price": Decimal(1_000_000 + i * 10_000),
+            },
+        )
+        for i in range(6)
+    }
+    seen: set[str] = set()
+
+    async def detail(key: str) -> CarListing:
+        """Поднимает цену первых пяти при обновлении, сохраняя цену шестой."""
+        if key in seen and key != "5":
+            return offers[key].model_copy(update={"price": Decimal(2_000_000)})
+        seen.add(key)
+        return offers[key]
+
+    async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:
+        """Оставляет исходные данные без обращения к модели."""
+        return car, VatStatus.UNKNOWN
+
+    provider = AsyncMock()
+    provider.search.side_effect = [[], [], list(offers.values())]
+    provider.get_listing.side_effect = detail
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+    )
+    offer = await prepare_offer(
+        "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
+        provider_factory=lambda name: provider,
+    )
+    assert offer and offer.listing_url == "https://example.com/5"
+    assert offer.pdf == b"1281000.00"

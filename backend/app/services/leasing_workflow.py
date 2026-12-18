@@ -61,7 +61,7 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
-from app.services.result_cache import read_result, result_key, save_request
+from app.services.result_cache import AnalysisCache, read_result, result_key, save_request
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
@@ -722,6 +722,7 @@ async def _analyze_detail(
     client: StructuredClient,
     timeout: int,
     limit: asyncio.Semaphore,
+    cache: AnalysisCache | None,
 ) -> CarListing:
     """Обогащает описание или сохраняет исходную карточку при сбое анализа."""
     if not listing.description_original.strip():
@@ -729,7 +730,7 @@ async def _analyze_detail(
     try:
         async with limit:
             result, _ = await asyncio.wait_for(
-                analyze_listing(listing, client),
+                analyze_listing(listing, client, cache) if cache else analyze_listing(listing, client),
                 timeout=timeout,
             )
         evidence = result.extra.get("codex_listing_evidence")
@@ -919,13 +920,18 @@ async def _render_candidate(
     settings: Settings,
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
+    cache: AnalysisCache | None,
 ) -> PreparedOffer | CandidatePhotoRejection:
     """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF."""
     await report_stage(OfferStage.PREPARING_PHOTOS)
     colors = photo_color_requirements(filters)
     try:
         client = photo_client(settings)
-        if colors.requested:
+        if cache:
+            selected_photos = await prepare_reviewed_photos(
+                chosen.listing.photos, client, colors=colors, cache=cache,
+            )
+        elif colors.requested:
             selected_photos = await prepare_reviewed_photos(
                 chosen.listing.photos,
                 client,
@@ -1065,6 +1071,7 @@ async def _select_offer(
     trim_review: TrimReview | None,
     refreshed: set[tuple[str, str]],
     remaining_price: Decimal | None,
+    gallery_cache: AnalysisCache | None,
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     had_confirmed_candidate = False
@@ -1149,6 +1156,7 @@ async def _select_offer(
             settings,
             report_stage,
             diagnostics,
+            gallery_cache,
         )
         if isinstance(offer, PreparedOffer):
             return offer
@@ -1324,6 +1332,14 @@ async def _prepare_from_results(
     timeout = max(settings.codex_timeout_seconds, 90)
     analysis_client = leasing_client(settings.model_copy(update={"codex_timeout_seconds": timeout}))
     analysis_limit = asyncio.Semaphore(3)
+    text_cache = gallery_cache = None
+    if result_cache:
+        text_cache = AnalysisCache(
+            result_cache, settings.codex_text_model, settings.codex_text_reasoning_effort,
+        )
+        gallery_cache = AnalysisCache(
+            result_cache, settings.codex_photo_model, settings.codex_photo_reasoning_effort,
+        )
     generation = CarSearchFilters(
         generation_code=filters.generation_code,
         restyling=filters.restyling,
@@ -1336,7 +1352,9 @@ async def _prepare_from_results(
             listing, generation
         ) is None:
             return listing
-        return await _analyze_detail(listing, analysis_client, timeout + 5, analysis_limit)
+        return await _analyze_detail(
+            listing, analysis_client, timeout + 5, analysis_limit, text_cache,
+        )
 
     refreshed: set[tuple[str, str]] = set()
     candidates: list[LeasingCandidate] = []
@@ -1377,6 +1395,7 @@ async def _prepare_from_results(
                 trim_review,
                 refreshed,
                 remaining_price,
+                gallery_cache,
             )
         except NoPreparedOffer as error:
             failure = error

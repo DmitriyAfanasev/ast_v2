@@ -11,7 +11,8 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.file_cache import FileCache
 from app.llm.engine_lookup import lookup_engine
 from app.services import leasing_workflow as workflow
-from app.services.result_cache import read_result
+from app.services.photo_review import review_images
+from app.services.result_cache import AnalysisCache, read_result
 
 
 async def test_file_cache_survives_new_instance_and_expires(
@@ -99,3 +100,19 @@ async def test_engine_cache_retries_failure_and_reuses_success(tmp_path: Path) -
     again = await lookup_engine(filters, client, cache=FileCache(tmp_path))
     assert again == found
     assert client.complete_structured.await_count == 2
+
+
+async def test_gallery_cache_rechecks_new_bytes_and_never_skips_final_review(tmp_path: Path) -> None:
+    """Повторный анализ тех же снимков не подменяет контроль ретуши."""
+    cache = AnalysisCache(FileCache(tmp_path), "model", "low")
+    client = AsyncMock()
+    client.run.side_effect = [
+        json.dumps({"photos": [{
+            "index": 0, "cover": cover, "cover_certain": True, "uncertain": False, "regions": [],
+        }]})
+        for cover in (True, False, False)
+    ]
+    assert (await review_images([b"a"], client, cache=cache))[0].cover
+    assert (await review_images([b"a"], client, cache=cache))[0].cover
+    assert not (await review_images([b"b"], client, cache=cache))[0].cover
+    assert not (await review_images([b"a"], client, cache=cache, already_masked=True))[0].cover

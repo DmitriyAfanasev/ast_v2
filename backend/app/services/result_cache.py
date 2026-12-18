@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from hashlib import sha256
 
 from pydantic import BaseModel, ValidationError
@@ -60,3 +61,16 @@ async def save_request(cache: Cache | None, key: str, filters: CarSearchFilters)
     ):
         data[name] = getattr(filters, name)
     await cache.set(key, json.dumps(data, ensure_ascii=False).encode(), RESULT_TTL_SECONDS)
+
+
+@dataclass(frozen=True)
+class AnalysisCache:
+    """Разделяет анализ по модели, режиму, полному запросу и версии формата."""
+
+    storage: Cache
+    model: str
+    effort: str
+
+    def key(self, namespace: str, payload: object) -> str:
+        """Хеширует параметры вызова без сохранения исходных данных в ключе."""
+        return result_key(namespace, json.dumps([self.model, self.effort, payload], sort_keys=True))

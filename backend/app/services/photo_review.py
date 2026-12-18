@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from enum import StrEnum
+from hashlib import sha256
 from io import BytesIO
 from math import ceil, floor
 from typing import Protocol, runtime_checkable
@@ -23,6 +24,7 @@ from app.documents.photos import proposal_photo
 from app.domain.photo_colors import ColorRule, PhotoColorRequirements
 from app.domain.taxonomy import COLORS, normalize_taxonomy
 from app.services.cover_cache import CoverCache
+from app.services.result_cache import RESULT_TTL_SECONDS, AnalysisCache
 
 log = logging.getLogger(__name__)
 Point = tuple[int, int]
@@ -420,14 +422,25 @@ async def review_images(
     images: list[bytes],
     client: ImageReviewer,
     *,
+    cache: AnalysisCache | None = None,
     already_masked: bool = False,
 ) -> list[PhotoReview]:
     """Запрашивает у модели разметку фотографий и разбирает её ответ."""
-    response = await client.run(
-        review_messages(len(images), already_masked=already_masked),
-        images,
-    )
-    return parse_review_response(response, len(images))
+    messages = review_messages(len(images), already_masked=already_masked)
+    if cache is not None and not already_masked:
+        hashes = [sha256(image).hexdigest() for image in images]
+        key = cache.key("gallery-v1", [messages, hashes])
+        saved = await cache.storage.get(key)
+        if saved:
+            try:
+                return parse_review_response(saved.decode(), len(images))
+            except ValueError:
+                log.warning("Повреждён кэш первичной проверки галереи")
+    response = await client.run(messages, images)
+    reviews = parse_review_response(response, len(images))
+    if cache is not None and not already_masked:
+        await cache.storage.set(key, response.encode(), RESULT_TTL_SECONDS)
+    return reviews
 
 
 def mask_photo(
@@ -484,6 +497,7 @@ async def review_in_batches(
     images: list[bytes],
     client: ImageReviewer,
     *,
+    cache: AnalysisCache | None = None,
     already_masked: bool = False,
 ) -> list[PhotoReview]:
     """Ограничивает размер запроса и изолирует ошибку отдельной группы."""
@@ -493,7 +507,9 @@ async def review_in_batches(
         """Проверяет одну партию изображений через модель."""
         try:
             async with semaphore:
-                return await review_images(batch, client, already_masked=already_masked)
+                return await review_images(
+                    batch, client, already_masked=already_masked, cache=cache,
+                )
         except (TimeoutError, ValueError, RuntimeError) as error:
             log.warning(
                 "Photo batch could not be reviewed (%s); photos will not be used",
@@ -1024,6 +1040,7 @@ async def prepare_reviewed_photos(
     client: ImageReviewer,
     cover_cache: CoverCache | None = None,
     *,
+    cache: AnalysisCache | None = None,
     excluded_interior_colors: Iterable[str] = (),
     colors: PhotoColorRequirements = PhotoColorRequirements(),
 ) -> ReviewedPhotos:
@@ -1080,7 +1097,7 @@ async def prepare_reviewed_photos(
             offset += 6
             if batch:
                 images.extend(batch)
-                reviews.extend(await review_in_batches(batch, client))
+                reviews.extend(await review_in_batches(batch, client, cache=cache))
             continue
         chosen = select_photo_indexes(safe_indexes, reviews)
         if cover_cache and chosen and chosen[0] == 0 and 0 not in processed:

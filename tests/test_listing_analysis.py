@@ -1,10 +1,14 @@
 import json
 from decimal import Decimal
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from app.domain.schemas import CarListing
+from app.infra.file_cache import FileCache
 from app.llm.listing_analysis import analyze_listing, explicit_price_vat
 from app.services.leasing_selection import VatStatus
+from app.services.result_cache import AnalysisCache
 
 
 class FakeClient:
@@ -176,3 +180,20 @@ async def test_vat_detected_from_listing_even_when_model_reports_unknown():
         "status": VatStatus.INCLUDED,
         "quote": "ЦЕНА УКАЗАНА С ПОЛНЫМ НДС",
     }
+
+
+async def test_cached_evidence_preserves_fresh_price_and_invalidates_changed_text(tmp_path: Path) -> None:
+    """При том же входе сохраняет новую цену, при изменении текста заново проверяет факты."""
+    cache = AnalysisCache(FileCache(tmp_path), "model", "medium")
+    client = AsyncMock()
+    client.complete_structured.side_effect = [
+        json.dumps(result(trim={"value": "Sport", "quote": "Версия Sport"})),
+        json.dumps(result()),
+    ]
+    listing = car("Версия Sport")
+    await analyze_listing(listing, client, cache)
+    updated = listing.model_copy(update={"price": Decimal(12000000)})
+    enriched, _ = await analyze_listing(updated, client, cache)
+    assert enriched.price == updated.price and enriched.extra["equipment_display"] == "Sport"
+    changed, _ = await analyze_listing(car("Другая комплектация"), client, cache)
+    assert "equipment_display" not in changed.extra

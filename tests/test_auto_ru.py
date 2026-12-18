@@ -263,9 +263,14 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
     """Сохраняет город в маршруте модели и объединяет результаты городских запросов."""
     paths: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    both_started = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
         """Возвращает одну карточку, которую площадка показывает в двух городах."""
         paths.append(request.url.path)
+        if len(paths) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), 2)
         html = SEARCH_HTML + (
             f'<div class="ListingItem"><a class="ListingItemTitle__link" href="{URL}">BMW</a>'
             '<div class="MetroListPlace__regionName">Самара</div></div>'

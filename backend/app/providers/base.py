@@ -168,13 +168,22 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
     return True
 
 
-ListingProvider = Provider
+def remember_listing_urls(urls: dict[str, str], listings: list[CarListing]) -> None:
+    """Сохраняет последние 200 ссылок для загрузки карточки по идентификатору."""
+    for listing in listings:
+        if listing.source_url:
+            urls[listing.external_id] = listing.source_url
+    while len(urls) > 200:
+        urls.pop(next(iter(urls)))
 
 
 def remember_search_page(pages: dict[str, str] | None, url: str, html: str) -> None:
     """Ограничивает объём кэша выдачи заявки шестью миллионами символов."""
     if pages is None or len(html) > 6_000_000:
         return
+    if url in pages and pages[url] == html:
+        return
+    pages.pop(url, None)
     while pages and sum(map(len, pages.values())) + len(html) > 6_000_000:
         pages.pop(next(iter(pages)))
     pages[url] = html

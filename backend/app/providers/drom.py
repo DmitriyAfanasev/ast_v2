@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 from app.core.config import Settings, get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
 from app.domain.listing_data import merge_listing_data
+from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.publication import is_recent_publication, publication_sort_key
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -22,6 +23,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
+    remember_listing_urls,
     remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
@@ -166,6 +168,7 @@ class DromProvider:
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
+        self._detail_limit = asyncio.Semaphore(2)
         self._search_html = ""
         self.search_pages: dict[str, str] | None = None
 
@@ -304,11 +307,7 @@ class DromProvider:
                     for link in BeautifulSoup(html, "html.parser").find_all("a", href=True)
                 ):
                     self._next_pages[url] = next_path + (f"?{parts.query}" if parts.query else "")
-        for listing in listings:
-            if listing.source_url:
-                self._urls[listing.external_id] = listing.source_url
-        while len(self._urls) > 200:
-            self._urls.pop(next(iter(self._urls)))
+        remember_listing_urls(self._urls, listings)
         return listings
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
@@ -330,7 +329,24 @@ class DromProvider:
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
         """Читает выдачу по одному набору условий и проверяет период публикации."""
-        candidates = await search_city_pages(filters, "drom", self._search_city)
+        http = self._transport is not None or get_settings().marketplace_transport == "http"
+        parallel = http and len(requested_cities(filters.city)) > 1
+
+        async def isolated_city(scoped: CarSearchFilters, slug: str | None) -> list[CarListing]:
+            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса."""
+            adapter = DromProvider(transport=self._transport, require_active=self._require_active)
+            adapter._detail_limit = self._detail_limit
+            adapter.search_pages = self.search_pages
+            return await adapter._search_city(scoped, slug)
+
+        candidates = await search_city_pages(
+            filters,
+            "drom",
+            isolated_city if parallel else self._search_city,
+            parallel=parallel,
+        )
+        if parallel:
+            remember_listing_urls(self._urls, candidates)
         if e_class_search_indexes(filters) and filters.search_recent_days is not None:
             now = datetime.now(UTC)
             candidates = [
@@ -427,14 +443,13 @@ class DromProvider:
         if indexes:
             candidates.sort(key=lambda listing: e_class_listing_index(listing) not in indexes)
         # Read at most eight primary detail pages, retaining the summary on a transient failure.
-        semaphore = asyncio.Semaphore(2)
         restricted = asyncio.Event()
 
         async def read_detail(listing: CarListing) -> CarListing:
             """Догружает карточку объявления, сохраняя сводку при временном отказе."""
             if not listing.source_url:
                 return listing
-            async with semaphore:
+            async with self._detail_limit:
                 if restricted.is_set():
                     return listing
                 try:

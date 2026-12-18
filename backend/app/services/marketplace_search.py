@@ -9,6 +9,7 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.domain.fuel import allows_petrol_hybrids
+from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives, lexus_search_variant
@@ -20,7 +21,7 @@ from app.providers.base import (
 )
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.model_identity import resolve_catalog_model
-from app.providers.model_routes import catalog_model_path
+from app.providers.model_routes import auto_ru_generation_paths, catalog_model_path
 from app.providers.registry import PROVIDER_ALIASES, get_provider
 from app.services.leasing_selection import (
     SEARCH_RECENT_DAYS,
@@ -206,10 +207,14 @@ async def _search_provider(
         provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
     )
     variants = max(1, len(e_class_search_indexes(provider_filters)))
+    cities = max(1, len(requested_cities(provider_filters.city)))
+    routes = len(auto_ru_generation_paths(provider_filters)) if name == "auto_ru" else 1
+    # Ограничиваем суммарный бюджет, поскольку число направлений во входящем письме произвольно.
+    batches = min(4, cities * max(1, routes))
     timeout = (
         codex_search_timeout(get_settings().codex_timeout_seconds, variants=variants)
         if name == "codex"
-        else 130 * variants
+        else 130 * variants * batches
     )
     first_codex_error: CodexSearchError | None = None
     for attempt in range(2):
@@ -237,7 +242,7 @@ async def _search_provider(
     if name == "drom" and provider_filters.model != search_filters.model:
         alternate = provider_filters.model_copy(update={"model": search_filters.model})
         try:
-            more = await asyncio.wait_for(provider.search(alternate), timeout=130)
+            more = await asyncio.wait_for(provider.search(alternate), timeout=timeout)
             seen = {(item.source, item.external_id) for item in found}
             found.extend(item for item in more if (item.source, item.external_id) not in seen)
         except Exception:

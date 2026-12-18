@@ -11,6 +11,7 @@ import httpx
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
 from app.domain.fuel import allows_petrol_hybrids
+from app.domain.location import requested_cities
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.base import (
@@ -19,6 +20,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
+    remember_listing_urls,
     remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
@@ -306,9 +308,7 @@ class AutoRuProvider:
             if listing.source_url is not None:
                 if "/cars/new/group/" in urlsplit(listing.source_url).path:
                     listing.extra["vehicle_condition"] = "new"
-                self._urls[listing.external_id] = listing.source_url
-        while len(self._urls) > 200:
-            self._urls.pop(next(iter(self._urls)))
+        remember_listing_urls(self._urls, listings)
         return listings
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
@@ -327,11 +327,31 @@ class AutoRuProvider:
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
         """Читает выдачу Авто.ру для одного набора условий."""
-        return await search_city_pages(filters, "auto_ru", self._search_city)
+        http = self._transport is not None or (
+            get_settings().auto_ru_transport == "default"
+            and get_settings().marketplace_transport == "http"
+        )
+        parallel = http and len(requested_cities(filters.city)) > 1
+
+        async def isolated_city(scoped: CarSearchFilters, slug: str | None) -> list[CarListing]:
+            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса."""
+            adapter = AutoRuProvider(transport=self._transport)
+            adapter.search_pages = self.search_pages
+            return await adapter._search_city(scoped, slug)
+
+        candidates = await search_city_pages(
+            filters,
+            "auto_ru",
+            isolated_city if parallel else self._search_city,
+            parallel=parallel,
+        )
+        if parallel:
+            remember_listing_urls(self._urls, candidates)
+        return candidates
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
-        routes = auto_ru_generation_paths(filters)
+        routes = tuple(dict.fromkeys(auto_ru_generation_paths(filters)))
         if not routes:
             return await self._search_page(filters, slug, catalog_search_path(filters, "auto_ru"))
         listings: dict[str, CarListing] = {}

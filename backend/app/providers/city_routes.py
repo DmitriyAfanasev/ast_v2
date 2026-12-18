@@ -1,5 +1,6 @@
 """Построение городских путей в публичной выдаче площадок."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from typing import Literal
@@ -67,21 +68,40 @@ async def search_city_pages(
     filters: CarSearchFilters,
     provider: CityProvider,
     search: Callable[[CarSearchFilters, str | None], Awaitable[list[CarListing]]],
+    *,
+    parallel: bool = False,
 ) -> list[CarListing]:
     """Запрашивает выдачу по каждому городу и объединяет объявления по идентификатору."""
     cities = requested_cities(filters.city)
     if not cities:
         return await search(filters, None)
-    listings: dict[str, CarListing] = {}
-    for city in cities:
+
+    async def load(city: str) -> list[CarListing]:
+        """При отсутствии регионального маршрута проверяет общероссийскую выдачу."""
         scoped = filters.model_copy(update={"city": city})
         slug = city_slug(city, provider)
         try:
-            found = await search(scoped, slug)
+            return await search(scoped, slug)
         except ProviderRequestRejected as error:
             if slug is None or error.status_code != 404:
                 raise
-            found = await search(scoped, None)
-        for listing in found:
-            listings.setdefault(listing.external_id, listing)
+            return await search(scoped, None)
+
+    listings: dict[str, CarListing] = {}
+    width = 2 if parallel else 1
+    for start in range(0, len(cities), width):
+        batch = cities[start : start + width]
+        if len(batch) == 1:
+            groups = [await load(batch[0])]
+        else:
+            tasks = [asyncio.create_task(load(city)) for city in batch]
+            try:
+                groups = list(await asyncio.gather(*tasks))
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        for group in groups:
+            for listing in group:
+                listings.setdefault(listing.external_id, listing)
     return list(listings.values())

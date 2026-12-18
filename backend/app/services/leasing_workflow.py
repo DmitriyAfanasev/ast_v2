@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum, auto
@@ -274,16 +274,34 @@ async def _render_candidate(
     return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
 
 
+@dataclass(frozen=True)
+class _OfferRequest:
+    """Общие условия расчёта и результаты источников в пределах одной заявки."""
+
+    settings: Settings
+    vat: Decimal
+    markup: Decimal
+    report_stage: ReportStage
+    diagnostics: OfferDiagnostics
+    excluded_sellers: frozenset[str]
+    result_cache: Cache | None
+    cards: _OfferCards = field(default_factory=_OfferCards)
+
+    def price(self, candidate: LeasingCandidate) -> Decimal:
+        """Рассчитывает цену для сравнения с бюджетом и печати."""
+        return final_price(candidate, self.vat, self.markup)
+
+
 async def _refresh_candidate(
+    request: _OfferRequest,
     provider: Provider,
     listing: CarListing,
     filters: CarSearchFilters,
     semaphore: asyncio.Semaphore,
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
-    diagnostics: OfferDiagnostics,
-    excluded_sellers: frozenset[str],
 ) -> LeasingCandidate | None:
     """Перепроверяет параметры объявления и сохраняет причины отсева."""
+    diagnostics = request.diagnostics
     fresh = await _load_detail(
         provider,
         listing,
@@ -299,7 +317,7 @@ async def _refresh_candidate(
     if _outside_publication_period(fresh, filters):
         diagnostics.observe(fresh, reason="Объявление опубликовано раньше заданного периода.")
         return None
-    if is_excluded_seller(fresh, excluded_sellers):
+    if is_excluded_seller(fresh, request.excluded_sellers):
         diagnostics.observe(fresh, reason=EXCLUDED_SELLER_REASON)
         return None
     fresh = await analyze_detail(fresh)
@@ -316,26 +334,25 @@ async def _refresh_candidate(
     if refusal and (refusal != "interior_color_unconfirmed" or not fresh.photos):
         diagnostics.observe(fresh, reason=describe_interior_rejection(refusal))
         return None
-    return LeasingCandidate(fresh, listing_vat(fresh), score)
+    updated = LeasingCandidate(fresh, listing_vat(fresh), score)
+    if filters.budget_rub is not None and request.price(updated) > filters.budget_rub:
+        diagnostics.observe(fresh, reason="После обновления цена превысила бюджет.")
+        return None
+    return updated
 
 
 async def _select_offer(
+    request: _OfferRequest,
     candidates: list[LeasingCandidate],
-    providers: dict[tuple[str, str], Provider],
     filters: CarSearchFilters,
-    vat: Decimal,
-    markup: Decimal,
-    settings: Settings,
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
-    report_stage: ReportStage,
-    diagnostics: OfferDiagnostics,
-    excluded_sellers: frozenset[str],
     trim_review: TrimReview | None,
     refreshed: set[tuple[str, str]],
     remaining_price: Decimal | None,
     gallery_cache: AnalysisCache | None,
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
+    diagnostics = request.diagnostics
     had_confirmed_candidate = False
     needs_color_check = photo_color_requirements(filters).requested
     missing_equipment = False
@@ -346,41 +363,27 @@ async def _select_offer(
         ]
         chosen = select_candidate(
             candidates if filters.sort_by_price else confirmed or candidates,
-            vat_rate=vat,
-            markup=markup,
+            vat_rate=request.vat,
+            markup=request.markup,
             prefer_default_colors=use_default_color_priority(filters),
         )
         if chosen is None:
             break
-        if remaining_price is not None and final_price(chosen, vat, markup) >= remaining_price:
+        if remaining_price is not None and request.price(chosen) >= remaining_price:
             # Сохраняем обновлённых кандидатов до сравнения со следующей группой.
             return None
         if trim_review is None:
             had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         identity = (chosen.listing.source, chosen.listing.external_id)
-        provider = providers.get(identity)
+        provider = request.cards.providers.get(identity)
         if identity not in refreshed and provider is not None:
             refreshed.add(identity)
             updated = await _refresh_candidate(
-                provider,
-                chosen.listing,
-                filters,
-                detail_limit,
-                analyze_detail,
-                diagnostics,
-                excluded_sellers,
+                request, provider, chosen.listing, filters, detail_limit, analyze_detail,
             )
             candidates.remove(chosen)
             if updated is not None:
-                if (
-                    filters.budget_rub is None
-                    or final_price(updated, vat, markup) <= filters.budget_rub
-                ):
-                    candidates.append(updated)
-                else:
-                    diagnostics.observe(
-                        updated.listing, reason="После обновления цена превысила бюджет."
-                    )
+                candidates.append(updated)
             continue
         if trim_review:
             await trim_review.load([chosen.listing])
@@ -393,7 +396,7 @@ async def _select_offer(
             chosen.listing.source,
             chosen.listing.external_id,
             chosen.score,
-            final_price(chosen, vat, markup),
+            request.price(chosen),
         )
         if not proposal_features(chosen.listing):
             diagnostics.observe(
@@ -413,10 +416,10 @@ async def _select_offer(
             continue
         offer = await _render_candidate(
             chosen,
-            final_price(chosen, vat, markup),
+            request.price(chosen),
             filters,
-            settings,
-            report_stage,
+            request.settings,
+            request.report_stage,
             diagnostics,
             gallery_cache,
         )
@@ -425,7 +428,7 @@ async def _select_offer(
         had_confirmed_candidate |= offer == CandidatePhotoRejection.COVER
         candidates.remove(chosen)
         if candidates:
-            await report_stage(OfferStage.ANALYZING_LISTINGS)
+            await request.report_stage(OfferStage.ANALYZING_LISTINGS)
     if had_confirmed_candidate:
         if missing_equipment:
             raise NoPreparedOffer("Не удалось получить оснащение подходящих автомобилей.")
@@ -451,25 +454,21 @@ async def _confirmed_trims(
 
 
 async def _prepare_from_results(
+    request: _OfferRequest,
     results: dict[str, SearchResult],
     filters: CarSearchFilters,
-    settings: Settings,
-    vat: Decimal,
-    markup: Decimal,
-    report_stage: ReportStage,
-    diagnostics: OfferDiagnostics,
-    excluded_sellers: frozenset[str],
     trim_review: TrimReview | None,
-    cards: _OfferCards,
-    result_cache: Cache | None = None,
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
-    details = cards.available(filters, diagnostics, excluded_sellers)
+    cards, diagnostics = request.cards, request.diagnostics
+    settings, result_cache = request.settings, request.result_cache
+    vat, markup = request.vat, request.markup
+    details = cards.available(filters, diagnostics, request.excluded_sellers)
     refreshed: set[tuple[str, str]] = set()
     if filters.sort_by_price:
         refreshed = await cards.price_snapshot(details, diagnostics)
         details = [
-            car for car in cards.available(filters, diagnostics, excluded_sellers)
+            car for car in cards.available(filters, diagnostics, request.excluded_sellers)
             if (car.source, car.external_id) in refreshed
         ]
     if not details:
@@ -510,7 +509,7 @@ async def _prepare_from_results(
     colors = photo_color_requirements(filters)
     failure: NoPreparedOffer | None = None
     for shortlist, remaining_price in _analysis_batches(details, filters, vat, markup):
-        await report_stage(OfferStage.ANALYZING_LISTINGS)
+        await request.report_stage(OfferStage.ANALYZING_LISTINGS)
         analyzed = await asyncio.gather(
             *(cards.analyze(listing, filters, analyze_detail) for listing in shortlist),
         )
@@ -531,20 +530,8 @@ async def _prepare_from_results(
         )
         try:
             offer = await _select_offer(
-                candidates,
-                cards.providers,
-                filters,
-                vat,
-                markup,
-                settings,
-                analyze_detail,
-                report_stage,
-                diagnostics,
-                excluded_sellers,
-                trim_review,
-                refreshed,
-                remaining_price,
-                gallery_cache,
+                request, candidates, filters, analyze_detail, trim_review,
+                refreshed, remaining_price, gallery_cache,
             )
         except NoPreparedOffer as error:
             failure = error
@@ -554,6 +541,22 @@ async def _prepare_from_results(
     if failure:
         raise failure
     return None
+
+
+async def _load_trim_review(
+    trim_catalog: TrimCatalog | None,
+    filters: CarSearchFilters,
+) -> TrimReview | None:
+    """Получает предварительный ориентир до загрузки объявлений."""
+    trim_review = TrimReview(trim_catalog) if filters.trim_level == "maximum" else None
+    if trim_review:
+        await trim_review.load_request(filters)
+        if trim_review.request_benchmark_result:
+            log.info(
+                "Предварительный ориентир по заявке: %s",
+                trim_review.request_benchmark_result.equipment.name,
+            )
+    return trim_review
 
 
 async def prepare_offer(
@@ -584,16 +587,12 @@ async def prepare_offer(
         if result_cache is not None
         else await _extract_filters(text, settings)
     )
-    trim_review = TrimReview(trim_catalog) if filters.trim_level == "maximum" else None
-    if trim_review:
-        await trim_review.load_request(filters)
-        if trim_review.request_benchmark_result:
-            log.info(
-                "Предварительный ориентир по заявке: %s",
-                trim_review.request_benchmark_result.equipment.name,
-            )
+    trim_review = await _load_trim_review(trim_catalog, filters)
     names = _provider_names(settings)
-    cards = _OfferCards()
+    request = _OfferRequest(
+        settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache,
+    )
+    cards = request.cards
     provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None
 
@@ -605,17 +604,7 @@ async def prepare_offer(
         nonlocal failure
         try:
             return await _prepare_from_results(
-                results,
-                attempt,
-                settings,
-                vat,
-                markup,
-                report_stage,
-                diagnostics,
-                excluded_sellers,
-                trim_review if attempt.trim_level == "maximum" else None,
-                cards,
-                result_cache,
+                request, results, attempt, trim_review if attempt.trim_level == "maximum" else None,
             )
         except NoPreparedOffer as error:
             failure = error

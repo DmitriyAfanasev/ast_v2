@@ -257,8 +257,21 @@ def _analysis_batches(
         key: final_price(LeasingCandidate(car, listing_vat(car), Decimal(0)), vat, markup)
         for key, car in unique.items()
     }
+    if filters.sort_by_price:
+        # После обновления цены неизменны. Сортируем один раз и двигаем границу по источникам.
+        sources: dict[str, list[tuple[str, str]]] = {}
+        for key in sorted(unique, key=lambda item: (prices[item], item)):
+            sources.setdefault(key[0], []).append(key)
+        for offset in range(0, max(map(len, sources.values()), default=0), 5):
+            keys = [key for group in sources.values() for key in group[offset:offset + 5]]
+            keys.sort(key=lambda item: (prices[item], item))
+            remaining = (
+                prices[group[offset + 5]] for group in sources.values() if len(group) > offset + 5
+            )
+            yield [unique[key] for key in keys], min(remaining, default=None)
+        return
     complete = {
-        key: filters.sort_by_price or score_listing(car, filters) is not None
+        key: score_listing(car, filters) is not None
         for key, car in unique.items()
     }
     use_color = use_default_color_priority(filters)
@@ -289,8 +302,7 @@ def _analysis_batches(
             if counts.get(source, 0) < 5:
                 batch.append(unique.pop(key))
                 counts[source] = counts.get(source, 0) + 1
-        floor = min((prices[key] for key in unique), default=None) if filters.sort_by_price else None
-        yield batch, floor
+        yield batch, None
 
 
 FILTER_CRITERIA = (

@@ -222,9 +222,13 @@ async def _load_detail(
             return None
         if fresh_only:
             return detail
-        return CarListing.model_validate(
-            merge_listing_data(listing.model_dump(mode="json"), detail.model_dump(mode="json"))
+        merged = merge_listing_data(
+            listing.model_dump(mode="json"), detail.model_dump(mode="json"),
         )
+        # get_listing возвращает подробную карточку даже без служебной метки выдачи.
+        if detail.photos:
+            merged["photos"] = list(detail.photos)
+        return CarListing.model_validate(merged)
     except Exception as exc:
         log.warning(
             "Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s",

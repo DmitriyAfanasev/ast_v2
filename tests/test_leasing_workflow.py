@@ -646,6 +646,7 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
     lower = fortuner.model_copy(
         update={
             "source": "drom", "price": Decimal(1000000), "source_url": "https://example.com/drom",
+            "photos": ["https://example.com/previous.jpg"],
             "extra": {"details_fetched_at": datetime.now(UTC).isoformat()},
         },
     )
@@ -666,13 +667,14 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
 
     auto.get_listing.side_effect = auto_detail
     drom.search.side_effect = drom_search
-    drom.get_listing.return_value = lower.model_copy(update={"price": Decimal(1100000)})
+    drom.get_listing.return_value = lower.model_copy(
+        update={"price": Decimal(1100000), "photos": ["https://example.com/current.jpg"], "extra": {}},
+    )
     filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
-    monkeypatch.setattr(
-        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
-    )
+    review = AsyncMock(return_value=[b"cover"])
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr(
         "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
     )
@@ -683,3 +685,4 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
         )
     assert offer and offer.listing_url == lower.source_url and offer.pdf == b"1100000.00"
     assert drom.get_listing.await_count == 1
+    assert review.await_args.args[0] == ["https://example.com/current.jpg"]

@@ -82,6 +82,28 @@ async def history(
     )
     minus_infinity = cast(literal("-infinity"), DateTime(timezone=True))
     received = func.coalesce(m.received_at, minus_infinity)
+    keys = select(m.message_id, m.received_at, m.uid).where(*criteria)
+    if before is not None:
+        anchor = aliased(MailMessage)
+        cursor = (
+            select(func.coalesce(anchor.received_at, minus_infinity), anchor.uid, anchor.message_id)
+            .where(anchor.mailbox == mailbox, anchor.message_id == before)
+            .scalar_subquery()
+        )
+        keys = keys.where(tuple_(received, m.uid, m.message_id) < cursor)
+    # Сортируем две короткие страницы по индексу (mailbox, received_at DESC, uid DESC).
+    # Обычный DESC ставит NULL первыми, а в истории они идут после датированных писем.
+    order = (m.uid.desc(), m.message_id.desc())
+    dated = (
+        keys.where(m.received_at.is_not(None))
+        .order_by(m.received_at.desc(), *order)
+        .limit(limit + 1)
+    )
+    if start is None:
+        undated = keys.where(m.received_at.is_(None)).order_by(*order).limit(limit + 1)
+        candidates = dated.union_all(undated).subquery()
+    else:
+        candidates = dated.subquery()
     query = (
         select(
             m.message_id,
@@ -106,18 +128,12 @@ async def history(
             m.sent_at,
             p.state.label("outgoing_state"),
         )
+        .join(candidates, candidates.c.message_id == m.message_id)
         .outerjoin(p, join)
-        .where(*criteria)
+        .where(m.mailbox == mailbox)
+        .order_by(received.desc(), *order)
+        .limit(limit + 1)
     )
-    if before is not None:
-        anchor = aliased(MailMessage)
-        cursor = (
-            select(func.coalesce(anchor.received_at, minus_infinity), anchor.uid, anchor.message_id)
-            .where(anchor.mailbox == mailbox, anchor.message_id == before)
-            .scalar_subquery()
-        )
-        query = query.where(tuple_(received, m.uid, m.message_id) < cursor)
-    query = query.order_by(received.desc(), m.uid.desc(), m.message_id.desc()).limit(limit + 1)
     stats = (await session.execute(stats_query)).mappings().one()
     rows = (await session.execute(query)).mappings().all()
     has_more = len(rows) > limit

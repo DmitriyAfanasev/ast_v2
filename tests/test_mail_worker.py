@@ -7,6 +7,7 @@ import smtplib
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
@@ -300,6 +301,7 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
                         mailbox=address,
                         message_id=str(uid),
                         uid=uid,
+                        received_at=datetime(2026, 1, 1, tzinfo=UTC) if uid in (4, 5) else None,
                         sender=sender,
                         subject=subject,
                         category=category,
@@ -307,12 +309,18 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
                     ),
                 )
             first = await history(session, address, None, "UTC", 2, None)
-            assert [item["uid"] for item in first["items"]] == [6, 5]
+            assert [item["uid"] for item in first["items"]] == [5, 4]
             assert (first["total"], first["requests"], first["needs_attention"]) == (3, 1, 2)
-            assert first["next_cursor"] == "5"
+            assert first["next_cursor"] == "4"
             second = await history(session, address, None, "UTC", 2, first["next_cursor"])
-            assert [item["uid"] for item in second["items"]] == [4]
+            assert [item["uid"] for item in second["items"]] == [6]
             assert second["next_cursor"] is None
+            day = datetime(2026, 1, 1, tzinfo=UTC).date()
+            dated = await history(session, address, day, "UTC", 1, None)
+            assert dated["total"] == 2 and dated["next_cursor"] == "5"
+            last = await history(session, address, day, "UTC", 1, dated["next_cursor"])
+            assert [item["uid"] for item in last["items"]] == [4]
+            assert last["next_cursor"] is None
             await session.rollback()
     finally:
         await engine.dispose()

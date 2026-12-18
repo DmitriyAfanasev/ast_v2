@@ -2,7 +2,9 @@
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
+from decimal import Decimal
 
+from app.domain.schemas import CarListing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoProvider
 from app.providers.avito_search import AvitoSearchProvider
@@ -37,12 +39,15 @@ def detail_batch(provider: Provider) -> AbstractAsyncContextManager[None]:
 def request_providers(factory: Callable[[str], Provider]) -> Callable[[str], Provider]:
     """Делит успешные страницы выдачи только между попытками одного письма."""
     pages: dict[str, str] = {}
+    details: dict[str, tuple[Decimal, CarListing]] = {}
 
     def create(name: str) -> Provider:
         """Сохраняет независимые индексы карточек каждого этапа."""
         provider = factory(name)
         if isinstance(provider, (AutoRuProvider, DromProvider)):
             provider.search_pages = pages
+        if isinstance(provider, DromProvider):
+            provider.search_details = details
         return provider
 
     return create

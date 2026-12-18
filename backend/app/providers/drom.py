@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from datetime import UTC, datetime
+from decimal import Decimal
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -171,6 +172,7 @@ class DromProvider:
         self._detail_limit = asyncio.Semaphore(2)
         self._search_html = ""
         self.search_pages: dict[str, str] | None = None
+        self.search_details: dict[str, tuple[Decimal, CarListing]] | None = None
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
         """Загружает страницу выдачи или объявления и разбирает её."""
@@ -337,6 +339,7 @@ class DromProvider:
             adapter = DromProvider(transport=self._transport, require_active=self._require_active)
             adapter._detail_limit = self._detail_limit
             adapter.search_pages = self.search_pages
+            adapter.search_details = self.search_details
             return await adapter._search_city(scoped, slug)
 
         candidates = await search_city_pages(
@@ -358,6 +361,11 @@ class DromProvider:
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Читает выдачу одного города, включая доступные страницы и подробности."""
+        listings = await self._city_pages(filters, slug)
+        return await self._enrich_results(filters, listings)
+
+    async def _city_pages(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
+        """Читает явные ссылки пагинации и сохраняет допустимую частичную выдачу."""
         base_url = f"{BASE_URL}{slug}/" if slug else BASE_URL
         path, brand = build_brand_path(filters, base_url)
         # Resolve model routes from the manufacturer's own public links.
@@ -435,6 +443,14 @@ class DromProvider:
                         exc_info=True,
                     )
                     break
+        return listings
+
+    async def _enrich_results(
+        self,
+        filters: CarSearchFilters,
+        listings: list[CarListing],
+    ) -> list[CarListing]:
+        """Уточняет параметры первых восьми карточек до отбора по модификации."""
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
         candidates = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
@@ -452,6 +468,10 @@ class DromProvider:
             async with self._detail_limit:
                 if restricted.is_set():
                     return listing
+                cache = self.search_details
+                saved = cache.get(listing.source_url) if cache is not None else None
+                if saved and saved[0] == listing.price and saved[1].external_id == listing.external_id:
+                    return saved[1]
                 try:
                     detail = await self.get_listing_by_url(listing.source_url)
                 except ProviderAccessRestricted:
@@ -463,9 +483,12 @@ class DromProvider:
                 return listing
             incoming = detail.model_dump(mode="json")
             incoming["extra"]["details_fetched_at"] = datetime.now(UTC).isoformat()
-            return CarListing.model_validate(
+            result = CarListing.model_validate(
                 merge_listing_data(listing.model_dump(mode="json"), incoming)
             )
+            if cache is not None:
+                cache[listing.source_url] = listing.price, result
+            return result
 
         tasks = [asyncio.create_task(read_detail(listing)) for listing in candidates[:8]]
         try:

@@ -11,6 +11,7 @@ from app.domain.schemas import CarSearchFilters
 from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable, matches
 from app.providers.drom import DromProvider, append_search_filters
+from app.providers.registry import request_providers
 from app.services.leasing_selection import score_listing
 
 URL = "https://auto.drom.ru/novosibirsk/toyota/camry/116283061.html"
@@ -946,3 +947,30 @@ async def test_later_page_failure_with_insufficient_candidates_fails_search():
         await provider.search(
             CarSearchFilters(brand="Toyota", model="Camry", year_from=2025, sort_by_price=True)
         )
+
+
+async def test_drom_reuses_details_for_search_but_refreshes_before_offer() -> None:
+    """Повтор выдачи не читает карточку, явная проверка перед выпуском получает новую цену."""
+    reads = 0
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        """Возвращает изменившуюся цену при втором чтении подробной страницы."""
+        nonlocal reads
+        detail = request.url.path.endswith(".html")
+        reads += int(detail)
+        body = ld(vehicle()) + (SPECS if detail else SEARCH_SPECS)
+        if reads > 1:
+            body = body.replace("4000000", "2100000")
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=body)
+
+    factory = request_providers(lambda _: DromProvider(transport=httpx.MockTransport(reply)))
+    filters = CarSearchFilters(
+        brand="Toyota", model="Camry", year_from=2020, max_mileage_km=10000,
+        transmission="cvt", fuel_type="hybrid", limit=1,
+    )
+    first = await factory("drom").search(filters)
+    provider = factory("drom")
+    again = await provider.search(filters.model_copy(update={"sort_by_price": True}))
+    assert first[0].price == again[0].price and reads == 1
+    updated = await provider.get_listing(again[0].external_id)
+    assert reads == 2 and updated.price == 2100000

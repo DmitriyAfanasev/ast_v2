@@ -74,6 +74,10 @@ def internal_date(parts: list) -> datetime | None:
     return None
 
 
+class ImapReadError(RuntimeError):
+    """Сообщает о неудачном чтении почты без подтверждения нового курсора."""
+
+
 class RetryableSendError(Exception):
     """SMTP-сообщение точно не отправлено, поэтому повтор безопасен."""
 
@@ -194,7 +198,7 @@ def _parse_fetch(parts: list, validity: int) -> dict[int, IncomingMail]:
             metadata += b" " + parts[index + 1]
         match = re.search(rb"\bUID\s+(\d+)\b", metadata, re.I)
         if not match:
-            raise RuntimeError("IMAP fetch missing UID")
+            raise ImapReadError("IMAP fetch missing UID")
         uid = int(match[1])
         date = internal_date([metadata])
         try:
@@ -272,13 +276,13 @@ class Mailbox:
             client.login(s.address, s.password)
             status, _ = client.select(s.folder, readonly=True)
             if status != "OK":
-                raise RuntimeError("Unable to select mail folder")
+                raise ImapReadError("Unable to select mail folder")
             status, validity = client.response("UIDVALIDITY")
             if status != "UIDVALIDITY" or not validity or not validity[0]:
-                raise RuntimeError("Missing IMAP UIDVALIDITY")
+                raise ImapReadError("Missing IMAP UIDVALIDITY")
             status, result = client.uid("search", None, f"UID {last_uid + 1}:*")  # type: ignore[arg-type]
             if status != "OK":
-                raise RuntimeError("IMAP search failed")
+                raise ImapReadError("IMAP search failed")
             uids = sorted(int(uid) for uid in (result[0] or b"").split() if int(uid) > last_uid)
             generation = int(validity[0])
             messages: list[IncomingMail] = []
@@ -288,13 +292,13 @@ class Mailbox:
                         "fetch", ",".join(map(str, group)), "(UID INTERNALDATE BODY.PEEK[])",
                     )
                     if status != "OK":
-                        raise RuntimeError("IMAP fetch failed")
+                        raise ImapReadError("IMAP fetch failed")
                     received = _parse_fetch(parts, generation)
                     for uid in group:
                         if uid not in received:
-                            raise RuntimeError("IMAP message missing")
+                            raise ImapReadError("IMAP message missing")
                         messages.append(received[uid])
-                except (RuntimeError, OSError, imaplib.IMAP4.error):
+                except (ImapReadError, OSError, imaplib.IMAP4.error):
                     if not messages:
                         raise
                     logging.getLogger(__name__).warning(

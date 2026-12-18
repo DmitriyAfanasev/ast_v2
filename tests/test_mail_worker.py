@@ -650,3 +650,52 @@ def test_imap_batch_preserves_uid_order_and_stops_before_gap(
     assert generation == 7
     expected = [11] if missing else [11, 13, 15]
     assert [(item.uid, item.text) for item in messages] == [(uid, str(uid)) for uid in expected]
+
+
+async def test_imap_failure_during_search_keeps_active_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сбой первого FETCH не прерывает поиск, следующий опрос и повтор флагов."""
+    store = AsyncMock(spec=MailStore)
+    store.claim_message.side_effect = [ClaimedMail(incoming(1), VALIDITY, uuid4()), None]
+    store.cursor.return_value = (VALIDITY, 1)
+    store.due_outgoing.return_value = []
+    store.pending_copies.return_value = []
+    store.pending_flags.return_value = [{"uid": 1}]
+    received, marked = asyncio.Event(), asyncio.Event()
+    client = MagicMock()
+    client.select.return_value = ("OK", [])
+    client.response.return_value = ("UIDVALIDITY", [str(VALIDITY).encode()])
+    client.uid.side_effect = [
+        ("OK", [b"2"]), ("NO", []), ("OK", [b""]),
+        *[("OK", [b""])] * 20,
+    ]
+    connection = MagicMock()
+    connection.__enter__.return_value = client
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", lambda *a, **k: connection)
+    mailbox = Mailbox(MailSettings("office@example.org", "test"))
+
+    @asynccontextmanager
+    async def open_store():
+        """Выдаёт контролируемое хранилище без обращения к рабочему ящику."""
+        yield store
+
+    async def finish(*args: object) -> None:
+        """Удерживает поиск до следующего успешного опроса и повторной отметки."""
+        await received.wait()
+        await marked.wait()
+
+    async def mark(*args: object) -> bool:
+        """Подтверждает повтор установки флага, пока поиск ещё занят."""
+        marked.set()
+        return True
+
+    store.ingest.side_effect = lambda *args: received.set()
+    monkeypatch.setattr(worker, "process_message", finish)
+    monkeypatch.setattr(worker, "mark_processed_read", mark)
+    settings = Settings(_env_file=None).model_copy(update={"mail_poll_interval_seconds": 0.05})
+    processing = worker.MailProcessing(
+        settings, worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+    )
+    async with asyncio.timeout(4):
+        await worker.process_pending(store, mailbox, VALIDITY, processing, open_store, 1)
+    assert received.is_set() and marked.is_set()
+    assert all(call.args == (VALIDITY, []) for call in store.ingest.await_args_list)

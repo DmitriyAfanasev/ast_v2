@@ -38,7 +38,7 @@ from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
 from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
-from app.services.mailbox import Mailbox, RetryableSendError
+from app.services.mailbox import ImapReadError, Mailbox, RetryableSendError
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -364,6 +364,7 @@ async def process_pending(
 
     ready = asyncio.Event()
     finished = False
+    maintenance = asyncio.Event()
 
     async def send_ready() -> None:
         """Последовательно отправляет ответы через выделенную сессию, пока идёт поиск."""
@@ -372,6 +373,10 @@ async def process_pending(
             ready.clear()
             final_pass = finished
             await send_queued_replies(store, mailbox)
+            if maintenance.is_set():
+                maintenance.clear()
+                await _archive_pending(store, mailbox)
+                await _mark_pending(store, mailbox, validity)
             if final_pass:
                 return
 
@@ -389,10 +394,12 @@ async def process_pending(
                     ready.set()
                     active.add(tasks.create_task(process_next()))
             if active and monotonic() >= deadline:
+                maintenance.set()
+                ready.set()
                 async with open_store() as inbox:
                     try:
                         await _receive_pending(inbox, mailbox, validity)
-                    except (OSError, imaplib.IMAP4.error):
+                    except (ImapReadError, OSError, imaplib.IMAP4.error):
                         log.warning("Сбой IMAP во время подбора, повторим при следующем опросе")
                     else:
                         for _ in range(concurrency - len(active)):
@@ -439,13 +446,23 @@ async def poll(
     validity = expected_validity
     await _receive_pending(store, mailbox, validity, cursor)
     await send_queued_replies(store, mailbox)
+    await _archive_pending(store, mailbox)
+    await process_pending(store, mailbox, validity, processing, open_store, concurrency)
+    await _mark_pending(store, mailbox, validity)
+
+
+async def _archive_pending(store: MailStore, mailbox: Mailbox) -> None:
+    """Повторяет только запись уже отправленных ответов в папку отправленных."""
     for copy in await store.pending_copies():
         outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(
             bytes(copy["message"])
         )
         if not await archive_reply(store, mailbox, outgoing):
             break
-    await process_pending(store, mailbox, validity, processing, open_store, concurrency)
+
+
+async def _mark_pending(store: MailStore, mailbox: Mailbox, validity: int) -> None:
+    """Повторяет установку флагов прочтения текущего поколения ящика."""
     for flag in await store.pending_flags(validity):
         if not await mark_processed_read(store, mailbox, flag["uid"], validity):
             break
@@ -465,7 +482,7 @@ async def poll_with_retry_delay(
         await poll(store, mailbox, processing, open_store, concurrency)
     except (SQLAlchemyError, ExceptionGroup):
         raise
-    except (OSError, imaplib.IMAP4.abort):
+    except (ImapReadError, OSError, imaplib.IMAP4.abort):
         failures += 1
         delay = retry_delay(failures)
         log.warning("Temporary mail connection failure; retry in %s seconds", delay, exc_info=True)

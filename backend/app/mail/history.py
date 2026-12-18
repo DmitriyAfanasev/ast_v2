@@ -83,6 +83,8 @@ async def history(
     minus_infinity = cast(literal("-infinity"), DateTime(timezone=True))
     received = func.coalesce(m.received_at, minus_infinity)
     keys = select(m.message_id, m.received_at, m.uid).where(*criteria)
+    dated_keys = keys.where(m.received_at.is_not(None))
+    undated_keys = keys.where(m.received_at.is_(None))
     if before is not None:
         anchor = aliased(MailMessage)
         cursor = (
@@ -90,17 +92,15 @@ async def history(
             .where(anchor.mailbox == mailbox, anchor.message_id == before)
             .scalar_subquery()
         )
-        keys = keys.where(tuple_(received, m.uid, m.message_id) < cursor)
+        # На датированных строках сравниваем непосредственно поля индекса.
+        dated_keys = dated_keys.where(tuple_(m.received_at, m.uid, m.message_id) < cursor)
+        undated_keys = undated_keys.where(tuple_(minus_infinity, m.uid, m.message_id) < cursor)
     # Сортируем две короткие страницы по индексу (mailbox, received_at DESC, uid DESC).
     # Обычный DESC ставит NULL первыми, а в истории они идут после датированных писем.
     order = (m.uid.desc(), m.message_id.desc())
-    dated = (
-        keys.where(m.received_at.is_not(None))
-        .order_by(m.received_at.desc(), *order)
-        .limit(limit + 1)
-    )
+    dated = dated_keys.order_by(m.received_at.desc(), *order).limit(limit + 1)
     if start is None:
-        undated = keys.where(m.received_at.is_(None)).order_by(*order).limit(limit + 1)
+        undated = undated_keys.order_by(*order).limit(limit + 1)
         candidates = dated.union_all(undated).subquery()
     else:
         candidates = dated.subquery()

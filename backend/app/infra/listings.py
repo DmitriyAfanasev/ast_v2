@@ -40,6 +40,56 @@ from app.services.photo_review import prepare_reviewed_photos
 log = logging.getLogger(__name__)
 
 
+REFERENCE_TIMEOUT_SECONDS = 25.0
+
+
+async def _reference_from(
+    provider: AutoRuProvider | DromProvider,
+    listing: CarListing,
+    filters: CarSearchFilters,
+) -> CarListing | None:
+    """Возвращает первую сопоставимую версию с достаточным оснащением одной площадки."""
+    try:
+        candidates = await provider.search(filters)
+    except (ProviderUnavailable, OSError, TimeoutError) as exc:
+        log.warning("Equipment reference search failed on %s: %s", provider.name, type(exc).__name__)
+        return None
+    for candidate in candidates[:6]:
+        if candidate.year != listing.year or not candidate.source_url:
+            continue
+        if matching_equipment_listing(listing, candidate):
+            return candidate
+        if candidate.extra.get("details_fetched_at"):
+            continue
+        try:
+            detail = await provider.get_listing_by_url(candidate.source_url)
+        except (ProviderUnavailable, OSError, TimeoutError):
+            continue
+        if matching_equipment_listing(listing, detail):
+            return detail
+    return None
+
+
+async def _find_reference(listing: CarListing, filters: CarSearchFilters) -> CarListing | None:
+    """Даёт обеим площадкам общий срок и предпочитает доступный результат Авто.ру."""
+    tasks = [
+        asyncio.create_task(_reference_from(provider, listing, filters))
+        for provider in (AutoRuProvider(), DromProvider())
+    ]
+    deadline = asyncio.get_running_loop().time() + REFERENCE_TIMEOUT_SECONDS
+    try:
+        for task in tasks:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if task in done and (candidate := task.result()) is not None:
+                return candidate
+        return None
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     """Проверяет DNS и соединяется с проверенным IP, сохраняя проверку TLS имени сайта."""
 
@@ -185,44 +235,15 @@ class DirectListingProcessor:
             year_to=listing.year,
             limit=20,
         )
-        providers = (AutoRuProvider(), DromProvider())
-        try:
-            async with asyncio.timeout(25):
-                for provider in providers:
-                    try:
-                        candidates = await provider.search(filters)
-                    except (ProviderUnavailable, OSError, TimeoutError) as exc:
-                        log.warning(
-                            "Equipment reference search failed on %s: %s", provider.name, exc
-                        )
-                        continue
-                    for candidate in candidates[:6]:
-                        if candidate.year != listing.year or not candidate.source_url:
-                            continue
-                        if not matching_equipment_listing(listing, candidate):
-                            try:
-                                candidate = await provider.get_listing_by_url(candidate.source_url)
-                            except (ProviderUnavailable, OSError, TimeoutError):
-                                continue
-                        if not matching_equipment_listing(listing, candidate):
-                            continue
-                        borrowed = [
-                            item.removesuffix(" (по каталогу)")
-                            for item in proposal_features(candidate)
-                        ]
-                        combined = clean_equipment([*listing.equipment, *borrowed])
-                        extra = {
-                            **listing.extra,
-                            "borrowed_equipment_source": candidate.source_url,
-                        }
-                        log.info(
-                            "Equipment supplemented from matching %s listing, source_id=%s",
-                            provider.name,
-                            candidate.external_id,
-                        )
-                        return listing.model_copy(update={"equipment": combined, "extra": extra})
-        except TimeoutError:
-            log.warning("Equipment reference search timed out")
+        candidate = await _find_reference(listing, filters)
+        if candidate is not None:
+            borrowed = [item.removesuffix(" (по каталогу)") for item in proposal_features(candidate)]
+            return listing.model_copy(
+                update={
+                    "equipment": clean_equipment([*listing.equipment, *borrowed]),
+                    "extra": {**listing.extra, "borrowed_equipment_source": candidate.source_url},
+                },
+            )
         raise QuoteError(
             "В объявлении недостаточно оснащения для КП. "
             "Добавьте минимум четыре подтверждённые опции вручную или повторите позже."

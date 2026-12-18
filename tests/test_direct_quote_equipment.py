@@ -1,5 +1,6 @@
 """Регрессии добора оснащения для КП по прямой ссылке."""
 
+import asyncio
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -69,7 +70,9 @@ async def test_sparse_direct_quote_borrows_labeled_equipment(
     )
     provider = Mock(name="auto_ru", search=AsyncMock(return_value=[reference]))
     monkeypatch.setattr("app.infra.listings.AutoRuProvider", Mock(return_value=provider))
-    monkeypatch.setattr("app.infra.listings.DromProvider", Mock())
+    monkeypatch.setattr(
+        "app.infra.listings.DromProvider", lambda: Mock(search=AsyncMock(return_value=[])),
+    )
     enriched = await DirectListingProcessor()._supplement_equipment(car())
     assert len(proposal_features(enriched)) >= 4
     assert enriched.extra["borrowed_equipment_source"] == reference.source_url
@@ -94,7 +97,9 @@ async def test_reference_search_opens_card_when_search_has_no_trim(
         get_listing_by_url=AsyncMock(return_value=reference),
     )
     monkeypatch.setattr("app.infra.listings.AutoRuProvider", Mock(return_value=provider))
-    monkeypatch.setattr("app.infra.listings.DromProvider", Mock())
+    monkeypatch.setattr(
+        "app.infra.listings.DromProvider", lambda: Mock(search=AsyncMock(return_value=[])),
+    )
     enriched = await DirectListingProcessor()._supplement_equipment(car())
     assert len(proposal_features(enriched)) >= 4
     provider.get_listing_by_url.assert_awaited_once_with(reference.source_url)
@@ -143,3 +148,24 @@ def test_borrowed_equipment_is_labeled_in_pdf() -> None:
     )
     text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages)
     assert "Оснащение аналогичной версии" in text
+
+
+async def test_slow_auto_ru_keeps_ready_drom_equipment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При исчерпании общего срока берёт уже подтверждённое оснащение Дрома."""
+    reference = car(
+        external_id="87654321",
+        source_url="https://auto.drom.ru/volkswagen/teramont/87654321.html",
+        equipment=["Климат-контроль", "Камера заднего вида", "Подогрев сидений", "Панорама"],
+    )
+
+    async def stalled(filters: object) -> None:
+        """Имитирует зависшую первую площадку."""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.infra.listings.REFERENCE_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("app.infra.listings.AutoRuProvider", lambda: Mock(search=stalled))
+    monkeypatch.setattr(
+        "app.infra.listings.DromProvider", lambda: Mock(search=AsyncMock(return_value=[reference])),
+    )
+    enriched = await DirectListingProcessor()._supplement_equipment(car())
+    assert enriched.extra["borrowed_equipment_source"] == reference.source_url

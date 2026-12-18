@@ -251,3 +251,69 @@ async def test_mobile_workspace_navigation_and_seller_search() -> None:
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         finally:
             await browser.close()
+
+
+async def test_editing_one_quote_preserves_other_equipment_counts() -> None:
+    """Сохранение КП обновляет его предупреждение без повторного чтения соседнего PDF."""
+    executable = os.getenv("TEST_PROFILE_CHROMIUM")
+    if not executable or not (DIST / "index.html").is_file():
+        pytest.skip("Нужны Chromium и сборка фронтенда")
+    quotes = [
+        {
+            "id": key,
+            "result_key": key + ".pdf",
+            "url": f"https://auto.drom.ru/audi/a8/{key}.html",
+            "platform": "drom",
+            "status": "ready",
+            "created_at": "2026-01-01T10:00:00Z",
+        }
+        for key in ("1", "2")
+    ]
+    reads = []
+
+    async def respond(route: Route) -> None:
+        """Подставляет две готовые заявки и ответы редактора без изменения реальных КП."""
+        url = urlsplit(route.request.url)
+        if url.hostname != "ast.test":
+            await route.abort()
+        elif url.path == "/api/auth/me":
+            await route.fulfill(
+                json={"id": "test", "email": "demo@example.org", "roles": [], "permissions": []},
+            )
+        elif url.path == "/api/quotes":
+            await route.fulfill(json={"items": quotes, "next_cursor": None})
+        elif url.path == "/api/quotes/quota":
+            await route.fulfill(json={"limit": 25, "remaining": 10})
+        elif url.path == "/api/quotes/equipment-warnings":
+            reads.append(url.query)
+            await route.fulfill(json={"counts": {"1": 0, "2": 3}})
+        elif url.path == "/api/quotes/1/equipment":
+            options = (
+                route.request.post_data_json["equipment"] if route.request.method == "PUT" else []
+            )
+            await route.fulfill(json={"version": "v1", "equipment": options})
+        elif url.path == "/quote":
+            await route.fulfill(path=DIST / "index.html")
+        elif url.path.startswith("/assets/"):
+            await route.fulfill(path=DIST / url.path.lstrip("/"))
+        else:
+            await route.abort()
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=executable)
+        try:
+            page = await browser.new_page()
+            page.set_default_timeout(5000)
+            await page.route("**/*", respond)
+            await page.goto(ORIGIN + "/quote")
+            await expect(page.get_by_text("Оснащение не заполнено")).to_be_visible()
+            previous = len(reads)
+            await page.get_by_role("button", name="Действия с PDF").first.click()
+            await page.get_by_role("button", name="Редактировать оснащение").click()
+            await page.get_by_role("dialog").get_by_label("Опции автомобиля").fill("Камера")
+            await page.get_by_role("button", name="Сохранить в PDF").click()
+            await expect(page.get_by_text("Мало опций · 1 из 8")).to_be_visible()
+            await expect(page.get_by_text("Мало опций · 3 из 8")).to_be_visible()
+            assert len(reads) == previous
+        finally:
+            await browser.close()

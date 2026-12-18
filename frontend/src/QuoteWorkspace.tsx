@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, request } from './api';
+import { useEquipmentCounts, useQuoteQuota } from './quoteHistory';
 import HistoryPagination from './HistoryPagination';
 import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import QuoteContactFields, { emptyQuoteContacts, type QuoteContacts } from './QuoteContactFields';
@@ -28,9 +29,7 @@ type Quote = {
   search_finished_at: string | null;
   processing_finished_at: string | null;
 };
-type EquipmentWarnings = { counts: Record<string, number> };
 type HistoryPage = { items: Quote[]; next_cursor: string | null };
-type QuoteQuota = { limit: number; remaining: number };
 
 const statusLabels: Record<QuoteStatus, string> = {
   queued: 'В очереди', processing: 'В работе', ready: 'Готово', failed: 'Ошибка',
@@ -135,14 +134,12 @@ export default function QuoteWorkspace() {
   const [retrying, setRetrying] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
   const [historyError, setHistoryError] = useState('');
-  const [equipmentCounts, setEquipmentCounts] = useState<Record<string, number>>({});
-  const equipmentRequest = useRef<AbortController | null>(null);
   const [pollError, setPollError] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [toast, setToast] = useState<QuoteToastMessage | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
-  const [quota, setQuota] = useState<QuoteQuota | null | 'unavailable'>();
-  const [quotaRevision, refreshQuota] = useReducer((revision: number) => revision + 1, 0);
+  const { quota, refreshQuota } = useQuoteQuota(sessionExpired, setSessionExpired);
+  const { equipmentCounts, setEquipmentCounts } = useEquipmentCounts(items, sessionExpired, setSessionExpired);
 
   async function loadHistory(cursors: (string | null)[] = [null]) {
     const before = cursors[cursors.length - 1];
@@ -164,36 +161,6 @@ export default function QuoteWorkspace() {
   }
 
   useEffect(() => { void loadHistory(); }, []);
-
-  useEffect(() => {
-    if (sessionExpired) return;
-    let activeRequest: AbortController | undefined;
-
-    async function loadQuota() {
-      activeRequest?.abort();
-      const controller = new AbortController();
-      activeRequest = controller;
-      try {
-        const quota = await request<QuoteQuota | null>('/api/quotes/quota', { signal: controller.signal });
-        if (!controller.signal.aborted) setQuota(quota);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (isUnauthorized(error)) setSessionExpired(true);
-        else setQuota('unavailable');
-      }
-    }
-
-    void loadQuota();
-    window.addEventListener('focus', loadQuota);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadQuota();
-    }, 60_000);
-    return () => {
-      activeRequest?.abort();
-      window.removeEventListener('focus', loadQuota);
-      window.clearInterval(timer);
-    };
-  }, [quotaRevision, sessionExpired]);
 
   const now = useHistoryClock(items.some(item => item.status === 'processing' && item.processing_started_at));
 
@@ -224,24 +191,7 @@ export default function QuoteWorkspace() {
     return () => { cancelled = true; stop(); };
   }, [pendingIds, sessionExpired]);
 
-  const readyIds = items.filter(item => item.status === 'ready' && item.result_key && equipmentCounts[item.id] === undefined).map(item => item.id).join(',');
-  useEffect(() => {
-    if (!readyIds || sessionExpired) return;
-    const controller = new AbortController();
-    equipmentRequest.current = controller;
-    const params = new URLSearchParams(readyIds.split(',').map(id => ['ids', id]));
-    request<EquipmentWarnings>(`/api/quotes/equipment-warnings?${params}`, { signal: controller.signal })
-      .then(result => {
-        if (!controller.signal.aborted) setEquipmentCounts(current => ({ ...current, ...result.counts }));
-      })
-      .catch(error => {
-        if (!controller.signal.aborted && isUnauthorized(error)) setSessionExpired(true);
-      });
-    return () => controller.abort();
-  }, [readyIds, sessionExpired]);
-
   function equipmentSaved(id: string, count: number) {
-    equipmentRequest.current?.abort();
     setEquipmentCounts(current => ({ ...current, [id]: count }));
     setToast({ title: 'Оснащение сохранено', detail: 'Откройте PDF заново, чтобы увидеть изменения.' });
   }

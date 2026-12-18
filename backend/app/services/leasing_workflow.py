@@ -569,6 +569,7 @@ async def prepare_offer(
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,
+    on_request: Callable[[CarSearchFilters], Awaitable[None]] | None = None,
 ) -> PreparedOffer | None:
     """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
 
@@ -585,6 +586,8 @@ async def prepare_offer(
         if result_cache is not None
         else await _extract_filters(text, settings)
     )
+    if on_request is not None:
+        await on_request(filters)
     trim_review = await _load_trim_review(trim_catalog, filters)
     names = _provider_names(settings)
     request = _OfferRequest(

@@ -43,7 +43,58 @@ x-worker-environment: &worker-environment
   HTTPS_PROXY:
   ALL_PROXY:
   NO_PROXY:
+x-ready: &ready
+  profiles: ["ready"]
+  build: .
+  init: true
+  logging: *log-rotation
+  restart: on-failure
+  environment: &ready-environment
+    <<: *database-environment
+    QUOTE_QUEUE_REDIS_URL: ${QUOTE_QUEUE_REDIS_URL:-redis://redis:6379/0}
+    LEASING_MARKUP_RUB:
+    LEASING_VAT_RATE:
+    READY_ROOT: /data/ready-input
+    READY_OUTPUT: /data/ready-output
+    READY_SCHEDULE:
+    READY_START: ${READY_START:-09:00}
+    READY_WEEKLY: ${READY_WEEKLY:-08:30}
+    READY_HTTP: ${READY_HTTP:-false}
+    READY_LIMIT: ${READY_LIMIT:-20}
+    READY_DEPTH: ${READY_DEPTH:-100}
+    READY_CHECKS: ${READY_CHECKS:-30}
+    READY_TIMEOUT: ${READY_TIMEOUT:-20}
+    READY_INTERVAL: ${READY_INTERVAL:-2}
+    READY_JOB_SECONDS: ${READY_JOB_SECONDS:-2400}
+    READY_SEARCH_SECONDS: ${READY_SEARCH_SECONDS:-150}
+    READY_DETAIL_SECONDS: ${READY_DETAIL_SECONDS:-60}
+    READY_DETAIL_BUDGET: ${READY_DETAIL_BUDGET:-240}
+    READY_PHOTO_LIMIT: ${READY_PHOTO_LIMIT:-5}
+    READY_ANALYSIS_LIMIT: ${READY_ANALYSIS_LIMIT:-3}
+    READY_TOKENS:
+  volumes:
+    - ./artifacts/ready-input:/data/ready-input:ro
+    - ./artifacts/ready-offers:/data/ready-output
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
 services:
+  ready_scheduler:
+    <<: *ready
+    command: ["/app/.venv/bin/python", "-m", "app.ready.cli", "scheduler"]
+  ready_worker:
+    <<: *ready
+    environment:
+      <<: [*ready-environment, *worker-environment]
+      AUTO_RU_BROWSER_PROFILE_PATH: /data/browser-profiles/auto-ru-ready
+      AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito-ready
+      BROWSER_ERROR_SCREENSHOT_DIR: ""
+    command: ["xvfb-run", "--auto-servernum", "/app/.venv/bin/python", "-m", "app.ready.cli", "worker"]
+    volumes:
+      - ./artifacts/ready-input:/data/ready-input:ro
+      - ./artifacts/ready-offers:/data/ready-output
+      - ready_browser_profiles:/data/browser-profiles
+      - codex_auth:/home/ast/.codex
   leasing:
     logging: *log-rotation
     build: .
@@ -188,3 +239,4 @@ volumes:
   quote_redis_data:
   quote_pdf_data:
   auto_ru_browser_profile:
+  ready_browser_profiles:

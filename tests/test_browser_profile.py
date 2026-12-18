@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.providers.base import ProviderUnavailable
-from app.providers.browser_profile import lock_browser_profile
+from app.providers.browser_profile import detail_timeout, lock_browser_profile
 from app.providers.playwright_pages import BrowserStartupError, auto_ru_browser_context
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
@@ -145,3 +145,27 @@ async def test_profile_cookie_survives_browser_restart(tmp_path: Path) -> None:
                         cookie["name"] == "profile_test" and cookie["value"] == "saved"
                         for cookie in cookies
                     )
+
+
+@pytest.mark.asyncio
+async def test_profile_wait_preserves_read_timeout(tmp_path: Path) -> None:
+    """Ожидание занятого профиля дольше лимита чтения не отменяет полезную работу."""
+    path = str(tmp_path / "shared")
+    waiting = asyncio.Event()
+
+    async def read_after_release() -> None:
+        """После получения доступа проверяет восстановление таймера."""
+        async with detail_timeout(0.1):
+            waiting.set()
+            async with lock_browser_profile(path):
+                acquired.set()
+                await asyncio.sleep(1)
+
+    acquired = asyncio.Event()
+    async with lock_browser_profile(path):
+        reader = asyncio.create_task(read_after_release())
+        await waiting.wait()
+        await asyncio.sleep(0.15)
+    with pytest.raises(TimeoutError):
+        await reader
+    assert acquired.is_set()

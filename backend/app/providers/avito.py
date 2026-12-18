@@ -47,7 +47,7 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.browser_diagnostics import log_search_request, screenshot_path
-from app.providers.browser_profile import lock_browser_profile
+from app.providers.browser_profile import lock_browser_profile, profile_slot
 
 log = logging.getLogger(__name__)
 CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
@@ -661,7 +661,7 @@ class AvitoProvider:
 
     async def _execute[T](self, operation: Callable[[], T]) -> T:
         """Последовательно выполняет операции в профиле и продлевает его срок простоя."""
-        async with self.request_lock:
+        async with profile_slot(self.request_lock):
             if self.closed:
                 raise ProviderUnavailable("Провайдер Авито уже закрыт")
             self.cancel_idle_close()

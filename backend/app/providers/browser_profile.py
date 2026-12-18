@@ -5,8 +5,9 @@ import logging
 import re
 import socket
 import sqlite3
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from app.providers.base import ProviderUnavailable
@@ -15,6 +16,54 @@ log = logging.getLogger(__name__)
 _WORKER_PROFILE = Path("/data/browser-profiles/auto-ru")
 _AVITO_PROFILE = Path("/data/browser-profiles/avito")
 _AVITO_MAIL_PROFILE = Path("/data/browser-profiles/avito-mail")
+
+
+_detail_timer: ContextVar[asyncio.Timeout | None] = ContextVar("detail_timer", default=None)
+
+
+@asynccontextmanager
+async def detail_timeout(seconds: float) -> AsyncIterator[None]:
+    """Ограничивает чтение карточки без времени ожидания занятого профиля."""
+    async with asyncio.timeout(seconds) as timer:
+        token = _detail_timer.set(timer)
+        started = asyncio.get_running_loop().time()
+        try:
+            yield
+        finally:
+            _detail_timer.reset(token)
+            elapsed = asyncio.get_running_loop().time() - started
+            deadline = timer.when()
+            wait = deadline - started - seconds if deadline is not None else 0
+            log.info("Карточка profile_wait_seconds=%.3f work_seconds=%.3f", wait, elapsed - wait)
+
+
+@contextmanager
+def _profile_wait() -> Iterator[None]:
+    """Приостанавливает только локальный таймер, оставляя в силе отмену и срок письма."""
+    timer = _detail_timer.get()
+    deadline = timer.when() if timer else None
+    if timer is None or deadline is None or timer.expired():
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    timer.reschedule(None)
+    try:
+        yield
+    finally:
+        timer.reschedule(deadline + loop.time() - started)
+
+
+@asynccontextmanager
+async def profile_slot(lock: asyncio.Lock) -> AsyncIterator[None]:
+    """Ждёт освобождения профиля Авито не дольше межпроцессного лимита."""
+    with _profile_wait():
+        async with asyncio.timeout(90):
+            await lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _recover_worker_profile(directory: Path) -> None:
@@ -76,7 +125,8 @@ async def lock_browser_profile(
                 if asyncio.get_running_loop().time() >= deadline:
                     raise ProviderUnavailable("Профиль браузера занят") from exc
                 try:
-                    await asyncio.sleep(0.25)
+                    with _profile_wait():
+                        await asyncio.sleep(0.25)
                 except asyncio.CancelledError:
                     log.warning("Запрос отменён во время ожидания профиля")
                     raise

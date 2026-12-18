@@ -19,6 +19,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
+from app.providers.browser_profile import detail_timeout
 from app.providers.registry import detail_batch
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
@@ -190,10 +191,8 @@ async def _load_detail(
     try:
         for attempt in range(2):
             try:
-                async with semaphore:
-                    detail = await asyncio.wait_for(
-                        provider.get_listing(listing.external_id), timeout=45
-                    )
+                async with semaphore, detail_timeout(45):
+                    detail = await provider.get_listing(listing.external_id)
                 break
             except (ProviderAccessRestricted, ProviderRequestRejected):
                 raise

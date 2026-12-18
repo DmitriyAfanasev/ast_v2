@@ -36,7 +36,7 @@ from app.providers.base import (
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import catalog_model_path
-from app.providers.registry import detail_batch, get_provider
+from app.providers.registry import PROVIDER_ALIASES, detail_batch, get_provider, request_providers
 from app.quotes.ports import Cache
 from app.services.equipment_reference_cache import save_equipment_reference
 from app.services.leasing_selection import (
@@ -66,7 +66,6 @@ from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
 PROVIDER_LABELS = {"auto_ru": "Auto.ru", "drom": "Дром", "avito": "Авито", "codex": "Codex"}
-PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
 
@@ -1427,6 +1426,7 @@ async def prepare_offer(
             )
     names = _provider_names(settings)
     cards = _OfferCards()
+    provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None
 
     async def try_results(

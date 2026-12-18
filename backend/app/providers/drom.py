@@ -21,6 +21,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
+    remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
@@ -165,9 +166,12 @@ class DromProvider:
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
         self._search_html = ""
+        self.search_pages: dict[str, str] | None = None
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
         """Загружает страницу выдачи или объявления и разбирает её."""
+        if not detail and self.search_pages is not None and url in self.search_pages:
+            return self._parse_listings(self.search_pages[url], url, detail=False)
         if not detail:
             log_search_request("drom", url)
         settings = get_settings() if self._transport is None else None
@@ -254,6 +258,7 @@ class DromProvider:
         """Разбирает HTML и запоминает ссылки и пагинацию."""
         if not detail and is_empty_search(html, provider="drom"):
             self._search_html = html
+            remember_search_page(self.search_pages, url, html)
             self._next_pages.pop(url, None)
             return []
         listings = parse_drom_html(
@@ -263,6 +268,7 @@ class DromProvider:
         )
         if not detail:
             self._search_html = html
+            remember_search_page(self.search_pages, url, html)
             parts = urlsplit(url)
             base_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
             match = re.fullmatch(

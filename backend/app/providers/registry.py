@@ -1,5 +1,6 @@
 """Providers available to the standalone leasing worker."""
 
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 
 from app.providers.auto_ru import AutoRuProvider
@@ -10,9 +11,12 @@ from app.providers.codex_search import CodexSearchProvider
 from app.providers.drom import DromProvider
 
 
+PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
+
+
 def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
     """Возвращает провайдера по каноническому имени площадки."""
-    name = {"auto.ru": "auto_ru", "autoru": "auto_ru"}.get(name, name)
+    name = PROVIDER_ALIASES.get(name, name)
     if name == "avito":
         return AvitoSearchProvider(avito)
     providers: dict[str, type[Provider]] = {
@@ -29,3 +33,17 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
 def detail_batch(provider: Provider) -> AbstractAsyncContextManager[None]:
     """Объединяет загрузки одного источника на время обработки его выдачи."""
     return provider.batch() if isinstance(provider, AutoRuProvider) else nullcontext()
+
+
+def request_providers(factory: Callable[[str], Provider]) -> Callable[[str], Provider]:
+    """Делит успешные страницы выдачи только между попытками одного письма."""
+    pages: dict[str, str] = {}
+
+    def create(name: str) -> Provider:
+        """Сохраняет независимые индексы карточек каждого этапа."""
+        provider = factory(name)
+        if isinstance(provider, (AutoRuProvider, DromProvider)):
+            provider.search_pages = pages
+        return provider
+
+    return create

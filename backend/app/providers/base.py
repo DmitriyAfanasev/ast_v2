@@ -147,3 +147,12 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
 
 
 ListingProvider = Provider
+
+
+def remember_search_page(pages: dict[str, str] | None, url: str, html: str) -> None:
+    """Ограничивает объём кэша выдачи заявки шестью миллионами символов."""
+    if pages is None or len(html) > 6_000_000:
+        return
+    while pages and sum(map(len, pages.values())) + len(html) > 6_000_000:
+        pages.pop(next(iter(pages)))
+    pages[url] = html

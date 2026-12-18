@@ -145,7 +145,10 @@ async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.Mon
             text="<h2>Ничего не найдено</h2>",
         )
 
-    filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
+    # Снятие пожелания по салону не меняет URL и не требует ещё одного запроса.
+    filters = CarSearchFilters(
+        brand="Toyota", model="Fortuner", year_from=2026, interior_colors=["white"],
+    )
     monkeypatch.setattr(
         "app.services.leasing_workflow.extract_request",
         AsyncMock(return_value=filters),

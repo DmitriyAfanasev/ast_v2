@@ -18,6 +18,7 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
+    remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
 from app.providers.city_routes import search_city_pages
@@ -153,6 +154,7 @@ class AutoRuProvider:
         self._visible_browser = VisibleAutoRuLoader()
         self._urls: dict[str, str] = {}
         self._search_html = ""
+        self.search_pages: dict[str, str] | None = None
 
     def batch(self) -> AbstractAsyncContextManager[None]:
         """Ограничивает жизнь общего браузера серией загрузок одной заявки."""
@@ -161,6 +163,8 @@ class AutoRuProvider:
     async def fetch_listings(self, url: str) -> list[CarListing]:
         """Загружает страницу через Playwright, Selenium или HTTP и разбирает карточки."""
         is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
+        if is_search and self.search_pages is not None and url in self.search_pages:
+            return self._parse_listings(self.search_pages[url], page_url=url)
         if is_search:
             log_search_request("auto_ru", url)
         if self._transport is None and get_settings().auto_ru_transport == "playwright":
@@ -267,9 +271,13 @@ class AutoRuProvider:
         if not re.search(r"/cars/(?:new/group|used/sale)/", path) and is_empty_search(
             html, provider="auto_ru"
         ):
+            if page_url:
+                remember_search_page(self.search_pages, page_url, html)
             log.info("Auto.ru search page recognized as empty")
             return []
         listings = parse_auto_ru_html(html, page_url=page_url)
+        if page_url and not re.search(r"/cars/(?:new/group|used/sale)/", path):
+            remember_search_page(self.search_pages, page_url, html)
         for listing in listings:
             if catalog_specs and listing.source_url == page_url:
                 existing = listing.extra.get("catalog_specs")

@@ -30,10 +30,8 @@ from app.services.leasing_selection import (
     LeasingCandidate,
     apply_mileage_default,
     final_price,
-    listing_vat,
     matches_required_evidence,
     offer_search_attempts,
-    preference_score,
     score_listing,
     select_candidate,
     use_default_color_priority,
@@ -57,6 +55,7 @@ from app.services.offer_cards import (
     _OfferCards,
     _outside_publication_period,
     _rejection_reasons,
+    _verified_candidate,
 )
 from app.services.offer_diagnostics import (
     OfferDiagnostics,
@@ -329,12 +328,11 @@ async def _refresh_candidate(
             fresh, reason=describe_filter_rejection(reasons)
         )
         return None
-    score = preference_score(fresh, filters)
     refusal = matches_required_evidence(fresh, filters)
     if refusal and (refusal != "interior_color_unconfirmed" or not fresh.photos):
         diagnostics.observe(fresh, reason=describe_interior_rejection(refusal))
         return None
-    updated = LeasingCandidate(fresh, listing_vat(fresh), score)
+    updated = _verified_candidate(fresh, filters)
     if filters.budget_rub is not None and request.price(updated) > filters.budget_rub:
         diagnostics.observe(fresh, reason="После обновления цена превысила бюджет.")
         return None

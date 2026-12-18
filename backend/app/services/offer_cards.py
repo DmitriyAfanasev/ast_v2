@@ -335,6 +335,19 @@ def _rejection_reasons(listing: CarListing, filters: CarSearchFilters) -> list[s
     return list(dict.fromkeys(listing_rejections(listing, filters)))
 
 
+def _verified_candidate(listing: CarListing, filters: CarSearchFilters) -> LeasingCandidate:
+    """Рассчитывает признаки прошедшей фильтры машины только по проверенной версии."""
+    if filters.vehicle_condition == "new" and listing.mileage_km is not None:
+        listing = listing.model_copy(
+            update={"extra": {**listing.extra, "considered_new_by_mileage": True}},
+        )
+    elif "considered_new_by_mileage" in listing.extra:
+        extra = dict(listing.extra)
+        extra.pop("considered_new_by_mileage")
+        listing = listing.model_copy(update={"extra": extra})
+    return LeasingCandidate(listing, listing_vat(listing), preference_score(listing, filters))
+
+
 def _eligible_candidates(
     details: Sequence[CarListing],
     filters: CarSearchFilters,
@@ -369,17 +382,8 @@ def _eligible_candidates(
                 reasons,
             )
             continue
-        if filters.vehicle_condition == "new" and listing.mileage_km is not None:
-            listing = listing.model_copy(
-                update={
-                    "extra": {
-                        **listing.extra,
-                        "considered_new_by_mileage": True,
-                    }
-                }
-            )
-        score = preference_score(listing, filters)
-        item = LeasingCandidate(listing, listing_vat(listing), score)
+        item = _verified_candidate(listing, filters)
+        listing = item.listing
         evidence_failure = matches_required_evidence(listing, filters)
         if evidence_failure == "interior_color_unconfirmed" and listing.photos:
             log.info(
@@ -411,7 +415,7 @@ def _eligible_candidates(
             listing.source,
             listing.external_id,
             listing.source_url,
-            score,
+            item.score,
             listing.price,
             item.vat,
             total,

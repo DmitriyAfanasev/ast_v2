@@ -165,9 +165,12 @@ async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.Mon
 
 
 @pytest.mark.usefixtures("offline_engine_catalog")
-@pytest.mark.parametrize("mileage", [100, None])
+@pytest.mark.parametrize(
+    ("initial", "mileage"), [(100, 100), (None, None), (100, None), (None, 100)],
+)
 async def test_workflow_marks_new_only_for_known_low_mileage(
     monkeypatch: pytest.MonkeyPatch,
+    initial: int | None,
     mileage: int | None,
 ) -> None:
     """Допускает обе машины, но помечает новой только машину с подтверждённым малым пробегом."""
@@ -187,8 +190,9 @@ async def test_workflow_marks_new_only_for_known_low_mileage(
         extra={"vehicle_condition": "used"} if mileage is not None else {},
     )
     provider = AsyncMock()
-    provider.search.return_value = [listing]
-    provider.get_listing.return_value = listing
+    summary = listing.model_copy(update={"mileage_km": initial})
+    provider.search.return_value = [summary]
+    provider.get_listing.side_effect = [summary, listing]
     render = Mock(return_value=b"pdf")
     monkeypatch.setattr(
         "app.services.leasing_workflow.extract_request",

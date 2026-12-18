@@ -18,3 +18,23 @@ export function useHistoryClock(active: boolean): number {
   }, [active]);
   return now;
 }
+
+
+export function pollVisible(refresh: () => Promise<void>): () => void {
+  let pending = false;
+  const tick = async () => {
+    if (pending || document.visibilityState !== 'visible') return;
+    pending = true;
+    try {
+      await refresh();
+    } finally {
+      pending = false;
+    }
+  };
+  const timer = window.setInterval(tick, 5000);
+  document.addEventListener('visibilitychange', tick);
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', tick);
+  };
+}

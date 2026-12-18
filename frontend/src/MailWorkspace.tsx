@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
-import { elapsed, useHistoryClock } from './historyTiming';
+import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import Icon from './WorkspaceIcon';
 import './mail.css';
 
@@ -161,10 +161,7 @@ export default function MailWorkspace() {
     if (!activeHistory || loading || navigating || busyMessageId || sessionExpired) return;
     const historySignal = historyRequest.current?.signal;
     const controller = new AbortController();
-    let inFlight = false;
-    const timer = window.setInterval(async () => {
-      if (inFlight) return;
-      inFlight = true;
+    const stop = pollVisible(async () => {
       try {
         const next = await request<MailPage>(mailHistoryUrl(day, currentCursor), { signal: controller.signal });
         if (!controller.signal.aborted && !historySignal?.aborted) {
@@ -176,11 +173,9 @@ export default function MailWorkspace() {
           if (value instanceof ApiError && value.status === 401) setSessionExpired(true);
           else setPollError(true);
         }
-      } finally {
-        inFlight = false;
       }
-    }, 5000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    });
+    return () => { controller.abort(); stop(); };
   }, [activeHistory, currentCursor, day, loading, navigating, busyMessageId, sessionExpired]);
 
   async function loadPage(cursors: (string | null)[]) {

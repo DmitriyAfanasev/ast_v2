@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
-import { elapsed, useHistoryClock } from './historyTiming';
+import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import QuoteContactFields, { emptyQuoteContacts, type QuoteContacts } from './QuoteContactFields';
 import QuoteDocumentActions from './QuoteDocumentActions';
 import QuoteToast, { type QuoteToastMessage } from './QuoteToast';
@@ -136,7 +136,6 @@ export default function QuoteWorkspace() {
   const [formError, setFormError] = useState('');
   const [historyError, setHistoryError] = useState('');
   const [equipmentCounts, setEquipmentCounts] = useState<Record<string, number>>({});
-  const [equipmentRevision, refreshEquipment] = useReducer((revision: number) => revision + 1, 0);
   const equipmentRequest = useRef<AbortController | null>(null);
   const [pollError, setPollError] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -155,7 +154,7 @@ export default function QuoteWorkspace() {
       setNextCursor(page.next_cursor);
       setPageCursors(cursors);
       setPollError(false);
-      refreshEquipment();
+      setEquipmentCounts({});
     } catch (error) {
       if (isUnauthorized(error)) setSessionExpired(true);
       else setHistoryError(messageFor(error));
@@ -202,10 +201,7 @@ export default function QuoteWorkspace() {
   useEffect(() => {
     if (!pendingIds || sessionExpired) return;
     let cancelled = false;
-    let inFlight = false;
-    const timer = window.setInterval(async () => {
-      if (inFlight) return;
-      inFlight = true;
+    const stop = pollVisible(async () => {
       const ids = pendingIds.split(',');
       const batches = Array.from({ length: Math.ceil(ids.length / 50) }, (_, index) => ids.slice(index * 50, (index + 1) * 50));
       const results = await Promise.allSettled(batches.map(batch => {
@@ -224,12 +220,11 @@ export default function QuoteWorkspace() {
         setPollError(failed);
         setItems(current => current.map(item => updates.get(item.id) ?? item));
       }
-      inFlight = false;
-    }, 5000);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    });
+    return () => { cancelled = true; stop(); };
   }, [pendingIds, sessionExpired]);
 
-  const readyIds = items.filter(item => item.status === 'ready' && item.result_key).map(item => item.id).join(',');
+  const readyIds = items.filter(item => item.status === 'ready' && item.result_key && equipmentCounts[item.id] === undefined).map(item => item.id).join(',');
   useEffect(() => {
     if (!readyIds || sessionExpired) return;
     const controller = new AbortController();
@@ -237,18 +232,17 @@ export default function QuoteWorkspace() {
     const params = new URLSearchParams(readyIds.split(',').map(id => ['ids', id]));
     request<EquipmentWarnings>(`/api/quotes/equipment-warnings?${params}`, { signal: controller.signal })
       .then(result => {
-        if (!controller.signal.aborted) setEquipmentCounts(result.counts);
+        if (!controller.signal.aborted) setEquipmentCounts(current => ({ ...current, ...result.counts }));
       })
       .catch(error => {
         if (!controller.signal.aborted && isUnauthorized(error)) setSessionExpired(true);
       });
     return () => controller.abort();
-  }, [readyIds, equipmentRevision, sessionExpired]);
+  }, [readyIds, sessionExpired]);
 
   function equipmentSaved(id: string, count: number) {
     equipmentRequest.current?.abort();
     setEquipmentCounts(current => ({ ...current, [id]: count }));
-    refreshEquipment();
     setToast({ title: 'Оснащение сохранено', detail: 'Откройте PDF заново, чтобы увидеть изменения.' });
   }
 

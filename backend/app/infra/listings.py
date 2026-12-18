@@ -31,7 +31,6 @@ from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
 from app.quotes.links import resolve_link as resolve_link
 from app.quotes.models import PreparedQuote, QuoteBranding, QuoteError, QuoteStage, VehicleInfo
 from app.quotes.ports import Cache, ReportStage
-from app.ready.capture import DemandCapture
 from app.services.cover_cache import CoverCache
 from app.services.equipment_enrichment import MIN_PROPOSAL_FEATURES, matching_equipment_listing
 from app.services.equipment_reference_cache import read_equipment_reference
@@ -128,24 +127,12 @@ class DirectListingProcessor:
         cover_cache: CoverCache | None = None,
         reference_cache: Cache | None = None,
         analysis_cache: Cache | None = None,
-        capture: DemandCapture | None = None,
     ) -> None:
         """Принимает адаптер Авито и кеши обложек и проверенного оснащения."""
         self._avito = avito
         self.cover_cache = cover_cache
         self.reference_cache = reference_cache
         self.analysis_cache = analysis_cache
-        self.capture = capture
-
-    def with_capture(self, capture: DemandCapture) -> "DirectListingProcessor":
-        """Привязывает обработчик к одной заявке без изменения общих ресурсов."""
-        return DirectListingProcessor(
-            avito=self._avito,
-            cover_cache=self.cover_cache,
-            reference_cache=self.reference_cache,
-            analysis_cache=self.analysis_cache,
-            capture=capture,
-        )
 
     async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
@@ -282,8 +269,6 @@ class DirectListingProcessor:
         if actual_platform != platform:
             raise QuoteError("Площадка ссылки не совпадает с заявкой")
         listing = await self._load_listing(canonical, platform)
-        if self.capture:
-            await self.capture.web(listing)
         if not listing.brand or not listing.model:
             raise QuoteError("В объявлении недостаточно данных об автомобиле")
         if manual_price_rub is None and (listing.price <= 0 or listing.currency != "RUB"):

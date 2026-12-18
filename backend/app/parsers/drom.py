@@ -81,7 +81,6 @@ def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
     offer = node.get("offers", node)
     if not isinstance(offer, dict):
         raise InvalidListing("Drom: некорректная цена объявления")
-    availability = str(offer.get("availability") or "").rsplit("/", 1)[-1].casefold()
     url = validate_listing_url(offer.get("url", node.get("url", "")))
     path = urlsplit(url).path.strip("/").split("/")
     brand = node.get("brand")
@@ -114,11 +113,7 @@ def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
             "method": "public_html",
             "verification": "seller_claims_unverified",
         },
-        "extra": {
-            "country_assumption": "seller_market",
-            "physical_location_verified": False,
-            **({LISTING_IN_STOCK_FIELD: True} if availability == "instock" else {}),
-        },
+        "extra": {"country_assumption": "seller_market", "physical_location_verified": False},
     }
 
 

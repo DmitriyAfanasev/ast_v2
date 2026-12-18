@@ -63,19 +63,9 @@ AVITO_CHECK_PATHS = frozenset(
 class AvitoAccessRestricted(ProviderAccessRestricted):
     """Различает ограничение запросов и проверку браузера по ответу Авито."""
 
-    def __init__(self, status_code: int, retry_after: str | None = None) -> None:
-        """Сохраняет HTTP-статус и срок ожидания без содержимого страницы."""
-        super().__init__(
-            f"Авито ограничило доступ (HTTP {status_code})",
-            status_code=status_code,
-            retry_after=retry_after,
-        )
-
-    @classmethod
-    def from_page(cls, page: Response) -> "AvitoAccessRestricted":
-        """Учитывает регистр заголовков ответа браузера."""
-        headers = getattr(page, "headers", {}) or {}
-        return cls(page.status, headers.get("retry-after") or headers.get("Retry-After"))
+    def __init__(self, status_code: int) -> None:
+        """Сохраняет только HTTP-статус без содержимого страницы."""
+        super().__init__(f"Авито ограничило доступ (HTTP {status_code})", status_code=status_code)
 
 
 def validate_listing_response(page: Response, url: str, *, after_check: bool = False) -> None:
@@ -93,7 +83,7 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
             "Авито ограничило загрузку объявления",
             extra={"event_fields": {"platform": "avito", "http_status": page.status}},
         )
-        raise AvitoAccessRestricted.from_page(page)
+        raise AvitoAccessRestricted(page.status)
     if page.status >= 500 or page.status == 408:
         raise ProviderUnavailable("Авито временно недоступно")
     if after_check and page.status != 200 and not page.css(CARD_MARKERS):
@@ -101,7 +91,7 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
             "Проверка Авито не открыла карточку объявления",
             extra={"event_fields": {"platform": "avito", "http_status": page.status}},
         )
-        raise AvitoAccessRestricted.from_page(page)
+        raise AvitoAccessRestricted(page.status)
     if (
         (not after_check and page.status != 200)
         or re.search(r"объявление (?:удалено|закрыто|не найдено|снято)", heading, re.I)
@@ -264,7 +254,6 @@ class AvitoBrowser:
         """Запоминает параметры запуска браузера и проверки доступа."""
         self.settings = settings
         self.check_access = AvitoCheck(attempts=settings.avito_check_attempts)
-        self.stop_on_restriction = False
         self.check_statistics = CheckStatistics()
         self.session: StealthySession | None = None
         self.headless = settings.browser_headless
@@ -396,9 +385,6 @@ class AvitoBrowser:
                 if not self.check_access.is_search_restricted(tab):
                     filter_results(tab)
                     return
-                if self.stop_on_restriction:
-                    action_error = ProviderAccessRestricted("Авито запросило проверку доступа")
-                    return
                 check = checks.enter_context(self.check_statistics.track("automatic"))
                 if self.check_access.is_check_required(tab):
                     log.info(
@@ -421,8 +407,6 @@ class AvitoBrowser:
             try:
                 session = self.get_or_open_session()
                 page = session.fetch(url, page_action=verify_search)
-                if isinstance(action_error, ProviderAccessRestricted):
-                    raise AvitoAccessRestricted.from_page(page)
                 if action_error is not None:
                     raise action_error
             except ProviderUnavailable:
@@ -431,7 +415,7 @@ class AvitoBrowser:
                 self.close_session()
                 raise ProviderUnavailable("Не удалось загрузить выдачу Авито") from exc
             if result is not None and result is not CheckResult.SUCCESS:
-                raise AvitoAccessRestricted.from_page(page)
+                raise AvitoAccessRestricted(page.status)
             return self._parse_search_response(page, url, applied)
 
     def _parse_search_response(
@@ -447,7 +431,7 @@ class AvitoBrowser:
                 "Авито ограничило доступ к поиску",
                 extra={"event_fields": {"platform": "avito", "http_status": page.status}},
             )
-            raise AvitoAccessRestricted.from_page(page)
+            raise AvitoAccessRestricted(page.status)
         if page.status >= 500 or page.status == 408 or page.url.startswith("chrome-error:"):
             raise ProviderUnavailable("Авито временно недоступно")
         if page.status != 200:
@@ -502,8 +486,6 @@ class AvitoBrowser:
         try:
             validate_listing_response(page, url)
         except AvitoAccessRestricted as restriction:
-            if self.stop_on_restriction:
-                raise
             return self.retry_in_visible_browser(url, gallery_urls, restriction)
         return parse_avito_listing(
             page,
@@ -610,10 +592,9 @@ class AvitoBrowser:
 class AvitoProvider:
     """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
 
-    def __init__(self, settings: Settings, *, stop_on_restriction: bool = False) -> None:
+    def __init__(self, settings: Settings) -> None:
         """Создаёт выделенный поток. Браузер запускается при первой заявке."""
         self.browser = AvitoBrowser(settings)
-        self.browser.stop_on_restriction = stop_on_restriction
         self.profile_path = str(settings.avito_browser_profile_path.expanduser())
         self.idle_seconds = settings.avito_session_idle_seconds
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="avito-browser")

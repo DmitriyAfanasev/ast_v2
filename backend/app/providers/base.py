@@ -51,18 +51,6 @@ class ProviderRequestRejected(ProviderUnavailable):
 class ProviderAccessRestricted(ProviderUnavailable):
     """Останавливает автоматические повторы до восстановления доступа."""
 
-    def __init__(
-        self,
-        message: str = "",
-        *,
-        status_code: int | None = None,
-        reason: ProviderFailure = ProviderFailure.UNAVAILABLE,
-        retry_after: str | None = None,
-    ) -> None:
-        """Передаёт HTTP-статус и срок ожидания без сохранения ответа площадки."""
-        super().__init__(message, status_code=status_code, reason=reason)
-        self.retry_after = retry_after
-
 
 class Provider(Protocol):
     """Описывает поиск и импорт объявлений площадки."""

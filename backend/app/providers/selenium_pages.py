@@ -137,14 +137,13 @@ class SeleniumPageLoader:
             )
         self.check_http_status(status)
 
-    def check_http_status(self, status: int | None, retry_after: str | None = None) -> None:
+    def check_http_status(self, status: int | None) -> None:
         """Различает ограничение доступа, отказ в запросе и недоступность площадки."""
         if status in {401, 403, 429, 439}:
             raise ProviderAccessRestricted(
                 f"{self.label} ограничил доступ (HTTP {status})",
                 status_code=status,
                 reason=ProviderFailure.HTTP,
-                retry_after=retry_after,
             )
         if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(

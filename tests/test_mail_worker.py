@@ -186,6 +186,8 @@ def test_partial_smtp_refusal_is_not_success_or_safe_to_retry(
 @pytest.mark.asyncio
 async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     remaining = deque(range(1, 6))
+    third_started = asyncio.Event()
+    sent = asyncio.Event()
     active_sessions = set()
     seen = []
     peak = 0
@@ -215,16 +217,27 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
         assert store.session not in active_sessions
         active_sessions.add(store.session)
         peak = max(peak, len(active_sessions))
+        if claim.message.uid == 1:
+            await third_started.wait()
+            await sent.wait()
+        if claim.message.uid == 3:
+            third_started.set()
         await asyncio.sleep(0)
         seen.append(claim.message.uid)
         active_sessions.remove(store.session)
 
-    async def send_queued_replies(*args):
-        assert not active_sessions
+    async def send_queued_replies(sender, mailbox):
+        assert sender.session not in active_sessions
+        if 2 in seen and 1 not in seen:
+            sent.set()
 
     monkeypatch.setattr(worker, "process_message", process_message)
     monkeypatch.setattr(worker, "send_queued_replies", send_queued_replies)
-    await worker.process_pending(Store(None, None), None, VALIDITY, None, open_store, 2)
+    processing = worker.MailProcessing(
+        Settings(_env_file=None), worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+    )
+    async with asyncio.timeout(3):
+        await worker.process_pending(Store(None, None), None, VALIDITY, processing, open_store, 2)
     assert peak == 2
     assert sorted(seen) == list(range(1, 6))
 

@@ -365,12 +365,62 @@ async def process_pending(
                 await monitor_cancellation(task, claim, open_store)
             return True
 
-    while True:
-        async with asyncio.TaskGroup() as tasks:
-            pending = [tasks.create_task(process_next()) for _ in range(concurrency)]
-        if not any(task.result() for task in pending):
-            return
-        await send_queued_replies(store, mailbox)
+    ready = asyncio.Event()
+    finished = False
+
+    async def send_ready() -> None:
+        """Последовательно отправляет ответы через выделенную сессию, пока идёт поиск."""
+        while True:
+            await ready.wait()
+            ready.clear()
+            final_pass = finished
+            await send_queued_replies(store, mailbox)
+            if final_pass:
+                return
+
+    interval = processing.settings.mail_poll_interval_seconds
+    deadline = monotonic() + interval
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(send_ready())
+        active = {tasks.create_task(process_next()) for _ in range(concurrency)}
+        while active:
+            done, active = await asyncio.wait(
+                active, timeout=max(0.0, deadline - monotonic()), return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in done:
+                if task.result():
+                    ready.set()
+                    active.add(tasks.create_task(process_next()))
+            if active and monotonic() >= deadline:
+                async with open_store() as inbox:
+                    try:
+                        await _receive_pending(inbox, mailbox, validity)
+                    except (OSError, imaplib.IMAP4.error):
+                        log.warning("Сбой IMAP во время подбора, повторим при следующем опросе")
+                    else:
+                        for _ in range(concurrency - len(active)):
+                            active.add(tasks.create_task(process_next()))
+                deadline = monotonic() + interval
+        finished = True
+        ready.set()
+
+
+async def _receive_pending(
+    store: MailStore,
+    mailbox: Mailbox,
+    expected_validity: int,
+    cursor: int | None = None,
+) -> None:
+    """Принимает письма во время длительного поиска, проверяя поколение ящика до записи."""
+    if cursor is None:
+        validity, cursor = await store.cursor()
+        if validity != expected_validity or cursor is None:
+            raise StateConflict("Курсор почтового ящика изменился")
+    current, messages = await asyncio.to_thread(mailbox.read_after, cursor)
+    if current != expected_validity:
+        raise StateConflict("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
+    await store.ingest(current, messages)
+    log.info("Mail check: cursor UID %s, new messages %s", cursor, len(messages))
 
 
 async def poll(
@@ -389,10 +439,8 @@ async def poll(
         return
     if cursor is None:
         raise StateConflict("Курсор почтового ящика повреждён")
-    validity, messages = await asyncio.to_thread(mailbox.read_after, cursor)
-    if validity != expected_validity:
-        raise StateConflict("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
-    await store.ingest(validity, messages)
+    validity = expected_validity
+    await _receive_pending(store, mailbox, validity, cursor)
     await send_queued_replies(store, mailbox)
     for copy in await store.pending_copies():
         outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(
@@ -400,7 +448,6 @@ async def poll(
         )
         if not await archive_reply(store, mailbox, outgoing):
             break
-    log.info("Mail check: cursor UID %s, new messages %s", cursor, len(messages))
     await process_pending(store, mailbox, validity, processing, open_store, concurrency)
     for flag in await store.pending_flags(validity):
         if not await mark_processed_read(store, mailbox, flag["uid"], validity):

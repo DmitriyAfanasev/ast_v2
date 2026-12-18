@@ -20,7 +20,7 @@ async def test_first_front_before_side_and_cache(
 ) -> None:
     """Повторяет первый кадр при следах ретуши и сохраняет только принятую обложку."""
     images = {"front": photo("red"), "side": photo("blue"), "other": photo("yellow")}
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: images[urls[0]])
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: images[urls[0]])
     front = PhotoReview(
         cover=True,
         cover_certain=True,
@@ -81,7 +81,7 @@ async def test_retry_sign_before_editing_details(
     front, extra = photo("red"), photo("yellow")
     monkeypatch.setattr(
         "app.services.photo_review.proposal_photo",
-        lambda urls: {"front": front, "detail": extra}[urls[0]],
+        lambda urls, *_: {"front": front, "detail": extra}[urls[0]],
     )
     cover = PhotoReview(
         cover=True,
@@ -139,7 +139,7 @@ async def test_alternative_exterior_before_interior(monkeypatch: pytest.MonkeyPa
     images = [photo(color) for color in ("red", "yellow", "blue")]
     monkeypatch.setattr(
         "app.services.photo_review.proposal_photo",
-        lambda urls: images[int(urls[0])],
+        lambda urls, *_: images[int(urls[0])],
     )
     front = PhotoReview(
         cover=True,

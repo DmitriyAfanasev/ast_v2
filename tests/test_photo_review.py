@@ -50,7 +50,7 @@ async def test_excluded_seat_color_skips_photo_retouch(monkeypatch: pytest.Monke
         interior_color="red",
     )
     retouch = AsyncMock()
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: images[urls[0]])
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: images[urls[0]])
     monkeypatch.setattr(
         "app.services.photo_review.review_in_batches",
         AsyncMock(return_value=[review, replace(review, view="rear_seats")]),
@@ -80,7 +80,7 @@ def rgb_pixel(image: Image.Image, point: tuple[int, int]) -> tuple[int, ...]:
 async def test_first_suitable_cover_and_redacted_gallery(monkeypatch: pytest.MonkeyPatch) -> None:
     photos = [photo("red"), photo("green"), photo("blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -119,7 +119,7 @@ async def test_first_listing_image_has_priority_when_suitable(
 ) -> None:
     photos = [photo("red"), photo("blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -149,7 +149,7 @@ async def test_uncertain_cover_is_not_used_when_later_photo_is_suitable(
 ) -> None:
     photos = [photo("red"), photo("blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -176,7 +176,7 @@ async def test_uncertain_cover_is_not_used_when_later_photo_is_suitable(
 @pytest.mark.asyncio
 async def test_review_failure_does_not_use_unchecked_photo(monkeypatch: pytest.MonkeyPatch) -> None:
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
@@ -268,7 +268,7 @@ async def test_stops_downloading_after_finding_cover_and_five_gallery_photos(
     requested = []
     photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black")]
 
-    def download(urls: list[str]) -> bytes:
+    def download(urls: list[str], *_: object) -> bytes:
         requested.append(urls[0])
         return photos[int(urls[0]) % len(photos)]
 
@@ -292,7 +292,7 @@ async def test_stops_downloading_after_finding_cover_and_five_gallery_photos(
 
     monkeypatch.setattr("app.services.photo_review.proposal_photo", download)
     result = await prepare_reviewed_photos([str(i) for i in range(16)], Reviewer())
-    assert requested == [str(i) for i in range(6)]
+    assert sorted(requested, key=int) == [str(i) for i in range(6)]
     assert result == photos
 
 
@@ -327,7 +327,7 @@ async def test_selection_finds_required_views_beyond_first_six(
     colors = ["red", "green", "blue", "yellow", "white", "black", "purple", "orange", "pink"]
     photos = [photo(color) for color in colors]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
     labels = [
         "front",
@@ -369,7 +369,7 @@ async def test_selection_finds_required_views_beyond_first_six(
 @pytest.mark.asyncio
 async def test_missing_views_use_available_photos_once(monkeypatch: pytest.MonkeyPatch) -> None:
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
@@ -399,7 +399,7 @@ async def test_missing_views_use_available_photos_once(monkeypatch: pytest.Monke
 async def test_fills_missing_angles_with_unused_listing_photos(monkeypatch):
     photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -432,7 +432,7 @@ async def test_ad_is_not_a_cover_or_a_spare_photo(monkeypatch: pytest.MonkeyPatc
     ad, car = photo("yellow"), photo("red")
     monkeypatch.setattr(
         "app.services.photo_review.proposal_photo",
-        lambda urls: ad if urls[0] == "ad" else car,
+        lambda urls, *_: ad if urls[0] == "ad" else car,
     )
     front = PhotoReview(
         cover=True,
@@ -467,7 +467,7 @@ async def test_gallery_replaces_video_thumbnail_with_vehicle_photo(
     views = ["front", "other", "front", "dashboard", "rear_seats", "door", "other"]
     monkeypatch.setattr(
         "app.services.photo_review.proposal_photo",
-        lambda urls: photos[int(urls[0])],
+        lambda urls, *_: photos[int(urls[0])],
     )
 
     class Reviewer:
@@ -504,7 +504,7 @@ async def test_gallery_excludes_dealer_signs_found_by_final_check(
     """Отклоняет снимки с вывеской, даже если без них галерея станет короче."""
     photos = [photo(c) for c in ("red", "green", "blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -534,7 +534,7 @@ async def test_gallery_excludes_dealer_signs_found_by_final_check(
 async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypatch):
     photos = [photo("red"), photo("green"), photo("blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -565,7 +565,7 @@ async def test_prefers_clearest_dashboard_when_multiple_views_available(monkeypa
 async def test_keeps_photos_with_unrelated_text_outside_plates(monkeypatch):
     photos = [photo("red"), photo("blue"), photo("green")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -602,7 +602,7 @@ async def test_retouches_showroom_sign_and_checks_photo_again(monkeypatch):
     content = BytesIO()
     image.save(content, "PNG")
     original = content.getvalue()
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         calls = 0
@@ -648,7 +648,7 @@ async def test_photo_with_large_dealer_sign_is_excluded_when_retouch_fails(
 ) -> None:
     """Исключает обложку, если маска вывески больше безопасного размера."""
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
     review = AsyncMock(
         return_value=json.dumps(
             {
@@ -706,7 +706,7 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
 ) -> None:
     """Использует результат агента только после сверки автомобиля и проверки надписи."""
     original, edited = photo("red"), photo("green")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Editor:
         """Имитирует встроенный редактор и независимый просмотр результата."""
@@ -773,7 +773,7 @@ async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, t
     photos = [photo(c) for c in ("red", "green", "blue", "yellow", "white", "black", "purple")]
     requested = []
 
-    def download(urls):
+    def download(urls: list[str], *_: object) -> bytes:
         requested.append(urls[0])
         return photos[int(urls[0])]
 
@@ -800,14 +800,14 @@ async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, t
             return json.dumps({"photos": entries})
 
     result = await prepare_reviewed_photos([str(i) for i in range(len(photos))], Reviewer())
-    assert requested == [str(i) for i in range(len(photos))]
+    assert sorted(requested, key=int) == [str(i) for i in range(len(photos))]
     assert result == [photos[6], *photos[1:6]]
 
 
 @pytest.mark.asyncio
 async def test_missing_overlay_classification_does_not_discard_photo(monkeypatch):
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages, images):
@@ -831,7 +831,7 @@ async def test_missing_overlay_classification_does_not_discard_photo(monkeypatch
 @pytest.mark.asyncio
 async def test_final_plate_uncertainty_rejects_previously_selected_photo(monkeypatch):
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         calls = 0
@@ -862,7 +862,7 @@ async def test_searches_beyond_first_batch_when_plate_checks_are_uncertain(monke
     ]
     seen = []
 
-    def download(urls):
+    def download(urls: list[str], *_: object) -> bytes:
         seen.append(urls[0])
         return photos[int(urls[0])]
 
@@ -886,13 +886,13 @@ async def test_searches_beyond_first_batch_when_plate_checks_are_uncertain(monke
             )
 
     assert await prepare_reviewed_photos([str(i) for i in range(7)], Reviewer()) == [photos[6]]
-    assert seen == [str(i) for i in range(7)]
+    assert sorted(seen, key=int) == [str(i) for i in range(7)]
 
 
 @pytest.mark.asyncio
 async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypatch):
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         calls = 0
@@ -922,7 +922,7 @@ async def test_unavailable_second_check_keeps_initially_verified_photo(monkeypat
 @pytest.mark.asyncio
 async def test_front_view_can_be_used_as_cover_when_cover_flag_is_false(monkeypatch):
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages, images):
@@ -949,7 +949,7 @@ async def test_front_view_can_be_used_as_cover_when_cover_flag_is_false(monkeypa
 async def test_second_front_photo_replaces_cover_rejected_in_final_check(monkeypatch):
     photos = [photo("red"), photo("blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -985,7 +985,7 @@ async def test_gallery_cover_requires_explicit_exterior_choice(
     """Проверяет выбор из очищенной галереи без салона, отклонённых кадров и дублей."""
     photos = [photo(color) for color in ("red", "green", "blue")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
     other = PhotoReview(False, True, False, [], categorized=True, view_certain=True)
     dashboard = replace(other, view="dashboard")
@@ -1011,7 +1011,7 @@ async def test_gallery_cover_requires_explicit_exterior_choice(
 @pytest.mark.asyncio
 async def test_no_diagonal_cover_keeps_interior_in_gallery(monkeypatch):
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages, images):
@@ -1045,7 +1045,7 @@ async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
 ):
     photos = [photo(color) for color in ("black", "green", "white")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
     observations = [("black", None), ("grey", "бежевый"), (third_body, ["unsupported"])]
 
@@ -1081,7 +1081,7 @@ async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
 async def test_exterior_becomes_cover_when_no_front_three_quarter_photo_is_available(monkeypatch):
     photos = [photo("blue"), photo("green")]
     monkeypatch.setattr(
-        "app.services.photo_review.proposal_photo", lambda urls: photos[int(urls[0])]
+        "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
     class Reviewer:
@@ -1114,7 +1114,7 @@ async def test_watermark_backup_requires_no_dealer_branding(
 ) -> None:
     """Оставляет водяной знак в резерве только при отсутствии вывески дилера."""
     original = photo("red")
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: original)
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: original)
 
     class Reviewer:
         async def run(self, messages, images):

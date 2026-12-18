@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+from contextlib import nullcontext
 from io import BytesIO
 from time import monotonic
 from urllib.parse import urlsplit
@@ -12,7 +13,7 @@ from PIL import Image, ImageOps
 from app.domain.urls import validate_public_url
 
 
-def download_photo(url: str, deadline: float) -> bytes:
+def download_photo(url: str, deadline: float, client: httpx.Client | None = None) -> bytes:
     """Загружает фотографию с ограничением срока и размера."""
     remote = httpx.URL(validate_public_url(url))
     addresses = socket.getaddrinfo(remote.host, 443, type=socket.SOCK_STREAM)
@@ -24,10 +25,11 @@ def download_photo(url: str, deadline: float) -> bytes:
     remaining = deadline - monotonic()
     if remaining <= 0:
         raise TimeoutError
-    with httpx.Client(trust_env=False, timeout=min(3, remaining)) as client:
-        with client.stream(
+    with (nullcontext(client) if client is not None else httpx.Client(trust_env=False)) as http:
+        with http.stream(
             "GET",
             target,
+            timeout=min(3, remaining),
             headers={"Host": remote.netloc.decode(), "Accept-Encoding": "identity"},
             extensions={"sni_hostname": remote.host},
         ) as response:
@@ -40,14 +42,14 @@ def download_photo(url: str, deadline: float) -> bytes:
     return bytes(data)
 
 
-def proposal_photo(urls: list[str]) -> bytes | None:
+def proposal_photo(urls: list[str], client: httpx.Client | None = None) -> bytes | None:
     """Возвращает первую пригодную фотографию объявления."""
     deadline = monotonic() + 8
     for url in urls[:3]:
         if monotonic() >= deadline:
             break
         try:
-            content = download_photo(url, deadline)
+            content = download_photo(url, deadline, client)
             with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as image:
                 if image.width * image.height > 20_000_000:
                     continue

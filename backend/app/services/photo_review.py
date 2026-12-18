@@ -5,13 +5,16 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from enum import StrEnum
 from io import BytesIO
 from math import ceil, floor
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import cv2
+import httpx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -978,11 +981,33 @@ async def recover_cover(
     return backup
 
 
+def _download_photos(urls: list[str]) -> list[bytes | None]:
+    """Делит соединения только между снимками одного хоста, сохраняя проверку адреса и TLS."""
+    clients: dict[str, httpx.Client] = {}
+    results: list[bytes | None] = []
+    with ExitStack() as stack:
+        for url in urls:
+            try:
+                host = urlsplit(url).netloc
+            except ValueError:
+                results.append(None)
+                continue
+            if host not in clients:
+                clients[host] = stack.enter_context(httpx.Client(trust_env=False))
+            results.append(proposal_photo([url], clients[host]))
+    return results
+
+
 async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
     """Загружает уникальные снимки в исходном порядке и запоминает их до обработки."""
     batch = []
-    for url in urls:
-        image = await asyncio.to_thread(proposal_photo, [url])
+    unique = list(dict.fromkeys(urls))
+    # Две независимые очереди ограничивают память при декодировании больших снимков.
+    parts = await asyncio.gather(
+        *(asyncio.to_thread(_download_photos, unique[i::2]) for i in range(2)),
+    )
+    for index, url in enumerate(unique):
+        image = parts[index % 2][index // 2]
         if image is None or image in seen:
             continue
         seen.add(image)

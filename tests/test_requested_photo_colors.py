@@ -139,7 +139,7 @@ async def test_gallery_continues_until_both_colors_can_be_checked(
     ]
     review = AsyncMock(side_effect=[first, [replace(seats, view="dashboard")]])
     retouch = AsyncMock()
-    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls: urls[0].encode())
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: urls[0].encode())
     monkeypatch.setattr("app.services.photo_review.remove_drom_watermark", lambda url, image: image)
     monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)

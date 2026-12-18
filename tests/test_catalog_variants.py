@@ -2,8 +2,8 @@
 
 import ast
 import json
-from pathlib import Path
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 

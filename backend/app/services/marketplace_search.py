@@ -123,13 +123,12 @@ def _provider_names(settings: Settings) -> list[str]:
     return names
 
 
-async def _search_provider(
+def _provider_filters(
     name: str,
-    provider: Provider,
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
-) -> SearchResult:
-    """Ищет объявления на одной площадке с повтором временного сбоя."""
+) -> CarSearchFilters:
+    """Уточняет название модели, год и границы цены с учётом возможностей источника."""
     provider_filters = search_filters
     model = (search_filters.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
@@ -165,6 +164,17 @@ async def _search_provider(
                 "currency": filters.currency,
             },
         )
+    return provider_filters
+
+
+async def _search_provider(
+    name: str,
+    provider: Provider,
+    filters: CarSearchFilters,
+    search_filters: CarSearchFilters,
+) -> SearchResult:
+    """Ищет объявления на одной площадке с повтором временного сбоя."""
+    provider_filters = _provider_filters(name, filters, search_filters)
     logged_fields = {
         "brand",
         "model",

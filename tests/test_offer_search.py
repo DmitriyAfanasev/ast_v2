@@ -11,7 +11,7 @@ from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import Provider as MarketplaceProvider
-from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
+from app.providers.base import ProviderAccessRestricted, ProviderFailure, ProviderUnavailable
 from app.providers.model_routes import catalog_search_path
 from app.services.leasing_selection import VatStatus
 from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
@@ -91,7 +91,10 @@ async def test_provider_failure_logs_safe_reason_and_cause(
         try:
             raise ValueError("secret from provider")
         except ValueError as exc:
-            raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
+            raise ProviderUnavailable(
+                "произвольная ошибка адаптера",
+                reason=ProviderFailure.LOAD,
+            ) from exc
 
     with caplog.at_level(logging.WARNING), log_context(mail_uid=315):
         with pytest.raises(OfferPreparationError):

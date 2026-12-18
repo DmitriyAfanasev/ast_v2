@@ -16,6 +16,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from app.core.config import get_settings
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
 )
@@ -93,25 +94,42 @@ class SeleniumPageLoader:
                 ):
                     status = int(params["response"]["status"])
             if status is None:
-                raise ProviderUnavailable(f"{self.label}: не удалось определить HTTP-статус")
+                raise ProviderUnavailable(
+                    f"{self.label}: не удалось определить HTTP-статус",
+                    reason=ProviderFailure.STATUS,
+                )
             if status in {401, 403, 429, 439}:
-                raise ProviderAccessRestricted(f"{self.label} ограничил доступ (HTTP {status})")
+                raise ProviderAccessRestricted(
+                    f"{self.label} ограничил доступ (HTTP {status})",
+                    status_code=status,
+                    reason=ProviderFailure.HTTP,
+                )
             if 400 <= status < 500:
                 raise ProviderRequestRejected(
                     f"{self.label} отклонил запрос (HTTP {status})", status_code=status
                 )
             if status != 200:
-                raise ProviderUnavailable(f"{self.label} недоступен (HTTP {status})")
+                raise ProviderUnavailable(
+                    f"{self.label} недоступен (HTTP {status})",
+                    status_code=status,
+                    reason=ProviderFailure.HTTP,
+                )
             html = driver.page_source
             if len(html.encode("utf-8")) > 3_000_000:
-                raise ProviderUnavailable(f"HTML {self.label} превышает допустимый размер")
+                raise ProviderUnavailable(
+                    f"HTML {self.label} превышает допустимый размер",
+                    reason=ProviderFailure.SIZE,
+                )
             if re.search(
                 r"<(?:title|h1)[^>]*>[^<]*(?:captcha|капч|доступ ограничен|"
                 r"проверка безопасности)|подтвердите, что вы не робот",
                 html,
                 re.IGNORECASE,
             ):
-                raise ProviderAccessRestricted(f"{self.label} запросил проверку безопасности")
+                raise ProviderAccessRestricted(
+                    f"{self.label} запросил проверку безопасности",
+                    reason=ProviderFailure.CHALLENGE,
+                )
             if validate is not None:
                 validate(html)
             return html
@@ -119,7 +137,8 @@ class SeleniumPageLoader:
             if driver is not None:
                 self._save_error_screenshot(driver)
             raise ProviderUnavailable(
-                f"{self.label}: ошибка Selenium ({type(exc).__name__})"
+                f"{self.label}: ошибка Selenium ({type(exc).__name__})",
+                reason=ProviderFailure.BROWSER,
             ) from exc
         except Exception:
             if driver is not None:

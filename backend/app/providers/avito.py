@@ -42,6 +42,7 @@ from app.providers.avito_filters import AppliedFilters, apply_avito_filters
 from app.providers.avito_options import collect_equipment_options
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
 )
@@ -64,8 +65,7 @@ class AvitoAccessRestricted(ProviderAccessRestricted):
 
     def __init__(self, status_code: int) -> None:
         """Сохраняет только HTTP-статус без содержимого страницы."""
-        self.status_code = status_code
-        super().__init__(f"Авито ограничило доступ (HTTP {status_code})")
+        super().__init__(f"Авито ограничило доступ (HTTP {status_code})", status_code=status_code)
 
 
 def validate_listing_response(page: Response, url: str, *, after_check: bool = False) -> None:
@@ -443,7 +443,10 @@ class AvitoBrowser:
         try:
             results = parse_avito_search(page)
         except InvalidListing as exc:
-            raise ProviderUnavailable("Не удалось разобрать выдачу Авито") from exc
+            raise ProviderUnavailable(
+                "Не удалось разобрать выдачу Авито",
+                reason=ProviderFailure.LOAD,
+            ) from exc
         if applied and applied.dates:
             for listing in results.listings:
                 if listing.published_at is None:

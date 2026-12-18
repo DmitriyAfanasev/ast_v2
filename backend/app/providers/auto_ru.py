@@ -15,6 +15,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
@@ -188,7 +189,10 @@ class AutoRuProvider:
                             listing.extra["catalog_equipment"] = [*page.catalog_equipment]
                 return listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
-                raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
+                raise ProviderUnavailable(
+                    "Не удалось разобрать страницу Auto.ru",
+                    reason=ProviderFailure.LOAD,
+                ) from exc
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
                 selenium_listings: list[CarListing] = []
@@ -200,7 +204,10 @@ class AutoRuProvider:
                 await self._browser.load(url, validate=validate_html)
                 return selenium_listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
-                raise ProviderUnavailable("Не удалось разобрать страницу Auto.ru") from exc
+                raise ProviderUnavailable(
+                    "Не удалось разобрать страницу Auto.ru",
+                    reason=ProviderFailure.LOAD,
+                ) from exc
         try:
             async with asyncio.timeout(22):
                 async with httpx.AsyncClient(
@@ -217,11 +224,14 @@ class AutoRuProvider:
                             response.headers.get("location", "").casefold()
                         ):
                             raise ProviderAccessRestricted(
-                                "Auto.ru запросил CAPTCHA; поиск остановлен"
+                                "Auto.ru запросил CAPTCHA; поиск остановлен",
+                                reason=ProviderFailure.CHALLENGE,
                             )
                         if response.status_code in {401, 403, 429}:
                             raise ProviderAccessRestricted(
-                                f"Auto.ru ограничил доступ (HTTP {response.status_code})"
+                                f"Auto.ru ограничил доступ (HTTP {response.status_code})",
+                                status_code=response.status_code,
+                                reason=ProviderFailure.HTTP,
                             )
                         if 400 <= response.status_code < 500:
                             raise ProviderRequestRejected(
@@ -231,16 +241,22 @@ class AutoRuProvider:
                         if response.status_code != 200:
                             raise ProviderUnavailable(
                                 f"Auto.ru недоступен (HTTP {response.status_code}); "
-                                "повторные запросы и обход ограничений не выполняются"
+                                "повторные запросы и обход ограничений не выполняются",
+                                status_code=response.status_code,
+                                reason=ProviderFailure.HTTP,
                             )
                         if "text/html" not in response.headers.get("content-type", "").lower():
-                            raise ProviderUnavailable("Auto.ru вернул ответ вместо HTML")
+                            raise ProviderUnavailable(
+                                "Auto.ru вернул ответ вместо HTML",
+                                reason=ProviderFailure.FORMAT,
+                            )
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)
                             if len(body) > 3_000_000:
                                 raise ProviderUnavailable(
-                                    "HTML Auto.ru превышает допустимый размер"
+                                    "HTML Auto.ru превышает допустимый размер",
+                                    reason=ProviderFailure.SIZE,
                                 )
                     html = body.decode("utf-8")
                     if re.search(
@@ -250,12 +266,14 @@ class AutoRuProvider:
                         re.IGNORECASE,
                     ):
                         raise ProviderAccessRestricted(
-                            "Auto.ru запросил CAPTCHA; обход не выполняется"
+                            "Auto.ru запросил CAPTCHA; обход не выполняется",
+                            reason=ProviderFailure.CHALLENGE,
                         )
                     return self._parse_listings(html, page_url=url)
         except (httpx.HTTPError, TimeoutError, ValueError, UnicodeError) as exc:
             raise ProviderUnavailable(
-                "Не удалось загрузить или разобрать публичный HTML Auto.ru"
+                "Не удалось загрузить или разобрать публичный HTML Auto.ru",
+                reason=ProviderFailure.LOAD,
             ) from exc
 
     def _parse_listings(
@@ -401,7 +419,10 @@ class AutoRuProvider:
         for listing in listings:
             if listing.source_url == url:
                 return listing
-        raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
+        raise ProviderUnavailable(
+            "Auto.ru не вернул объявление по указанной ссылке",
+            reason=ProviderFailure.MISSING,
+        )
 
     async def get_listing(self, listing_id: str) -> CarListing:
         """Импортирует ранее найденное объявление по идентификатору."""

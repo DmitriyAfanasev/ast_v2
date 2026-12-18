@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
@@ -13,17 +14,38 @@ from app.pricing.engine import PricingEngine
 from app.providers.model_identity import catalog_listing_model, matches_land_cruiser_300
 
 
+class ProviderFailure(StrEnum):
+    """Категория отказа, безопасная для логов без содержимого ответа площадки."""
+
+    UNAVAILABLE = "provider_unavailable"
+    LOAD = "load_or_parse_failed"
+    BROWSER = "browser_failed"
+    SIZE = "html_too_large"
+    STATUS = "http_status_unknown"
+    HTTP = "http_unavailable"
+    CHALLENGE = "access_challenge"
+    MISSING = "listing_missing"
+    FORMAT = "not_html"
+
+
 class ProviderUnavailable(RuntimeError):
-    """Сообщает о недоступности площадки, не выдавая это за пустой результат."""
+    """Сообщает о недоступности площадки, сохраняя категорию отдельно от текста."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status_code: int | None = None,
+        reason: ProviderFailure = ProviderFailure.UNAVAILABLE,
+    ) -> None:
+        """Сохраняет сообщение адаптера, код HTTP и категорию для диагностики."""
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason
 
 
 class ProviderRequestRejected(ProviderUnavailable):
     """Сообщает, что тот же запрос не сможет успешно повториться без изменений."""
-
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
-        """Сохраняет сообщение и необязательный HTTP-код."""
-        super().__init__(message)
-        self.status_code = status_code
 
 
 class ProviderAccessRestricted(ProviderUnavailable):

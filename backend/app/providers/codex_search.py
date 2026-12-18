@@ -29,6 +29,7 @@ from app.providers.auto_ru import AutoRuProvider, search_query, search_section, 
 from app.providers.auto_ru import build_brand_path as auto_brand_path
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
     matches_stock,
@@ -76,16 +77,16 @@ def _card_failure_reason(error: Exception) -> str:
         return str(error)
     if isinstance(error, ProviderRequestRejected) and error.status_code is not None:
         return f"площадка отклонила запрос карточки (HTTP {error.status_code})"
-    message = str(error) if isinstance(error, ProviderUnavailable) else ""
-    status = re.search(r"\(HTTP ([1-5]\d{2})\)", message)
+    status = error.status_code if isinstance(error, ProviderUnavailable) else None
+    reason = error.reason if isinstance(error, ProviderUnavailable) else None
     if isinstance(error, ProviderAccessRestricted):
         if status:
-            return f"площадка ограничила доступ к карточке (HTTP {status[1]})"
-        if "запросил" in message:
+            return f"площадка ограничила доступ к карточке (HTTP {status})"
+        if reason is ProviderFailure.CHALLENGE:
             return "площадка потребовала проверку доступа к карточке"
         return "площадка ограничила доступ к карточке"
     if status:
-        return f"площадка вернула HTTP {status[1]} при загрузке карточки"
+        return f"площадка вернула HTTP {status} при загрузке карточки"
     if isinstance(cause, (TimeoutError, httpx.TimeoutException, PlaywrightTimeoutError)):
         return "истекло время ожидания данных карточки"
     if isinstance(error, InvalidListing):
@@ -96,11 +97,11 @@ def _card_failure_reason(error: Exception) -> str:
         return "сетевая ошибка при загрузке карточки"
     if isinstance(cause, PlaywrightError):
         return "сбой браузера при чтении карточки"
-    if "не вернул объявление по указанной ссылке" in message:
+    if reason is ProviderFailure.MISSING:
         return "страница не содержит карточку запрошенного объявления"
-    if "превышает допустимый размер" in message:
+    if reason is ProviderFailure.SIZE:
         return "страница карточки превышает допустимый размер"
-    if "вернул ответ вместо HTML" in message:
+    if reason is ProviderFailure.FORMAT:
         return "площадка вернула ответ без HTML карточки"
     if isinstance(error, ProviderRequestRejected):
         return "площадка отклонила запрос карточки"

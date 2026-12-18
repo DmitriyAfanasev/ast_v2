@@ -26,6 +26,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from app.core.config import get_settings
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
 )
@@ -337,7 +338,10 @@ class VisibleAutoRuLoader:
                     await self._batch.aclose()
                     raise
         except PlaywrightError as exc:
-            raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+            raise ProviderUnavailable(
+                f"Auto.ru: ошибка браузера ({type(exc).__name__})",
+                reason=ProviderFailure.BROWSER,
+            ) from exc
 
     @asynccontextmanager
     async def _open(self) -> AsyncIterator[BrowserContext]:
@@ -373,7 +377,10 @@ class VisibleAutoRuLoader:
                 ) as context:
                     yield context
         except PlaywrightError as exc:
-            raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+            raise ProviderUnavailable(
+                f"Auto.ru: ошибка браузера ({type(exc).__name__})",
+                reason=ProviderFailure.BROWSER,
+            ) from exc
 
     async def _save_error_screenshot(self, context: BrowserContext) -> None:
         """Сохраняет открытый экран при сбое, не подменяя исходное исключение."""
@@ -462,15 +469,26 @@ class VisibleAutoRuLoader:
         status = response.status if response else None
         title = await page.title()
         if is_access_challenge(title, page.url):
-            raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
+            raise ProviderAccessRestricted(
+                "Auto.ru запросил проверку доступа",
+                reason=ProviderFailure.CHALLENGE,
+            )
         if status in {401, 403, 429, 439}:
-            raise ProviderAccessRestricted(f"Auto.ru ограничил доступ (HTTP {status})")
+            raise ProviderAccessRestricted(
+                f"Auto.ru ограничил доступ (HTTP {status})",
+                status_code=status,
+                reason=ProviderFailure.HTTP,
+            )
         if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(
                 f"Auto.ru отклонил запрос (HTTP {status})", status_code=status
             )
         if status != 200:
-            raise ProviderUnavailable(f"Auto.ru недоступен (HTTP {status})")
+            raise ProviderUnavailable(
+                f"Auto.ru недоступен (HTTP {status})",
+                status_code=status,
+                reason=ProviderFailure.HTTP,
+            )
         catalog_equipment = []
         if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
             catalog_equipment = await open_equipment_options(page)
@@ -490,5 +508,8 @@ class VisibleAutoRuLoader:
             await open_catalog_specs(page)
         html = await page.content()
         if len(html.encode("utf-8")) > 8_000_000:
-            raise ProviderUnavailable("HTML Auto.ru превышает допустимый размер")
+            raise ProviderUnavailable(
+                "HTML Auto.ru превышает допустимый размер",
+                reason=ProviderFailure.SIZE,
+            )
         return AutoRuPage(html=html, catalog_specs=catalog, catalog_equipment=catalog_equipment)

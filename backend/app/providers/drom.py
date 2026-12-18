@@ -18,6 +18,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import (
     ProviderAccessRestricted,
+    ProviderFailure,
     ProviderRequestRejected,
     ProviderUnavailable,
     matches,
@@ -186,7 +187,10 @@ class DromProvider:
                 await self._browser.load(url, validate=validate)
                 return listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
-                raise ProviderUnavailable("Не удалось разобрать страницу Drom") from exc
+                raise ProviderUnavailable(
+                    "Не удалось разобрать страницу Drom",
+                    reason=ProviderFailure.LOAD,
+                ) from exc
         try:
             async with (
                 asyncio.timeout(22),
@@ -206,7 +210,9 @@ class DromProvider:
                     if response.status_code in {401, 403, 429, 439}:
                         log.warning("Drom access restricted: HTTP %s", response.status_code)
                         raise ProviderAccessRestricted(
-                            f"Drom ограничил доступ (HTTP {response.status_code})"
+                            f"Drom ограничил доступ (HTTP {response.status_code})",
+                            status_code=response.status_code,
+                            reason=ProviderFailure.HTTP,
                         )
                     if response.status_code != 200:
                         if 400 <= response.status_code < 500:
@@ -214,14 +220,24 @@ class DromProvider:
                                 f"Drom отклонил запрос (HTTP {response.status_code})",
                                 status_code=response.status_code,
                             )
-                        raise ProviderUnavailable(f"Drom недоступен (HTTP {response.status_code})")
+                        raise ProviderUnavailable(
+                            f"Drom недоступен (HTTP {response.status_code})",
+                            status_code=response.status_code,
+                            reason=ProviderFailure.HTTP,
+                        )
                     if "text/html" not in response.headers.get("content-type", "").lower():
-                        raise ProviderUnavailable("Drom вернул ответ вместо HTML")
+                        raise ProviderUnavailable(
+                            "Drom вернул ответ вместо HTML",
+                            reason=ProviderFailure.FORMAT,
+                        )
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body.extend(chunk)
                         if len(body) > 3_000_000:
-                            raise ProviderUnavailable("HTML Drom превышает допустимый размер")
+                            raise ProviderUnavailable(
+                                "HTML Drom превышает допустимый размер",
+                                reason=ProviderFailure.SIZE,
+                            )
                 html = body.decode(response.encoding or "utf-8")
                 if re.search(
                     r"<(?:title|h1)[^>]*>[^<]*"
@@ -231,7 +247,10 @@ class DromProvider:
                     re.IGNORECASE,
                 ):
                     log.warning("Drom access restricted: security check")
-                    raise ProviderAccessRestricted("Drom запросил проверку безопасности")
+                    raise ProviderAccessRestricted(
+                        "Drom запросил проверку безопасности",
+                        reason=ProviderFailure.CHALLENGE,
+                    )
                 return self._parse_listings(html, url, detail=detail)
         except httpx.ProxyError as exc:
             log.warning("Drom proxy connection failed")
@@ -245,7 +264,8 @@ class DromProvider:
                 exc_info=True,
             )
             raise ProviderUnavailable(
-                f"Не удалось загрузить или разобрать публичный HTML Drom ({type(exc).__name__})"
+                f"Не удалось загрузить или разобрать публичный HTML Drom ({type(exc).__name__})",
+                reason=ProviderFailure.LOAD,
             ) from exc
 
     def _parse_listings(
@@ -453,7 +473,10 @@ class DromProvider:
         for listing in await self._fetch(url, detail=True):
             if listing.source_url == url:
                 return listing
-        raise ProviderUnavailable("Drom не вернул объявление по указанной ссылке")
+        raise ProviderUnavailable(
+            "Drom не вернул объявление по указанной ссылке",
+            reason=ProviderFailure.MISSING,
+        )
 
     async def get_listing(self, listing_id: str) -> CarListing:
         """Импортирует ранее найденное объявление по идентификатору."""

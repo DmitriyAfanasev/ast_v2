@@ -341,20 +341,7 @@ def _provider_failure_reason(error: BaseException) -> str:
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return "timeout"
     if isinstance(error, ProviderUnavailable):
-        message = str(error)
-        if message.startswith(
-            ("Не удалось разобрать страницу", "Не удалось загрузить или разобрать")
-        ):
-            return "load_or_parse_failed"
-        if ": ошибка браузера (" in message or ": ошибка Selenium (" in message:
-            return "browser_failed"
-        if "превышает допустимый размер" in message:
-            return "html_too_large"
-        if "не удалось определить HTTP-статус" in message:
-            return "http_status_unknown"
-        if "недоступен (HTTP " in message:
-            return "http_unavailable"
-        return "provider_unavailable"
+        return error.reason.value
     return "unexpected_error"
 
 

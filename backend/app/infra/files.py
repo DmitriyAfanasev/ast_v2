@@ -1,7 +1,6 @@
 """Атомарная запись результатов в отдельный постоянный каталог."""
 
 import asyncio
-import fcntl
 import os
 import re
 import tempfile
@@ -10,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.documents.edit_equipment import edit_equipment, read_equipment
+from app.infra.file_lock import exclusive_file
 from app.quotes.models import EquipmentVersionConflict
 
 
@@ -92,8 +92,7 @@ class LocalFiles:
     ) -> tuple[list[str], str]:
         """Проверяет версию и заменяет файл под межпроцессной блокировкой."""
         path = self._path(key)
-        with (self.root / (key + ".lock")).open("a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with exclusive_file(self.root / (key + ".lock")):
             content = path.read_bytes()
             _, current = read_equipment(content)
             if current != version:

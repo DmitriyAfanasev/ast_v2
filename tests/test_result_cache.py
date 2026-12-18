@@ -1,6 +1,7 @@
 """Регрессии повторного использования успешных результатов после перезапуска."""
 
 import json
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -23,8 +24,9 @@ async def test_file_cache_survives_new_instance_and_expires(
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 100)
     await FileCache(tmp_path).set("private-request", b"validated-result", 10)
     assert await FileCache(tmp_path).get("private-request") == b"validated-result"
-    path = next(tmp_path.iterdir())
-    assert path.stat().st_mode & 0o777 == 0o600
+    path = next(item for item in tmp_path.iterdir() if item.name != ".cache.lock")
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert "private-request" not in path.name
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 111)
     assert await FileCache(tmp_path).get("private-request") is None
@@ -132,5 +134,5 @@ async def test_prune_preserves_replaced_entries_and_unrelated_files(
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 15)
     await cache.set("replaced", b"new", 10)
     cache.prune()
-    assert len(list(tmp_path.iterdir())) == 2
+    assert len([p for p in tmp_path.iterdir() if p.name != ".cache.lock"]) == 2
     assert await cache.get("replaced") == b"new" and other.read_bytes() == b"keep"

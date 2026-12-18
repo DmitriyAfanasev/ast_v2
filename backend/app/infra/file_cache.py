@@ -1,18 +1,20 @@
 """Необязательный постоянный кэш результатов на подключённом диске воркера."""
 
 import asyncio
-import fcntl
 import logging
 import math
 import os
 import re
 import struct
+import sys
 import tempfile
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from time import time
+
+from app.infra.file_lock import exclusive_directory
 
 log = logging.getLogger(__name__)
 _MAX_BYTES = 1_000_032
@@ -25,19 +27,9 @@ class FileCache:
         """Запоминает каталог постоянного тома; ключи сохраняет только как SHA-256."""
         self.root = root
 
-    @contextmanager
-    def _exclusive(self) -> Iterator[None]:
-        """Сериализует публикацию и удаление между процессами без дополнительных файлов."""
-        descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(descriptor)
-
     def _remove_expired(self, path: Path) -> None:
         """Под блокировкой заново проверяет срок, чтобы сохранить конкурентную замену."""
-        with self._exclusive():
+        with exclusive_directory(self.root):
             try:
                 with path.open("rb") as stream:
                     header = stream.read(8)
@@ -80,7 +72,9 @@ class FileCache:
         """Проверяет срок и размер, удаляя истёкшую или повреждённую запись."""
         path = self.root / sha256(key.encode()).hexdigest()
         try:
-            with path.open("rb") as stream:
+            # Windows запрещает замену открытого файла конкурентным писателем.
+            guard = exclusive_directory(self.root) if sys.platform == "win32" else nullcontext()
+            with guard, path.open("rb") as stream:
                 raw = stream.read(_MAX_BYTES + 9)
         except FileNotFoundError:
             return None
@@ -118,7 +112,7 @@ class FileCache:
         try:
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(struct.pack("!d", time() + ttl) + value)
-            with self._exclusive():
+            with exclusive_directory(self.root):
                 os.replace(name, destination)
         finally:
             Path(name).unlink(missing_ok=True)

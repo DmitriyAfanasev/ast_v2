@@ -12,7 +12,7 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -613,3 +613,32 @@ async def test_mail_ingest_recovery_and_smtp_are_durable():
             ):
                 await conn.execute(delete(model).where(model.mailbox == address))
         await engine.dispose()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_imap_batch_preserves_uid_order_and_stops_before_gap(
+    monkeypatch: pytest.MonkeyPatch,
+    missing: bool,
+) -> None:
+    """Обратный порядок ответов и пропуск UID не сдвигают курсор за недоставленное письмо."""
+    client = MagicMock()
+    client.select.return_value = ("OK", [])
+    client.response.return_value = ("UIDVALIDITY", [b"7"])
+    parts = []
+    for uid in (15, 13, 11):
+        if missing and uid == 13:
+            continue
+        raw = f"From: a@example.org\r\nMessage-ID: <{uid}@example.org>\r\n\r\n{uid}".encode()
+        parts.extend([(b"1 (BODY[] {50}", raw), f" UID {uid})".encode()])
+    client.uid.side_effect = [
+        ("OK", [b"11 13 15"]),
+        ("OK", [f"1 (UID {uid} RFC822.SIZE 50)".encode() for uid in (11, 13, 15)]),
+        ("OK", parts),
+    ]
+    connection = MagicMock()
+    connection.__enter__.return_value = client
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", lambda *a, **k: connection)
+    generation, messages = Mailbox(MailSettings("office@example.org", "test")).read_after(10)
+    assert generation == 7
+    expected = [11] if missing else [11, 13, 15]
+    assert [(item.uid, item.text) for item in messages] == [(uid, str(uid)) for uid in expected]

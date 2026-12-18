@@ -1,6 +1,7 @@
 """IMAP and SMTP transport for leasing requests, independent of job processing."""
 
 import imaplib
+import logging
 import re
 import smtplib
 import ssl
@@ -182,6 +183,60 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
     )
 
 
+def _parse_fetch(parts: list, validity: int) -> dict[int, IncomingMail]:
+    """Связывает литералы IMAP с UID и датой, включая метаданные после тела."""
+    messages = {}
+    for index, part in enumerate(parts):
+        if not isinstance(part, tuple):
+            continue
+        metadata, raw = part
+        if index + 1 < len(parts) and isinstance(parts[index + 1], bytes):
+            metadata += b" " + parts[index + 1]
+        match = re.search(rb"\bUID\s+(\d+)\b", metadata, re.I)
+        if not match:
+            raise RuntimeError("IMAP fetch missing UID")
+        uid = int(match[1])
+        date = internal_date([metadata])
+        try:
+            messages[uid] = replace(parse_message(uid, raw), received_at=date)
+        except (ValueError, LookupError, TypeError, UnicodeError):
+            messages[uid] = IncomingMail(
+                uid, "", "", f"<invalid-{validity}-{uid}@ast.invalid>", "",
+                parse_error=True, received_at=date,
+            )
+    return messages
+
+
+def _fetch_groups(client: imaplib.IMAP4_SSL, uids: list[int]) -> Iterator[list[int]]:
+    """Ограничивает группу пятью письмами и 10 МБ, крупные письма читает отдельно."""
+    if len(uids) <= 1:
+        if uids:
+            yield uids
+        return
+    status, parts = client.uid("fetch", ",".join(map(str, uids)), "(UID RFC822.SIZE)")
+    sizes: dict[int, int] = {}
+    if status == "OK":
+        for part in parts:
+            if not isinstance(part, bytes):
+                continue
+            key = re.search(rb"\bUID\s+(\d+)", part, re.I)
+            length = re.search(rb"\bRFC822\.SIZE\s+(\d+)", part, re.I)
+            if key and length:
+                sizes[int(key[1])] = int(length[1])
+    batch: list[int] = []
+    total = 0
+    for uid in uids:
+        size = sizes.get(uid, 10_000_000)
+        if batch and (len(batch) == 5 or total + size > 10_000_000):
+            yield batch
+            batch = []
+            total = 0
+        total += size
+        batch.append(uid)
+    if batch:
+        yield batch
+
+
 class Mailbox:
     """Выполняет операции IMAP и SMTP для одного ящика."""
 
@@ -225,31 +280,28 @@ class Mailbox:
             if status != "OK":
                 raise RuntimeError("IMAP search failed")
             uids = sorted(int(uid) for uid in (result[0] or b"").split() if int(uid) > last_uid)
-            messages = []
-            for uid in uids[:limit]:
-                status, parts = client.uid("fetch", str(uid), "(BODY.PEEK[] INTERNALDATE)")
-                if status != "OK":
-                    raise RuntimeError("IMAP fetch failed")
-                raw = next((part[1] for part in parts if isinstance(part, tuple)), None)
-                if raw is None:
-                    raise RuntimeError("IMAP message missing")
+            generation = int(validity[0])
+            messages: list[IncomingMail] = []
+            for group in _fetch_groups(client, uids[:limit]):
                 try:
-                    messages.append(
-                        replace(parse_message(uid, raw), received_at=internal_date(parts))
+                    status, parts = client.uid(
+                        "fetch", ",".join(map(str, group)), "(UID INTERNALDATE BODY.PEEK[])",
                     )
-                except (ValueError, LookupError, TypeError, UnicodeError):
-                    messages.append(
-                        IncomingMail(
-                            uid,
-                            "",
-                            "",
-                            f"<invalid-{int(validity[0])}-{uid}@ast.invalid>",
-                            "",
-                            parse_error=True,
-                            received_at=internal_date(parts),
-                        )
+                    if status != "OK":
+                        raise RuntimeError("IMAP fetch failed")
+                    received = _parse_fetch(parts, generation)
+                    for uid in group:
+                        if uid not in received:
+                            raise RuntimeError("IMAP message missing")
+                        messages.append(received[uid])
+                except (RuntimeError, OSError, imaplib.IMAP4.error):
+                    if not messages:
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "IMAP вернул неполную группу, продолжим после UID %s", messages[-1].uid,
                     )
-            return int(validity[0]), messages
+                    break
+            return generation, messages
 
     def latest_uid(self) -> tuple[int, int]:
         """Снимает срез ящика для первого запуска, пропускающего уже имеющиеся письма."""

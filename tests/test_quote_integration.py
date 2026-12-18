@@ -4,14 +4,16 @@ import asyncio
 import os
 from contextlib import suppress
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import app.quote_worker as worker
 import asyncpg
 import pytest
+from app.infra.container import ApplicationProvider
 from app.infra.postgres import PostgresQuotes
 from app.infra.redis_adapters import StreamQueue, trim_confirmed
 from app.quotes.models import PreparedQuote, QuoteStage, Status, VehicleInfo
+from dishka import make_async_container
 from faststream.redis import RedisBroker
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -87,7 +89,27 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     async with pool.acquire() as c:
         await c.execute("UPDATE quote_outbox SET published_at=now() WHERE quote_id=$1", quote.id)
     second = await repo.create("https://auto.drom.ru/toyota/camry/12345679.html", "drom")
-    await broker.stop()
+
+    class InterruptedQueue(StreamQueue):
+        """Имитирует разрыв после записи в Redis, до фиксации транзакции outbox."""
+
+        async def publish(self, quote_id: UUID, attempt: int) -> None:
+            """Публикует реальное сообщение и прерывает транзакцию отправителя."""
+            await super().publish(quote_id, attempt)
+            raise ConnectionError("Потерян ответ Redis")
+
+    container = make_async_container(ApplicationProvider())
+    try:
+        queue = InterruptedQueue(broker, "test:queue:quotes")
+        with pytest.raises(ConnectionError, match="Потерян ответ Redis"):
+            await worker.publish_outbox(container, queue)
+        assert await redis.xlen("test:queue:quotes") == 2
+        assert await pool.fetchval(
+            "SELECT published_at IS NULL FROM quote_outbox WHERE quote_id=$1", second.id,
+        )
+    finally:
+        await container.close()
+        await broker.stop()
     task = asyncio.create_task(app.run())
     try:
         for _ in range(150):
@@ -122,6 +144,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
                 "SELECT published_at IS NOT NULL FROM quote_outbox WHERE quote_id=$1",
                 second.id,
             )
+        assert await redis.xlen("test:queue:quotes") == 3
         assert result.manual_price_rub == price
         assert sorted(Processor.prices) == [(quote.url, price, True), (second.url, None, False)]
         assert (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"] == 0

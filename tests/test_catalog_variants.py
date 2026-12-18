@@ -225,11 +225,11 @@ async def test_teramont_variant_reaches_both_providers(monkeypatch: pytest.Monke
     assert score_listing(base, resolved) is None
 
 
-@pytest.mark.parametrize("provider", ["auto_ru", "drom"])
-def test_unique_catalog_routes(provider: str) -> None:
+@pytest.mark.parametrize("catalog", ["auto_ru_catalog", "drom_catalog", "avito_paths"])
+def test_unique_catalog_routes(catalog: str) -> None:
     """Выявляет перезаписанные при импорте ключи, в том числе с разными маршрутами."""
     directory = Path(__file__).resolve().parents[1] / "backend/app/providers"
-    source = (directory / f"{provider}_catalog.py").read_text(encoding="utf-8")
+    source = (directory / f"{catalog}.py").read_text(encoding="utf-8")
     assignments = [
         node for node in ast.parse(source).body
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict)

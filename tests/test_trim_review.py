@@ -215,11 +215,8 @@ async def test_unconfirmed_maximum_is_offered_only_as_an_alternative(
     cards = [_car("Sports Plus", i) for i in (1, 2)]
     provider.search.return_value = cards
     refreshed = _car(changed) if changed is not None else cards[0]
-    provider.get_listing.side_effect = (
-        [_car("Premium"), cards[1], refreshed, refreshed]
-        if changed is not None
-        else [*cards, refreshed]
-    )
+    first = [_car("Premium"), refreshed, refreshed] if changed is not None else [*cards[:1], refreshed]
+    provider.get_listing.side_effect = lambda key: first.pop(0) if key == "1" else cards[1]
     monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
     render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))

@@ -284,12 +284,11 @@ async def _refresh_candidate(
     excluded_sellers: frozenset[str],
 ) -> LeasingCandidate | None:
     """Перепроверяет параметры объявления и сохраняет причины отсева."""
-    # При исчезновении обозначения версии старые данные не должны подтверждать максимум.
     fresh = await _load_detail(
         provider,
         listing,
         semaphore,
-        fresh_only=filters.trim_level == "maximum",
+        fresh_only=True,
     )
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
@@ -466,6 +465,13 @@ async def _prepare_from_results(
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
     details = cards.available(filters, diagnostics, excluded_sellers)
+    refreshed: set[tuple[str, str]] = set()
+    if filters.sort_by_price:
+        refreshed = await cards.price_snapshot(details, diagnostics)
+        details = [
+            car for car in cards.available(filters, diagnostics, excluded_sellers)
+            if (car.source, car.external_id) in refreshed
+        ]
     if not details:
         return None
     if result_cache is not None:
@@ -500,7 +506,6 @@ async def _prepare_from_results(
             listing, analysis_client, timeout + 5, analysis_limit, text_cache,
         )
 
-    refreshed: set[tuple[str, str]] = set()
     candidates: list[LeasingCandidate] = []
     colors = photo_color_requirements(filters)
     failure: NoPreparedOffer | None = None

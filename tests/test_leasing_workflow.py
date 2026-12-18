@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -9,7 +10,7 @@ from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import VatStatus
-from app.services.leasing_workflow import prepare_offer
+from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
 from app.services.offer_cards import (
     prioritize_search_results,
 )
@@ -138,7 +139,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
             await run()
         return
     pdf = await run()
-    assert "5" in analyzed and len(set(analyzed)) <= 5
+    assert "5" in analyzed and len(analyzed) <= 7
+    assert max(Counter(analyzed).values()) <= 2
     assert pdf is not None
     assert pdf.pdf == (b"1464000.00" if missing_cheapest else b"1342000.00")
     assert pdf.listing_url == (
@@ -218,7 +220,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(
     )
     assert offer is not None and offer.pdf == b"auto_ru"
     assert len(analyzed) <= 11
-    assert len(set(analyzed)) <= 10
+    assert max(Counter(analyzed).values()) <= 2
     assert {source for source, _ in analyzed} == {"auto_ru", "drom"}
     assert ("drom", "5") not in analyzed
 
@@ -586,11 +588,17 @@ async def test_listing_detail_retries_transient_failure(
     assert len(calls) == (1 if error == "restricted" and failure_call == 1 else expected_calls)
 
 
+@pytest.mark.parametrize(
+    ("change", "total"),
+    [("rise", b"1281000.00"), ("fall", b"976000.00"), ("vat", b"1050000.00")],
+)
 async def test_cheapest_after_refresh_can_be_in_next_batch(
+    change: str,
+    total: bytes,
     monkeypatch: pytest.MonkeyPatch,
     fortuner: CarListing,
 ) -> None:
-    """После подорожания первой пятёрки выбирает шестую машину до рендера КП."""
+    """Учитывает изменение цены или НДС у машин за пределами первой пятёрки."""
     filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026, trim="Luxury")
     offers = {
         str(i): fortuner.model_copy(
@@ -605,9 +613,17 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     seen: set[str] = set()
 
     async def detail(key: str) -> CarListing:
-        """Поднимает цену первых пяти при обновлении, сохраняя цену шестой."""
-        if key in seen and key != "5":
-            return offers[key].model_copy(update={"price": Decimal(2_000_000)})
+        """Меняет предложение только при независимой проверке перед выбором."""
+        if key in seen:
+            if change == "rise" and key != "5":
+                return offers[key].model_copy(update={"price": Decimal(2_000_000)})
+            if change == "fall" and key in {"0", "5"}:
+                price = 1_005_000 if key == "0" else 800_000
+                return offers[key].model_copy(update={"price": Decimal(price)})
+            if change == "vat" and key == "5":
+                return offers[key].model_copy(
+                    update={"extra": {"attributes": {"Продажа с НДС": "Да"}}},
+                )
         seen.add(key)
         return offers[key]
 
@@ -631,7 +647,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         provider_factory=lambda name: provider,
     )
     assert offer and offer.listing_url == "https://example.com/5"
-    assert offer.pdf == b"1281000.00"
+    assert offer.pdf == total
 
 
 async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
@@ -686,3 +702,80 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
     assert offer and offer.listing_url == lower.source_url and offer.pdf == b"1100000.00"
     assert drom.get_listing.await_count == 1
     assert review.await_args.args[0] == ["https://example.com/current.jpg"]
+
+
+@pytest.mark.parametrize("removed", ["vat", "photos", "equipment"])
+async def test_refresh_does_not_restore_missing_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+    removed: str,
+) -> None:
+    """Старые сведения не подтверждают НДС, оснащение или обложку."""
+    fortuner.extra["attributes"] = {"Продажа с НДС": "Да"}
+    fresh = fortuner.model_copy(update={"extra": {}} if removed == "vat" else {removed: []})
+    provider = AsyncMock()
+    provider.search.return_value = [fortuner]
+    provider.get_listing.side_effect = [fortuner, fresh]
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request",
+        AsyncMock(return_value=CarSearchFilters(year_from=2026)),
+    )
+
+    async def review(urls: list[str], client: object) -> list[bytes]:
+        """Принимает только имеющееся фото."""
+        return [b"ok"] if urls else []
+
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+    )
+    operation = prepare_offer(
+        "Fortuner", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
+        provider_factory=lambda name: provider,
+    )
+    if removed == "vat":
+        offer = await operation
+        assert offer and offer.pdf == b"14640000.00"
+    else:
+        with pytest.raises(NoPreparedOffer, match="оснащение" if removed == "equipment" else "фото"):
+            await operation
+
+
+async def test_updated_drom_card_reopens_previously_rejected_listing(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+) -> None:
+    """Смена комплектации и цены в подробной выдаче возвращает машину в подбор."""
+    filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026, trim="Luxury")
+    fortuner.source = "drom"
+    fortuner.extra["details_fetched_at"] = datetime.now(UTC).isoformat()
+    fresh = fortuner.model_copy(
+        update={
+            "price": Decimal(800_000),
+            "equipment": ["Камера"],
+            "extra": {
+                "attributes": {"Комплектация": "Luxury", "Продажа с НДС": "Да"},
+                "details_fetched_at": datetime.now(UTC).isoformat(),
+            },
+        },
+    )
+    provider = AsyncMock()
+    provider.search.side_effect = [[fortuner], [fresh], [], [], []]
+    provider.get_listing.return_value = fresh
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer",
+        lambda car, total, photos: f"{total} {car.listing.equipment[0]}".encode(),
+    )
+    offer = await prepare_offer(
+        "Fortuner Luxury", Settings(enabled_providers="drom"), Decimal("0.22"), Decimal(0),
+        provider_factory=lambda name: provider,
+    )
+    assert offer and offer.listing_url == fresh.source_url
+    assert offer.pdf == "800000.00 Камера".encode()
+    assert provider.search.await_count == 2

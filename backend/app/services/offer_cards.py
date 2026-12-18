@@ -432,6 +432,7 @@ def _outside_publication_period(listing: CarListing, filters: CarSearchFilters) 
 class _OfferCards:
     """Хранит карточки и их источники до завершения подбора по одному письму."""
 
+    originals: dict[tuple[str, str], CarListing] = field(default_factory=dict)
     details: dict[tuple[str, str], CarListing] = field(default_factory=dict)
     providers: dict[tuple[str, str], Provider] = field(default_factory=dict)
     examined: set[tuple[str, str, bool]] = field(default_factory=set)
@@ -449,6 +450,11 @@ class _OfferCards:
     ) -> list[CarListing]:
         """Читает источник сразу после выдачи, не занимая слоты ожиданием своей очереди."""
         provider, listings = result
+        updates = [
+            car for car in listings
+            if car.source == name and car.extra.get("details_fetched_at")
+            and (name, car.external_id) in self.details
+        ]
         unseen = [car for car in listings if (car.source, car.external_id) not in self.details]
         pending = _prioritize_details(
             {name: (provider, unseen)}, filters, diagnostics, excluded_sellers,
@@ -468,7 +474,58 @@ class _OfferCards:
 
         async with detail_batch(provider):
             loaded = await asyncio.gather(*(fetch_one(item) for _, item in pending))
-        return [item for item in loaded if item is not None]
+        return updates + [item for item in loaded if item is not None]
+
+    def _replace(self, detail: CarListing) -> None:
+        """Сбрасывает выводы по старой версии, включая причины пропуска при расширении."""
+        key = (detail.source, detail.external_id)
+        if self.originals.get(key) == detail:
+            return
+        self.originals[key] = self.details[key] = detail
+        self.analyzed.discard(key)
+        self.examined.discard((*key, False))
+        self.examined.discard((*key, True))
+
+    async def price_snapshot(
+        self,
+        details: list[CarListing],
+        diagnostics: OfferDiagnostics,
+    ) -> set[tuple[str, str]]:
+        """Обновляет цены и признаки НДС до ранжирования, исключает сбои из сравнения."""
+        limit = asyncio.Semaphore(3)
+        groups: dict[str, dict[int, list[CarListing]]] = {}
+        confirmed: set[tuple[str, str]] = set()
+        for car in details:
+            key = car.source, car.external_id
+            provider = self.providers.get(key)
+            if provider is None:
+                confirmed.add(key)
+            else:
+                groups.setdefault(car.source, {}).setdefault(id(provider), []).append(car)
+
+        async def refresh_source(batches: dict[int, list[CarListing]]) -> None:
+            """Использует по одному браузерному контексту на источник за раз."""
+            for batch in batches.values():
+                first = batch[0]
+                provider = self.providers[first.source, first.external_id]
+                width = 1 if first.source in {"auto_ru", "avito"} else 2
+                async with detail_batch(provider):
+                    for start in range(0, len(batch), width):
+                        chunk = batch[start:start + width]
+                        loaded = await asyncio.gather(*(
+                            _load_detail(provider, car, limit, fresh_only=True) for car in chunk
+                        ))
+                        for car, fresh in zip(chunk, loaded, strict=True):
+                            if fresh is None:
+                                diagnostics.observe(
+                                    car, reason="Не удалось повторно загрузить карточку.",
+                                )
+                                continue
+                            self._replace(fresh)
+                            confirmed.add((fresh.source, fresh.external_id))
+
+        await asyncio.gather(*(refresh_source(group) for group in groups.values()))
+        return confirmed
 
     def merge(
         self,
@@ -481,7 +538,7 @@ class _OfferCards:
                 key = (detail.source, detail.external_id)
                 if key in self.details and detail.source != name:
                     continue
-                self.details[key] = detail
+                self._replace(detail)
                 if detail.source == name:
                     self.providers[key] = provider
 

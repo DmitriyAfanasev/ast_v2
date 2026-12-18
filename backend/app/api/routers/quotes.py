@@ -87,15 +87,13 @@ async def quote_equipment_warnings(
         if quote.status != Status.READY or not quote.result_key:
             continue
         try:
-            content = await files.read(quote.result_key)
-            equipment, _ = await asyncio.to_thread(read_equipment, content)
+            counts[quote.id] = await files.equipment_count(quote.result_key)
         except (EquipmentEditError, OSError):
             log.debug(
                 "Could not check quote equipment",
                 extra={"event_fields": {"quote_id": str(quote.id)}},
             )
             continue
-        counts[quote.id] = len(equipment)
     return QuoteEquipmentWarnings(
         missing_ids=[key for key, count in counts.items() if count == 0],
         counts=counts,

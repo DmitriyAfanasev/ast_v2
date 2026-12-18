@@ -5,11 +5,19 @@ import fcntl
 import os
 import re
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
 from app.documents.edit_equipment import edit_equipment, read_equipment
 from app.quotes.models import EquipmentVersionConflict
+
+
+@lru_cache(maxsize=2048)
+def _equipment_count(path: Path, version: tuple[int, int, int, int]) -> int:
+    """Запоминает только число напечатанных опций конкретной версии PDF, без его содержимого."""
+    equipment, _ = read_equipment(path.read_bytes())
+    return len(equipment)
 
 
 class LocalFiles:
@@ -45,11 +53,27 @@ class LocalFiles:
         await asyncio.to_thread(write)
         return key
 
-    async def read(self, key: str) -> bytes:
-        """Читает PDF по ключу, отклоняя подозрительные имена."""
+    def _path(self, key: str) -> Path:
+        """Разрешает только ключи файлов КП внутри хранилища."""
         if not re.fullmatch(r"[0-9a-f-]{36}-[1-9][0-9]*\.pdf", key):
             raise ValueError("Некорректный ключ файла")
-        return await asyncio.to_thread((self.root / key).read_bytes)
+        return self.root / key
+
+    async def read(self, key: str) -> bytes:
+        """Читает PDF по проверенному ключу."""
+        return await asyncio.to_thread(self._path(key).read_bytes)
+
+    async def equipment_count(self, key: str) -> int:
+        """Считает опции при первом чтении и после замены PDF любым процессом."""
+        path = self._path(key)
+
+        def count() -> int:
+            """Проверяет версию на диске до обращения к кэшу."""
+            stat = path.stat()
+            version = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            return _equipment_count(path, version)
+
+        return await asyncio.to_thread(count)
 
     async def replace_equipment(
         self,
@@ -67,11 +91,9 @@ class LocalFiles:
         version: str,
     ) -> tuple[list[str], str]:
         """Проверяет версию и заменяет файл под межпроцессной блокировкой."""
-        if not re.fullmatch(r"[0-9a-f-]{36}-[1-9][0-9]*\.pdf", key):
-            raise ValueError("Некорректный ключ файла")
+        path = self._path(key)
         with (self.root / (key + ".lock")).open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            path = self.root / key
             content = path.read_bytes()
             _, current = read_equipment(content)
             if current != version:

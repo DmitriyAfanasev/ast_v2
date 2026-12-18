@@ -222,8 +222,12 @@ async def test_equipment_warnings_follow_the_pdf(
             assert response.json() == {"missing_ids": [str(empty.id)], "counts": counts}
             repo.get_many_for_user.assert_awaited_once_with(user_id, ids)
 
+            # Независимый процесс может заменить PDF по тому же ключу.
+            assert await LocalFiles(str(tmp_path)).equipment_count(key) == 0
             _, version = read_equipment(await files.read(key))
-            _, updated_version = await files.replace_equipment(key, ["Камера"], version)
+            _, updated_version = await LocalFiles(str(tmp_path)).replace_equipment(
+                key, ["Камера"], version,
+            )
             assert (await client.get(path, params=params)).json() == {
                 "missing_ids": [],
                 "counts": {str(empty.id): 1, str(filled.id): 1},

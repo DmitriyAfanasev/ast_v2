@@ -109,6 +109,10 @@ class Files(Protocol):
         """Атомарно заменяет оснащение при совпадении версии PDF."""
         ...
 
+    async def equipment_count(self, key: str) -> int:
+        """Возвращает число напечатанных опций текущей версии PDF."""
+        ...
+
     async def read(self, key: str) -> bytes:
         """Читает PDF по проверенному ключу."""
         ...

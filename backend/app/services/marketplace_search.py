@@ -216,10 +216,19 @@ async def _search_provider(
         if name == "codex"
         else 130 * variants * batches
     )
+    deadline = asyncio.get_running_loop().time() + timeout
+
+    async def search(criteria: CarSearchFilters) -> list[CarListing]:
+        """Делит срок между первой попыткой, повтором и альтернативным названием."""
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            return await provider.search(criteria)
+
     first_codex_error: CodexSearchError | None = None
     for attempt in range(2):
         try:
-            found = await asyncio.wait_for(provider.search(provider_filters), timeout=timeout)
+            found = await search(provider_filters)
             break
         except (
             ProviderUnavailable,
@@ -229,7 +238,7 @@ async def _search_provider(
         ) as exc:
             if isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
                 raise
-            if attempt:
+            if attempt or asyncio.get_running_loop().time() + 1 >= deadline:
                 if first_codex_error is not None and isinstance(exc, CodexSearchError):
                     raise CodexSearchError(
                         f"Первая попытка. {first_codex_error}\nПовторная попытка. {exc}",
@@ -242,7 +251,7 @@ async def _search_provider(
     if name == "drom" and provider_filters.model != search_filters.model:
         alternate = provider_filters.model_copy(update={"model": search_filters.model})
         try:
-            more = await asyncio.wait_for(provider.search(alternate), timeout=timeout)
+            more = await search(alternate)
             seen = {(item.source, item.external_id) for item in found}
             found.extend(item for item in more if (item.source, item.external_id) not in seen)
         except Exception:

@@ -208,6 +208,36 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
             await mark_processed_read(store, mailbox, uid, validity)
 
 
+async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailProcessing) -> bool:
+    """Классифицирует письмо и завершает обращения, не требующие поиска."""
+    message = claim.message
+    if message.parse_error:
+        await store.set_category(claim, "uncertain")
+        await store.finish_message(
+            claim, "invalid_message", processing_error="Не удалось прочитать письмо."
+        )
+        return False
+    if message.automated or is_login_notification(message.sender, message.subject):
+        kind = MailKind.OTHER
+    elif claim.confirmed_request:
+        kind = MailKind.REQUEST
+    else:
+        kind = await classify_mail(message.subject, message.text, processing.classifier)
+    if not claim.confirmed_request or kind != MailKind.REQUEST:
+        await store.set_category(claim, kind.value)
+    if kind != MailKind.REQUEST:
+        status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
+        await store.finish_message(
+            claim,
+            status,
+            processing_error=(
+                "Не удалось определить тип обращения." if kind == MailKind.UNCERTAIN else None
+            ),
+        )
+        return False
+    return True
+
+
 async def process_message(
     store: MailStore,
     mailbox: Mailbox,
@@ -227,53 +257,40 @@ async def process_message(
 
     with log_context(mail_uid=message.uid):
         try:
-            if message.parse_error:
-                await store.set_category(claim, "uncertain")
-                await store.finish_message(
-                    claim, "invalid_message", processing_error="Не удалось прочитать письмо."
-                )
-                return
-            if message.automated or is_login_notification(message.sender, message.subject):
-                kind = MailKind.OTHER
-            elif claim.confirmed_request:
-                kind = MailKind.REQUEST
-            else:
-                kind = await classify_mail(message.subject, message.text, processing.classifier)
-            if not claim.confirmed_request or kind != MailKind.REQUEST:
-                await store.set_category(claim, kind.value)
-            if kind != MailKind.REQUEST:
-                status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
-                await store.finish_message(
-                    claim,
-                    status,
-                    processing_error=failure_reason if kind == MailKind.UNCERTAIN else None,
-                )
-                return
-            failure_reason = "Не удалось обработать заявку и подготовить КП."
-            excluded_sellers = (
-                frozenset(
-                    seller_key(entry.name) for entry in await processing.seller_exclusions.list()
-                )
-                if processing.seller_exclusions is not None
-                else frozenset()
-            )
-            search_started = monotonic()
-            log.info(
-                "Поиск начат; таймаут вызова Codex=%s с",
-                processing.settings.codex_timeout_seconds,
-            )
-            offer = await prepare_offer(
-                EmailSearchRequest(subject=message.subject, body=message.text),
-                processing.settings,
-                processing.pricing.leasing_vat_rate,
-                processing.pricing.leasing_markup_rub,
-                report_progress=report_progress,
-                diagnostics=diagnostics,
-                excluded_sellers=excluded_sellers,
-                trim_catalog=processing.trim_catalog,
-                result_cache=processing.result_cache,
-                provider_factory=processing.provider_factory,
-            )
+            budget = asyncio.timeout(processing.settings.leasing_search_timeout_seconds)
+            try:
+                async with budget:
+                    if not await _needs_offer(store, claim, processing):
+                        return
+                    failure_reason = "Не удалось обработать заявку и подготовить КП."
+                    excluded_sellers = (
+                        frozenset(
+                            seller_key(entry.name) for entry in await processing.seller_exclusions.list()
+                        )
+                        if processing.seller_exclusions is not None
+                        else frozenset()
+                    )
+                    search_started = monotonic()
+                    log.info(
+                        "Поиск начат; таймаут вызова Codex=%s с",
+                        processing.settings.codex_timeout_seconds,
+                    )
+                    offer = await prepare_offer(
+                        EmailSearchRequest(subject=message.subject, body=message.text),
+                        processing.settings,
+                        processing.pricing.leasing_vat_rate,
+                        processing.pricing.leasing_markup_rub,
+                        report_progress=report_progress,
+                        diagnostics=diagnostics,
+                        excluded_sellers=excluded_sellers,
+                        trim_catalog=processing.trim_catalog,
+                        result_cache=processing.result_cache,
+                        provider_factory=processing.provider_factory,
+                    )
+            except TimeoutError as error:
+                if not budget.expired():
+                    raise
+                raise OfferPreparationError("Превышено время обработки заявки.") from error
             if offer is None or not offer.pdf:
                 await store.finish_message(
                     claim, NO_OFFER_STATUS, processing_error=diagnostics.summary()

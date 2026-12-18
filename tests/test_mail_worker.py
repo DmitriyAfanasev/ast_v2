@@ -699,3 +699,27 @@ async def test_imap_failure_during_search_keeps_active_claim(monkeypatch: pytest
         await worker.process_pending(store, mailbox, VALIDITY, processing, open_store, 1)
     assert received.is_set() and marked.is_set()
     assert all(call.args == (VALIDITY, []) for call in store.ingest.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_search_deadline_finishes_claim_without_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Истечение срока освобождает задание без постановки письма в очередь."""
+    claim = ClaimedMail(incoming(11), VALIDITY, uuid4(), confirmed_request=True)
+    processing = worker.MailProcessing(
+        Settings(_env_file=None, leasing_search_timeout_seconds=1),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        AsyncMock(),
+    )
+    store = Mock(spec=MailStore)
+
+    async def stalled(*args: object, **kwargs: object) -> None:
+        """Моделирует зависший поиск."""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "prepare_offer", stalled)
+    async with asyncio.timeout(3):
+        await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
+    assert "Превышено время" in store.finish_message.await_args.kwargs["processing_error"]
+    store.queue_reply.assert_not_awaited()

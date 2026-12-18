@@ -37,7 +37,7 @@ from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
-from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
+from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
 from app.services.mailbox import ImapReadError, Mailbox, RetryableSendError
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
@@ -238,6 +238,28 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
     return True
 
 
+async def _queue_offer(
+    store: MailStore,
+    mailbox: Mailbox,
+    claim: ClaimedMail,
+    offer: PreparedOffer,
+) -> None:
+    """Сохраняет готовый ответ вместе с PDF до попытки доставки."""
+    message = claim.message
+    body = "Направляем предварительное предложение во вложении."
+    await store.set_progress(claim, OfferStage.PREPARING_REPLY)
+    outgoing = mailbox.build_reply(message, body, offer.pdf)
+    part = outgoing.get_body(preferencelist=("plain",))
+    response_text = part.get_content() if part else body
+    await store.queue_reply(
+        claim,
+        outgoing.as_bytes(policy=policy.SMTP),
+        response_text,
+        offer.pdf,
+        listing_url=offer.listing_url,
+    )
+
+
 async def process_message(
     store: MailStore,
     mailbox: Mailbox,
@@ -304,19 +326,8 @@ async def process_message(
                 "Поиск завершён: КП подготовлено; duration_seconds=%.1f",
                 monotonic() - search_started,
             )
-            body = "Направляем предварительное предложение во вложении."
             failure_reason = "Не удалось подготовить ответ к отправке."
-            await store.set_progress(claim, OfferStage.PREPARING_REPLY)
-            outgoing = mailbox.build_reply(message, body, offer.pdf)
-            part = outgoing.get_body(preferencelist=("plain",))
-            response_text = part.get_content() if part else body
-            await store.queue_reply(
-                claim,
-                outgoing.as_bytes(policy=policy.SMTP),
-                response_text,
-                offer.pdf,
-                listing_url=offer.listing_url,
-            )
+            await _queue_offer(store, mailbox, claim, offer)
         except SQLAlchemyError:
             # Restart under the mailbox lock so uncertain database commits are recovered.
             raise

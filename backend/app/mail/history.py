@@ -1,12 +1,14 @@
 """Чтение почтовых заявок и статистики за локальный календарный день."""
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import cast as type_cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import DateTime, and_, cast, func, literal, or_, select, tuple_
+from sqlalchemy import DateTime, Text, and_, cast, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import ColumnElement, Select
 
 from app.domain.errors import InvalidInput
 from app.infra.models import MailMessage, MailPendingOutgoing
@@ -28,35 +30,35 @@ def day_bounds(day: date | None, timezone: str) -> tuple[datetime | None, dateti
         raise InvalidInput("Некорректная дата или часовой пояс") from error
 
 
-async def history(
-    session: AsyncSession,
-    mailbox: str,
-    day: date | None,
-    timezone: str,
-    limit: int,
-    before: str | None,
-) -> MailHistoryPage:
-    """Читает страницу и счётчики заявок в текущей транзакции."""
-    start, end = day_bounds(day, timezone)
-    mailbox = mailbox.strip().casefold()
-    if not mailbox:
-        raise InvalidInput("Почтовый ящик не настроен")
-    m, p = MailMessage, MailPendingOutgoing
-    login_notification = and_(
-        m.sender.regexp_match(NO_REPLY_SENDER),
-        m.subject.regexp_match(LOGIN_CODE_SUBJECT),
+@dataclass(frozen=True)
+class _HistoryTotals:
+    """Счётчики одного периода без текстов писем и персональных данных отправителей."""
+
+    mailbox: str
+    start: datetime | None
+    end: datetime | None
+    snapshot: str
+    total: int
+    requests: int
+    sent: int
+    needs_attention: int
+
+
+def _snapshot_columns() -> tuple[ColumnElement[str], ColumnElement[bool]]:
+    """Учитывает незавершённые транзакции и исключает повтор после собственных записей."""
+    return (
+        cast(func.pg_current_snapshot(), Text).label("snapshot"),
+        func.pg_current_xact_id_if_assigned().is_not(None).label("writing"),
     )
-    criteria = [
-        m.mailbox == mailbox,
-        m.category.is_distinct_from("other"),
-        m.incoming_automated.is_not(True),
-        login_notification.is_not(True),
-    ]
-    if start is not None:
-        criteria.extend((m.received_at >= start, m.received_at < end))
+
+
+def _totals_query(criteria: list[ColumnElement[bool]]) -> Select:
+    """Считает показатели всей выборки независимо от курсора страницы."""
+    m, p = MailMessage, MailPendingOutgoing
     join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
-    stats_query = (
+    return (
         select(
+            *_snapshot_columns(),
             func.count().label("total"),
             func.count().filter(m.category == "request").label("requests"),
             func.count().filter(m.category == "request", m.status == "sent").label("sent"),
@@ -80,6 +82,19 @@ async def history(
         .outerjoin(p, join)
         .where(*criteria)
     )
+
+
+def _page_query(
+    mailbox: str,
+    criteria: list[ColumnElement[bool]],
+    limit: int,
+    before: str | None,
+    *,
+    include_undated: bool,
+) -> Select:
+    """Выбирает ключи по индексу до загрузки текстов страницы и состояния отправки."""
+    m, p = MailMessage, MailPendingOutgoing
+    join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
     minus_infinity = cast(literal("-infinity"), DateTime(timezone=True))
     received = func.coalesce(m.received_at, minus_infinity)
     keys = select(m.message_id, m.received_at, m.uid).where(*criteria)
@@ -99,12 +114,12 @@ async def history(
     # Обычный DESC ставит NULL первыми, а в истории они идут после датированных писем.
     order = (m.uid.desc(), m.message_id.desc())
     dated = dated_keys.order_by(m.received_at.desc(), *order).limit(limit + 1)
-    if start is None:
+    if include_undated:
         undated = undated_keys.order_by(*order).limit(limit + 1)
         candidates = dated.union_all(undated).subquery()
     else:
         candidates = dated.subquery()
-    query = (
+    return (
         select(
             m.message_id,
             m.uid,
@@ -127,6 +142,7 @@ async def history(
             m.received_at_source,
             m.sent_at,
             p.state.label("outgoing_state"),
+            *_snapshot_columns(),
         )
         .join(candidates, candidates.c.message_id == m.message_id)
         .outerjoin(p, join)
@@ -134,16 +150,65 @@ async def history(
         .order_by(received.desc(), *order)
         .limit(limit + 1)
     )
-    stats = (await session.execute(stats_query)).mappings().one()
+
+
+async def history(
+    session: AsyncSession,
+    mailbox: str,
+    day: date | None,
+    timezone: str,
+    limit: int,
+    before: str | None,
+) -> MailHistoryPage:
+    """Читает страницу и счётчики заявок в текущей транзакции."""
+    start, end = day_bounds(day, timezone)
+    mailbox = mailbox.strip().casefold()
+    if not mailbox:
+        raise InvalidInput("Почтовый ящик не настроен")
+    m = MailMessage
+    login_notification = and_(
+        m.sender.regexp_match(NO_REPLY_SENDER),
+        m.subject.regexp_match(LOGIN_CODE_SUBJECT),
+    )
+    criteria: list[ColumnElement[bool]] = [
+        m.mailbox == mailbox,
+        m.category.is_distinct_from("other"),
+        m.incoming_automated.is_not(True),
+        login_notification.is_not(True),
+    ]
+    if start is not None:
+        criteria.extend((m.received_at >= start, m.received_at < end))
+    query = _page_query(mailbox, criteria, limit, before, include_undated=start is None)
     rows = (await session.execute(query)).mappings().all()
+    # На каждом соединении храним только последние итоги. Любое изменение видимого
+    # снимка PostgreSQL, в том числе в других таблицах, требует нового подсчёта.
+    info = (await session.connection()).info
+    stats = info.get("mail_history_totals")
+    if (
+        not isinstance(stats, _HistoryTotals)
+        or not rows
+        or rows[0]["writing"]
+        or (stats.mailbox, stats.start, stats.end, stats.snapshot)
+        != (mailbox, start, end, rows[0]["snapshot"])
+    ):
+        result = (await session.execute(_totals_query(criteria))).mappings().one()
+        stats = _HistoryTotals(
+            mailbox, start, end, result["snapshot"], result["total"],
+            result["requests"], result["sent"], result["needs_attention"],
+        )
+        if not result["writing"]:
+            info["mail_history_totals"] = stats
     has_more = len(rows) > limit
     page = rows[:limit]
     return {
-        "total": stats["total"],
-        "requests": stats["requests"],
-        "sent": stats["sent"],
-        "needs_attention": stats["needs_attention"],
-        "items": [type_cast(MailHistoryEntry, dict(row)) for row in page],
+        "total": stats.total,
+        "requests": stats.requests,
+        "sent": stats.sent,
+        "needs_attention": stats.needs_attention,
+        "items": [
+            type_cast(MailHistoryEntry, {key: row[key] for key in MailHistoryEntry.__annotations__})
+            for row in page
+        ],
         "next_cursor": page[-1]["message_id"] if has_more else None,
     }
 

@@ -321,6 +321,8 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
             last = await history(session, address, day, "UTC", 1, dated["next_cursor"])
             assert [item["uid"] for item in last["items"]] == [4]
             assert last["next_cursor"] is None
+            empty = await history(session, address, day, "UTC", 1, "4")
+            assert not empty["items"] and empty["total"] == 2
             await session.rollback()
     finally:
         await engine.dispose()
@@ -723,3 +725,36 @@ async def test_search_deadline_finishes_claim_without_sending(
         await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
     assert "Превышено время" in store.finish_message.await_args.kwargs["processing_error"]
     store.queue_reply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL")
+async def test_history_totals_follow_commits_and_local_writes() -> None:
+    """Пересчитывает итоги при фиксации другой сессии и изменении текущей транзакции."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    address = f"history-{uuid4()}@example.org"
+    sessions = async_sessionmaker(engine)
+    message = MailMessage(
+        mailbox=address, message_id="a", uid=1, category="request", status="processing",
+    )
+    try:
+        async with sessions() as writer, sessions() as reader:
+            writer.add(message)
+            await writer.commit()
+            first = await history(reader, address, None, "UTC", 5, None)
+            assert first["sent"] == 0
+            assert await history(reader, address, None, "UTC", 5, None) == first
+            message.status = "sent"
+            await writer.commit()
+            sent = await history(reader, address, None, "UTC", 5, None)
+            assert sent["sent"] == 1
+            own = await reader.get(MailMessage, (address, "a"))
+            assert own is not None
+            own.status = "processing"
+            assert (await history(reader, address, None, "UTC", 5, None))["sent"] == 0
+            await reader.rollback()
+            await writer.delete(message)
+            await writer.commit()
+    finally:
+        await engine.dispose()

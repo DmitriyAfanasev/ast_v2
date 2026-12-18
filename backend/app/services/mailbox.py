@@ -6,6 +6,7 @@ import re
 import smtplib
 import ssl
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email import policy
@@ -141,6 +142,11 @@ def _reply_copies(original: IncomingMail, mailbox: str) -> list[str]:
         *_EMAIL.findall(original.subject),
         *_EMAIL.findall(original.text),
     ):
+        # В пересылках встречаются URL с закодированным двоеточием после mailto.
+        if address.casefold().startswith("mailto%3a"):
+            address = address[len("mailto%3a") :]
+            if not _EMAIL.fullmatch(address):
+                continue
         key = address.casefold()
         if key not in seen:
             copies.append(address)
@@ -419,32 +425,47 @@ class Mailbox:
         return message
 
     @staticmethod
-    def _find_sent_by_headers(client: imaplib.IMAP4_SSL, message_id: str) -> bool:
-        """Проверяет все UID, если сервер не поддерживает поиск по заголовку.
-
-        Неполный ответ не считается отсутствием копии: после него нельзя безопасно
-        повторять APPEND, поскольку предыдущая попытка могла уже завершиться успешно.
-        """
-        status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]
-        if status != "OK" or not result or result[0] is None:
-            raise RuntimeError("Unable to enumerate Sent folder for reply")
+    def _sent_candidates(client: imaplib.IMAP4_SSL, criteria: str) -> list[bytes]:
+        """Получает UID кандидатов или всей папки при отказе поиска по заголовкам."""
         try:
-            uids = (result[0] or b"").split()
-            if any(not uid.isdigit() or int(uid) < 1 for uid in uids):
-                raise ValueError
-        except (AttributeError, TypeError, ValueError) as exc:
-            raise RuntimeError("Invalid UID list in Sent folder") from exc
+            status, result = client.uid("search", None, criteria)  # type: ignore[arg-type]
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:
+            status = "BAD"
+        if status != "OK":
+            status, result = client.uid("search", None, "ALL")  # type: ignore[arg-type]
+        if status != "OK" or not result or len(result) != 1 or not isinstance(result[0], bytes):
+            raise ImapReadError("Unable to enumerate Sent folder for reply")
+        if result[0] and not re.fullmatch(rb"[1-9]\d*(?: [1-9]\d*)*", result[0]):
+            raise ImapReadError("Invalid UID list in Sent folder")
+        return result[0].split()
+
+    @classmethod
+    def _find_sent(
+        cls,
+        client: imaplib.IMAP4_SSL,
+        message_id: str,
+        original_id: str | None = None,
+    ) -> bool:
+        """Сверяет точные заголовки, при неполном ответе запрещает повтор SMTP и APPEND."""
+        criteria = f"HEADER Message-ID {_quoted_id(message_id)}"
+        if original_id is not None:
+            criteria = f"OR {criteria} HEADER In-Reply-To {_quoted_id(original_id)}"
+        uids = cls._sent_candidates(client, criteria)
         for offset in range(0, len(uids), 100):
             batch = uids[offset : offset + 100]
             sequence = b",".join(batch).decode("ascii")
             status, parts = client.uid(
-                "fetch", sequence, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
+                "fetch",
+                sequence,
+                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO)])",
             )
             if status != "OK" or parts is None:
-                raise RuntimeError("Unable to read Sent message headers")
+                raise ImapReadError("Unable to read Sent message headers")
             seen = set()
             found = False
-            for part in parts:
+            for index, part in enumerate(parts):
                 if not isinstance(part, tuple):
                     continue
                 if (
@@ -452,21 +473,29 @@ class Mailbox:
                     or not isinstance(part[0], bytes)
                     or not isinstance(part[1], bytes)
                 ):
-                    raise RuntimeError("Invalid Sent message header response")
-                match = re.search(rb"\bUID\s+(\d+)\b", part[0], re.IGNORECASE)
+                    raise ImapReadError("Invalid Sent message header response")
+                metadata = part[0]
+                if index + 1 < len(parts) and isinstance(parts[index + 1], bytes):
+                    metadata += b" " + parts[index + 1]
+                match = re.search(rb"\bUID\s+(\d+)\b", metadata, re.IGNORECASE)
                 if not match or match[1] not in batch or match[1] in seen:
-                    raise RuntimeError("Invalid Sent message UID response")
+                    raise ImapReadError("Invalid Sent message UID response")
                 seen.add(match[1])
                 header = BytesHeaderParser(policy=policy.default).parsebytes(part[1])
-                found |= str(header.get("Message-ID", "")) == message_id
+                if header.defects or not part[1].strip():
+                    raise ImapReadError("Invalid Sent message headers")
+                found |= str(header.get("Message-ID", "")).strip() == message_id
+                if original_id is not None:
+                    found |= original_id in str(header.get("In-Reply-To", "")).split()
             if seen != set(batch):
-                raise RuntimeError("Incomplete Sent message header response")
+                raise ImapReadError("Incomplete Sent message header response")
             if found:
                 return True
         return False
 
-    def archive_sent(self, message: EmailMessage) -> None:
-        """Сохраняет уже отправленное письмо в папке Sent сервера ровно один раз."""
+    @contextmanager
+    def _sent_folder(self) -> Iterator[tuple[imaplib.IMAP4_SSL, str]]:
+        """Открывает системную или заданную в настройках папку отправленных писем."""
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -480,7 +509,7 @@ class Mailbox:
             if not folder:
                 status, folders = client.list()
                 if status != "OK":
-                    raise RuntimeError("Unable to list IMAP folders")
+                    raise ImapReadError("Unable to list IMAP folders")
                 for entry in folders or []:
                     if not isinstance(entry, bytes):
                         continue
@@ -489,19 +518,34 @@ class Mailbox:
                         folder = match[2].decode("ascii")
                         break
                 if not folder:
-                    raise RuntimeError("Sent folder not found; configure MAIL_SENT_FOLDER")
+                    raise ImapReadError("Sent folder not found; configure MAIL_SENT_FOLDER")
             status, _ = client.select(folder, readonly=True)
             if status != "OK":
-                raise RuntimeError("Unable to select Sent folder")
-            message_id = str(message["Message-ID"])
-            status, matches = client.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')  # type: ignore[arg-type]
-            if status == "OK":
-                if matches and matches[0]:
-                    return
-            elif self._find_sent_by_headers(client, message_id):
+                raise ImapReadError("Unable to select Sent folder")
+            yield client, folder
+
+    def has_sent_reply(self, message_id: str, original_id: str) -> bool:
+        """Ищет отправленное письмо или другой прямой ответ на ту же заявку без записи."""
+        with self._sent_folder() as (client, _):
+            return self._find_sent(client, message_id, original_id)
+
+    def archive_sent(self, message: EmailMessage) -> None:
+        """Сохраняет уже отправленное письмо в папке Sent сервера ровно один раз."""
+        with self._sent_folder() as (client, folder):
+            if self._find_sent(client, str(message["Message-ID"])):
                 return
             status, _ = client.append(
-                folder, r"(\Seen)", None, message.as_bytes(policy=policy.SMTP)
+                folder,
+                r"(\Seen)",
+                None,
+                message.as_bytes(policy=policy.SMTP),
             )
             if status != "OK":
                 raise RuntimeError("Unable to append reply to Sent folder")
+
+
+def _quoted_id(value: str) -> str:
+    """Экранирует идентификатор для IMAP SEARCH, исключая пустые и управляющие строки."""
+    if not value.strip() or not value.isascii() or not value.isprintable():
+        raise ImapReadError("Invalid message identifier for Sent search")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'

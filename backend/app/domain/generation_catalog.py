@@ -224,7 +224,7 @@ _GENERATIONS: dict[tuple[str, str], tuple[Generation, ...]] = {
         Generation(1, (), (2305502,)),
     ),
     ("Cadillac", "Escalade"): (
-        Generation(5, (), (21790497, 23997301)),
+        Generation(5, ("GMT 1XX",), (21790497, 23997301)),
         Generation(4, (), (20226379,)),
         Generation(3, ("GMT900",), (2305757,)),
     ),

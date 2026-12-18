@@ -34,7 +34,11 @@ from app.domain.vehicle_request import (
     generation_labels,
     matches_model_year,
 )
-from app.providers.model_identity import catalog_listing_model, matches_land_cruiser_300
+from app.providers.model_identity import (
+    avito_escalade_v,
+    catalog_listing_model,
+    matches_land_cruiser_300,
+)
 
 
 class VatStatus(StrEnum):
@@ -388,7 +392,13 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
             yield "model"
     elif (
         filters.model
-        and not _matches_model(listing, lexus_variant or filters.model, filters.modification)
+        and not _matches_model(
+            listing,
+            "Escalade-V"
+            if listing.source == "avito" and avito_escalade_v(filters)
+            else lexus_variant or filters.model,
+            filters.modification,
+        )
         and not (filters.generation_code and camry_generation(listing) == filters.generation_code)
     ):
         yield "model"

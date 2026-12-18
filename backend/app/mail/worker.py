@@ -31,14 +31,14 @@ from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.notifications import is_login_notification
-from app.mail.store import ClaimedMail, MailStore
+from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
 from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
-from app.services.mailbox import ImapReadError, Mailbox, RetryableSendError
+from app.services.mailbox import ImapReadError, Mailbox, PartialDeliveryError, RetryableSendError
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -177,33 +177,94 @@ async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing: EmailMessa
     return True
 
 
+async def _reconcile_reply(
+    store: MailStore,
+    mailbox: Mailbox,
+    entry: OutgoingMail,
+    outgoing_id: str,
+) -> bool:
+    """Разрешает один повтор только после успешной сверки без найденного ответа."""
+    try:
+        found = await asyncio.to_thread(mailbox.has_sent_reply, outgoing_id, entry.message_id)
+    except (ImapReadError, OSError, imaplib.IMAP4.error, ValueError):
+        await store.unknown_outgoing(entry.message_id)
+        log.warning("Не удалось проверить отправленные письма для UID %s, повторим", entry.uid)
+        return False
+    except Exception:
+        await store.unknown_outgoing(entry.message_id)
+        log.exception("Сбой сверки UID %s, отправка отложена", entry.uid)
+        return False
+    if found:
+        await store.sent_outgoing(entry.message_id, entry.uid, entry.validity, outgoing_id, None)
+        log.info("В отправленных найден ответ на UID %s", entry.uid)
+        await mark_processed_read(store, mailbox, entry.uid, entry.validity)
+        return False
+    if entry.resend_attempted:
+        await store.unknown_outgoing(
+            entry.message_id,
+            manual_reason="После повторной отправки ответ не найден. Проверьте доставку вручную.",
+        )
+        log.error("Повторная отправка ответа на UID %s не подтверждена", entry.uid)
+        return False
+    if not await store.reserve_resend(entry.message_id):
+        return False
+    log.info("Ответ на UID %s не найден, повторяем отправку", entry.uid)
+    return True
+
+
 async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
-    """Отправляет сохранённые ответы, различая отказ до отправки и неизвестный результат."""
+    """Отправляет готовые ответы, сверяя неизвестный результат с почтой до повтора."""
     for due in await store.due_outgoing():
         entry = await store.claim_outgoing(due["message_id"])
         if entry is None:
             continue
-        message_id, uid, validity = entry["message_id"], entry["uid"], entry["validity"]
+        message_id, uid, validity = entry.message_id, entry.uid, entry.validity
         with log_context(mail_uid=uid):
             try:
-                raw = bytes(entry["message"])
-                outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(raw)
+                parser = BytesParser(_class=EmailMessage, policy=policy.default)
+                outgoing = parser.parsebytes(entry.message)
                 if not outgoing["Message-ID"]:
                     raise InvalidInput("Prepared mail has no Message-ID")
+                outgoing_id = str(outgoing["Message-ID"])
+            except Exception:
+                await store.unknown_outgoing(
+                    message_id,
+                    manual_reason="Не удалось прочитать ответ. Проверьте его вручную.",
+                )
+                log.exception("Повреждено исходящее письмо для UID %s", uid)
+                continue
+            if entry.check_sent and not await _reconcile_reply(store, mailbox, entry, outgoing_id):
+                continue
+            try:
                 await asyncio.to_thread(mailbox.send_prepared, outgoing)
             except RetryableSendError:
-                attempts = entry["attempts"] + 1
-                delay = retry_delay(attempts)
-                await store.retry_outgoing(message_id, attempts, delay)
+                delay = retry_delay(entry.attempts + 1)
+                await store.retry_outgoing(entry, delay)
                 log.warning(
-                    "SMTP unavailable before submission for UID %s; retry in %s seconds", uid, delay
+                    "SMTP unavailable before submission for UID %s; retry in %s seconds",
+                    uid,
+                    delay,
                 )
                 continue
-            except Exception:
-                await store.unknown_outgoing(message_id)
-                log.exception("SMTP delivery is unknown; manual review required")
+            except PartialDeliveryError:
+                await store.unknown_outgoing(
+                    message_id,
+                    manual_reason="SMTP принял письмо для части адресатов. Проверьте вручную.",
+                )
+                log.error("Частичная отправка ответа на UID %s, автоповтор отключён", uid)
                 continue
-            await store.sent_outgoing(message_id, uid, validity, str(outgoing["Message-ID"]), raw)
+            except OSError:
+                await store.unknown_outgoing(message_id)
+                log.warning("Нет подтверждения SMTP для UID %s, проверим отправленные письма", uid)
+                continue
+            except Exception:
+                await store.unknown_outgoing(
+                    message_id,
+                    manual_reason="Ошибка отправки ответа. Проверьте доставку вручную.",
+                )
+                log.exception("Ошибка отправки ответа на UID %s", uid)
+                continue
+            await store.sent_outgoing(message_id, uid, validity, outgoing_id, entry.message)
             await archive_reply(store, mailbox, outgoing)
             await mark_processed_read(store, mailbox, uid, validity)
 

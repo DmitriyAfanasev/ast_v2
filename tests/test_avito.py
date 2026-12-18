@@ -753,6 +753,7 @@ def test_check_attempts_per_listing(
     caplog: pytest.LogCaptureFixture,
     outcomes: list[CheckOutcome],
     success: bool,
+    tmp_path: Path,
 ) -> None:
     """Проверка завершается при успехе, отказе или исчерпании лимита из окружения."""
     monkeypatch.setenv("AVITO_CHECK_ATTEMPTS", "2")
@@ -763,9 +764,14 @@ def test_check_attempts_per_listing(
     monkeypatch.setattr(AvitoCheck, "click_verification_button", MagicMock(return_value=True))
     wait = MagicMock(return_value=True)
     monkeypatch.setattr(AvitoCheck, "wait_for_puzzle", wait)
+    monkeypatch.setattr(
+        "app.providers.avito_check.solver.screenshot_path",
+        lambda provider: tmp_path / f"{provider}.png",
+    )
     browser = AvitoBrowser(Settings())
-
-    assert browser.check_access(MagicMock(spec=Page)) is success
+    page = MagicMock(spec=Page)
+    page.screenshot.side_effect = OSError("Screenshot unavailable")
+    assert browser.check_access(page) is success
     assert attempt.call_count == wait.call_count == len(outcomes)
     assert f"Попытка проверки Авито {len(outcomes)} из 2" in caplog.messages
 

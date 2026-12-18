@@ -11,7 +11,11 @@ from app.domain.mercedes import is_e_class
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
 from app.pricing.engine import PricingEngine
-from app.providers.model_identity import catalog_listing_model, matches_land_cruiser_300
+from app.providers.model_identity import (
+    avito_escalade_v,
+    catalog_listing_model,
+    matches_land_cruiser_300,
+)
 
 
 class ProviderFailure(StrEnum):
@@ -100,6 +104,8 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         if actual is None and allow_missing:
             continue
         if field == "model" and wanted and actual:
+            if listing.source == "avito" and avito_escalade_v(filters):
+                wanted = "Escalade-V"
             if filters.brand == "Lexus":
                 wanted = lexus_search_variant(wanted, filters.modification) or wanted
             if is_e_class(filters.brand, str(wanted)) and is_e_class(listing.brand, str(actual)):

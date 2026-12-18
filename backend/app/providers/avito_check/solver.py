@@ -63,7 +63,9 @@ class AvitoCheck:
         except Exception:
             self._save_error_screenshot(page)
             raise
-        if result is not CheckResult.SUCCESS:
+        if result is CheckResult.SUCCESS:
+            self.save_checkpoint(page, "success")
+        else:
             self._save_error_screenshot(page)
         return result
 
@@ -119,6 +121,7 @@ class AvitoCheck:
         page.wait_for_timeout(2000)
         if not self.is_access_restricted(page):
             return CheckResult.SUCCESS
+        self.save_checkpoint(page, "detected")
         if not self.click_verification_button(page):
             log.warning("Авито запросило проверку, но кнопка прохождения не найдена")
             return CheckResult.REJECTED
@@ -154,23 +157,28 @@ class AvitoCheck:
         log.warning("Автоматическая проверка доступа Авито не пройдена")
         return CheckResult.REJECTED
 
-    def _save_error_screenshot(self, page: Page) -> None:
-        """Сохраняет текущую вкладку при сбое, не меняя результат проверки."""
+    def save_checkpoint(self, page: Page, stage: str) -> None:
+        """Сохраняет этап проверки при заданном каталоге, не прерывая поиск при сбое."""
         try:
-            path = screenshot_path("avito-check-error")
+            path = screenshot_path(f"avito-check-{stage}")
             if path is None:
                 return
             page.screenshot(path=str(path), timeout=5000, full_page=True)
-            log.info("Скриншот ошибки проверки Авито сохранён: %s", path.name)
+            log.info("Скриншот проверки Авито: этап=%s файл=%s", stage, path.name)
         except Exception as exc:
             log.warning(
                 "Не удалось сохранить скриншот ошибки проверки Авито: %s",
                 type(exc).__name__,
             )
 
+    def _save_error_screenshot(self, page: Page) -> None:
+        """Сохраняет текущую вкладку при сбое, не меняя результат проверки."""
+        self.save_checkpoint(page, "error")
+
     def try_puzzle_once(self, page: Page) -> CheckOutcome:
         """Выполняет одну попытку и отличает смену пазла от завершения проверки."""
         background = self.read_puzzle_background(page)
+        self.save_checkpoint(page, "before-slider")
         if not background:
             log.warning("Изображение пазла проверки Авито не найдено")
             return CheckOutcome.STOP
@@ -197,7 +205,9 @@ class AvitoCheck:
                 # После неудачной попытки проверка может заменить свой DOM.
                 continue
             if current and current != background:
+                self.save_checkpoint(page, "next-puzzle")
                 return CheckOutcome.NEXT_PUZZLE
+        self.save_checkpoint(page, "result-timeout")
         return CheckOutcome.TIMEOUT
 
     def is_verification_passed(self, page: Page) -> bool:
@@ -235,6 +245,7 @@ class AvitoCheck:
                 button = frame.get_by_text("Пройти проверку", exact=True).first
                 if button.count() and button.is_visible():
                     button.click(timeout=5000, force=True)
+                    self.save_checkpoint(page, "button-clicked")
                     log.info("Нажата кнопка проверки Авито: %s", "Пройти проверку")
                     return True
             except BrowserError as exc:
@@ -293,6 +304,7 @@ class AvitoCheck:
                         catch { return false; }
                     }""")
                     if ready:
+                        self.save_checkpoint(page, "puzzle-ready")
                         return True
                 except BrowserError:
                     # Пазл может ещё отрисовываться или его frame мог смениться.
@@ -400,7 +412,9 @@ class AvitoCheck:
                 candidates.append(match)
 
         if not candidates:
-            log.warning("Контур или область поиска пазла Авито не подходят; контраст: %.1f", gray_std)
+            log.warning(
+                "Контур или область поиска пазла Авито не подходят; контраст: %.1f", gray_std
+            )
             return None
         best, second, best_x = max(candidates, key=lambda item: (item[0] - item[1], item[0]))
         log.debug("Оценка совпадения пазла Авито: %s; следующий вариант: %s", best, second)
@@ -473,7 +487,9 @@ class AvitoCheck:
                         page.mouse.move(x0 + dx, y0, steps=max(steps, 10))
                     finally:
                         page.mouse.up()
+                    self.save_checkpoint(page, "slider-released")
                     page.wait_for_timeout(2000)
+                    self.save_checkpoint(page, "after-slider")
                     log.info("Ползунок проверки Авито перемещён на %s пикселей", round(dx))
                     return True
                 except BrowserError:

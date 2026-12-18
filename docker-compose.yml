@@ -30,7 +30,7 @@ x-worker-environment: &worker-environment
   AVITO_PROXY_SERVER:
   AVITO_PROXY_USERNAME:
   AVITO_PROXY_PASSWORD:
-  AVITO_BROWSER_PROFILE_PATH: /data/browser-profiles/avito
+  AVITO_BROWSER_PROFILE_PATH: ${AVITO_BROWSER_PROFILE_PATH:-/data/browser-profiles/avito}
   AVITO_CHECK_ATTEMPTS:
   AVITO_SESSION_IDLE_SECONDS:
   SCRAPLING_EXECUTABLE_PATH: /usr/bin/chromium

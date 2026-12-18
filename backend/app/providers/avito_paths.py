@@ -220,6 +220,7 @@ AVITO_MODEL_PATHS: dict[tuple[str, str], str] = {
     ("Bentley", "Turbo R"): "bentley/turbo_r-ASgBAgICAkTgtg3ilyjitg3UyjM",
     ("Cadillac", "CTS"): "cadillac/cts-ASgBAgICAkTgtg3ulyjitg2Aoyg",
     ("Cadillac", "Escalade"): "cadillac/escalade-ASgBAgICAkTgtg3ulyjitg20pCg",
+    ("Cadillac", "Escalade-V"): "cadillac/escalade-v-ASgBAgICAkTgtg3ulyjitg2Ep~YR",
     ("Cadillac", "SRX"): "cadillac/srx-ASgBAgICAkTgtg3ulyjitg2KsSg",
     ("Cadillac", "XT4"): "cadillac/xt4-ASgBAgICAkTgtg3ulyjitg2YlTw",
     ("Cadillac", "XT5"): "cadillac/xt5-ASgBAgICAkTgtg3ulyjitg38tCg",

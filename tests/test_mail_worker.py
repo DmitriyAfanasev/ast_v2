@@ -152,7 +152,10 @@ def test_reply_includes_headers_html_links_and_attached_forward(with_plain_text:
     forwarded = EmailMessage()
     forwarded["From"] = "forwarder@example.org"
     forwarded["Subject"] = "Запрос от office@example.org"
-    forwarded.set_content("Копия для author@example.org.")
+    forwarded.set_content(
+        "Копия для author@example.org. mailto%3Aagent@example.org "
+        "MAILTO%3aTeam@example.org mailto%3Aclient@example.org mailto%3Ainbox@example.org",
+    )
     request.add_attachment(forwarded)
     request.add_attachment("skip@example.org", filename="contacts.txt")
 
@@ -160,6 +163,7 @@ def test_reply_includes_headers_html_links_and_attached_forward(with_plain_text:
     reply = mailbox.build_reply(parse_message(1, request.as_bytes()), "КП", b"PDF")
 
     assert sorted(address for _, address in getaddresses(reply.get_all("Bcc", []))) == [
+        "agent@example.org",
         "author@example.org",
         "contact@example.org",
         "forwarder@example.org",

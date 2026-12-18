@@ -9,6 +9,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, model_comparison_key
 from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
 from app.providers.model_identity import (
+    avito_escalade_v,
     catalog_listing_model,
     catalog_models,
     resolve_catalog_model,
@@ -71,7 +72,9 @@ def avito_search_text(filters: CarSearchFilters) -> str:
     identity = " ".join(part for part in (resolved.brand, _model_name(resolved)) if part)
     if not identity:
         raise InvalidListing("Для поиска Avito нужна марка или модель")
-    if generation := generation_search_label(resolved):
+    if avito_escalade_v(resolved):
+        identity = "Cadillac Escalade-V"
+    elif generation := generation_search_label(resolved):
         identity += " " + generation
     if resolved.restyling:
         identity += " рестайлинг"

@@ -227,6 +227,17 @@ def matches_land_cruiser_300(
     return series == {"300"} if series else allow_missing
 
 
+def avito_escalade_v(filters: CarSearchFilters) -> bool:
+    """Отличает мощную версию Авито от обычного Escalade пятого поколения."""
+    return (
+        filters.brand == "Cadillac"
+        and filters.model == "Escalade"
+        and filters.power_hp is not None
+        and filters.power_hp >= 690
+        and (not filters.generation or filters.generation.number == 5)
+    )
+
+
 def catalog_listing_model(listing: CarListing) -> str:
     """Уточняет модель из URL семейства по заголовку самой карточки."""
     brand = listing.brand

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,9 +25,8 @@ from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
-DELIVERY_UNKNOWN = (
-    "Почтовый сервер не подтвердил отправку ответа. Проверьте доставку перед повторной отправкой."
-)
+DELIVERY_UNKNOWN = "Отправка не подтверждена. Система проверит папку «Отправленные»."
+SENT_CHECK_DELAY = timedelta(minutes=1)
 _LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущей выборке объявлений не найден."
 
 
@@ -80,6 +79,19 @@ def finish_timing() -> dict[str, object]:
         ),
         "search_finished_at": search_end(),
     }
+
+
+@dataclass(frozen=True)
+class OutgoingMail:
+    """Содержит сохранённое письмо и условия повторной отправки после захвата."""
+
+    message_id: str
+    uid: int
+    validity: int
+    message: bytes
+    attempts: int
+    check_sent: bool
+    resend_attempted: bool
 
 
 @dataclass(frozen=True)
@@ -480,18 +492,39 @@ class MailStore:
                     )
                 )
 
+    def _outgoing_due(self) -> ColumnElement[bool]:
+        """Разрешает сверку только для сохранённых КП текущего поколения без отметки отправки."""
+        p, m = MailPendingOutgoing, MailMessage
+        eligible = (
+            select(m.message_id)
+            .join(MailCursor, MailCursor.mailbox == m.mailbox)
+            .where(
+                m.mailbox == p.mailbox,
+                m.message_id == p.message_id,
+                m.uid == p.uid,
+                m.validity == p.validity,
+                MailCursor.validity == p.validity,
+                m.status == "failed_or_delivery_unknown",
+                m.sent_at.is_(None),
+                m.response_has_pdf.is_(True),
+            )
+            .exists()
+        )
+        return and_(
+            p.mailbox == self.mailbox,
+            p.next_attempt <= func.now(),
+            p.manual_review.is_(False),
+            or_(p.state == "queued", and_(p.state == "unknown", eligible)),
+        )
+
     async def due_outgoing(self) -> Sequence[RowMapping]:
-        """Возвращает готовые к отправке письма в порядке очереди."""
+        """Возвращает готовые к отправке или сверке письма в порядке очереди."""
         async with self.session.begin():
             return (
                 (
                     await self.session.execute(
                         select(MailPendingOutgoing.message_id)
-                        .where(
-                            MailPendingOutgoing.mailbox == self.mailbox,
-                            MailPendingOutgoing.state == "queued",
-                            MailPendingOutgoing.next_attempt <= func.now(),
-                        )
+                        .where(self._outgoing_due())
                         .order_by(
                             MailPendingOutgoing.next_attempt,
                             MailPendingOutgoing.created_at,
@@ -504,32 +537,44 @@ class MailStore:
                 .all()
             )
 
-    async def claim_outgoing(self, message_id: str) -> RowMapping | None:
-        """Захватывает письмо для SMTP или закрывает старый ответ об отсутствии КП."""
+    async def claim_outgoing(self, message_id: str) -> OutgoingMail | None:
+        """Захватывает письмо для SMTP или проверки, не удерживая блокировку на время сети."""
         async with self.session.begin():
-            stmt = update(MailPendingOutgoing).where(
-                *self.message_filter(MailPendingOutgoing, message_id),
-                MailPendingOutgoing.state == "queued",
-                MailPendingOutgoing.next_attempt <= func.now(),
+            row = await self.session.scalar(
+                select(MailPendingOutgoing)
+                .where(self._outgoing_due(), MailPendingOutgoing.message_id == message_id)
+                .with_for_update(skip_locked=True),
             )
-            entry = (
-                (
-                    await self.session.execute(
-                        stmt.values(state="sending").returning(
-                            MailPendingOutgoing.message_id,
-                            MailPendingOutgoing.uid,
-                            MailPendingOutgoing.validity,
-                            MailPendingOutgoing.message,
-                            MailPendingOutgoing.attempts,
-                        )
-                    )
-                )
-                .mappings()
-                .first()
+            if row is None:
+                return None
+            entry = OutgoingMail(
+                message_id,
+                row.uid,
+                row.validity,
+                bytes(row.message),
+                row.attempts,
+                row.state == "unknown",
+                row.resend_attempted,
             )
-            if entry is not None and await self._cancel_legacy_empty_reply(message_id):
+            row.state = "sending"
+            if not entry.check_sent and await self._cancel_legacy_empty_reply(message_id):
                 return None
             return entry
+
+    async def reserve_resend(self, message_id: str) -> bool:
+        """Фиксирует единственный повтор до вызова SMTP, в том числе на случай перезапуска."""
+        async with self.session.begin():
+            reserved = await self.session.scalar(
+                update(MailPendingOutgoing)
+                .where(
+                    *self.message_filter(MailPendingOutgoing, message_id),
+                    MailPendingOutgoing.state == "sending",
+                    MailPendingOutgoing.resend_attempted.is_(False),
+                )
+                .values(resend_attempted=True)
+                .returning(MailPendingOutgoing.message_id),
+            )
+            return reserved is not None
 
     async def _cancel_legacy_empty_reply(self, message_id: str) -> bool:
         """Переносит ещё не отправленный ответ без КП в историю для проверки."""
@@ -561,44 +606,47 @@ class MailStore:
         )
         return True
 
-    async def retry_outgoing(
-        self,
-        message_id: str,
-        attempts: int,
-        delay: int,
-    ) -> None:
-        """Возвращает письмо в очередь после отказа до отправки."""
+    async def retry_outgoing(self, entry: OutgoingMail, delay: int) -> None:
+        """Откладывает отправку на delay секунд, сохраняя требование сверки после обрыва."""
         async with self.session.begin():
             await self.session.execute(
+                update(MailPendingOutgoing)
+                .where(
+                    *self.message_filter(MailPendingOutgoing, entry.message_id),
+                    MailPendingOutgoing.state == "sending",
+                )
+                .values(
+                    state="unknown" if entry.check_sent else "queued",
+                    resend_attempted=False,
+                    attempts=entry.attempts + 1,
+                    next_attempt=func.now() + timedelta(seconds=delay),
+                )
+            )
+
+    async def unknown_outgoing(self, message_id: str, *, manual_reason: str | None = None) -> None:
+        """Откладывает сверку на время индексации IMAP либо останавливает автоповтор."""
+        async with self.session.begin():
+            changed = await self.session.scalar(
                 update(MailPendingOutgoing)
                 .where(
                     *self.message_filter(MailPendingOutgoing, message_id),
                     MailPendingOutgoing.state == "sending",
                 )
                 .values(
-                    state="queued",
-                    attempts=attempts,
-                    next_attempt=func.now() + timedelta(seconds=delay),
+                    state="unknown",
+                    manual_review=manual_reason is not None,
+                    next_attempt=func.now() + SENT_CHECK_DELAY,
                 )
+                .returning(MailPendingOutgoing.message_id),
             )
-
-    async def unknown_outgoing(self, message_id: str) -> None:
-        """Помечает неизвестный результат SMTP и требует ручной проверки."""
-        async with self.session.begin():
-            await self.session.execute(
-                update(MailPendingOutgoing)
-                .where(
-                    *self.message_filter(MailPendingOutgoing, message_id),
-                    MailPendingOutgoing.state == "sending",
-                )
-                .values(state="unknown")
-            )
+            if changed is None:
+                raise StateConflict("Состояние отправки изменилось при проверке доставки")
             await self.session.execute(
                 update(MailMessage)
                 .where(*self.message_filter(MailMessage, message_id))
                 .values(
                     status="failed_or_delivery_unknown",
-                    processing_error=DELIVERY_UNKNOWN,
+                    processing_error=manual_reason or DELIVERY_UNKNOWN,
                     updated_at=func.now(),
                 )
             )
@@ -609,9 +657,9 @@ class MailStore:
         uid: int,
         validity: int,
         outgoing_id: str,
-        raw: bytes,
+        raw: bytes | None,
     ) -> None:
-        """Фиксирует отправку и ставит отложенные архив и флаг прочтения."""
+        """Фиксирует отправку и прочтение, пропуская архивацию найденного в IMAP ответа."""
         async with self.session.begin():
             pending = await self.session.scalar(
                 select(MailPendingOutgoing)
@@ -626,18 +674,20 @@ class MailStore:
             await self.session.execute(
                 update(MailMessage)
                 .where(*self.message_filter(MailMessage, message_id))
-                .values(status="sent", sent_at=func.now(), updated_at=func.now())
+                .values(
+                    status="sent",
+                    processing_error=None,
+                    sent_at=func.now(),
+                    updated_at=func.now(),
+                ),
             )
-            await self.session.execute(
-                insert(MailPendingReadFlag)
-                .values(mailbox=self.mailbox, validity=validity, uid=uid)
-                .on_conflict_do_nothing()
-            )
-            await self.session.execute(
-                insert(MailPendingSentCopy)
-                .values(mailbox=self.mailbox, message_id=outgoing_id, message=raw)
-                .on_conflict_do_nothing()
-            )
+            await self._schedule_read(validity, uid)
+            if raw is not None:
+                await self.session.execute(
+                    insert(MailPendingSentCopy)
+                    .values(mailbox=self.mailbox, message_id=outgoing_id, message=raw)
+                    .on_conflict_do_nothing(),
+                )
             await self.session.delete(pending)
 
     async def recover_sending(self) -> None:
@@ -650,7 +700,7 @@ class MailStore:
                         MailPendingOutgoing.mailbox == self.mailbox,
                         MailPendingOutgoing.state == "sending",
                     )
-                    .values(state="unknown")
+                    .values(state="unknown", next_attempt=func.now() + SENT_CHECK_DELAY)
                     .returning(MailPendingOutgoing.message_id)
                 )
             ).all()

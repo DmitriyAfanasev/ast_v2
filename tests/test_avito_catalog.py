@@ -1,5 +1,6 @@
 """Проверки справочника Авито и передачи условий от заявки до карточки."""
 
+from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -9,6 +10,7 @@ from app.domain.schemas import CarSearchFilters
 from app.parsers.avito import build_search_url, is_search_destination, parse_avito_listing
 from app.providers.avito_catalog import AVITO_MODELS, avito_search_text
 from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
+from app.providers.base import matches
 from app.providers.model_identity import resolve_catalog_model
 from app.services.leasing_selection import score_listing
 from scrapling import Selector
@@ -167,6 +169,29 @@ def test_avito_listing_variant(title: str, family: str, expected: str) -> None:
     """
     listing = parse_avito_listing(Selector(html), page_url="/moskva/avtomobili/car_12345678")
     assert listing.model == expected
+
+
+def test_escalade_v_search() -> None:
+    """Поиск мощного Escalade ведёт в отдельный каталог и принимает карточку GMT 1XX."""
+    filters = resolve_catalog_model(
+        CarSearchFilters(brand="Cadillac Escalade V", power_hp=Decimal(690)),
+    )
+    url = build_search_url(filters, prefer_catalog=True)
+    assert "/cadillac/escalade-v-ASg" in url
+    assert _query(CarSearchFilters(brand="Cadillac Escalade V", power_hp=Decimal(420))) == (
+        "Cadillac Escalade V"
+    )
+    html = """
+    <h1>Cadillac Escalade-V 6.2 AT, 2024</h1>
+    <span data-marker="item-view/item-price">18 400 000 ₽</span>
+    <ul data-marker="item-view/item-params">
+      <li>Поколение: GMT 1XX (2022—2026)</li>
+      <li>Модификация: 6.2 V8 4WD AT (691 л.с.)</li>
+    </ul>
+    """
+    listing = parse_avito_listing(Selector(html), page_url="/moskva/avtomobili/car_12345678")
+    assert matches(listing, filters, allow_missing=True)
+    assert score_listing(listing, filters) is not None
 
 
 def test_generation_in_avito_card() -> None:

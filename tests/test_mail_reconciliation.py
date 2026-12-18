@@ -1,0 +1,206 @@
+"""Проверки восстановления отправки КП без обращения к рабочему почтовому ящику."""
+
+import os
+from collections.abc import AsyncIterator
+from email import policy
+from email.message import EmailMessage
+from unittest.mock import MagicMock, Mock
+from uuid import uuid4
+
+import pytest
+from app.infra.models import MailMessage, MailPendingOutgoing
+from app.mail.store import MailStore
+from app.mail.worker import send_queued_replies
+from app.services.mailbox import (
+    ImapReadError,
+    IncomingMail,
+    Mailbox,
+    MailSettings,
+    PartialDeliveryError,
+    RetryableSendError,
+)
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+ORIGINAL = "<request@example.org>"
+REPLY = "<reply@example.org>"
+VALIDITY = 7
+
+
+@pytest.fixture
+def imap(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Подменяет IMAP-соединение с системной папкой отправленных писем."""
+    client = MagicMock()
+    client.list.return_value = ("OK", [b'(\\Sent) "/" "Sent"'])
+    client.select.return_value = ("OK", [b"1"])
+    connection = MagicMock()
+    connection.__enter__.return_value = client
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", Mock(return_value=connection))
+    return client
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected", "fallback"),
+    [
+        (b"Message-ID: <reply@example.org>", True, False),
+        (b"Message-ID: <manual@example.org>\r\nIn-Reply-To: <request@example.org>", True, True),
+        (b"Message-ID: <other@example.org>\r\nIn-Reply-To: <different@example.org>", False, True),
+    ],
+)
+def test_sent_lookup_by_exact_headers(
+    imap: MagicMock,
+    headers: bytes,
+    expected: bool,
+    fallback: bool,
+) -> None:
+    """Распознаёт ручной ответ и заголовки при отказе поиска и UID после литерала."""
+    mailbox = Mailbox(MailSettings("office@example.org", "test"))
+    imap.uid.side_effect = [
+        *([("NO", [])] if fallback else []),
+        ("OK", [b"24"]),
+        (
+            "OK",
+            [
+                (b"1 (BODY[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO)]", headers + b"\r\n\r\n"),
+                b" UID 24)",
+            ],
+        ),
+    ]
+    assert mailbox.has_sent_reply(REPLY, ORIGINAL) is expected
+    imap.append.assert_not_called()
+
+
+def test_sent_lookup_requires_complete_imap_response(imap: MagicMock) -> None:
+    """Отличает пустую выдачу от пропуска SEARCH, неверного UID и пропуска FETCH."""
+    mailbox = Mailbox(MailSettings("office@example.org", "test"))
+    imap.uid.side_effect = [
+        ("OK", [None]),
+        ("OK", [b"unexpected"]),
+        ("OK", [b"24"]),
+        ("OK", []),
+        ("OK", [b""]),
+    ]
+    for _ in range(3):
+        with pytest.raises(ImapReadError):
+            mailbox.has_sent_reply(REPLY, ORIGINAL)
+    assert not mailbox.has_sent_reply(REPLY, ORIGINAL)
+
+
+@pytest.fixture
+async def queued() -> AsyncIterator[MailStore]:
+    """Готовит письмо с КП в изолированной транзакции тестовой базы PostgreSQL."""
+    url = os.getenv("TEST_MAIL_DATABASE_URL")
+    if not url:
+        pytest.skip("Нужен выделенный PostgreSQL с применёнными миграциями")
+    engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
+    address = f"test-{uuid4()}@example.org"
+    try:
+        async with engine.connect() as conn:
+            await conn.begin()
+            async with AsyncSession(conn, join_transaction_mode="create_savepoint") as session:
+                store = MailStore(session, address)
+                await store.ensure_cursor()
+                await store.initialize_cursor(VALIDITY, 0)
+                request = IncomingMail(1, "to@example.org", "КП", ORIGINAL, "copy@example.org")
+                await store.ingest(VALIDITY, [request])
+                claim = await store.claim_message(VALIDITY)
+                assert claim is not None
+                mailbox = Mailbox(MailSettings(address, "test"))
+                reply = mailbox.build_reply(request, "Ответ", b"pdf")
+                reply.replace_header("Message-ID", REPLY)
+                await store.queue_reply(claim, reply.as_bytes(policy=policy.SMTP), "Ответ", b"pdf")
+                yield store
+    finally:
+        await engine.dispose()
+
+
+async def make_due(store: MailStore) -> None:
+    """Переносит срок следующей попытки на текущий момент без ожидания таймера."""
+    async with store.session.begin():
+        await store.session.execute(
+            update(MailPendingOutgoing)
+            .where(MailPendingOutgoing.mailbox == store.mailbox)
+            .values(next_attempt=func.now()),
+        )
+
+
+async def test_restart_and_imap_failure_do_not_duplicate_sent_reply(queued: MailStore) -> None:
+    """После перезапуска и ошибки IMAP сверка завершает заявку без SMTP и второй копии."""
+    mailbox = Mock(spec=Mailbox)
+    mailbox.has_sent_reply.side_effect = [ImapReadError(), True]
+    assert await queued.claim_outgoing(ORIGINAL)
+    await queued.recover_sending()
+    assert not await queued.due_outgoing()
+    await make_due(queued)
+    await send_queued_replies(queued, mailbox)
+    assert not await queued.due_outgoing()
+    await make_due(queued)
+    await send_queued_replies(queued, mailbox)
+    mailbox.send_prepared.assert_not_called()
+    mailbox.archive_sent.assert_not_called()
+    mailbox.mark_read.assert_called_once_with(1, VALIDITY)
+    assert not await queued.pending_copies()
+    async with queued.session.begin():
+        row = await queued.session.get(MailMessage, (queued.mailbox, ORIGINAL))
+        assert row and row.status == "sent" and row.processing_error is None and row.sent_at
+        assert await queued.session.get(MailPendingOutgoing, (queued.mailbox, ORIGINAL)) is None
+
+
+async def test_crash_during_resend_cannot_trigger_third_submission(queued: MailStore) -> None:
+    """Если процесс упал во время повтора, даже пустая папка не разрешает третью отправку."""
+    mailbox = Mock(spec=Mailbox)
+    mailbox.has_sent_reply.return_value = False
+    assert await queued.claim_outgoing(ORIGINAL)
+    await queued.unknown_outgoing(ORIGINAL)
+    await make_due(queued)
+    assert await queued.claim_outgoing(ORIGINAL)
+    assert await queued.reserve_resend(ORIGINAL)
+    await queued.recover_sending()
+    await make_due(queued)
+    await send_queued_replies(queued, mailbox)
+    mailbox.send_prepared.assert_not_called()
+    await make_due(queued)
+    assert not await queued.due_outgoing()
+
+
+async def test_missing_reply_resends_original_offer_after_connection_recovers(
+    queued: MailStore,
+) -> None:
+    """После отказа до передачи повторно сверяет почту и сохраняет адресатов, ID и PDF."""
+    mailbox = Mock(spec=Mailbox)
+    mailbox.send_prepared.side_effect = [TimeoutError(), RetryableSendError(), None]
+    mailbox.has_sent_reply.side_effect = [False, False]
+    await send_queued_replies(queued, mailbox)
+    for _ in range(2):
+        assert not await queued.due_outgoing()
+        await make_due(queued)
+        await send_queued_replies(queued, mailbox)
+    assert not await queued.due_outgoing()
+    assert mailbox.has_sent_reply.call_count == 2
+    mailbox.has_sent_reply.assert_called_with(REPLY, ORIGINAL)
+    sent: EmailMessage = mailbox.send_prepared.call_args.args[0]
+    assert sent["Message-ID"] == REPLY and sent["In-Reply-To"] == ORIGINAL
+    assert sent["To"] == "to@example.org" and sent["Bcc"] == "copy@example.org"
+    assert next(sent.iter_attachments()).get_content() == b"pdf"
+    mailbox.archive_sent.assert_called_once_with(sent)
+    mailbox.mark_read.assert_called_once_with(1, VALIDITY)
+
+
+@pytest.mark.parametrize("partial", [True, False])
+async def test_partial_or_repeated_failure_stops_resending(
+    queued: MailStore, partial: bool
+) -> None:
+    """Частичная отправка и второй обрыв без копии требуют ручной проверки даже после рестарта."""
+    mailbox = Mock(spec=Mailbox)
+    mailbox.send_prepared.side_effect = PartialDeliveryError() if partial else TimeoutError()
+    mailbox.has_sent_reply.return_value = False
+    for _ in range(4):
+        await make_due(queued)
+        await send_queued_replies(queued, mailbox)
+        await queued.recover_sending()
+    assert mailbox.send_prepared.call_count == (1 if partial else 2)
+    assert mailbox.has_sent_reply.call_count == (0 if partial else 2)
+    async with queued.session.begin():
+        row = await queued.session.get(MailMessage, (queued.mailbox, ORIGINAL))
+        assert row and row.status == "failed_or_delivery_unknown" and not row.sent_at
+        assert row.processing_error and "вручную" in row.processing_error

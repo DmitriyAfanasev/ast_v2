@@ -2,6 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Index,
@@ -36,6 +37,8 @@ class MailPendingOutgoing(Base):
     message: Mapped[bytes] = mapped_column(LargeBinary)
     state: Mapped[str] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    resend_attempted: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    manual_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     next_attempt: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

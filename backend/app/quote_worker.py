@@ -88,8 +88,23 @@ async def publish_outbox(container: AsyncContainer, queue: StreamQueue) -> int:
                     .limit(OUTBOX_BATCH)
                 )
             ).all()
+            attempts: dict[UUID, list[int]] = {}
             for row in rows:
-                await queue.publish(row.quote_id, row.attempt)
+                attempts.setdefault(row.quote_id, []).append(row.attempt)
+
+            async def send(quote_id: UUID, numbers: list[int]) -> None:
+                """Сохраняет порядок попыток одной заявки при независимой отправке остальных."""
+                for number in numbers:
+                    await queue.publish(quote_id, number)
+
+            results = await asyncio.gather(
+                *(send(key, numbers) for key, numbers in attempts.items()),
+                return_exceptions=True,
+            )
+            # До отката дожидаемся всех публикаций. Частичный успех допускает повторную доставку.
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
             if rows:
                 await session.execute(
                     update(QuoteOutbox)
@@ -113,7 +128,7 @@ async def publish_outbox_forever(container: AsyncContainer, queue: StreamQueue) 
 
 
 async def maintain_queue(redis: Redis, runtime: RuntimeSettings) -> None:
-    """Раз в час удаляет старые доставки после подтверждения всеми группами."""
+    """Раз в час измеряет размер потока и при заданном сроке удаляет подтверждённое."""
     while True:
         try:
             removed = await trim_confirmed(
@@ -125,6 +140,17 @@ async def maintain_queue(redis: Redis, runtime: RuntimeSettings) -> None:
                 log.info("Удалено подтверждённых записей очереди КП: %s", removed)
         except RedisError:
             log.warning("Не удалось очистить очередь КП, повтор через час", exc_info=True)
+        try:
+            length = await redis.xlen(runtime.queue_stream)
+            persistence = await redis.info("persistence")
+            log.info(
+                "Очередь КП entries=%s retention_days=%s redis_aof_bytes=%s",
+                length,
+                runtime.quote_queue_retention_days,
+                persistence.get("aof_current_size"),
+            )
+        except RedisError:
+            log.warning("Не удалось измерить размер очереди КП", exc_info=True)
         await asyncio.sleep(3600)
 
 
@@ -252,8 +278,7 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
                 )
                 state.worker = worker
                 tasks = [asyncio.create_task(publish_outbox_forever(container, queue))]
-                if runtime.quote_queue_retention_days:
-                    tasks.append(asyncio.create_task(maintain_queue(redis, runtime)))
+                tasks.append(asyncio.create_task(maintain_queue(redis, runtime)))
                 try:
                     yield
                 finally:

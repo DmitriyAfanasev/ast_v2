@@ -280,6 +280,34 @@ def _listing_instructions(filters: CarSearchFilters) -> str:
     return section_search + modification_search + fuel_search + availability_search + damage_search
 
 
+def _interior_queries(filters: CarSearchFilters, cities: tuple[str, ...]) -> list[str]:
+    """Строит запросы по разрешённым цветам салона и городам клиента."""
+    model = re.sub(r"\s+[ivx]{1,5}$", "", filters.model or "", flags=re.IGNORECASE)
+    identity = " ".join(part for part in (filters.brand, model) if part)
+    interior = photo_color_requirements(filters).interior
+    colors = [
+        COLOR_NAMES.get(color, color)
+        for color in interior.allowed
+        if color not in interior.excluded
+    ] or [
+        word
+        for color, word in (
+            ("grey", "светло-серый"),
+            ("beige", "бежевый"),
+            ("brown", "коричневый"),
+            ("white", "белый"),
+            ("blue", "синий"),
+        )
+        if color not in interior.excluded
+    ]
+    return [
+        f"site:{site} {identity} салон {color} {city}".rstrip()
+        for site in ("auto.ru/cars/used/sale", "auto.ru/cars/new/group", "auto.drom.ru")
+        for city in (cities or ("",))
+        for color in (colors[:3] or ["цвет"])
+    ]
+
+
 def _discovery_prompt(
     filters: CarSearchFilters,
     previous_urls: list[str] | None,
@@ -329,30 +357,7 @@ def _discovery_prompt(
             "вместо поиска по словам «не чёрный». Совпадения проверит приложение. "
         )
     if focus_interior:
-        model = re.sub(r"\s+[ivx]{1,5}$", "", filters.model or "", flags=re.IGNORECASE)
-        identity = " ".join(part for part in (filters.brand, model) if part)
-        interior = photo_color_requirements(filters).interior
-        colors = [
-            COLOR_NAMES.get(color, color)
-            for color in interior.allowed
-            if color not in interior.excluded
-        ] or [
-            word
-            for color, word in (
-                ("grey", "светло-серый"),
-                ("beige", "бежевый"),
-                ("brown", "коричневый"),
-                ("white", "белый"),
-                ("blue", "синий"),
-            )
-            if color not in interior.excluded
-        ]
-        request["search_queries"] = [
-            f"site:{site} {identity} салон {color} {city}".rstrip()
-            for site in ("auto.ru/cars/used/sale", "auto.ru/cars/new/group", "auto.drom.ru")
-            for city in (cities or ("",))
-            for color in (colors[:3] or ["цвет"])
-        ]
+        request["search_queries"] = _interior_queries(filters, cities)
         evidence = (
             "Начни с отдельных запросов из search_queries. Если запрос не даёт карточек, "
             "повтори его без оттенка и посмотри описание продавца и галерею. Ссылки "

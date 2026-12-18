@@ -204,6 +204,11 @@ async def extract_request(
             {"role": "user", "content": text},
         ]
     )
+    return _parse_request(result, text)
+
+
+def _parse_request(result: str, text: str) -> CarSearchFilters:
+    """Сверяет распознанные параметры с текстом и нормализует их перед поиском."""
     value = json.loads(result)
     if not isinstance(value, dict):
         raise ValueError("Model response must be a JSON object")

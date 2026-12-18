@@ -36,7 +36,7 @@ from app.providers.base import (
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import catalog_model_path
-from app.providers.registry import get_provider
+from app.providers.registry import detail_batch, get_provider
 from app.quotes.ports import Cache
 from app.services.equipment_reference_cache import save_equipment_reference
 from app.services.leasing_selection import (
@@ -1202,7 +1202,8 @@ class _OfferCards:
                 diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
             return detail
 
-        loaded = await asyncio.gather(*(fetch_one(item) for _, item in pending))
+        async with detail_batch(provider):
+            loaded = await asyncio.gather(*(fetch_one(item) for _, item in pending))
         return [item for item in loaded if item is not None]
 
     def merge(

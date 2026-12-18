@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from contextlib import AbstractAsyncContextManager
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -153,6 +154,10 @@ class AutoRuProvider:
         self._urls: dict[str, str] = {}
         self._search_html = ""
 
+    def batch(self) -> AbstractAsyncContextManager[None]:
+        """Ограничивает жизнь общего браузера серией загрузок одной заявки."""
+        return self._visible_browser.batch()
+
     async def fetch_listings(self, url: str) -> list[CarListing]:
         """Загружает страницу через Playwright, Selenium или HTTP и разбирает карточки."""
         is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
@@ -288,7 +293,8 @@ class AutoRuProvider:
             raise InvalidListing("currency is required with price filters")
         if filters.countries and "RU" not in filters.countries:
             return []
-        listings = await search_with_engine(filters, self._search_variant)
+        async with self.batch():
+            listings = await search_with_engine(filters, self._search_variant)
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         return listings[: filters.limit]

@@ -1,5 +1,7 @@
 """Providers available to the standalone leasing worker."""
 
+from contextlib import AbstractAsyncContextManager, nullcontext
+
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoProvider
 from app.providers.avito_search import AvitoSearchProvider
@@ -22,3 +24,8 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
         return providers[name]()
     except KeyError as exc:
         raise ProviderUnavailable(f"unknown provider: {name}") from exc
+
+
+def detail_batch(provider: Provider) -> AbstractAsyncContextManager[None]:
+    """Объединяет загрузки одного источника на время обработки его выдачи."""
+    return provider.batch() if isinstance(provider, AutoRuProvider) else nullcontext()

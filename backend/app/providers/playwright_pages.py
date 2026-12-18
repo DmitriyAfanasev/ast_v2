@@ -7,7 +7,7 @@ import logging
 import re
 import socket
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -270,6 +270,9 @@ class VisibleAutoRuLoader:
     def __init__(self, *, pinned_ip: str | None = None) -> None:
         """Запоминает необязательный проверенный IP."""
         self.pinned_ip = pinned_ip
+        self._batch: AsyncExitStack | None = None
+        self._shared: BrowserContext | None = None
+        self._lock = asyncio.Lock()
 
     async def load(
         self,
@@ -280,6 +283,65 @@ class VisibleAutoRuLoader:
         """Открывает страницу и возвращает HTML с характеристиками каталога."""
         guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
         guard._check_url(url)
+        async with self._context() as context:
+            pending: set[asyncio.Task] = set()
+            existing = list(context.pages)
+            try:
+                result = await self._load_page(context, guard, url, pending)
+                if validate is not None:
+                    validate(result)
+                return result
+            except Exception:
+                await self._save_error_screenshot(context)
+                raise
+            finally:
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                if self._batch:
+                    for page in context.pages:
+                        if page not in existing:
+                            with suppress(PlaywrightError):
+                                await page.close()
+
+    @asynccontextmanager
+    async def batch(self) -> AsyncIterator[None]:
+        """Переиспользует Chromium для последовательных страниц, освобождает профиль при отмене."""
+        if self.pinned_ip or self._batch is not None:
+            yield
+            return
+        async with AsyncExitStack() as stack:
+            self._batch = stack
+            try:
+                yield
+            finally:
+                self._batch = None
+                self._shared = None
+
+    @asynccontextmanager
+    async def _context(self) -> AsyncIterator[BrowserContext]:
+        """Запускает контекст по требованию и сбрасывает повреждённую сессию перед повтором."""
+        try:
+            if self._batch is None:
+                async with self._open() as context:
+                    yield context
+                return
+            async with self._lock:
+                if self._shared is None:
+                    self._shared = await self._batch.enter_async_context(self._open())
+                try:
+                    yield self._shared
+                except (PlaywrightError, asyncio.CancelledError):
+                    self._shared = None
+                    await self._batch.aclose()
+                    raise
+        except PlaywrightError as exc:
+            raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
+
+    @asynccontextmanager
+    async def _open(self) -> AsyncIterator[BrowserContext]:
+        """Открывает временный либо сохраняемый контекст с настройками текущего транспорта."""
         settings = get_settings()
         try:
             async with async_playwright() as playwright:
@@ -309,21 +371,7 @@ class VisibleAutoRuLoader:
                     proxy=proxy,
                     profile_path="" if self.pinned_ip else settings.auto_ru_browser_profile_path,
                 ) as context:
-                    pending: set[asyncio.Task] = set()
-                    try:
-                        try:
-                            result = await self._load_page(context, guard, url, pending)
-                            if validate is not None:
-                                validate(result)
-                            return result
-                        except Exception:
-                            await self._save_error_screenshot(context)
-                            raise
-                    finally:
-                        for task in pending:
-                            task.cancel()
-                        if pending:
-                            await asyncio.gather(*pending, return_exceptions=True)
+                    yield context
         except PlaywrightError as exc:
             raise ProviderUnavailable(f"Auto.ru: ошибка браузера ({type(exc).__name__})") from exc
 

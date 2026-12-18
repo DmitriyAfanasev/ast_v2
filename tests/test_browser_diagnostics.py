@@ -133,9 +133,13 @@ async def test_successful_search_does_not_save_screenshot(
         ) -> None:
             Path(path).write_bytes(b"screenshot")
 
+    lifecycle: list[str] = []
+
     @asynccontextmanager
     async def browser_context(*args, **kwargs):
+        lifecycle.append("open")
         yield SimpleNamespace(pages=[Page()])
+        lifecycle.append("closed")
 
     @asynccontextmanager
     async def playwright():
@@ -147,7 +151,12 @@ async def test_successful_search_does_not_save_screenshot(
     monkeypatch.setattr("app.providers.playwright_pages.async_playwright", playwright)
     monkeypatch.setattr("app.providers.playwright_pages.auto_ru_browser_context", browser_context)
     monkeypatch.setattr(VisibleAutoRuLoader, "_load_page", load_page)
-    await VisibleAutoRuLoader().load("https://auto.ru/")
+    loader = VisibleAutoRuLoader()
+    async with loader.batch():
+        await loader.load("https://auto.ru/")
+        await loader.load("https://auto.ru/cars/")
+        assert lifecycle == ["open"]
+    assert lifecycle == ["open", "closed"]
     assert not list(tmp_path.iterdir())
 
 

@@ -205,7 +205,7 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
                         assert blended.getpixel((10, 10)) == pytest.approx((254, 0, 0), abs=3)
                         assert blended.getpixel((50, 50)) == pytest.approx((0, 128, 1), abs=3)
                 return json.dumps({"vehicle_unchanged": same_vehicle, "same_framing": True})
-            final = "final check" in messages[1]["content"]
+            final = images[0] != original
             if final and self.calls:
                 self.edited_checks += 1
             small_residue = agent_residual and final and self.edited_checks == 1
@@ -258,10 +258,9 @@ async def test_replaces_cover_with_unremoved_text_from_next_batch(monkeypatch, t
 
     class Reviewer:
         async def run(self, messages, images):
-            final = "final check" in messages[1]["content"]
             entries = []
             for i, image in enumerate(images):
-                has_text = image == photos[0] or (final and image not in photos)
+                has_text = image == photos[0] or image not in photos
                 entries.append(
                     {
                         "index": i,
@@ -407,7 +406,7 @@ async def test_watermark_backup_requires_no_dealer_branding(
 
     class Reviewer:
         async def run(self, messages, images):
-            final = "final check" in messages[1]["content"]
+            final = images[0] != original
             return json.dumps(
                 {
                     "photos": [

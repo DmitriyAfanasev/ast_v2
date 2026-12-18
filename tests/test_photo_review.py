@@ -443,12 +443,16 @@ async def test_gallery_replaces_video_thumbnail_with_vehicle_photo(
         lambda urls, *_: photos[int(urls[0])],
     )
 
+    checked: set[bytes] = set()
+
     class Reviewer:
         """Различает подтверждённую деталь и рекламную заставку без значка плеера."""
 
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
             """Имитирует обнаружение рекламы на указанном этапе проверки."""
-            stage = "final" if "final check" in messages[1]["content"] else "initial"
+            repeated = all(image in checked for image in images)
+            checked.update(images)
+            stage = "final" if repeated else "initial"
             entries = []
             for index, image in enumerate(images):
                 position = photos.index(image)
@@ -480,9 +484,12 @@ async def test_gallery_excludes_dealer_signs_found_by_final_check(
         "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
+    checked: set[bytes] = set()
+
     class Reviewer:
         async def run(self, messages, images):
-            final = "final check" in messages[1]["content"]
+            final = all(image in checked for image in images)
+            checked.update(images)
             return json.dumps(
                 {
                     "photos": [
@@ -567,9 +574,12 @@ async def test_second_front_photo_replaces_cover_rejected_in_final_check(monkeyp
         "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
+    checked: set[bytes] = set()
+
     class Reviewer:
         async def run(self, messages, images):
-            final = "This is the final check." in messages[1]["content"]
+            final = all(image in checked for image in images)
+            checked.update(images)
             return json.dumps(
                 {
                     "photos": [
@@ -664,9 +674,12 @@ async def test_photo_colors_need_agreement_and_do_not_use_invalid_values(
     )
     observations = [("black", None), ("grey", "бежевый"), (third_body, ["unsupported"])]
 
+    checked: set[bytes] = set()
+
     class Reviewer:
         async def run(self, messages, images):
-            final = "final check" in messages[1]["content"]
+            final = all(image in checked for image in images)
+            checked.update(images)
             return json.dumps(
                 {
                     "photos": [

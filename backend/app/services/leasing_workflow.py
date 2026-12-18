@@ -427,6 +427,7 @@ async def _search_marketplaces(
     *,
     diagnostics: OfferDiagnostics | None = None,
     provider_factory: ProviderFactory | None = None,
+    on_result: Callable[[str, SearchResult], Awaitable[None]] | None = None,
 ) -> dict[str, SearchResult]:
     """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
     search_filters = _marketplace_filters(filters)
@@ -465,6 +466,13 @@ async def _search_marketplaces(
                     else ProviderSearchStatus.DONE
                 )
                 await report_progress(OfferStage.SEARCHING, states.copy())
+                if (
+                    on_result and ProviderSearchStatus.SEARCHING not in states.values()
+                    and ProviderSearchStatus.DONE in states.values()
+                ):
+                    await report_progress(OfferStage.LOADING_LISTINGS, None)
+        if on_result is not None and not isinstance(result, Exception):
+            await on_result(name, result)
         return result
 
     search_tasks = [asyncio.create_task(search_with_progress(name)) for name in names]
@@ -1164,37 +1172,55 @@ class _OfferCards:
     providers: dict[tuple[str, str], Provider] = field(default_factory=dict)
     examined: set[tuple[str, str, bool]] = field(default_factory=set)
     analyzed: set[tuple[str, str]] = field(default_factory=set)
+    attempted: bool = False
 
-    async def load(
+    async def fetch(
         self,
-        results: dict[str, SearchResult],
+        name: str,
+        result: SearchResult,
         filters: CarSearchFilters,
         diagnostics: OfferDiagnostics,
         excluded_sellers: frozenset[str],
-    ) -> None:
-        """Догружает новые объявления, сохраняя источник для перепроверки победителя."""
-        unseen = {
-            name: (
-                provider,
-                [car for car in listings if (car.source, car.external_id) not in self.details],
-            )
-            for name, (provider, listings) in results.items()
-        }
-        pending = _prioritize_details(unseen, filters, diagnostics, excluded_sellers)
-        detail_limit = asyncio.Semaphore(3)
-        loaded = await asyncio.gather(
-            *(_load_detail(provider, listing, detail_limit) for provider, listing in pending),
+        limit: asyncio.Semaphore,
+    ) -> list[CarListing]:
+        """Читает источник сразу после выдачи, не занимая слоты ожиданием своей очереди."""
+        provider, listings = result
+        unseen = [car for car in listings if (car.source, car.external_id) not in self.details]
+        pending = _prioritize_details(
+            {name: (provider, unseen)}, filters, diagnostics, excluded_sellers,
         )
-        for (provider, listing), detail in zip(pending, loaded, strict=True):
+        self.attempted |= bool(pending)
+        local = asyncio.Semaphore(1 if name in {"auto_ru", "avito"} else 2)
+
+        async def fetch_one(listing: CarListing) -> CarListing | None:
+            """Использует уже сверенную подробную карточку до финального обновления."""
+            if name == "drom" and listing.source == name and listing.extra.get("details_fetched_at"):
+                return listing
+            async with local:
+                detail = await _load_detail(provider, listing, limit)
             if detail is None:
                 diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
-                continue
-            key = (listing.source, listing.external_id)
-            self.details[key] = detail
-            # У Codex get_listing возвращает ту же карточку без обновления с площадки.
-            if listing.source in results and results[listing.source][0] is provider:
-                self.providers[key] = provider
-        if pending and not self.details:
+            return detail
+
+        loaded = await asyncio.gather(*(fetch_one(item) for _, item in pending))
+        return [item for item in loaded if item is not None]
+
+    def merge(
+        self,
+        results: dict[str, SearchResult],
+        batches: dict[str, list[CarListing]],
+    ) -> None:
+        """Объединяет источники в порядке настройки независимо от времени ответа."""
+        for name, (provider, _) in results.items():
+            for detail in batches[name]:
+                key = (detail.source, detail.external_id)
+                if key in self.details and detail.source != name:
+                    continue
+                self.details[key] = detail
+                if detail.source == name:
+                    self.providers[key] = provider
+
+        if self.attempted and not self.details:
             raise OfferPreparationError(
                 "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
             )
@@ -1287,8 +1313,6 @@ async def _prepare_from_results(
     result_cache: Cache | None = None,
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
-    await report_stage(OfferStage.LOADING_LISTINGS)
-    await cards.load(results, filters, diagnostics, excluded_sellers)
     details = cards.available(filters, diagnostics, excluded_sellers)
     if not details:
         return None
@@ -1428,14 +1452,26 @@ async def prepare_offer(
             failure = error
             return None
 
+    detail_limit = asyncio.Semaphore(3)
+    batches: dict[str, list[CarListing]] = {}
+
+    async def fetch_cards(name: str, result: SearchResult) -> None:
+        """Запускает загрузку карточек до завершения остальных поисков."""
+        batches[name] = await cards.fetch(
+            name, result, attempt, diagnostics, excluded_sellers, detail_limit,
+        )
+
     for attempt in offer_search_attempts(filters):
+        batches.clear()
         results = await _search_marketplaces(
             names,
             attempt,
             report_progress,
             diagnostics=diagnostics,
             provider_factory=provider_factory,
+            on_result=fetch_cards,
         )
+        cards.merge(results, batches)
         if offer := await try_results(results, attempt):
             return offer
         if "codex" not in results or not photo_color_requirements(attempt).interior.requested:
@@ -1449,6 +1485,10 @@ async def prepare_offer(
         except ProviderUnavailable as error:
             log.warning("Leasing supplemental search unavailable: %s", _exception_types(error))
             continue
+        if new_listings:
+            await report_stage(OfferStage.LOADING_LISTINGS)
+            await fetch_cards("codex", (provider, new_listings))
+            cards.merge({"codex": (provider, new_listings)}, batches)
         if new_listings and (
             offer := await try_results({"codex": (provider, new_listings)}, attempt)
         ):

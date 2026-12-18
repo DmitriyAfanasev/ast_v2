@@ -418,6 +418,8 @@ class DromProvider:
                     raise
                 except ProviderUnavailable:
                     return listing
+            if (detail.source, detail.external_id) != (listing.source, listing.external_id):
+                return listing
             incoming = detail.model_dump(mode="json")
             incoming["extra"]["details_fetched_at"] = datetime.now(UTC).isoformat()
             return CarListing.model_validate(

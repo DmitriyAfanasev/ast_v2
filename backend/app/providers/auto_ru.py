@@ -360,17 +360,11 @@ class AutoRuProvider:
                 else await self.fetch_listings(brand_search_path + query)
             )
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
-        matched = [
-            listing for listing in listings if matches(listing, local_filters, allow_missing=True)
-        ]
-        log.info(
-            "Auto.ru search parsed=%s matched=%s returned=%s",
-            len(listings),
-            len(matched),
-            min(len(matched), filters.limit),
-        )
+        matched = []
         for listing in listings:
-            if listing not in matched:
+            if matches(listing, local_filters, allow_missing=True):
+                matched.append(listing)
+            else:
                 log.info(
                     "Auto.ru search candidate excluded id=%s model=%s title=%s transmission=%s",
                     listing.external_id,
@@ -378,6 +372,12 @@ class AutoRuProvider:
                     listing.title[:120],
                     listing.transmission,
                 )
+        log.info(
+            "Auto.ru search parsed=%s matched=%s returned=%s",
+            len(listings),
+            len(matched),
+            min(len(matched), filters.limit),
+        )
         return matched
 
     async def get_listing_by_url(self, url: str) -> CarListing:

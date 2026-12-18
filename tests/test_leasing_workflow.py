@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -1790,3 +1791,54 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     )
     assert offer and offer.listing_url == "https://example.com/5"
     assert offer.pdf == b"1281000.00"
+
+
+async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+) -> None:
+    """Медленная выдача не задерживает карточки, уже подробный Дром обновляется перед КП."""
+    started = asyncio.Event()
+    auto = AsyncMock()
+    auto.search.return_value = [fortuner]
+    drom = AsyncMock()
+    lower = fortuner.model_copy(
+        update={
+            "source": "drom", "price": Decimal(1000000), "source_url": "https://example.com/drom",
+            "extra": {"details_fetched_at": datetime.now(UTC).isoformat()},
+        },
+    )
+
+    async def auto_detail(key: str) -> CarListing:
+        """Сигнализирует о начале чтения до появления выдачи Дрома."""
+        started.set()
+        return fortuner
+
+    async def drom_search(filters: CarSearchFilters) -> list[CarListing]:
+        """Отвечает после начала загрузки Авто.ру."""
+        await started.wait()
+        return [lower]
+
+    async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:
+        """Не изменяет загруженную карточку."""
+        return car, VatStatus.UNKNOWN
+
+    auto.get_listing.side_effect = auto_detail
+    drom.search.side_effect = drom_search
+    drom.get_listing.return_value = lower.model_copy(update={"price": Decimal(1100000)})
+    filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+    )
+    async with asyncio.timeout(3):
+        offer = await prepare_offer(
+            "Fortuner", Settings(enabled_providers="auto_ru,drom"), Decimal(0), Decimal(0),
+            provider_factory={"auto_ru": auto, "drom": drom}.__getitem__,
+        )
+    assert offer and offer.listing_url == lower.source_url and offer.pdf == b"1100000.00"
+    assert drom.get_listing.await_count == 1

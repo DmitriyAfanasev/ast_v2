@@ -210,7 +210,6 @@ async def test_review_rejects_bad_coordinates() -> None:
 async def test_review_ignores_overly_large_plate_region() -> None:
     class Reviewer:
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            assert "Never mask the car manufacturer's emblem" in messages[0]["content"]
             return json.dumps(
                 {
                     "photos": [

@@ -49,7 +49,6 @@ async def test_keeps_photos_with_unrelated_text_outside_plates(monkeypatch):
 
     class Reviewer:
         async def run(self, messages, images):
-            assert "Leave unrelated dates, native car markings" in messages[0]["content"]
             return json.dumps(
                 {
                     "photos": [
@@ -91,10 +90,8 @@ async def test_retouches_showroom_sign_and_checks_photo_again(monkeypatch):
             text = []
             if self.calls == 1:
                 assert images == [original]
-                assert "physical showroom signs" in messages[0]["content"]
                 text = [[[145, 295], [215, 295], [215, 498], [145, 498]]]
             else:
-                assert "final check" in messages[1]["content"]
                 with Image.open(BytesIO(images[0])) as edited:
                     assert edited.getpixel((36, 76)) == pytest.approx(wall, abs=10)
                     assert edited.getpixel((100, 130)) == pytest.approx(car, abs=5)

@@ -67,7 +67,6 @@ class Settings(BaseSettings):
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 
     company_contact: str = "AST Auto · demo@example.test"
-    search_cache_ttl: int = 300
 
     @field_validator("auth_public_url", mode="before")
     @classmethod

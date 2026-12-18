@@ -118,14 +118,6 @@ class Files(Protocol):
         ...
 
 
-class Queue(Protocol):
-    """Публикует задания обработки заявок."""
-
-    async def publish(self, quote_id: UUID, attempt: int) -> None:
-        """Отправляет идентификатор заявки и номер попытки."""
-        ...
-
-
 class Cache(Protocol):
     """Необязательный кеш с устойчивостью к недоступности Redis."""
 

@@ -64,7 +64,7 @@ def test_cayenne_and_rounded_engine_match() -> None:
     assert score_listing(listing(title="Porsche Cayenne Coupe II"), filters) is None
 
 
-def test_required_vat_and_interior_need_evidence() -> None:
+def test_missing_vat_badge_is_allowed_but_interior_needs_evidence() -> None:
     """Пропускает карточку без отметки о НДС, сохраняя проверку салона."""
     filters = CarSearchFilters(vat_required=True, excluded_interior_colors=["black", "red"])
     assert matches_required_evidence(listing(), filters) is None

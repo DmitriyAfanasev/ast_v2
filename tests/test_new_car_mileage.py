@@ -9,7 +9,7 @@ from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
-from app.services.leasing_selection import apply_new_car_mileage_limit, score_listing
+from app.services.leasing_selection import offer_search_attempts, score_listing
 from app.services.leasing_workflow import prepare_offer
 
 
@@ -40,31 +40,19 @@ def test_new_condition_accepts_at_most_10000_km(mileage, condition, eligible):
         mileage_km=mileage,
         extra={"vehicle_condition": condition},
     )
-    filters = apply_new_car_mileage_limit(CarSearchFilters(vehicle_condition="new"))
+    request = CarSearchFilters(brand="Audi", model="A8", vehicle_condition="new")
+    filters = list(offer_search_attempts(request))[-1]
     assert (score_listing(listing, filters) is not None) is eligible
 
 
-def test_explicit_tighter_mileage_limit_is_preserved():
-    assert (
-        apply_new_car_mileage_limit(CarSearchFilters(vehicle_condition="new")).max_mileage_km
-        == 10_000
+@pytest.mark.parametrize(("requested", "limit"), [(0, 0), (15, 15), (20_000, 10_000), (None, 10_000)])
+def test_explicit_tighter_mileage_limit_is_preserved(requested: int | None, limit: int) -> None:
+    """Расширение периода, года и цвета не снимает верхнюю границу пробега."""
+    filters = CarSearchFilters(
+        brand="Audi", model="A8", year_from=2025, color="black", max_mileage_km=requested,
     )
-    assert (
-        apply_new_car_mileage_limit(
-            CarSearchFilters(vehicle_condition="new", max_mileage_km=15)
-        ).max_mileage_km
-        == 15
-    )
-    assert (
-        apply_new_car_mileage_limit(
-            CarSearchFilters(vehicle_condition="new", max_mileage_km=20_000)
-        ).max_mileage_km
-        == 10_000
-    )
-    assert (
-        apply_new_car_mileage_limit(CarSearchFilters(vehicle_condition="used")).max_mileage_km
-        is None
-    )
+    attempts = list(offer_search_attempts(filters))
+    assert max(step.max_mileage_km for step in attempts) == limit
 
 
 @pytest.mark.parametrize(

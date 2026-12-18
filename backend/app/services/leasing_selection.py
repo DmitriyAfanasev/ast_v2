@@ -206,18 +206,6 @@ def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilter
         yield previous
 
 
-def apply_new_car_mileage_limit(filters: CarSearchFilters) -> CarSearchFilters:
-    """Ограничивает поиск новых автомобилей разумным пробегом."""
-    if filters.vehicle_condition != "new":
-        return filters
-    maximum = (
-        min(filters.max_mileage_km, NEW_CAR_MAX_MILEAGE_KM)
-        if filters.max_mileage_km is not None
-        else NEW_CAR_MAX_MILEAGE_KM
-    )
-    return filters.model_copy(update={"max_mileage_km": maximum})
-
-
 def listing_vat(listing: CarListing) -> VatStatus:
     """Берёт явную формулировку цены или непротиворечивую метку площадки о НДС."""
     text = f"{listing.title}\n{listing.description_original}"
@@ -653,28 +641,6 @@ def select_candidate(
             color_priority(item.listing, prefer_default_colors),
             final_price(item, vat_rate, markup),
             -item.score,
-            item.listing.source,
-            item.listing.external_id,
-        ),
-        default=None,
-    )
-
-
-def select_best_candidate(
-    candidates: list[LeasingCandidate],
-    *,
-    vat_rate: Decimal,
-    markup: Decimal,
-) -> LeasingCandidate | None:
-    """Выбирает лучшую карточку без дополнительных условий."""
-    eligible = [
-        item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
-    ]
-    return min(
-        eligible,
-        key=lambda item: (
-            -item.score,
-            final_price(item, vat_rate, markup),
             item.listing.source,
             item.listing.external_id,
         ),

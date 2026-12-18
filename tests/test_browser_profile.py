@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.providers.base import ProviderUnavailable
-from app.providers.browser_profile import detail_timeout, lock_browser_profile
+from app.providers.browser_profile import detail_timeout, lock_browser_profile, profile_slot
 from app.providers.playwright_pages import (
     BrowserStartupError,
     VisibleAutoRuLoader,
@@ -187,3 +187,15 @@ async def test_missing_navigation_response_is_reported_as_unavailable() -> None:
     guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
     with pytest.raises(ProviderUnavailable, match="недоступен"):
         await VisibleAutoRuLoader()._load_page(context, guard, url, set())
+
+
+async def test_profile_wait_respects_external_cancellation() -> None:
+    """Общий срок подбора действует во время ожидания и не освобождает чужой профиль."""
+    lock = asyncio.Lock()
+    async with lock:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05), detail_timeout(1), profile_slot(lock):
+                pytest.fail("Занятый профиль недоступен")
+        assert lock.locked()
+    async with profile_slot(lock):
+        assert lock.locked()

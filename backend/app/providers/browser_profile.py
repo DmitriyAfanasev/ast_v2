@@ -33,7 +33,7 @@ async def detail_timeout(seconds: float) -> AsyncIterator[None]:
             _detail_timer.reset(token)
             elapsed = asyncio.get_running_loop().time() - started
             deadline = timer.when()
-            wait = deadline - started - seconds if deadline is not None else 0
+            wait = max(0.0, deadline - started - seconds) if deadline is not None else 0
             log.info("Карточка profile_wait_seconds=%.3f work_seconds=%.3f", wait, elapsed - wait)
 
 
@@ -56,7 +56,11 @@ def _profile_wait() -> Iterator[None]:
 
 @asynccontextmanager
 async def profile_slot(lock: asyncio.Lock) -> AsyncIterator[None]:
-    """Ждёт освобождения профиля Авито не дольше межпроцессного лимита."""
+    """Отделяет очередь карточек Авито, сохраняя срок остальных операций вызывающей стороны."""
+    if _detail_timer.get() is None:
+        async with lock:
+            yield
+        return
     with _profile_wait():
         async with asyncio.timeout(90):
             await lock.acquire()

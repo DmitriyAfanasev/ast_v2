@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.management import AccountPage, ManagedAccount
@@ -38,7 +38,9 @@ class PostgresManagedAccounts:
             User.telegram,
             User.max_contact,
         )
-        condition = or_(*(field.icontains(query, autoescape=True) for field in fields))
+        condition = (
+            or_(*(field.icontains(query, autoescape=True) for field in fields)) if query else true()
+        )
         if active is not None:
             condition = and_(condition, User.active == active)
         if email_confirmed is not None:

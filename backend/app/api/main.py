@@ -1,5 +1,6 @@
 """Создание HTTP-приложения и подключение маршрутов."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.routers import auth, health, mail, platforms, quotes, seller_exclusions, users
+from app.infra.auth import expire_login_attempts
 from app.infra.container import ApplicationProvider
 
 
@@ -35,7 +37,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = await app.state.dishka_container.get(AsyncEngine)
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
-        yield
+        async with asyncio.TaskGroup() as tasks:
+            cleanup = tasks.create_task(expire_login_attempts(engine))
+            try:
+                yield
+            finally:
+                cleanup.cancel()
     finally:
         await app.state.dishka_container.close()
 

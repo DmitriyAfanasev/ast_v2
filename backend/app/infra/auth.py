@@ -1,11 +1,14 @@
 """Хранение учётных записей, сессий и ролей в PostgreSQL."""
 
+import asyncio
+import logging
 from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.accounts.errors import AccountAlreadyExists
 from app.accounts.models import AccountIdentity, AccountProfile, SessionUser, SignedInAccount
@@ -16,8 +19,21 @@ from app.core.security import (
     session_hash,
     verify_password,
 )
-from app.infra.models import LoginAttempt, Permission, Role, RolePermission, Session, User, UserRole
+from app.infra.models import LoginAttempt, Role, RolePermission, Session, User, UserRole
 from app.infra.session_tokens import issue_session
+
+
+async def expire_login_attempts(engine: AsyncEngine) -> None:
+    """Раз в час удаляет устаревшие попытки отдельно от транзакций входа."""
+    while True:
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    delete(LoginAttempt).where(LoginAttempt.updated_at < func.now() - timedelta(days=1)),
+                )
+        except (SQLAlchemyError, OSError):
+            logging.getLogger(__name__).warning("Не удалось очистить попытки входа", exc_info=True)
+        await asyncio.sleep(3600)
 
 
 class AuthStore:
@@ -29,7 +45,7 @@ class AuthStore:
 
     async def create_user(self, email: str, password: str) -> AccountIdentity:
         """Создаёт аккаунт с ролью пользователя в одной транзакции."""
-        password_hash = hash_password(password)
+        password_hash = await asyncio.to_thread(hash_password, password)
         async with self.session.begin():
             user_id = uuid4()
             created = await self.session.scalar(
@@ -67,13 +83,12 @@ class AuthStore:
         email = normalize_email(email)
         user = await self.session.scalar(select(User).where(User.email == email).with_for_update())
         now = (await self.session.execute(select(func.now()))).scalar_one()
-        await self.session.execute(
-            delete(LoginAttempt).where(LoginAttempt.updated_at < now - timedelta(days=1)),
-        )
         attempts = await self.session.get(LoginAttempt, email)
         if attempts and attempts.locked_until and attempts.locked_until > now:
             return None
-        valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
+        valid = await asyncio.to_thread(
+            verify_password, password, user.password_hash if user else DUMMY_HASH,
+        )
         if user and not user.email_confirmed:
             return None
         if not user or not user.active or not valid:
@@ -102,46 +117,29 @@ class AuthStore:
         if len(session) > 256:
             return None
         async with self.session.begin():
-            row = (
-                (
-                    await self.session.execute(
-                        select(User.id, User.email)
-                        .join(Session, Session.user_id == User.id)
-                        .where(
-                            Session.session_hash == session_hash(session),
-                            Session.expires_at > func.now(),
-                            User.active.is_(True),
-                            User.email_confirmed.is_(True),
-                        )
-                    )
+            rows = (
+                await self.session.execute(
+                    select(User.id, User.email, UserRole.role_name, RolePermission.permission_name)
+                    .join(Session, Session.user_id == User.id)
+                    .outerjoin(UserRole, UserRole.user_id == User.id)
+                    .outerjoin(RolePermission, RolePermission.role_name == UserRole.role_name)
+                    .where(
+                        Session.session_hash == session_hash(session),
+                        Session.expires_at > func.now(),
+                        User.active.is_(True),
+                        User.email_confirmed.is_(True),
+                    ),
                 )
-                .mappings()
-                .first()
-            )
-            if row is None:
+            ).all()
+            if not rows:
                 return None
-            roles = (
-                await self.session.scalars(
-                    select(UserRole.role_name)
-                    .where(UserRole.user_id == row["id"])
-                    .order_by(UserRole.role_name)
-                )
-            ).all()
-            permissions = (
-                await self.session.scalars(
-                    select(Permission.name)
-                    .join(RolePermission, RolePermission.permission_name == Permission.name)
-                    .join(UserRole, UserRole.role_name == RolePermission.role_name)
-                    .where(UserRole.user_id == row["id"])
-                    .distinct()
-                    .order_by(Permission.name)
-                )
-            ).all()
             return {
-                "id": row["id"],
-                "email": row["email"],
-                "roles": list(roles),
-                "permissions": list(permissions),
+                "id": rows[0].id,
+                "email": rows[0].email,
+                "roles": sorted({row.role_name for row in rows if row.role_name is not None}),
+                "permissions": sorted({
+                    row.permission_name for row in rows if row.permission_name is not None
+                }),
             }
 
     async def get_profile(self, user_id: UUID) -> AccountProfile | None:

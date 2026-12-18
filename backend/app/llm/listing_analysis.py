@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -181,26 +182,13 @@ async def analyze_listing(
     return _apply_analysis(listing, source, analysis)
 
 
-def _apply_analysis(
-    listing: CarListing,
-    source: str,
+def _verified_fields(
     analysis: ListingAnalysis,
-) -> tuple[CarListing, VatStatus]:
-    """Дополняет только подтверждённые характеристики, сохраняя актуальные данные продавца."""
+    listing: CarListing,
+    verified: Callable[[Evidence | None], TypeGuard[Evidence]],
+) -> dict[str, object]:
+    """Сохраняет подтверждения и отбрасывает цену, расходящуюся с карточкой."""
     evidence: dict[str, object] = {}
-    updates: dict[str, object] = {}
-    extra: dict[str, Any] = dict(listing.extra)
-    attrs = dict(extra.get("attributes") or {})
-
-    def verified(item: Evidence | None) -> TypeGuard[Evidence]:
-        """Проверяет, что подтверждение содержит нужные поля."""
-        return (
-            item is not None
-            and _unqualified_quote(source, item.quote)
-            and len(item.quote.strip()) >= 3
-            and item.value.casefold() in item.quote.casefold()
-        )
-
     for key in (
         "trim",
         "body",
@@ -223,6 +211,29 @@ def _apply_analysis(
                 if not digits or int(digits) != listing.price:
                     continue
             evidence[key] = item.model_dump()
+    return evidence
+
+
+def _apply_analysis(
+    listing: CarListing,
+    source: str,
+    analysis: ListingAnalysis,
+) -> tuple[CarListing, VatStatus]:
+    """Дополняет только подтверждённые характеристики, сохраняя актуальные данные продавца."""
+    updates: dict[str, object] = {}
+    extra: dict[str, Any] = dict(listing.extra)
+    attrs = dict(extra.get("attributes") or {})
+
+    def verified(item: Evidence | None) -> TypeGuard[Evidence]:
+        """Проверяет, что подтверждение содержит нужные поля."""
+        return (
+            item is not None
+            and _unqualified_quote(source, item.quote)
+            and len(item.quote.strip()) >= 3
+            and item.value.casefold() in item.quote.casefold()
+        )
+
+    evidence = _verified_fields(analysis, listing, verified)
     if verified(analysis.trim) and not extra.get("equipment_display"):
         extra["equipment_display"] = analysis.trim.value
     if verified(analysis.body) and not attrs.get("Кузов"):

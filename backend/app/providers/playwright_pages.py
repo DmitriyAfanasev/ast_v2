@@ -473,22 +473,7 @@ class VisibleAutoRuLoader:
                 "Auto.ru запросил проверку доступа",
                 reason=ProviderFailure.CHALLENGE,
             )
-        if status in {401, 403, 429, 439}:
-            raise ProviderAccessRestricted(
-                f"Auto.ru ограничил доступ (HTTP {status})",
-                status_code=status,
-                reason=ProviderFailure.HTTP,
-            )
-        if status is not None and 400 <= status < 500:
-            raise ProviderRequestRejected(
-                f"Auto.ru отклонил запрос (HTTP {status})", status_code=status
-            )
-        if status != 200:
-            raise ProviderUnavailable(
-                f"Auto.ru недоступен (HTTP {status})",
-                status_code=status,
-                reason=ProviderFailure.HTTP,
-            )
+        guard.check_http_status(status)
         catalog_equipment = []
         if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
             catalog_equipment = await open_equipment_options(page)

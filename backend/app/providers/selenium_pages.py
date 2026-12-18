@@ -82,38 +82,7 @@ class SeleniumPageLoader:
                         "document.readyState === 'interactive';"
                     )
                 )
-            main_frame = driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["id"]
-            status = None
-            for entry in driver.get_log("performance"):
-                message = json.loads(entry["message"])["message"]
-                params = message.get("params", {})
-                if (
-                    message.get("method") == "Network.responseReceived"
-                    and params.get("type") == "Document"
-                    and params.get("frameId") == main_frame
-                ):
-                    status = int(params["response"]["status"])
-            if status is None:
-                raise ProviderUnavailable(
-                    f"{self.label}: не удалось определить HTTP-статус",
-                    reason=ProviderFailure.STATUS,
-                )
-            if status in {401, 403, 429, 439}:
-                raise ProviderAccessRestricted(
-                    f"{self.label} ограничил доступ (HTTP {status})",
-                    status_code=status,
-                    reason=ProviderFailure.HTTP,
-                )
-            if 400 <= status < 500:
-                raise ProviderRequestRejected(
-                    f"{self.label} отклонил запрос (HTTP {status})", status_code=status
-                )
-            if status != 200:
-                raise ProviderUnavailable(
-                    f"{self.label} недоступен (HTTP {status})",
-                    status_code=status,
-                    reason=ProviderFailure.HTTP,
-                )
+            self._check_response(driver)
             html = driver.page_source
             if len(html.encode("utf-8")) > 3_000_000:
                 raise ProviderUnavailable(
@@ -147,6 +116,45 @@ class SeleniumPageLoader:
         finally:
             if driver is not None:
                 driver.quit()
+
+    def _check_response(self, driver: webdriver.Chrome) -> None:
+        """Проверяет статус основного документа среди событий браузера."""
+        main_frame = driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["id"]
+        status = None
+        for entry in driver.get_log("performance"):
+            message = json.loads(entry["message"])["message"]
+            params = message.get("params", {})
+            if (
+                message.get("method") == "Network.responseReceived"
+                and params.get("type") == "Document"
+                and params.get("frameId") == main_frame
+            ):
+                status = int(params["response"]["status"])
+        if status is None:
+            raise ProviderUnavailable(
+                f"{self.label}: не удалось определить HTTP-статус",
+                reason=ProviderFailure.STATUS,
+            )
+        self.check_http_status(status)
+
+    def check_http_status(self, status: int | None) -> None:
+        """Различает ограничение доступа, отказ в запросе и недоступность площадки."""
+        if status in {401, 403, 429, 439}:
+            raise ProviderAccessRestricted(
+                f"{self.label} ограничил доступ (HTTP {status})",
+                status_code=status,
+                reason=ProviderFailure.HTTP,
+            )
+        if 400 <= status < 500:
+            raise ProviderRequestRejected(
+                f"{self.label} отклонил запрос (HTTP {status})", status_code=status
+            )
+        if status != 200:
+            raise ProviderUnavailable(
+                f"{self.label} недоступен (HTTP {status})",
+                status_code=status,
+                reason=ProviderFailure.HTTP,
+            )
 
     def _save_error_screenshot(self, driver: webdriver.Chrome) -> None:
         """Сохраняет экран при сбое, не подменяя исходное исключение."""

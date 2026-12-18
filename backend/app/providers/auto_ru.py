@@ -210,6 +210,10 @@ class AutoRuProvider:
                     "Не удалось разобрать страницу Auto.ru",
                     reason=ProviderFailure.LOAD,
                 ) from exc
+        return await self._fetch_http(url)
+
+    async def _fetch_http(self, url: str) -> list[CarListing]:
+        """Читает ограниченный по размеру HTML через HTTP без перехода по редиректам."""
         try:
             async with asyncio.timeout(22):
                 async with httpx.AsyncClient(

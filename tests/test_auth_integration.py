@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from threading import Event
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -10,7 +11,7 @@ from app.accounts.errors import AccountAlreadyExists, VerificationSendLimit
 from app.accounts.models import AccountProfile
 from app.core.security import session_hash
 from app.domain.quote_contacts import QuoteContacts
-from app.infra.auth import AuthStore
+from app.infra.auth import AuthStore, prune_login_attempts
 from app.infra.database import create_engine
 from app.infra.password_recovery import PostgresPasswordReset
 from app.infra.postgres import PostgresQuotes
@@ -281,4 +282,55 @@ async def test_quote_quota_is_atomic_and_resets_each_day() -> None:
             )
             assert sum(item is not None for item in submissions) == DAILY_QUOTE_LIMIT - 1
     finally:
+        await engine.dispose()
+
+
+async def test_attempt_cleanup_during_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Уборка во время проверки пароля не теряет первую ошибку после долгого перерыва."""
+    url = os.getenv("TEST_AUTH_DATABASE_URL")
+    if not url:
+        pytest.skip("Требуется отдельная тестовая база PostgreSQL")
+    engine = create_engine(url)
+    email = f"{uuid4()}@example.com"
+    loop = asyncio.get_running_loop()
+    checking = asyncio.Event()
+    release = Event()
+
+    def verify(password: str, stored: str) -> bool:
+        """Задерживает проверку до завершения конкурентной уборки."""
+        loop.call_soon_threadsafe(checking.set)
+        if not release.wait(5):
+            raise TimeoutError("Уборка не завершилась во время проверки пароля")
+        return False
+
+    monkeypatch.setattr("app.infra.auth.verify_password", verify)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO auth_login_attempts(email, failures, updated_at) "
+                    "VALUES (:email, 4, now() - interval '2 days')"
+                ),
+                {"email": email},
+            )
+        async with async_sessionmaker(engine)() as session, asyncio.TaskGroup() as work:
+            attempt = work.create_task(AuthStore(session).authenticate(email, "wrong"))
+            try:
+                async with asyncio.timeout(4):
+                    await checking.wait()
+                    await prune_login_attempts(engine)
+            finally:
+                release.set()
+        assert attempt.result() is None
+        async with engine.connect() as connection:
+            assert await connection.scalar(
+                text("SELECT failures FROM auth_login_attempts WHERE email = :email"),
+                {"email": email},
+            ) == 1
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM auth_login_attempts WHERE email = :email"),
+                {"email": email},
+            )
         await engine.dispose()

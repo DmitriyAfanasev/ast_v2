@@ -23,14 +23,22 @@ from app.infra.models import LoginAttempt, Role, RolePermission, Session, User, 
 from app.infra.session_tokens import issue_session
 
 
+async def prune_login_attempts(engine: AsyncEngine) -> None:
+    """Удаляет устаревшие счётчики, пропуская занятые транзакциями входа строки."""
+    expired = (
+        select(LoginAttempt.email)
+        .where(LoginAttempt.updated_at < func.now() - timedelta(days=1))
+        .with_for_update(skip_locked=True)
+    )
+    async with engine.begin() as connection:
+        await connection.execute(delete(LoginAttempt).where(LoginAttempt.email.in_(expired)))
+
+
 async def expire_login_attempts(engine: AsyncEngine) -> None:
     """Раз в час удаляет устаревшие попытки отдельно от транзакций входа."""
     while True:
         try:
-            async with engine.begin() as connection:
-                await connection.execute(
-                    delete(LoginAttempt).where(LoginAttempt.updated_at < func.now() - timedelta(days=1)),
-                )
+            await prune_login_attempts(engine)
         except (SQLAlchemyError, OSError):
             logging.getLogger(__name__).warning("Не удалось очистить попытки входа", exc_info=True)
         await asyncio.sleep(3600)
@@ -83,7 +91,7 @@ class AuthStore:
         email = normalize_email(email)
         user = await self.session.scalar(select(User).where(User.email == email).with_for_update())
         now = (await self.session.execute(select(func.now()))).scalar_one()
-        attempts = await self.session.get(LoginAttempt, email)
+        attempts = await self.session.get(LoginAttempt, email, with_for_update=True)
         if attempts and attempts.locked_until and attempts.locked_until > now:
             return None
         valid = await asyncio.to_thread(

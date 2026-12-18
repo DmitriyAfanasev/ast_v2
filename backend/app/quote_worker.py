@@ -5,7 +5,7 @@ import logging
 import os
 import socket
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -17,7 +17,7 @@ from faststream import FastStream
 from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, RedisMessage, StreamSub
 from redis.asyncio import Redis
-from redis.exceptions import ResponseError
+from redis.exceptions import RedisError, ResponseError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,7 @@ from app.infra.files import LocalFiles
 from app.infra.listings import DirectListingProcessor
 from app.infra.models import QuoteOutbox
 from app.infra.postgres import PostgresQuotes
-from app.infra.redis_adapters import RedisCache, StreamQueue
+from app.infra.redis_adapters import RedisCache, StreamQueue, trim_confirmed
 from app.providers.avito import AvitoProvider
 from app.quotes.ports import Files, ListingProcessor
 from app.quotes.service import QuoteService
@@ -110,6 +110,22 @@ async def publish_outbox_forever(container: AsyncContainer, queue: StreamQueue) 
         except Exception:  # noqa: BLE001
             log.exception("Ошибка отправки outbox; повтор через 5 секунд")
             await asyncio.sleep(5)
+
+
+async def maintain_queue(redis: Redis, runtime: RuntimeSettings) -> None:
+    """Раз в час удаляет старые доставки после подтверждения всеми группами."""
+    while True:
+        try:
+            removed = await trim_confirmed(
+                redis,
+                runtime.queue_stream,
+                runtime.quote_queue_retention_days,
+            )
+            if removed:
+                log.info("Удалено подтверждённых записей очереди КП: %s", removed)
+        except RedisError:
+            log.warning("Не удалось очистить очередь КП, повтор через час", exc_info=True)
+        await asyncio.sleep(3600)
 
 
 async def acquire_quote_lock(session: AsyncSession, quote_id: UUID) -> bool:
@@ -235,13 +251,15 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
                     redis=redis,
                 )
                 state.worker = worker
-                task = asyncio.create_task(publish_outbox_forever(container, queue))
+                tasks = [asyncio.create_task(publish_outbox_forever(container, queue))]
+                if runtime.quote_queue_retention_days:
+                    tasks.append(asyncio.create_task(maintain_queue(redis, runtime)))
                 try:
                     yield
                 finally:
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
                     state.worker = None
         finally:
             await redis.aclose()

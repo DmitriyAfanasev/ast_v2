@@ -100,6 +100,7 @@ class RuntimeSettings(BaseSettings):
     quote_postgres_port: int = Field(default=5432, gt=0, le=65535)
     quote_queue_redis_url: SecretStr = SecretStr("redis://redis:6379/0")
     quote_queue_stream: str = "ast:queue:quotes"
+    quote_queue_retention_days: int = Field(default=0, ge=0)
 
     @property
     def database_url(self) -> str:

@@ -135,6 +135,7 @@ services:
       <<: [*database-environment, *worker-environment]
       QUOTE_QUEUE_REDIS_URL: ${QUOTE_QUEUE_REDIS_URL:-redis://redis:6379/0}
       QUOTE_QUEUE_STREAM:
+      QUOTE_QUEUE_RETENTION_DAYS: ${QUOTE_QUEUE_RETENTION_DAYS:-0}
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
       STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
       QUOTE_WORKER_CONCURRENCY:

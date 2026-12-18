@@ -4,12 +4,13 @@ import asyncio
 import os
 from contextlib import suppress
 from decimal import Decimal
+from uuid import uuid4
 
 import app.quote_worker as worker
 import asyncpg
 import pytest
 from app.infra.postgres import PostgresQuotes
-from app.infra.redis_adapters import StreamQueue
+from app.infra.redis_adapters import StreamQueue, trim_confirmed
 from app.quotes.models import PreparedQuote, QuoteStage, Status, VehicleInfo
 from faststream.redis import RedisBroker
 from redis.asyncio import Redis
@@ -187,3 +188,36 @@ async def test_quote_progress_and_timing_follow_current_attempt():
             assert failed.search_finished_at == failed.processing_finished_at
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not REDIS, reason="Нужен выделенный Redis")
+async def test_retention_preserves_pending_unread_and_recent() -> None:
+    """Медленная группа и зависшая доставка ограничивают уборку независимо от возраста."""
+    stream = f"test:retention:{uuid4()}"
+    async with Redis.from_url(REDIS) as redis:
+        try:
+            async with redis.pipeline() as batch:
+                for i in range(1, 601):
+                    batch.xadd(stream, {"job": i}, id=f"{i}-0")
+                await batch.execute()
+            await redis.xgroup_create(stream, "first", id="0")
+            await redis.xgroup_create(stream, "second", id="0")
+            await redis.xreadgroup("first", "a", {stream: ">"}, count=250, noack=True)
+            await redis.xreadgroup("first", "a", {stream: ">"}, count=1)
+            await redis.xreadgroup("first", "a", {stream: ">"}, noack=True)
+            await redis.xreadgroup("second", "b", {stream: ">"}, count=450, noack=True)
+            assert await trim_confirmed(redis, stream, 0) == 0
+            assert await trim_confirmed(redis, stream, 7) > 0
+            assert await redis.xrange(stream, "251-0", "251-0")
+            await redis.xack(stream, "first", "251-0")
+            assert await trim_confirmed(redis, stream, 7) > 0
+            assert await redis.xrange(stream, "451-0", "451-0")
+            recent = await redis.xadd(stream, {"job": "new"})
+            await redis.xadd(stream, {"job": "last"})
+            for group in ("first", "second"):
+                await redis.xreadgroup(group, "worker", {stream: ">"}, noack=True)
+            await trim_confirmed(redis, stream, 7)
+            assert await redis.xrange(stream, recent, recent)
+        finally:
+            await redis.delete(stream)

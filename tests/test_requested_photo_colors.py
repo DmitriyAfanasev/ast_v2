@@ -14,12 +14,8 @@ from app.llm.leasing import extract_request
 from app.providers.codex_search import CodexSearchProvider
 from app.services.leasing_workflow import prepare_offer
 from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.photo_review import (
-    PhotoReview,
-    ReviewedPhotos,
-    prepare_reviewed_photos,
-    verified_body_color,
-)
+from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
+from app.services.photo_rules import PhotoReview, verified_body_color
 
 
 @pytest.mark.parametrize(

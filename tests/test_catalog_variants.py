@@ -162,9 +162,10 @@ async def test_engine_badge_does_not_replace_catalog_model(monkeypatch: pytest.M
     providers = {name: AsyncMock() for name in ("auto_ru", "drom")}
     for provider in providers.values():
         provider.search.return_value = []
-    monkeypatch.setattr(workflow, "get_provider", providers.__getitem__)
     filters = CarSearchFilters(brand="VW", model="Terramont Pro", modification="380 TSI")
-    await workflow._search_marketplaces(list(providers), filters, None)
+    await workflow._search_marketplaces(
+        list(providers), filters, None, provider_factory=providers.__getitem__,
+    )
     for provider in providers.values():
         provider.search.assert_awaited_once()
         assert provider.search.await_args.args[0].model == "Teramont Pro"

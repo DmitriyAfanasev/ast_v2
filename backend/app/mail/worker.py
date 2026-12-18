@@ -37,13 +37,9 @@ from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
-from app.services.leasing_workflow import (
-    NoPreparedOffer,
-    OfferPreparationError,
-    ProviderFactory,
-    prepare_offer,
-)
+from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
 from app.services.mailbox import Mailbox, RetryableSendError
+from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
 from app.services.reference_search import ReferenceSearch

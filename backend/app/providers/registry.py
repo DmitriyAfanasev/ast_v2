@@ -10,7 +10,6 @@ from app.providers.base import Provider, ProviderUnavailable
 from app.providers.codex_search import CodexSearchProvider
 from app.providers.drom import DromProvider
 
-
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 
 

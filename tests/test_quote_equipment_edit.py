@@ -23,7 +23,7 @@ from app.quotes.models import EquipmentVersionConflict, QuoteBranding, Status
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
 from app.services.leasing_selection import LeasingCandidate, VatStatus
-from test_leasing_workflow import sample_photo
+from test_offer_pdf import sample_photo
 from test_quotes import MemoryQuotes
 
 

@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 from app.llm.codex_cli import CodexClient
 from app.services.cover_cache import CoverCache
-from app.services.photo_review import PhotoReview, prepare_reviewed_photos
+from app.services.photo_review import prepare_reviewed_photos
+from app.services.photo_rules import PhotoReview
 from PIL import Image
 from test_photo_review import photo
 

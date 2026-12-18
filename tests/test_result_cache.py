@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.core.config import Settings
-from app.domain.schemas import CarSearchFilters
+from app.domain.photo_colors import photo_color_requirements
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.file_cache import FileCache
 from app.llm.engine_lookup import lookup_engine
 from app.services import leasing_workflow as workflow
@@ -36,14 +37,23 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     """Повторный запуск не вызывает извлечение и восстанавливает текст из входного письма."""
     extract = AsyncMock(return_value=CarSearchFilters(
         brand="BMW", model="7 серии", modification="740d xDrive", search_request="private-mail-body",
+        nominal_engine_volume_cm3=3000, interior_colors=["white"],
+        preferred_body_colors=["black"], excluded_body_colors=["red"],
     ))
     monkeypatch.setattr(workflow, "extract_request", extract)
     settings = Settings(_env_file=None)
     first = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    wrong_engine = CarListing(
+        brand="BMW", model="7 серии", title="BMW 7 серии 740d xDrive", engine_volume_cm3=3500,
+        source="auto_ru", external_id="123456", price=1000000, currency="RUB", country="RU",
+    )
     first.year_from = 2026
     second = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
     assert second.modification == "740d xDrive"
     assert second.year_from is None
+    assert second.nominal_displacement_bounds == (2950, 3049)
+    assert workflow.score_listing(wrong_engine, second) is None
+    assert photo_color_requirements(second) == photo_color_requirements(first)
     assert second.search_request == "private-mail-body"
     extract.assert_awaited_once()
     assert all(b"private-mail-body" not in path.read_bytes() for path in tmp_path.iterdir())

@@ -61,7 +61,7 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
-from app.services.result_cache import read_result, result_key, save_result
+from app.services.result_cache import read_result, result_key, save_request
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
@@ -178,13 +178,13 @@ async def _request_parameters(
     """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
     original = text.as_text() if isinstance(text, EmailSearchRequest) else text
     key = result_key(
-        "mail-parameters-v1",
+        "mail-parameters-v2",
         settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
     )
     filters = await read_result(cache, key, CarSearchFilters)
     if filters is None or not filters.brand or not filters.model:
         filters = await extract_request(text, leasing_client(settings))
-        await save_result(cache, key, filters, exclude={"search_request"})
+        await save_request(cache, key, filters)
     filters.search_request = original
     return filters
 

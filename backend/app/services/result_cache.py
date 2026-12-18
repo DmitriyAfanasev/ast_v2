@@ -38,18 +38,25 @@ async def read_result[Model: BaseModel](
     return result
 
 
-async def save_result(
-    cache: Cache | None,
-    key: str,
-    result: BaseModel,
-    *,
-    exclude: set[str] | None = None,
-) -> None:
-    """Записывает проверенный результат на семь дней без исключённых приватных полей."""
+async def save_result(cache: Cache | None, key: str, result: BaseModel) -> None:
+    """Записывает проверенный результат на семь дней."""
     if cache is not None:
-        value = result.model_dump(mode="json", exclude=exclude)
-        if isinstance(result, CarSearchFilters):
-            for name in ("trim_level", "model_year", "generation_code"):
-                value[name] = getattr(result, name)
-        raw = json.dumps(value, ensure_ascii=False)
-        await cache.set(key, raw.encode(), RESULT_TTL_SECONDS)
+        await cache.set(key, result.model_dump_json().encode(), RESULT_TTL_SECONDS)
+
+
+async def save_request(cache: Cache | None, key: str, filters: CarSearchFilters) -> None:
+    """Сохраняет условия до обогащения каталогом, включая скрытые от HTTP поля, без письма."""
+    if cache is None:
+        return
+    data = filters.model_dump(mode="json", exclude={"search_request"})
+    for name in (
+        "trim_level",
+        "model_year",
+        "generation_code",
+        "nominal_engine_volume_cm3",
+        "interior_colors",
+        "preferred_body_colors",
+        "excluded_body_colors",
+    ):
+        data[name] = getattr(filters, name)
+    await cache.set(key, json.dumps(data, ensure_ascii=False).encode(), RESULT_TTL_SECONDS)

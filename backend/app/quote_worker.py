@@ -34,6 +34,7 @@ from app.infra.redis_adapters import RedisCache, StreamQueue
 from app.providers.avito import AvitoProvider
 from app.quotes.ports import Files, ListingProcessor
 from app.quotes.service import QuoteService
+from app.ready.capture import DemandCapture
 from app.services.cover_cache import CoverCache
 
 if __name__ == "__main__":
@@ -157,7 +158,12 @@ class QuoteWorker:
                 try:
                     async with self.container() as work_scope:
                         repo = await work_scope.get(PostgresQuotes)
-                        service = QuoteService(repo, self.processor, self.files)
+                        processor = self.processor
+                        if hasattr(processor, "with_capture"):
+                            processor = processor.with_capture(
+                                DemandCapture(repo.session, str(parsed.quote_id)),
+                            )
+                        service = QuoteService(repo, processor, self.files)
                         await service.process(parsed.quote_id, parsed.attempt)
                     await message.ack(self.redis, self.group)  # type: ignore[call-arg]
                 finally:

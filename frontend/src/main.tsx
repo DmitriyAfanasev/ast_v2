@@ -9,6 +9,7 @@ import LoginSection from './LoginSection';
 import MailWorkspace from './MailWorkspace';
 import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
+import ReadyOffers, { readyPermission } from './ReadyOffers';
 import SellerExclusions from './SellerExclusions';
 import UsersPage from './UsersPage';
 
@@ -28,6 +29,8 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
           <a className="logo" href="/">Автоподбор<span>.ИИ</span></a>
           <nav aria-label="Разделы кабинета">
             <a href="/quote" aria-current={active('/quote')}><Icon name="document"/>Мои КП</a>
+            {user.permissions.includes(readyPermission) &&
+              <a href="/ready-offers" aria-current={active('/ready-offers')}><Icon name="list"/>Готовые КП</a>}
             {user.permissions.includes(mailHistoryPermission) &&
               <a href="/mail" aria-current={active('/mail')}><Icon name="mail"/>Почта</a>}
             {user.roles.includes('admin') &&
@@ -58,7 +61,7 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
 }
 
 type WorkspaceProps = {
-  path: '/mail' | '/profile' | '/quote' | '/seller-exclusions' | '/users';
+  path: '/mail' | '/profile' | '/quote' | '/ready-offers' | '/seller-exclusions' | '/users';
   checking: boolean;
   user: SessionUser | null;
 };
@@ -84,6 +87,11 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
         {showSetup && <ProfileEditor onFinish={() => setShowSetup(false)}/>}
       </>
     );
+  }
+  if (path === '/ready-offers') {
+    return user.permissions.includes(readyPermission)
+      ? <ReadyOffers admin={user.roles.includes('admin')}/>
+      : <div className="container quote-page access-message"><h1>Доступ ограничен</h1><p>Для просмотра готовых КП обратитесь к администратору.</p></div>;
   }
   if (path === '/profile') {
     return <ProfilePage email={user.email}/>;
@@ -119,6 +127,8 @@ function App() {
   useEffect(() => {
     if (path === '/quote') {
       document.title = 'Мои КП — Автоподбор';
+    } else if (path === '/ready-offers') {
+      document.title = 'Готовые КП — Автоподбор';
     } else if (path === '/mail') {
       document.title = 'Почтовые заявки — Автоподбор';
     } else if (path === '/profile') {
@@ -153,7 +163,7 @@ function App() {
     <>
       <Header user={user} isAuth={isAuth} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
-      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions' || path === '/users'
+      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/ready-offers' || path === '/seller-exclusions' || path === '/users'
         ? <Workspace path={path} user={user} checking={checking}/>
         : isAuth ? <LoginSection/> : <LandingPage/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>

@@ -593,6 +593,8 @@ def parse_avito_listing(
         attrs.get("Наличие", "").casefold() in {"под заказ", "на заказ", "нет в наличии", "в пути"}
     ):
         extra[LISTING_IN_STOCK_FIELD] = False
+    elif availability == "instock":
+        extra[LISTING_IN_STOCK_FIELD] = True
     date = _name(product.get("datePosted")) or _value(
         page,
         '[data-marker="item-view/item-date"], [itemprop="datePosted"]',

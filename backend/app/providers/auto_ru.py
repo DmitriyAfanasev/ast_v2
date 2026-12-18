@@ -212,7 +212,9 @@ class AutoRuProvider:
                             )
                         if response.status_code in {401, 403, 429}:
                             raise ProviderAccessRestricted(
-                                f"Auto.ru ограничил доступ (HTTP {response.status_code})"
+                                f"Auto.ru ограничил доступ (HTTP {response.status_code})",
+                                status_code=response.status_code,
+                                retry_after=response.headers.get("retry-after"),
                             )
                         if 400 <= response.status_code < 500:
                             raise ProviderRequestRejected(

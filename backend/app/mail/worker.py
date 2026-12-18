@@ -276,6 +276,7 @@ async def process_message(
                 trim_catalog=processing.trim_catalog,
                 result_cache=processing.result_cache,
                 provider_factory=processing.provider_factory,
+                on_request=partial(store.record_request, claim),
             )
             if offer is None or not offer.pdf:
                 await store.finish_message(

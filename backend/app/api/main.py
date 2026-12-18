@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api.routers import auth, health, mail, platforms, quotes, seller_exclusions, users
+from app.api.routers import auth, health, mail, platforms, quotes, ready, seller_exclusions, users
 from app.infra.container import ApplicationProvider
 
 
@@ -46,6 +46,7 @@ app.include_router(users.router)
 app.include_router(mail.router)
 app.include_router(seller_exclusions.router)
 app.include_router(quotes.router)
+app.include_router(ready.router)
 app.include_router(platforms.router)
 app.include_router(health.router)
 

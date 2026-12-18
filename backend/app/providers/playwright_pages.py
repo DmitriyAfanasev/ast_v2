@@ -416,7 +416,11 @@ class VisibleAutoRuLoader:
         if is_access_challenge(title, page.url):
             raise ProviderAccessRestricted("Auto.ru запросил проверку доступа")
         if status in {401, 403, 429, 439}:
-            raise ProviderAccessRestricted(f"Auto.ru ограничил доступ (HTTP {status})")
+            raise ProviderAccessRestricted(
+                f"Auto.ru ограничил доступ (HTTP {status})",
+                status_code=status,
+                retry_after=response.headers.get("retry-after") if response else None,
+            )
         if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(
                 f"Auto.ru отклонил запрос (HTTP {status})", status_code=status

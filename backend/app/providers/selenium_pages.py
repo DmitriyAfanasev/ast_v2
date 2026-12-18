@@ -95,7 +95,10 @@ class SeleniumPageLoader:
             if status is None:
                 raise ProviderUnavailable(f"{self.label}: не удалось определить HTTP-статус")
             if status in {401, 403, 429, 439}:
-                raise ProviderAccessRestricted(f"{self.label} ограничил доступ (HTTP {status})")
+                raise ProviderAccessRestricted(
+                    f"{self.label} ограничил доступ (HTTP {status})",
+                    status_code=status,
+                )
             if 400 <= status < 500:
                 raise ProviderRequestRejected(
                     f"{self.label} отклонил запрос (HTTP {status})", status_code=status

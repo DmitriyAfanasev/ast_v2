@@ -26,10 +26,13 @@ from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRe
 from app.mail.store import MailStore
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
+from app.ready.overview import Catalog
 
 
 class ApplicationProvider(Provider):
     """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов."""
+
+    ready_catalog = provide(Catalog, scope=Scope.REQUEST)
 
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)

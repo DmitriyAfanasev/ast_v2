@@ -157,10 +157,12 @@ class DromProvider:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         require_active: bool = False,
+        preload_details: bool = True,
     ) -> None:
         """Настраивает загрузчик и требование актуальности при чтении карточки."""
         self._transport = transport
         self._require_active = require_active
+        self._preload_details = preload_details
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
@@ -202,7 +204,9 @@ class DromProvider:
                     if response.status_code in {401, 403, 429, 439}:
                         log.warning("Drom access restricted: HTTP %s", response.status_code)
                         raise ProviderAccessRestricted(
-                            f"Drom ограничил доступ (HTTP {response.status_code})"
+                            f"Drom ограничил доступ (HTTP {response.status_code})",
+                            status_code=response.status_code,
+                            retry_after=response.headers.get("retry-after"),
                         )
                     if response.status_code != 200:
                         if 400 <= response.status_code < 500:
@@ -400,6 +404,8 @@ class DromProvider:
         indexes = e_class_search_indexes(filters)
         if indexes:
             candidates.sort(key=lambda listing: e_class_listing_index(listing) not in indexes)
+        if not self._preload_details:
+            return candidates
         # Read at most eight primary detail pages, retaining the summary on a transient failure.
         semaphore = asyncio.Semaphore(2)
         restricted = asyncio.Event()

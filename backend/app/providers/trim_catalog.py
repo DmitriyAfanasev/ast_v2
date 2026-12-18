@@ -21,7 +21,7 @@ from app.llm.listing_analysis import StructuredClient
 from app.quotes.ports import Cache
 from app.services.reference_search import ReferenceSearch
 from app.services.result_cache import read_result, result_key, save_result
-from app.services.trim_review import TrimBenchmark
+from app.services.trim_review import CatalogDetails, TrimBenchmark
 
 _COUNTRIES = {
     "RU": "Россия",
@@ -344,34 +344,52 @@ class DromTrimCatalog:
             if 0 <= page.index < len(scopes) and _CATALOG_URL.fullmatch(page.url):
                 urls.setdefault(scopes[page.index], set()).add(page.url)
         chosen = {scope: next(iter(items)) for scope, items in urls.items() if len(items) == 1}
-        unique = set(chosen.values())
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as http:
-            results = await asyncio.gather(*(_load_page(http, url) for url in unique))
-        html = dict(zip(unique, results, strict=True))
+        html = await _download_pages(list(chosen.values()))
         return {scope: (url, html[url]) for scope, url in chosen.items()}
+
+    async def details(self, named: list[TrimScope], unnamed: list[TrimScope]) -> CatalogDetails:
+        """Получает единый каталог и разбирает пересекающиеся запросы за один проход."""
+        pages = await self._pages(list(dict.fromkeys([*named, *unnamed])))
+        tables: dict[TrimScope, TrimTable] = {}
+        requests: list[tuple[TrimScope, str, str]] = []
+        for scope, (url, html) in pages.items():
+            links: dict[str, str] = {}
+            table = parse_trim_table(html, scope, top_links=links)
+            if scope in named:
+                tables[scope] = table
+            if scope not in unnamed:
+                continue
+            base = url.rsplit("/", 2)[0] + "/"
+            for name, path in list(links.items())[:3]:
+                try:
+                    address = urljoin(url, path)
+                except ValueError:
+                    continue
+                if re.fullmatch(re.escape(base) + r"\d+/", address):
+                    requests.append((scope, name, address))
+        documents = await _download_pages([url for _, _, url in requests])
+        options: dict[TrimScope, list[TrimEquipment]] = {}
+        for scope, name, url in requests:
+            if equipment := parse_equipment(documents[url], scope, name):
+                options.setdefault(scope, []).append(equipment)
+        return CatalogDetails(tables, options)
 
     async def lookup(self, scopes: list[TrimScope]) -> dict[TrimScope, TrimTable]:
         """Читает ранги для карточек с названной комплектацией."""
-        pages = await self._pages(scopes)
-        return {scope: parse_trim_table(html, scope) for scope, (_, html) in pages.items()}
+        return (await self.details(scopes, [])).tables
 
     async def equipment(self, scopes: list[TrimScope]) -> dict[TrimScope, list[TrimEquipment]]:
-        """Следует только по ссылкам на верхние версии из того же каталога модели."""
-        pages = await self._pages(scopes)
-        result: dict[TrimScope, list[TrimEquipment]] = {}
-        async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as http:
-            for scope, (url, html) in pages.items():
-                links: dict[str, str] = {}
-                parse_trim_table(html, scope, top_links=links)
-                base = url.rsplit("/", 2)[0] + "/"
-                for name, path in list(links.items())[:3]:
-                    try:
-                        address = urljoin(url, path)
-                    except ValueError:
-                        continue
-                    if not re.fullmatch(re.escape(base) + r"\d+/", address):
-                        continue
-                    detail = await _load_page(http, address)
-                    if equipment := parse_equipment(detail, scope, name):
-                        result.setdefault(scope, []).append(equipment)
-        return result
+        """Читает только верхние версии из того же каталога модели."""
+        return (await self.details([], scopes)).options
+
+
+async def _download_pages(urls: list[str]) -> dict[str, str]:
+    """Читает уникальные страницы с ограничением в три одновременных соединения."""
+    if not urls:
+        return {}
+    unique = list(dict.fromkeys(urls))
+    async with httpx.AsyncClient(
+        follow_redirects=False, trust_env=False, limits=httpx.Limits(max_connections=3),
+    ) as http:
+        results = await asyncio.gather(*(_load_page(http, url) for url in unique))
+    return dict(zip(unique, results, strict=True))

@@ -36,6 +36,23 @@ class TrimCatalog(Protocol):
 
 
 @dataclass(frozen=True)
+class CatalogDetails:
+    """Ранги и наборы опций, извлечённые из одной выдачи каталога."""
+
+    tables: dict[TrimScope, TrimTable]
+    options: dict[TrimScope, list[TrimEquipment]]
+
+
+@runtime_checkable
+class CombinedTrimCatalog(Protocol):
+    """Загружает общие страницы один раз для обоих вариантов сверки."""
+
+    async def details(self, named: list[TrimScope], unnamed: list[TrimScope]) -> CatalogDetails:
+        """Возвращает только запрошенные данные каждой группы."""
+        ...
+
+
+@dataclass(frozen=True)
 class TrimBenchmark:
     """Хранит веб-ориентир верхнего оснащения для предварительного предложения."""
 
@@ -99,10 +116,15 @@ class TrimReview:
             self.tables[scope] = table or {}
             if table is None:
                 missing.append(scope)
-        if missing and self.catalog:
-            self.tables.update(await self.catalog.lookup(missing))
-        if unnamed and self.catalog:
-            self.options.update(await self.catalog.equipment(unnamed))
+        if missing and unnamed and isinstance(self.catalog, CombinedTrimCatalog):
+            details = await self.catalog.details(missing, unnamed)
+            self.tables.update(details.tables)
+            self.options.update(details.options)
+        else:
+            if missing and self.catalog:
+                self.tables.update(await self.catalog.lookup(missing))
+            if unnamed and self.catalog:
+                self.options.update(await self.catalog.equipment(unnamed))
         if isinstance(self.catalog, PreliminaryTrimCatalog):
             for listing in listings:
                 scope = trim_scope(listing)

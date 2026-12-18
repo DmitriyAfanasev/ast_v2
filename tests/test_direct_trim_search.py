@@ -183,7 +183,9 @@ async def test_options_are_checked_against_top_version_only(
         }
     )
     review = TrimReview(catalog)
-    await review.load([car, car])
+    named = car.model_copy(update={"extra": {"equipment_display": "Pro"}})
+    await review.load([car, named])
+    assert "pro" in review.tables[scope]
     assert load.await_count == 2 and load.await_args and load.await_args.args[1] == base + "12/"
     assert review.options[scope] == [
         TrimEquipment("Pro", ("Проекционный дисплей", "Климат-контроль"))

@@ -654,7 +654,9 @@ def test_imap_batch_preserves_uid_order_and_stops_before_gap(
     assert [(item.uid, item.text) for item in messages] == [(uid, str(uid)) for uid in expected]
 
 
-async def test_imap_failure_during_search_keeps_active_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_imap_failure_during_search_keeps_active_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Сбой первого FETCH не прерывает поиск, следующий опрос и повтор флагов."""
     store = AsyncMock(spec=MailStore)
     store.claim_message.side_effect = [ClaimedMail(incoming(1), VALIDITY, uuid4()), None]

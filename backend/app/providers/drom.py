@@ -470,7 +470,10 @@ class DromProvider:
                     return listing
                 cache = self.search_details
                 saved = cache.get(listing.source_url) if cache is not None else None
-                if saved and saved[0] == listing.price and saved[1].external_id == listing.external_id:
+                if (
+                    saved and saved[0] == listing.price
+                    and saved[1].external_id == listing.external_id
+                ):
                     return saved[1]
                 try:
                     detail = await self.get_listing_by_url(listing.source_url)

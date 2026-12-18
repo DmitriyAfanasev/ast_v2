@@ -287,7 +287,8 @@ async def process_message(
                     failure_reason = "Не удалось обработать заявку и подготовить КП."
                     excluded_sellers = (
                         frozenset(
-                            seller_key(entry.name) for entry in await processing.seller_exclusions.list()
+                            seller_key(entry.name)
+                            for entry in await processing.seller_exclusions.list()
                         )
                         if processing.seller_exclusions is not None
                         else frozenset()

@@ -640,7 +640,8 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
     )
     monkeypatch.setattr(
-        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+        "app.services.leasing_workflow.render_offer",
+        lambda car, total, photos: str(total).encode(),
     )
     offer = await prepare_offer(
         "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
@@ -692,7 +693,8 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
     review = AsyncMock(return_value=[b"cover"])
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr(
-        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+        "app.services.leasing_workflow.render_offer",
+        lambda car, total, photos: str(total).encode(),
     )
     async with asyncio.timeout(3):
         offer = await prepare_offer(
@@ -727,7 +729,8 @@ async def test_refresh_does_not_restore_missing_evidence(
 
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr(
-        "app.services.leasing_workflow.render_offer", lambda car, total, photos: str(total).encode(),
+        "app.services.leasing_workflow.render_offer",
+        lambda car, total, photos: str(total).encode(),
     )
     operation = prepare_offer(
         "Fortuner", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
@@ -737,7 +740,8 @@ async def test_refresh_does_not_restore_missing_evidence(
         offer = await operation
         assert offer and offer.pdf == b"14640000.00"
     else:
-        with pytest.raises(NoPreparedOffer, match="оснащение" if removed == "equipment" else "фото"):
+        reason = "оснащение" if removed == "equipment" else "фото"
+        with pytest.raises(NoPreparedOffer, match=reason):
             await operation
 
 

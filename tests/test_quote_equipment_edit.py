@@ -251,7 +251,9 @@ async def test_count_survives_restart_and_ignores_stale_metadata(
     key = await LocalFiles(str(tmp_path)).save(uuid4(), 1, original_pdf())
     reader = LocalFiles(str(tmp_path))
     with monkeypatch.context() as patch:
-        patch.setattr("app.infra.files.read_equipment", lambda data: pytest.fail("Повторный разбор"))
+        patch.setattr(
+            "app.infra.files.read_equipment", lambda data: pytest.fail("Повторный разбор"),
+        )
         assert await reader.equipment_count(key) == 1
     replacement = tmp_path / "replacement"
     replacement.write_bytes(original_pdf(()))

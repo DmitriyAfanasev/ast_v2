@@ -145,7 +145,7 @@ class SeleniumPageLoader:
                 status_code=status,
                 reason=ProviderFailure.HTTP,
             )
-        if 400 <= status < 500:
+        if status is not None and 400 <= status < 500:
             raise ProviderRequestRejected(
                 f"{self.label} отклонил запрос (HTTP {status})", status_code=status
             )

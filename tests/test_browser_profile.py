@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from app.providers.base import ProviderUnavailable
 from app.providers.browser_profile import detail_timeout, lock_browser_profile
-from app.providers.playwright_pages import BrowserStartupError, auto_ru_browser_context
+from app.providers.playwright_pages import (
+    BrowserStartupError,
+    VisibleAutoRuLoader,
+    auto_ru_browser_context,
+)
+from app.providers.selenium_pages import SeleniumPageLoader
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
@@ -169,3 +174,16 @@ async def test_profile_wait_preserves_read_timeout(tmp_path: Path) -> None:
     with pytest.raises(TimeoutError):
         await reader
     assert acquired.is_set()
+
+
+async def test_missing_navigation_response_is_reported_as_unavailable() -> None:
+    """Навигация без HTTP-ответа сообщает о недоступности источника."""
+    url = "https://auto.ru/cars/"
+    context = AsyncMock()
+    page = context.new_page.return_value
+    page.goto.return_value = None
+    page.title.return_value = ""
+    page.url = url
+    guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
+    with pytest.raises(ProviderUnavailable, match="недоступен"):
+        await VisibleAutoRuLoader()._load_page(context, guard, url, set())

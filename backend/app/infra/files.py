@@ -13,7 +13,6 @@ from app.documents.edit_equipment import EquipmentEditError, edit_equipment, rea
 from app.infra.file_lock import exclusive_file
 from app.quotes.models import EquipmentVersionConflict
 
-
 log = logging.getLogger(__name__)
 
 

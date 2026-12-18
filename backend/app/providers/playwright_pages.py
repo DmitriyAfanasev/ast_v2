@@ -27,7 +27,6 @@ from app.core.config import get_settings
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderFailure,
-    ProviderRequestRejected,
     ProviderUnavailable,
 )
 from app.providers.browser_diagnostics import screenshot_path

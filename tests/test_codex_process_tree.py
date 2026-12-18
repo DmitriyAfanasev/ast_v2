@@ -2,8 +2,8 @@
 
 import asyncio
 import os
+import shlex
 import signal
-import sys
 from pathlib import Path
 
 import pytest
@@ -15,17 +15,22 @@ async def test_timeout_and_cancel_stop_descendant(tmp_path: Path, cancel: bool) 
     """Завершает не только оболочку CLI, но и её дочерний процесс."""
     child_pid = tmp_path / "child.pid"
     executable = tmp_path / "fake-codex"
-    child_code = f"import os,time; open({str(child_pid)!r},'w').write(str(os.getpid())); time.sleep(20)"
+    # Настоящий дочерний процесс без запуска второго интерпретатора Python.
+    # Публикуем PID атомарно, чтобы наблюдатель не прочитал пустой файл.
+    pending = shlex.quote(str(child_pid.with_suffix(".tmp")))
     executable.write_text(
-        f"#!{sys.executable}\nimport subprocess,sys\n"
-        f"child=subprocess.Popen([sys.executable,'-c',{child_code!r}])\nchild.wait()\n"
+        "#!/bin/sh\n"
+        "sleep 20 &\n"
+        f'printf "%s" "$!" > {pending}\n'
+        f"mv {pending} {shlex.quote(str(child_pid))}\n"
+        "wait\n",
     )
     executable.chmod(0o700)
-    client = CodexClient(str(executable), timeout=0.5 if not cancel else 10)
+    client = CodexClient(str(executable), timeout=2 if not cancel else 10)
     task = asyncio.create_task(client.complete([{"role": "user", "content": "test"}]))
     pid: int | None = None
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(5):
             while not child_pid.exists():
                 await asyncio.sleep(0.01)
         pid = int(child_pid.read_text())
@@ -34,8 +39,13 @@ async def test_timeout_and_cancel_stop_descendant(tmp_path: Path, cancel: bool) 
         with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
             await task
         async with asyncio.timeout(2):
-            while (stat := Path(f"/proc/{pid}/stat")).exists():
-                if stat.read_text().split(") ", 1)[1].startswith("Z"):
+            stat = Path(f"/proc/{pid}/stat")
+            while True:
+                try:
+                    state = stat.read_text().split(") ", 1)[1]
+                except FileNotFoundError:
+                    break
+                if state.startswith("Z"):
                     break
                 await asyncio.sleep(0.01)
     finally:

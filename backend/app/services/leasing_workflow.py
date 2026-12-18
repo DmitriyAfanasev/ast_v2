@@ -33,6 +33,7 @@ from app.services.leasing_selection import (
     listing_vat,
     matches_required_evidence,
     offer_search_attempts,
+    preference_score,
     score_listing,
     select_candidate,
     use_default_color_priority,
@@ -306,12 +307,12 @@ async def _refresh_candidate(
     if _excluded_location(fresh):
         diagnostics.observe(fresh, reason="Местоположение исключено из подбора.")
         return None
-    score = score_listing(fresh, filters)
-    if score is None:
+    if reasons := _rejection_reasons(fresh, filters):
         diagnostics.observe(
-            fresh, reason=describe_filter_rejection(_rejection_reasons(fresh, filters))
+            fresh, reason=describe_filter_rejection(reasons)
         )
         return None
+    score = preference_score(fresh, filters)
     refusal = matches_required_evidence(fresh, filters)
     if refusal and (refusal != "interior_color_unconfirmed" or not fresh.photos):
         diagnostics.observe(fresh, reason=describe_interior_rejection(refusal))

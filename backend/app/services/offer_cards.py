@@ -26,8 +26,10 @@ from app.services.leasing_selection import (
     LeasingCandidate,
     color_priority,
     final_price,
+    listing_rejections,
     listing_vat,
     matches_required_evidence,
+    preference_score,
     score_listing,
     use_default_color_priority,
 )
@@ -104,19 +106,21 @@ def prioritize_search_results(
         )
 
     minima: dict[tuple[bool, bool, bool], Decimal] = {}
-    for listing in listings:
+    groups = [(group(car), car) for car in listings]
+    for key, listing in groups:
         if listing.price > 0:
-            key = group(listing)
             minima[key] = min(minima.get(key, listing.price), listing.price)
 
-    def rank(listing: CarListing) -> tuple[bool, bool, bool, bool, int, Decimal]:
+    def rank(
+        item: tuple[tuple[bool, bool, bool], CarListing],
+    ) -> tuple[bool, bool, bool, bool, int, Decimal]:
         """Ранжирует карточку по полноте, цвету и цене."""
-        key = group(listing)
+        key, listing = item
         price = listing.price if listing.price > 0 else Decimal("Infinity")
         within = use_color and price <= minima.get(key, Decimal(0)) + POPULAR_COLOR_PREMIUM_RUB
         return (*key, not within if use_color else False, color_priority(listing, within), price)
 
-    return sorted(listings, key=rank)
+    return [car for _, car in sorted(groups, key=rank)]
 
 
 def _outside_production_year(listing: CarListing, filters: CarSearchFilters) -> bool:
@@ -312,42 +316,8 @@ FILTER_CRITERIA = (
 
 
 def _rejection_reasons(listing: CarListing, filters: CarSearchFilters) -> list[str]:
-    """Определяет причины отказа, проверяя каждое запрошенное свойство отдельно."""
-    reasons = []
-    if listing.demonstration:
-        reasons.append("demonstration=True")
-    if listing.currency != "RUB":
-        reasons.append(f"currency={listing.currency!r} (expected RUB)")
-    if listing.price <= 0:
-        reasons.append(f"price={listing.price} (must be positive)")
-    # Isolate each criterion only when the unconditional checks pass.
-    # Otherwise every isolated check would appear to fail for the same reason.
-    if reasons:
-        return reasons
-    if not matches_generation(listing, filters):
-        reasons.append("generation_code")
-    for key in FILTER_CRITERIA:
-        if key == "model_year":
-            if not matches_model_year(listing, filters):
-                reasons.append(key)
-            continue
-        if (
-            key == "max_mileage_km"
-            and listing.mileage_km is None
-            and filters.vehicle_condition == "new"
-            and listing.extra.get("vehicle_condition") == "new"
-        ):
-            continue
-        if getattr(filters, key) is not None:
-            only = filters.model_copy(
-                update={
-                    name: (getattr(filters, name) if name == key else None)
-                    for name in FILTER_CRITERIA
-                }
-            )
-            if score_listing(listing, only) is None:
-                reasons.append(key)
-    return reasons
+    """Сохраняет порядок причин, не дублируя совпавшие ограничения поколения."""
+    return list(dict.fromkeys(listing_rejections(listing, filters)))
 
 
 def _eligible_candidates(
@@ -364,9 +334,7 @@ def _eligible_candidates(
         if _excluded_location(listing):
             diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
             continue
-        score = score_listing(listing, filters)
-        if score is None:
-            reasons = _rejection_reasons(listing, filters)
+        if reasons := _rejection_reasons(listing, filters):
             diagnostics.observe(
                 listing,
                 reason=describe_filter_rejection(
@@ -395,6 +363,7 @@ def _eligible_candidates(
                     }
                 }
             )
+        score = preference_score(listing, filters)
         item = LeasingCandidate(listing, listing_vat(listing), score)
         evidence_failure = matches_required_evidence(listing, filters)
         if evidence_failure == "interior_color_unconfirmed" and listing.photos:

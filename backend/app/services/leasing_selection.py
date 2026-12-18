@@ -377,21 +377,18 @@ def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
     return stated - {"any"} == {wanted}
 
 
-def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
-    """Проверяет пригодные факты и обязательные ограничения запроса перед оценкой пожеланий."""
-    filters = resolve_generation(filters)
+def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
+    """Проверяет модель, поколение, модификацию и комплектацию."""
     if not matches_generation(listing, filters):
-        return None
-    if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
-        return None
+        yield "generation_code"
     if (
         filters.vehicle_condition
         and filters.vehicle_condition != "new"
         and listing.extra.get("vehicle_condition") != filters.vehicle_condition
     ):
-        return None
+        yield "vehicle_condition"
     if filters.brand and listing.brand.casefold() != filters.brand.casefold():
-        return None
+        yield "brand"
     indexes = e_class_search_indexes(filters)
     lexus_variant = (
         lexus_search_variant(filters.model, filters.modification)
@@ -400,17 +397,17 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
     )
     if indexes:
         if e_class_listing_index(listing) not in indexes:
-            return None
+            yield "model"
     elif (
         filters.model
         and not _matches_model(listing, lexus_variant or filters.model, filters.modification)
         and not (filters.generation_code and camry_generation(listing) == filters.generation_code)
     ):
-        return None
+        yield "model"
     if filters.generation_code and camry_generation(listing) != filters.generation_code:
-        return None
+        yield "generation_code"
     if filters.restyling is not None and not _matches_restyling(listing, filters.restyling):
-        return None
+        yield "restyling"
     modification = filters.modification
     if (
         modification
@@ -419,7 +416,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         and re.search(r"\bLong\b", modification, re.I)
     ):
         if not s_class_long_confirmed(listing):
-            return None
+            yield "modification"
         modification = re.sub(r"\bLong\b", "", modification, flags=re.I).strip()
     if modification and not indexes and not lexus_variant:
         badge = re.escape(modification.casefold())
@@ -443,7 +440,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
             and not split_match
             and not _bmw_x3_long_30l(listing, modification)
         ):
-            return None
+            yield "modification"
     if filters.trim:
         actual_trim = trim_name(listing)
         requested_trim = re.sub(r"[^\w]+", "", filters.trim.casefold().replace("ё", "е"))
@@ -451,25 +448,21 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         requested_trim = requested_trim.removeprefix("комплектация")
         actual_trim = actual_trim.removeprefix("комплектация")
         if not requested_trim or not actual_trim or requested_trim not in actual_trim:
-            return None
-    if filters.city and not matches_city(listing.city, filters.city):
-        return None
-    if filters.year_from is not None and (listing.year is None or listing.year < filters.year_from):
-        return None
-    if filters.year_to is not None and (listing.year is None or listing.year > filters.year_to):
-        return None
-    if not matches_model_year(listing, filters):
-        return None
+            yield "trim"
+
+
+def _specification_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
+    """Проверяет двигатель, коробку, привод, кузов и ограничения пробега."""
     if bounds := filters.nominal_displacement_bounds:
         volume = engine_volume(listing)
         if volume is None or not bounds[0] <= volume <= bounds[1]:
-            return None
+            yield "nominal_engine_volume_cm3"
     if filters.engine_volume_cm3 is not None:
         volume = engine_volume(listing)
         tolerance = 50 if filters.engine_volume_cm3 % 100 == 0 else 0
         if volume is None or volume < filters.engine_volume_cm3 - tolerance:
-            return None
-        if (
+            yield "engine_volume_cm3"
+        elif (
             filters.trim_level == "maximum"
             and volume > filters.engine_volume_cm3 + tolerance
             and not re.search(
@@ -478,23 +471,23 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
                 re.I,
             )
         ):
-            return None
+            yield "engine_volume_cm3"
     if not matches_fuel(listing, filters):
-        return None
+        yield "fuel_type"
     if filters.transmission and not matches_transmission(
         filters.transmission, listing.transmission
     ):
-        return None
+        yield "transmission"
     if filters.power_hp is not None and (
         listing.power_hp is None or listing.power_hp < filters.power_hp
     ):
-        return None
+        yield "power_hp"
     if (
         filters.color
         and listing.color not in color_alternatives(filters.color)
         and (listing.color is not None or not listing.photos)
     ):
-        return None
+        yield "color"
     if filters.drive:
 
         def normalize_drive(value: str) -> str:
@@ -517,7 +510,7 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         attrs = listing.extra.get("attributes")
         actual_drive = str(attrs.get("Привод", "")) if isinstance(attrs, dict) else ""
         if not actual_drive or normalize_drive(actual_drive) != normalize_drive(filters.drive):
-            return None
+            yield "drive"
     attrs = listing.extra.get("attributes")
     attrs = attrs if isinstance(attrs, dict) else {}
     if filters.body_type:
@@ -526,19 +519,55 @@ def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | N
         )
         wanted = filters.body_type.casefold().replace("ё", "е")
         if not actual or wanted not in actual:
-            return None
+            yield "body_type"
     if filters.steering_wheel:
         aliases = {"left": "лев", "левый": "лев", "right": "прав", "правый": "прав"}
         wanted = aliases.get(filters.steering_wheel.casefold(), filters.steering_wheel.casefold())
         actual = str(attrs.get("Руль", "")).casefold()
         if not actual or wanted not in actual:
-            return None
+            yield "steering_wheel"
     if (
         filters.max_mileage_km is not None
         and listing.mileage_km is not None
         and listing.mileage_km > filters.max_mileage_km
     ):
+        yield "max_mileage_km"
+
+
+def listing_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
+    """Выдаёт нарушенные критерии, позволяя остановиться при первом отказе."""
+    if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
+        if listing.demonstration:
+            yield "demonstration=True"
+        if listing.currency != "RUB":
+            yield f"currency={listing.currency!r} (expected RUB)"
+        if listing.price <= 0:
+            yield f"price={listing.price} (must be positive)"
+        return
+    filters = resolve_generation(filters)
+    yield from _model_rejections(listing, filters)
+    if filters.city and not matches_city(listing.city, filters.city):
+        yield "city"
+    if filters.year_from is not None and (listing.year is None or listing.year < filters.year_from):
+        yield "year_from"
+    if filters.year_to is not None and (listing.year is None or listing.year > filters.year_to):
+        yield "year_to"
+    if not matches_model_year(listing, filters):
+        yield "model_year"
+    yield from _specification_rejections(listing, filters)
+
+
+def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
+    """Возвращает баллы пожеланий только для подходящих автомобилей."""
+    if next(listing_rejections(listing, filters), None) is not None:
         return None
+    return preference_score(listing, filters)
+
+
+def preference_score(listing: CarListing, filters: CarSearchFilters) -> Decimal:
+    """Считает баллы пожеланий после проверки обязательных условий."""
+    if not filters.preferences:
+        return Decimal(0)
     score = Decimal(0)
     haystack = " ".join(
         [

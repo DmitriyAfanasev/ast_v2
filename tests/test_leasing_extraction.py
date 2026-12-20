@@ -19,6 +19,15 @@ async def test_extract_separates_restyling_from_the_model(model: str, restyling:
     assert filters.restyling == restyling
 
 
+async def test_extracts_escalade_v_power_and_explicit_horsepower() -> None:
+    """Сохраняет версию Escalade V и обязательную мощность из текста письма."""
+    filters = await extract_request(
+        'Cadillac Escalade "V", только 690 л.с.',
+        Client({"brand": "Cadillac", "model": "Escalade"}),
+    )
+    assert (filters.model, filters.modification, filters.power_hp) == ("Escalade", "V", 690)
+
+
 class Client:
     def __init__(self, value: dict) -> None:
         self.value = value

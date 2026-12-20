@@ -253,6 +253,15 @@ def _parse_request(result: str, text: str) -> CarSearchFilters:
         prefix = text[max(0, required_new.start() - 24) : required_new.start()].casefold()
         if not re.search(r"(?:желательно|предпочтительно|возможно|не)\s*$", prefix):
             value["vehicle_condition"] = "new"
+    # У Escalade V есть однозначные отличительные признаки в письме клиента.
+    if re.search(r"\bcadillac\s+escalade\s+v\b", text, re.I):
+        value["brand"] = "Cadillac"
+        value["model"] = "Escalade"
+        value["modification"] = "V"
+        value["power_hp"] = 690
+    power = re.search(r"(?<!\d)(\d{2,4})\s*(?:л\.?\s*с\.?|лошад(?:ей|и))\b", text, re.I)
+    if power:
+        value["power_hp"] = int(power[1])
     # LLMs sometimes include the BMW engine badge in the model despite the instruction.
     if str(value.get("brand", "")).casefold() in {"bmw", "бмв"}:
         model = value.get("model")

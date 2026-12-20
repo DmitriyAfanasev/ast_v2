@@ -151,9 +151,11 @@ POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
 
 
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
-    """Подставляет лимит 10 000 км для заявки без указанного пробега."""
+    """Подставляет пробег по умолчанию с учётом требования нового автомобиля."""
     if filters.max_mileage_km is not None:
         return filters
+    if filters.vehicle_condition == "new":
+        return filters.model_copy(update={"max_mileage_km": 0})
     return filters.model_copy(update={"max_mileage_km": NEW_CAR_MAX_MILEAGE_KM})
 
 

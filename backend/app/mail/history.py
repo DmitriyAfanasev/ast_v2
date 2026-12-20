@@ -1,4 +1,4 @@
-"""Чтение почтовых заявок и статистики за локальный календарный день."""
+"""Чтение почтовых заявок и статистики за выбранный период."""
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -12,19 +12,26 @@ from sqlalchemy.sql import ColumnElement, Select
 
 from app.domain.errors import InvalidInput
 from app.infra.models import MailMessage, MailPendingOutgoing
-from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage
+from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage, MailHistoryStatus
 from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
 
 
-def day_bounds(day: date | None, timezone: str) -> tuple[datetime | None, datetime | None]:
-    """Вычисляет полуоткрытый интервал локального дня в UTC."""
+def day_bounds(
+    day: date | None,
+    timezone: str,
+    day_to: date | None = None,
+) -> tuple[datetime | None, datetime | None]:
+    """Вычисляет полуоткрытый интервал в UTC для локальных дат включительно."""
 
+    if day_to is not None and (day is None or day_to < day):
+        raise InvalidInput("Укажите начало периода не позднее даты окончания")
     try:
         zone = ZoneInfo(timezone)
         if day is None:
             return None, None
         start = datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
-        end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+        after = (day_to or day) + timedelta(days=1)
+        end = datetime.combine(after, time.min, tzinfo=zone).astimezone(UTC)
         return start, end
     except (ValueError, OverflowError, ZoneInfoNotFoundError) as error:
         raise InvalidInput("Некорректная дата или часовой пояс") from error
@@ -37,6 +44,7 @@ class _HistoryTotals:
     mailbox: str
     start: datetime | None
     end: datetime | None
+    status_filter: MailHistoryStatus | None
     snapshot: str
     total: int
     requests: int
@@ -159,9 +167,11 @@ async def history(
     timezone: str,
     limit: int,
     before: str | None,
+    day_to: date | None = None,
+    status_filter: MailHistoryStatus | None = None,
 ) -> MailHistoryPage:
     """Читает страницу и счётчики заявок в текущей транзакции."""
-    start, end = day_bounds(day, timezone)
+    start, end = day_bounds(day, timezone, day_to)
     mailbox = mailbox.strip().casefold()
     if not mailbox:
         raise InvalidInput("Почтовый ящик не настроен")
@@ -178,6 +188,22 @@ async def history(
     ]
     if start is not None:
         criteria.extend((m.received_at >= start, m.received_at < end))
+    if status_filter is not None:
+        outgoing = aliased(MailPendingOutgoing)
+        overridden = (
+            select(outgoing.message_id)
+            .where(
+                outgoing.mailbox == m.mailbox,
+                outgoing.message_id == m.message_id,
+                outgoing.state.in_(("unknown", "sending")),
+            )
+            .exists()
+        )
+        criteria.append(~overridden)
+        if status_filter == "processing_error":
+            criteria.extend((m.status == "failed_or_delivery_unknown", m.processing_error != ""))
+        else:
+            criteria.append(m.status == status_filter)
     query = _page_query(mailbox, criteria, limit, before, include_undated=start is None)
     rows = (await session.execute(query)).mappings().all()
     # На каждом соединении храним только последние итоги. Любое изменение видимого
@@ -188,12 +214,12 @@ async def history(
         not isinstance(stats, _HistoryTotals)
         or not rows
         or rows[0]["writing"]
-        or (stats.mailbox, stats.start, stats.end, stats.snapshot)
-        != (mailbox, start, end, rows[0]["snapshot"])
+        or (stats.mailbox, stats.start, stats.end, stats.status_filter, stats.snapshot)
+        != (mailbox, start, end, status_filter, rows[0]["snapshot"])
     ):
         result = (await session.execute(_totals_query(criteria))).mappings().one()
         stats = _HistoryTotals(
-            mailbox, start, end, result["snapshot"], result["total"],
+            mailbox, start, end, status_filter, result["snapshot"], result["total"],
             result["requests"], result["sent"], result["needs_attention"],
         )
         if not result["writing"]:
@@ -227,9 +253,13 @@ class PostgresMailHistory:
         timezone: str,
         limit: int,
         before: str | None,
+        day_to: date | None = None,
+        status_filter: MailHistoryStatus | None = None,
     ) -> MailHistoryPage:
         """Читает историю в порядке от новых сообщений к старым."""
-        return await history(self.session, self.mailbox, day, timezone, limit, before)
+        return await history(
+            self.session, self.mailbox, day, timezone, limit, before, day_to, status_filter,
+        )
 
     async def attachment(self, message_id: str) -> bytes | None:
         """Возвращает PDF только для почтовой заявки в настроенном ящике."""

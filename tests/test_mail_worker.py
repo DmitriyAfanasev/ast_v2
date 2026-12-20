@@ -7,7 +7,7 @@ import smtplib
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
+from app.domain.errors import InvalidInput
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.models import (
     MailCursor,
@@ -763,4 +764,47 @@ async def test_history_totals_follow_commits_and_local_writes() -> None:
             await writer.delete(message)
             await writer.commit()
     finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL с применёнными миграциями")
+async def test_history_period_and_status() -> None:
+    """Учитывает обе локальные даты, статус и смену фильтра на одном снимке."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    address = f"history-{uuid4()}@example.org"
+    start, end = date(2026, 12, 7), date(2026, 12, 14)
+    zone = "Europe/Samara"
+    try:
+        async with async_sessionmaker(engine)() as session:
+            for uid, (day, hour, status) in enumerate([
+                (6, 19, "sent"),
+                (6, 20, "sent"),
+                (8, 12, "failed_or_delivery_unknown"),
+                (9, 12, "failed_or_delivery_unknown"),
+                (14, 19, "sent"),
+                (14, 20, "sent"),
+            ], start=1):
+                session.add(
+                    MailMessage(
+                        mailbox=address, message_id=str(uid), uid=uid, category="request",
+                        received_at=datetime(2026, 12, day, hour, tzinfo=UTC),
+                        status=status, processing_error="Таймаут" if uid == 3 else None,
+                    ),
+                )
+            await session.commit()
+            sent = await history(session, address, start, zone, 1, None, end, "sent")
+            assert sent["total"] == sent["sent"] == 2
+            assert sent["next_cursor"] == "5"
+            last = await history(session, address, start, zone, 1, "5", end, "sent")
+            assert [item["uid"] for item in last["items"]] == [2]
+            errors = await history(session, address, start, zone, 5, None, end, "processing_error")
+            assert errors["total"] == errors["needs_attention"] == 1
+            assert [item["uid"] for item in errors["items"]] == [3]
+            with pytest.raises(InvalidInput):
+                await history(session, address, end, zone, 5, None, start)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(delete(MailMessage).where(MailMessage.mailbox == address))
         await engine.dispose()

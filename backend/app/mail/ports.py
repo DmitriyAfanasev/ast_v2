@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Protocol
 
-from app.mail.models import MailDecision, MailHistoryPage, MailRetryResult
+from app.mail.models import MailDecision, MailHistoryPage, MailHistoryStatus, MailRetryResult
 
 
 class MailHistory(Protocol):
@@ -15,8 +15,10 @@ class MailHistory(Protocol):
         timezone: str,
         limit: int,
         before: str | None,
+        day_to: date | None = None,
+        status_filter: MailHistoryStatus | None = None,
     ) -> MailHistoryPage:
-        """Возвращает страницу за локальный календарный день или весь период."""
+        """Возвращает страницу с учётом дат и статуса."""
         ...
 
     async def attachment(self, message_id: str) -> bytes | None:

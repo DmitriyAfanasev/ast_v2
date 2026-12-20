@@ -2,7 +2,11 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TypedDict
+from typing import Literal, TypedDict
+
+MailHistoryStatus = Literal[
+    "pending_processing", "processing", "queued", "sent", "processing_error", "no_offer",
+]
 
 NO_OFFER_STATUS = "no_offer"
 

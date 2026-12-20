@@ -52,9 +52,12 @@ const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom:
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };
-function mailHistoryUrl(day: string, before?: string | null) {
+type HistoryFilters = { day: string; dayTo: string; status: string };
+function mailHistoryUrl({day, dayTo, status}: HistoryFilters, before?: string | null) {
   const params = new URLSearchParams({ tz: timeZone, limit: '20' });
   if (day) params.set('day', day);
+  if (dayTo) params.set('day_to', dayTo);
+  if (status) params.set('status', status);
   if (before) params.set('before', before);
   return `/api/mail/requests?${params}`;
 }
@@ -117,7 +120,8 @@ function reviewReason(reason: string) {
 }
 
 export default function MailWorkspace() {
-  const [day, setDay] = useState(initialDate);
+  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: ''}));
+  const {day, dayTo} = filters;
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<MailPage | null>(null);
   const [pageCursors, setPageCursors] = useState<(string | null)[]>([null]);
@@ -130,11 +134,10 @@ export default function MailWorkspace() {
   const [actionError, setActionError] = useState('');
   const historyRequest = useRef<AbortController | null>(null);
 
-  function changeDay(value: string) {
-    if (value === day) return;
+  function changeFilters(changes: Partial<HistoryFilters>) {
     historyRequest.current?.abort();
     setActionError('');
-    setDay(value);
+    setFilters(current => ({...current, ...changes}));
   }
   function handleError(value: unknown) {
     if (value instanceof ApiError && value.status === 401) setSessionExpired(true);
@@ -146,13 +149,13 @@ export default function MailWorkspace() {
     setLoading(true); setError(''); setPollError(false); setPage(null);
     setPageCursors([null]);
     setNavigating(false);
-    request<MailPage>(mailHistoryUrl(day), { signal: controller.signal }).then(value => {
+    request<MailPage>(mailHistoryUrl(filters), { signal: controller.signal }).then(value => {
       if (!controller.signal.aborted) setPage(value);
     }).catch(value => {
       if (!controller.signal.aborted) handleError(value);
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [day, revision]);
+  }, [filters, revision]);
 
   const activeHistory = page?.items.some(item => ['pending_processing', 'processing', 'queued', 'sending'].includes(statusFor(item)));
   const currentCursor = pageCursors[pageCursors.length - 1];
@@ -163,7 +166,7 @@ export default function MailWorkspace() {
     const controller = new AbortController();
     const stop = pollVisible(async () => {
       try {
-        const next = await request<MailPage>(mailHistoryUrl(day, currentCursor), { signal: controller.signal });
+        const next = await request<MailPage>(mailHistoryUrl(filters, currentCursor), { signal: controller.signal });
         if (!controller.signal.aborted && !historySignal?.aborted) {
           setPage(next);
           setPollError(false);
@@ -176,14 +179,14 @@ export default function MailWorkspace() {
       }
     });
     return () => { controller.abort(); stop(); };
-  }, [activeHistory, currentCursor, day, loading, navigating, busyMessageId, sessionExpired]);
+  }, [activeHistory, currentCursor, filters, loading, navigating, busyMessageId, sessionExpired]);
 
   async function loadPage(cursors: (string | null)[]) {
     const signal = historyRequest.current?.signal;
     if (!signal || signal.aborted) return;
     setNavigating(true); setError('');
     try {
-      const next = await request<MailPage>(mailHistoryUrl(day, cursors[cursors.length - 1]), { signal });
+      const next = await request<MailPage>(mailHistoryUrl(filters, cursors[cursors.length - 1]), { signal });
       if (!signal.aborted) {
         setPage(next);
         setPageCursors(cursors);
@@ -229,19 +232,38 @@ export default function MailWorkspace() {
   return <main className="workspace"><div className="container workspace-inner">
     <div className="workspace-heading">
       <h1>Почтовые заявки</h1>
-      <section className="mail-toolbar" aria-label="Период истории">
+      <section className="mail-toolbar" aria-label="Фильтры истории">
         <div className="mail-period">
-          <button aria-pressed={day === initialDate()} onClick={() => changeDay(initialDate())}>Сегодня</button>
-          <button aria-pressed={!day} onClick={() => changeDay('')}>Все даты</button>
+          <button aria-pressed={!dayTo && day === initialDate()} onClick={() => changeFilters({day: initialDate(), dayTo: ''})}>Сегодня</button>
+          <button aria-pressed={!!dayTo} onClick={() => changeFilters({day: day || initialDate(), dayTo: dayTo || day || initialDate()})}>Период</button>
+          <button aria-pressed={!day} onClick={() => changeFilters({day: '', dayTo: ''})}>Все даты</button>
         </div>
-        <input id="mail-day" type="date" aria-label="День получения" value={day} onChange={event => changeDay(event.target.value)}/>
+        <div className="mail-dates">
+          <input id="mail-day" type="date" aria-label={dayTo ? 'Начало периода' : 'День получения'} value={day} onChange={event => {
+            const value = event.target.value;
+            changeFilters({day: value, dayTo: !value || !dayTo ? '' : value > dayTo ? value : dayTo});
+          }}/>
+          {dayTo && <>–<input type="date" aria-label="Конец периода" min={day} value={dayTo} onChange={event => {
+            const value = event.target.value;
+            if (!value || value >= day) changeFilters({dayTo: value});
+          }}/></>}
+        </div>
+        <select aria-label="Статус заявки" value={filters.status} onChange={event => changeFilters({status: event.target.value})}>
+          <option value="">Все статусы</option>
+          <option value="sent">Ответ отправлен</option>
+          <option value="processing_error">Ошибка обработки</option>
+          <option value="pending_processing">В очереди</option>
+          <option value="processing">В обработке</option>
+          <option value="queued">Ожидает отправки</option>
+          <option value="no_offer">Поиск завершён</option>
+        </select>
       </section>
     </div>
     {sessionExpired && <div className="workspace-notice workspace-notice-error" role="alert">Сессия закончилась. <a href="/auth">Войдите снова</a>.</div>}
-    <div className="mail-stats" role="group" aria-label={day ? 'Статистика за выбранный день' : 'Статистика за всё время'}>
+    <div className="mail-stats" role="group" aria-label={dayTo ? 'Статистика за период' : day ? 'Статистика за выбранный день' : 'Статистика за всё время'}>
       <div className="work-panel">
         <span><Icon name="mail"/></span>
-        <div>{day ? 'Заявок за день' : 'Всего заявок'}<strong>{page?.requests ?? '—'}</strong></div>
+        <div>{dayTo ? 'Заявок за период' : day ? 'Заявок за день' : 'Всего заявок'}<strong>{page?.requests ?? '—'}</strong></div>
       </div>
       <div className="work-panel">
         <span><Icon name="send"/></span>
@@ -349,7 +371,7 @@ export default function MailWorkspace() {
               </div>
             </details>
           );
-        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true"><Icon name="mail"/></div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{day ? 'Выберите другой день или откройте все даты.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
+        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true"><Icon name="mail"/></div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{filters.status || day ? 'Измените статус или период поиска.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
         <HistoryPagination page={pageCursors.length} hasNext={Boolean(page?.next_cursor)} disabled={controlsDisabled} onPrevious={() => void loadPage(pageCursors.slice(0, -1))} onNext={() => { if (page?.next_cursor) void loadPage([...pageCursors, page.next_cursor]); }}/>
       </div>
       <p className="history-footnote">Старые записи без даты и классификации не учитываются в количестве заявок за день.</p>

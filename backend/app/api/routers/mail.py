@@ -18,7 +18,7 @@ from app.api.schemas.mail import (
     MailRetryResponse,
 )
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
-from app.mail.models import MailDecision, MailRetryResult
+from app.mail.models import MailDecision, MailHistoryStatus, MailRetryResult
 from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRetries
 
 router = APIRouter(prefix="/api/mail", tags=["mail"], route_class=DishkaRoute)
@@ -113,6 +113,8 @@ async def requests_history(
     response: Response,
     _: Annotated[SessionUser, Depends(require_mail_history)],
     day: date | None = None,
+    day_to: date | None = None,
+    status_filter: Annotated[MailHistoryStatus | None, Query(alias="status")] = None,
     tz: Annotated[str, Query(min_length=1, max_length=80)] = "UTC",
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     before: Annotated[str | None, Query(max_length=1000)] = None,
@@ -120,7 +122,7 @@ async def requests_history(
     """Возвращает страницу заявок и статистику за выбранный период."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        page = await history.page(day, tz, limit, before)
+        page = await history.page(day, tz, limit, before, day_to, status_filter)
     except InvalidInput as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from error
     return MailHistoryResponse.model_validate(page)

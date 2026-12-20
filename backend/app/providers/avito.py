@@ -18,7 +18,7 @@ from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
 
 from app.core.config import Settings
-from app.domain.errors import InvalidListing
+from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.parsers.avito import (
@@ -86,16 +86,23 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
         raise AvitoAccessRestricted(page.status)
     if page.status >= 500 or page.status == 408:
         raise ProviderUnavailable("Авито временно недоступно")
+    if (
+        re.search(r"объявление (?:удалено|закрыто|снято)", heading, re.I)
+        or page.css('[data-marker="item-view/closed"], [data-marker="item-view/removed"]')
+        or (
+            "объявление не посмотреть" in heading.casefold()
+            and page.xpath('//text()[normalize-space(.)="Объявление закрыто."]')
+        )
+    ):
+        raise ListingExcluded("Объявление закрыто на Авито.")
     if after_check and page.status != 200 and not page.css(CARD_MARKERS):
         log.warning(
             "Проверка Авито не открыла карточку объявления",
             extra={"event_fields": {"platform": "avito", "http_status": page.status}},
         )
         raise AvitoAccessRestricted(page.status)
-    if (
-        (not after_check and page.status != 200)
-        or re.search(r"объявление (?:удалено|закрыто|не найдено|снято)", heading, re.I)
-        or page.css('[data-marker="item-view/closed"], [data-marker="item-view/removed"]')
+    if (not after_check and page.status != 200) or re.search(
+        r"объявление не найдено", heading, re.I,
     ):
         raise ProviderRequestRejected("Объявление Авито недоступно", status_code=page.status)
     if validate_listing_url(page.url) != url:

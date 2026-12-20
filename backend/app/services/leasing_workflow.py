@@ -51,6 +51,7 @@ from app.services.offer_cards import (
     _analysis_batches,
     _eligible_candidates,
     _excluded_location,
+    _ExcludedDetail,
     _load_detail,
     _OfferCards,
     _outside_publication_period,
@@ -307,6 +308,9 @@ async def _refresh_candidate(
         semaphore,
         fresh_only=True,
     )
+    if isinstance(fresh, _ExcludedDetail):
+        diagnostics.observe(listing, reason=fresh.reason)
+        return None
     if fresh is None:
         diagnostics.observe(listing, reason="Не удалось повторно загрузить карточку.")
         return None

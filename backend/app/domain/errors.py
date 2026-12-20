@@ -33,6 +33,10 @@ class InvalidListing(InvalidInput):
     """Ссылка, идентификатор или представление объявления некорректны."""
 
 
+class ListingExcluded(InvalidListing):
+    """Сообщает безопасную для истории причину исключения проверенной карточки."""
+
+
 class InvalidPricingPolicy(InvalidInput):
     """Политика не может дать корректный расчёт стоимости."""
 

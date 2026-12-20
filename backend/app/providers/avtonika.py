@@ -11,7 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import get_settings
-from app.domain.errors import InvalidListing
+from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import split_generation
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -150,13 +150,16 @@ def _listing(ad: AvtonikaAd) -> CarListing:
     )
 
 
-def _confirmed_stock(text: str) -> bool:
-    """Проверяет явное указание наличия и исключает противоречивое указание заказа."""
-    if re.search(
-        r"\b(?:под\s+заказ|(?:нет|не)\s+в\s+наличии|продан[аоы]?|ожидается)\b", text, re.I
-    ):
-        return False
-    return bool(re.search(r"\bв\s+наличии\b", text, re.I))
+def _require_stock(text: str) -> None:
+    """Различает явный отказ и отсутствие подтверждения наличия у продавца."""
+    if re.search(r"\bпродан[аоы]?\b", text, re.I):
+        raise ListingExcluded("В описании указано, что автомобиль продан.")
+    if re.search(r"\b(?:под|на)\s+заказ\b", text, re.I):
+        raise ListingExcluded("В описании указана поставка под заказ.")
+    if re.search(r"\b(?:(?:нет|не)\s+в\s+наличии|ожидается|в\s+пути)\b", text, re.I):
+        raise ListingExcluded("По описанию автомобиль недоступен из наличия.")
+    if not re.search(r"\bв\s+наличии\b", text, re.I):
+        raise ListingExcluded("Объявление активно, но наличие автомобиля не подтверждено.")
 
 
 def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
@@ -267,8 +270,12 @@ class AvtonikaProvider:
                 break
             if attempt < 2:
                 await asyncio.sleep(3)
-        if actual.status != "alive" or actual.price is None or actual.price <= 0:
-            raise InvalidListing("Автоника: объявление не подтверждено как активное")
+        if actual.status == "removed":
+            raise ListingExcluded("Объявление закрыто на Авито.")
+        if actual.status != "alive":
+            raise ProviderUnavailable("Автоника: статус объявления не подтверждён")
+        if actual.price is None or actual.price <= 0:
+            raise ListingExcluded("Объявление активно, но актуальная цена не подтверждена.")
         now = datetime.now(UTC)
         if (
             actual.checkedAt is None
@@ -278,8 +285,8 @@ class AvtonikaProvider:
         ):
             raise ProviderUnavailable("Автоника: проверка актуальности устарела")
         description = actual.info or ad.info or ""
-        if self._filters and self._filters.search_in_stock and not _confirmed_stock(description):
-            raise InvalidListing("Автоника: наличие автомобиля не подтверждено")
+        if self._filters and self._filters.search_in_stock:
+            _require_stock(description)
         updated = ad.model_copy(
             update={
                 "price": actual.price,

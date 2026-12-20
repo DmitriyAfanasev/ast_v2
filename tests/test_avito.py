@@ -16,7 +16,7 @@ import pytest
 from app.cli.avito_verify import wait_for_listing
 from app.core.config import Settings
 from app.documents.photos import proposal_photo
-from app.domain.errors import InvalidListing
+from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.schemas import CarSearchFilters
 from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
 from app.providers.avito import (
@@ -399,6 +399,7 @@ async def test_manual_check_rejects_another_page(
         (439, "<h1>Нужна небольшая проверка браузера</h1>", AvitoAccessRestricted),
         (200, "<title>Доступ ограничен: проблема с IP</title>", AvitoAccessRestricted),
         (404, "<h1>Не найдено</h1>", ProviderRequestRejected),
+        (200, "<h1>Объявление не посмотреть</h1><p>Объявление закрыто.</p>", ListingExcluded),
         (503, "<h1>Сервис недоступен</h1>", ProviderUnavailable),
     ],
 )
@@ -407,7 +408,7 @@ async def test_browser_failures(
     tmp_path: Path,
     status: int,
     html: str,
-    error: type[ProviderUnavailable],
+    error: type[ProviderUnavailable | ListingExcluded],
 ) -> None:
     """Различает запрет, удаление и временный отказ до разбора характеристик."""
     factory = mock_browser_session(monkeypatch, html, status)

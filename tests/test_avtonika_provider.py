@@ -1,5 +1,6 @@
 """Проверяет отбор и повторную проверку объявлений Авито через Автонику."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,8 @@ from app.domain.errors import InvalidListing
 from app.domain.schemas import CarSearchFilters
 from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import ProviderUnavailable
+from app.services.offer_cards import _OfferCards
+from app.services.offer_diagnostics import OfferDiagnostics
 
 
 def ad(identifier: str, price: int, **updates: object) -> dict[str, object]:
@@ -144,3 +147,33 @@ async def test_live_description_supplies_offer_features() -> None:
     assert set(proposal_features(listing)) == {
         "Панорамная крыша Power SkyGlass", "Камера заднего вида с омывателем",
     }
+
+
+async def test_closed_and_order_only_are_not_loading_errors() -> None:
+    """Сохраняет обе причины в отчёте и разрешает следующую попытку при пустом отборе."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 2, "ads": [ad("a", 4990000), ad("b", 5750000)]},
+            {"status": "removed"},
+            {
+                "status": "alive",
+                "price": 5750000,
+                "info": "Автомобиль поставляется ПОД ЗАКАЗ из ОАЭ.",
+                "checkedAt": datetime.now(UTC).isoformat(),
+            },
+        ],
+    )
+    filters = CarSearchFilters(search_in_stock=True)
+    results = (provider, await provider.search(filters))
+    cards = _OfferCards()
+    diagnostics = OfferDiagnostics()
+    batch = await cards.fetch(
+        provider.name, results, filters, diagnostics, frozenset(), asyncio.Semaphore(2),
+    )
+    cards.merge({provider.name: results}, {provider.name: batch})
+    assert not cards.details
+    summary = diagnostics.summary()
+    assert "Объявление закрыто на Авито" in summary
+    assert "поставка под заказ" in summary
+    assert "Не удалось загрузить" not in summary

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from app.domain.errors import ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.publication import is_recent_publication
@@ -180,13 +181,20 @@ def _prioritize_details(
     return pending
 
 
+@dataclass(frozen=True)
+class _ExcludedDetail:
+    """Передаёт причину отсева отдельно от технического сбоя загрузки."""
+
+    reason: str
+
+
 async def _load_detail(
     provider: Provider,
     listing: CarListing,
     semaphore: asyncio.Semaphore,
     *,
     fresh_only: bool = False,
-) -> CarListing | None:
+) -> CarListing | _ExcludedDetail | None:
     """Загружает карточку с повтором и сверяет её идентичность перед объединением."""
     try:
         for attempt in range(2):
@@ -228,6 +236,8 @@ async def _load_detail(
         if detail.photos:
             merged["photos"] = list(detail.photos)
         return CarListing.model_validate(merged)
+    except ListingExcluded as exc:
+        return _ExcludedDetail(str(exc))
     except Exception as exc:
         log.warning(
             "Leasing candidate source=%s id=%s url=%s rejected: detail unavailable error=%s",
@@ -452,7 +462,7 @@ class _OfferCards:
     providers: dict[tuple[str, str], Provider] = field(default_factory=dict)
     examined: set[tuple[str, str, bool]] = field(default_factory=set)
     analyzed: set[tuple[str, str]] = field(default_factory=set)
-    attempted: bool = False
+    load_failed: bool = False
 
     async def fetch(
         self,
@@ -474,7 +484,6 @@ class _OfferCards:
         pending = _prioritize_details(
             {name: (provider, unseen)}, filters, diagnostics, excluded_sellers,
         )
-        self.attempted |= bool(pending)
         local = asyncio.Semaphore(1 if name in {"auto_ru", "avito"} else 2)
 
         async def fetch_one(listing: CarListing) -> CarListing | None:
@@ -483,7 +492,11 @@ class _OfferCards:
                 return listing
             async with local:
                 detail = await _load_detail(provider, listing, limit)
+            if isinstance(detail, _ExcludedDetail):
+                diagnostics.observe(listing, reason=detail.reason)
+                return None
             if detail is None:
+                self.load_failed = True
                 diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
             return detail
 
@@ -531,6 +544,9 @@ class _OfferCards:
                             _load_detail(provider, car, limit, fresh_only=True) for car in chunk
                         ))
                         for car, fresh in zip(chunk, loaded, strict=True):
+                            if isinstance(fresh, _ExcludedDetail):
+                                diagnostics.observe(car, reason=fresh.reason)
+                                continue
                             if fresh is None:
                                 diagnostics.observe(
                                     car, reason="Не удалось повторно загрузить карточку.",
@@ -557,7 +573,7 @@ class _OfferCards:
                 if detail.source == name:
                     self.providers[key] = provider
 
-        if self.attempted and not self.details:
+        if self.load_failed and not self.details:
             raise OfferPreparationError(
                 "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
             )

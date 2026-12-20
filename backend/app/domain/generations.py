@@ -127,7 +127,13 @@ def resolve_generation(filters: CarSearchFilters) -> CarSearchFilters:
     updates: dict[str, str | int | None] = {"model": model}
     if restyling and not filters.restyling:
         updates["restyling"] = restyling
+    performance_v = (
+        brand == "Cadillac" and model == "Escalade"
+        and filters.power_hp is not None and filters.power_hp >= 690
+    )
     for field in ("modification", "trim"):
+        if performance_v and (getattr(filters, field) or "").upper() == "V":
+            continue
         value = getattr(filters, field)
         if value and (number := _suffix_number(value, entries)):
             numbers.add(number)
@@ -138,6 +144,8 @@ def resolve_generation(filters: CarSearchFilters) -> CarSearchFilters:
         for mention in re.finditer(rf"(?<!\w){re.escape(model)}[ \t]+", text, re.I):
             before = text[max(0, mention.start() - 40) : mention.start()]
             if not _OPTIONAL.search(before) and (roman := _ROMAN_LABEL.match(text, mention.end())):
+                if performance_v and roman[1] == "V":
+                    continue
                 numbers.add(_ROMAN.index(roman[1]))
     for entry in entries:
         if numbers == {entry.number}:

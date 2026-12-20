@@ -8,6 +8,7 @@ from app.domain.schemas import CarListing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoProvider
 from app.providers.avito_search import AvitoSearchProvider
+from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import Provider, ProviderUnavailable
 from app.providers.codex_search import CodexSearchProvider
 from app.providers.drom import DromProvider
@@ -24,6 +25,7 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
         "auto_ru": AutoRuProvider,
         "drom": DromProvider,
         "codex": CodexSearchProvider,
+        "avtonika": AvtonikaProvider,
     }
     try:
         return providers[name]()

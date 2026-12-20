@@ -135,3 +135,47 @@ def extract_seller_equipment(lines: list[str]) -> list[str]:
         if item and len(item) <= 200 and "скрыт]" not in item:
             result.append(re.sub(r"[A-Za-zА-Яа-яЁё]+", normalize_equipment_word, item))
     return list(dict.fromkeys(result))[:60]
+
+
+_FEATURE_LINE = re.compile(
+    r"^(?:(?:адаптивн|активн|спортивн|матричн|светодиодн|цифров|беспроводн|"
+    r"многофункциональн|автоматическ|тр[её]хзонн|двухзонн)\w*\s+)?"
+    r"(?:панорамн\w* крыша|рулевое колесо|мультируль|круиз[- ]контроль|"
+    r"климат[- ]контроль|аудиосистема|сенсорный экран|камер[аы]|фары|"
+    r"парктроник\w*|парковочный ассистент|ассистент|проекционный дисплей|"
+    r"подогрев\w*|обогрев\w*|вентиляция сидений|массаж сидений|"
+    r"электропривод\w*|автодоводчики|бесключевой доступ|пакет памяти|"
+    r"система (?:обогрева|контроля|экстренного|passive entry)|"
+    r"легкосплавные диски|apple carplay|android auto)\b",
+    re.I,
+)
+_UNCONFIRMED = re.compile(
+    r"\b(?:нет|без|не|отсутств\w*|возмож\w*|опциона\w*|доплат\w*|установим|"
+    r"по запросу|за доп\w*|под заказ|цена|кредит\w*|руб\w*|скрыт)\b|[₽?@]|https?://",
+    re.I,
+)
+
+
+def avito_description_equipment(text: str) -> list[str]:
+    """Дополняет маркированные опции явными позициями списка продавца без заголовка."""
+    lines = text.splitlines()
+    items = extract_seller_equipment(lines)
+    plain = []
+    excluded_section = False
+    for raw in lines:
+        line = " ".join(raw.split()).lstrip("◽◻▪▫●•✓✔✅📌-–—️ ").rstrip(";.")
+        if re.fullmatch(r"(?:комплектация|оснащение|опции|установлено)\s*:?", line, re.I):
+            excluded_section = False
+        elif re.search(
+            r"^(?:не входит|отсутствуют|нет в комплектации|можно установить|"
+            r"доступно за доплату|опционально|дополнительно за плату|за доплату)\b",
+            line, re.I,
+        ):
+            excluded_section = True
+        if excluded_section or len(line) > 100 or not _FEATURE_LINE.match(line):
+            continue
+        if not _UNCONFIRMED.search(line) and mask_contacts(line) == line:
+            plain.append(line)
+    if len(plain) >= 2:
+        items.extend(plain)
+    return list(dict.fromkeys(items))[:60]

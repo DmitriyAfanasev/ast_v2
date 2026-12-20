@@ -2,7 +2,10 @@ import json
 
 import pytest
 from app.domain.fuel import allows_petrol_hybrids
+from app.domain.schemas import CarListing
 from app.llm.leasing import MailKind, classify_mail, extract_request
+from app.providers.model_identity import resolve_catalog_model
+from app.services.leasing_selection import apply_mileage_default, listing_rejections
 
 
 @pytest.mark.parametrize(
@@ -19,13 +22,26 @@ async def test_extract_separates_restyling_from_the_model(model: str, restyling:
     assert filters.restyling == restyling
 
 
-async def test_extracts_escalade_v_power_and_explicit_horsepower() -> None:
+@pytest.mark.parametrize("badge", ['"V"', "V"])
+async def test_extracts_escalade_v_power_and_explicit_horsepower(badge: str) -> None:
     """Сохраняет версию Escalade V и обязательную мощность из текста письма."""
     filters = await extract_request(
-        'Cadillac Escalade "V", только 690 л.с.',
-        Client({"brand": "Cadillac", "model": "Escalade"}),
+        f"Cadillac Escalade {badge}, без пробега, ТОЛЬКО 690 Л.С.",
+        Client({"brand": "Cadillac", "model": "Escalade", "max_mileage_km": 0}),
     )
     assert (filters.model, filters.modification, filters.power_hp) == ("Escalade", "V", 690)
+    filters = apply_mileage_default(resolve_catalog_model(filters))
+    assert filters.max_mileage_km == 1000
+    car = CarListing(
+        source="avtonika", external_id="1", brand="Cadillac", model="Escalade-V",
+        title="Cadillac Escalade-V", year=2026, mileage_km=20, power_hp=691,
+        price=26990000, currency="RUB", country="RU",
+    )
+    assert not list(listing_rejections(car, filters))
+    car.power_hp = 690
+    assert not list(listing_rejections(car, filters))
+    car.power_hp = 689
+    assert list(listing_rejections(car, filters)) == ["power_hp"]
 
 
 class Client:

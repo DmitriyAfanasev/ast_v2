@@ -197,3 +197,16 @@ async def test_cached_evidence_preserves_fresh_price_and_invalidates_changed_tex
     assert enriched.price == updated.price and enriched.extra["equipment_display"] == "Sport"
     changed, _ = await analyze_listing(car("Другая комплектация"), client, cache)
     assert "equipment_display" not in changed.extra
+
+
+async def test_unicode_lines_isolate_equipment_evidence() -> None:
+    """Отрицание в соседней строке не отменяет подтверждённую опцию."""
+    listing = car("Установлен дисплей HUD\u2028Нет массажа\u2028Лизинг без НДС")
+    response = result(
+        equipment=[
+            {"value": "дисплей HUD", "quote": "Установлен дисплей HUD"},
+            {"value": "массажа", "quote": "массажа"},
+        ],
+    )
+    enriched, _ = await analyze_listing(listing, FakeClient(response))
+    assert enriched.equipment == ["дисплей HUD"]

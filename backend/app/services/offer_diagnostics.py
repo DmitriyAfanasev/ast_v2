@@ -11,7 +11,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import catalog_model_year
 
-_SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром", "avito": "Авито"}
+_SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром", "avito": "Авито", "avtonika": "Авито"}
 log = logging.getLogger(__name__)
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru", "www.avito.ru"}
 _FUELS = {
@@ -162,6 +162,8 @@ class OfferDiagnostics:
         if filters.restyling:
             number = "" if filters.restyling == "any" else f" № {filters.restyling}"
             lines.append(f"• Рестайлинг{number} обязателен")
+        if filters.power_hp is not None:
+            lines.append(f"• Мощность — от {filters.power_hp} л.с.")
         if filters.engine_volume_cm3:
             lines.append(f"• Объём двигателя — {filters.engine_volume_cm3} см³")
         if filters.nominal_engine_volume_cm3:

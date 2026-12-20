@@ -1,0 +1,292 @@
+"""Поиск объявлений Авито через Автонику и проверка актуальности карточек."""
+
+import asyncio
+import logging
+import re
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.core.config import get_settings
+from app.domain.errors import InvalidListing
+from app.domain.generations import split_generation
+from app.domain.publication import is_recent_publication
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_exclusions import SELLER_NAME_FIELD
+from app.parsers.base import avito_description_equipment, mask_contacts
+from app.providers.base import ProviderUnavailable, matches
+from app.providers.model_identity import avito_escalade_v
+from app.quotes.links import resolve_link
+
+log = logging.getLogger(__name__)
+
+
+class AvtonikaAd(BaseModel):
+    """Описывает данные одного объявления из выдачи агрегатора."""
+
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    marka: str
+    model: str
+    price: Decimal = Field(gt=0)
+    url: str
+    dt: str | None = None
+    year: int | None = None
+    run: int | None = None
+    runUnit: str | None = None
+    horse: Decimal | None = None
+    enginevolLiters: Decimal | None = None
+    fuel: str | None = None
+    transmission: str | None = None
+    drive: str | None = None
+    body: str | None = None
+    wheel: str | None = None
+    color: str | None = None
+    region: str | None = None
+    info: str | None = None
+    photos: list[str] = Field(default_factory=list)
+    complect: str | None = None
+    modification: str | None = None
+    damaged: int | None = None
+    onorder: int | None = None
+    company: bool | None = None
+    fio: str | None = None
+
+
+class AvtonikaSearchResponse(BaseModel):
+    """Описывает страницу выдачи и число найденных объявлений."""
+
+    ads: list[AvtonikaAd]
+    count: int = Field(ge=0)
+    subscriptionActive: bool | None = None
+
+
+class AvtonikaActual(BaseModel):
+    """Описывает результат проверки доступности и обновлённые данные объявления."""
+
+    status: str
+    price: Decimal | None = None
+    info: str | None = None
+    photos: list[str] | None = None
+    checkedAt: datetime | None = None
+
+
+def _publication(value: str | None) -> datetime | None:
+    """Разбирает дату Автоники, которая указывается по московскому времени."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone(timedelta(hours=3)))
+    return parsed.astimezone(UTC)
+
+
+def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
+    """Переводит поддерживаемые условия заявки в параметры выдачи Авито."""
+    model, _ = split_generation(filters.brand or "", filters.model or "")
+    if avito_escalade_v(filters):
+        model = "Escalade-V"
+    params: dict[str, str | int] = {"source": "avito.ru", "sort": "time_desc"}
+    for key, value in (
+        ("marka", filters.brand),
+        ("model", model or None),
+        ("minYear", filters.year_from),
+        ("maxYear", filters.year_to),
+        ("maxRun", filters.search_max_mileage_km),
+        ("minHorse", filters.power_hp),
+        ("minPrice", filters.price_min),
+        ("maxPrice", filters.price_max),
+    ):
+        if value is not None:
+            params[key] = str(value)
+    return params
+
+
+def _listing(ad: AvtonikaAd) -> CarListing:
+    """Создаёт карточку с исходной ссылкой и временем публикации по данным Автоники."""
+    platform, url = resolve_link(re.sub(r"^http://", "https://", ad.url, flags=re.I))
+    if platform != "avito":
+        raise InvalidListing("Автоника вернула ссылку не на Авито")
+    if ad.runUnit and ad.runUnit.casefold() not in {"км", "km"}:
+        raise InvalidListing("Неизвестная единица пробега Автоники")
+    photos = [re.sub(r"^http://", "https://", item, flags=re.I) for item in ad.photos]
+    return CarListing(
+        source="avtonika",
+        external_id=ad.id,
+        source_url=url,
+        title=" ".join(part for part in (ad.marka, ad.model, ad.modification) if part),
+        brand=ad.marka,
+        model=ad.model,
+        price=ad.price,
+        currency="RUB",
+        country="RU",
+        year=ad.year,
+        mileage_km=ad.run,
+        power_hp=ad.horse,
+        engine_volume_cm3=int(ad.enginevolLiters * 1000) if ad.enginevolLiters else None,
+        fuel_type=ad.fuel,
+        transmission=ad.transmission,
+        color=ad.color,
+        city=ad.region,
+        description_original=mask_contacts(ad.info or ""),
+        photos=photos,
+        published_at=_publication(ad.dt),
+        extra={
+            SELLER_NAME_FIELD: mask_contacts(ad.fio or "") if ad.company else "",
+            "attributes": {
+                "Комплектация": ad.complect or "",
+                "Модификация": ad.modification or "",
+                "Привод": ad.drive or "",
+                "Кузов": ad.body or "",
+                "Руль": ad.wheel or "",
+            },
+        },
+    )
+
+
+def _confirmed_stock(text: str) -> bool:
+    """Проверяет явное указание наличия и исключает противоречивое указание заказа."""
+    if re.search(
+        r"\b(?:под\s+заказ|(?:нет|не)\s+в\s+наличии|продан[аоы]?|ожидается)\b", text, re.I
+    ):
+        return False
+    return bool(re.search(r"\bв\s+наличии\b", text, re.I))
+
+
+def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
+    """Исключает известные противоречия до отбора самых дешёвых карточек."""
+    model = "Escalade-V" if avito_escalade_v(filters) else filters.model
+    criteria = CarSearchFilters(
+        brand=filters.brand,
+        model=model,
+        year_from=filters.year_from,
+        year_to=filters.year_to,
+        max_mileage_km=filters.search_max_mileage_km,
+        power_hp=filters.power_hp,
+        fuel_type=filters.fuel_type,
+        transmission=filters.transmission,
+        price_min=filters.price_min,
+        price_max=filters.price_max,
+        currency=filters.currency,
+    )
+    if not matches(listing, criteria, allow_missing=True):
+        return False
+    if filters.search_colors and listing.color and listing.color not in filters.search_colors:
+        return False
+    return True
+
+
+class AvtonikaProvider:
+    """Ищет до 100 свежих объявлений Авито и повторно проверяет выбранные карточки."""
+
+    name = "avtonika"
+
+    def __init__(self) -> None:
+        """Создаёт независимый индекс результатов для одной заявки."""
+        self._ads: dict[str, AvtonikaAd] = {}
+        self._filters: CarSearchFilters | None = None
+
+    async def _get(self, path: str, params: dict[str, Any]) -> Any:
+        """Запрашивает JSON с ограниченным временем ожидания и сохраняет причину ошибки."""
+        settings = get_settings()
+        try:
+            async with httpx.AsyncClient(base_url=settings.avtonika_api_url, timeout=35) as client:
+                response = await client.get(path, params=params)
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ProviderUnavailable("Автоника: ошибка получения данных") from exc
+
+    async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+        """Отбирает до 20 дешёвых карточек из первых 100 свежих результатов Авито."""
+        if filters.countries and "RU" not in filters.countries:
+            return []
+        params = _search_params(filters)
+        device_id = get_settings().avtonika_device_id
+        if device_id:
+            params["deviceId"] = device_id
+        found: list[CarListing] = []
+        self._ads.clear()
+        self._filters = filters
+        for offset, limit in ((0, 60), (60, 40)):
+            try:
+                response = AvtonikaSearchResponse.model_validate(
+                    await self._get("/searchAds", {**params, "offset": offset, "limit": limit}),
+                )
+            except ValidationError as exc:
+                raise ProviderUnavailable("Автоника: неожиданный формат выдачи") from exc
+            for ad in response.ads:
+                if filters.search_in_stock and ad.onorder != 0:
+                    continue
+                if filters.search_no_damage and ad.damaged != 0:
+                    continue
+                try:
+                    listing = _listing(ad)
+                except (InvalidListing, ValidationError, ValueError):
+                    continue
+                if filters.search_recent_days and not is_recent_publication(
+                    listing.published_at,
+                    filters.search_recent_days,
+                ):
+                    continue
+                if (
+                    filters.search_max_mileage_km is not None
+                    and listing.mileage_km is not None
+                    and listing.mileage_km > filters.search_max_mileage_km
+                ):
+                    continue
+                if not _candidate_matches(listing, filters):
+                    continue
+                self._ads[listing.external_id] = ad
+                found.append(listing)
+            if offset + len(response.ads) >= response.count or len(response.ads) < limit:
+                break
+        found.sort(key=lambda listing: listing.price)
+        log.info(
+            "Автоника: найдено подходящих карточек=%s, отобрано=%s", len(found), min(20, len(found))
+        )
+        return found[: min(20, filters.limit)]
+
+    async def get_listing(self, listing_id: str) -> CarListing:
+        """Проверяет, что объявление активно и автомобиль явно указан в наличии."""
+        ad = self._ads.get(listing_id)
+        if ad is None:
+            raise InvalidListing("Автоника: объявление отсутствует в текущей выдаче")
+        for attempt in range(3):
+            try:
+                actual = AvtonikaActual.model_validate(await self._get("/adActual", {"id": ad.id}))
+            except ValidationError as exc:
+                raise ProviderUnavailable("Автоника: неожиданный ответ проверки карточки") from exc
+            if actual.status not in {"pending", "queued"}:
+                break
+            if attempt < 2:
+                await asyncio.sleep(3)
+        if actual.status != "alive" or actual.price is None or actual.price <= 0:
+            raise InvalidListing("Автоника: объявление не подтверждено как активное")
+        now = datetime.now(UTC)
+        if (
+            actual.checkedAt is None
+            or actual.checkedAt.tzinfo is None
+            or actual.checkedAt > now + timedelta(minutes=1)
+            or actual.checkedAt < now - timedelta(minutes=10)
+        ):
+            raise ProviderUnavailable("Автоника: проверка актуальности устарела")
+        description = actual.info or ad.info or ""
+        if self._filters and self._filters.search_in_stock and not _confirmed_stock(description):
+            raise InvalidListing("Автоника: наличие автомобиля не подтверждено")
+        updated = ad.model_copy(
+            update={
+                "price": actual.price,
+                "info": description,
+                "photos": actual.photos or ad.photos,
+            }
+        )
+        detail = _listing(updated)
+        detail.equipment = avito_description_equipment(detail.description_original)
+        return detail

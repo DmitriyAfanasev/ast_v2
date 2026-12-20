@@ -63,6 +63,8 @@ services:
       MAIL_POLL_INTERVAL_SECONDS:
       MAIL_PROCESSING_CONCURRENCY:
       ENABLED_PROVIDERS:
+      AVTONIKA_API_URL: ${AVTONIKA_API_URL:-https://api.avtonika.su}
+      AVTONIKA_DEVICE_ID: ${AVTONIKA_DEVICE_ID:-}
       PRICING_POLICY_JSON:
       STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
     volumes:

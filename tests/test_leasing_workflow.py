@@ -230,7 +230,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(
     ("requested", "mileage", "eligible"),
     [
         (None, 0, True),
-        (None, 1, False),
+        (None, 1, True),
         (None, 10_001, False),
         (15_000, 10_001, False),
         (100, 16, True),
@@ -298,8 +298,8 @@ async def test_new_car_mileage_limit(
         Decimal(0),
     )
     queries = [call.args[0] for call in provider.search.await_args_list]
-    limit = min(10_000, requested) if requested is not None else 10_000
-    assert queries[0].search_max_mileage_km == (0 if requested is None else min(1_000, limit))
+    limit = min(10_000, requested) if requested is not None else 1_000
+    assert queries[0].search_max_mileage_km == min(1_000, limit)
     assert all(query.search_max_mileage_km <= limit for query in queries)
     if mileage <= min(1_000, limit):
         assert len(queries) == 1

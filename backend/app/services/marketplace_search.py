@@ -34,7 +34,10 @@ from app.services.offer_progress import OfferStage, ProviderSearchStatus, Report
 log = logging.getLogger(__name__)
 
 
-PROVIDER_LABELS = {"auto_ru": "Auto.ru", "drom": "Дром", "avito": "Авито", "codex": "Codex"}
+PROVIDER_LABELS = {
+    "auto_ru": "Auto.ru", "drom": "Дром", "avito": "Авито", "codex": "Codex",
+    "avtonika": "Автоника (Авито)",
+}
 
 
 class OfferPreparationError(RuntimeError):
@@ -68,7 +71,10 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         brand=filters.brand,
         model=filters.model,
         modification=filters.modification
-        if filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant or g_class_amg
+        if (
+            filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant or g_class_amg
+            or (filters.brand == "Cadillac" and filters.model == "Escalade")
+        )
         else None,
         city=filters.city,
         restyling=filters.restyling,

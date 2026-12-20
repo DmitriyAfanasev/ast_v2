@@ -48,7 +48,7 @@ const stageLabels: Record<MailStage, string> = {
   creating_pdf: 'Создаём PDF',
   preparing_reply: 'Готовим ответ',
 };
-const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', avito: 'Авито', codex: 'Codex' };
+const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom: 'Дром', avito: 'Авито', codex: 'Codex', avtonika: 'Автоника (Авито)' };
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };

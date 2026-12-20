@@ -18,7 +18,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.taxonomy import normalize_brand, split_brand_model
 from app.domain.urls import validate_public_url
-from app.parsers.base import extract_seller_equipment, extract_vehicle_facts, mask_contacts
+from app.parsers.base import avito_description_equipment, extract_vehicle_facts, mask_contacts
 from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
 from app.providers.avito_catalog import (
@@ -629,7 +629,7 @@ def parse_avito_listing(
                 "description_original": text,
                 "equipment": list(
                     dict.fromkeys(
-                        [*extract_seller_equipment(text.splitlines()), *equipment_options],
+                        [*avito_description_equipment(text), *equipment_options],
                     )
                 ),
                 "photos": _photos(page, product, gallery_urls, video_urls),

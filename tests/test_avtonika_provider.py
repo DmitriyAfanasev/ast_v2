@@ -1,0 +1,146 @@
+"""Проверяет отбор и повторную проверку объявлений Авито через Автонику."""
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from app.documents.offer import proposal_features
+from app.domain.errors import InvalidListing
+from app.domain.schemas import CarSearchFilters
+from app.providers.avtonika import AvtonikaProvider
+from app.providers.base import ProviderUnavailable
+
+
+def ad(identifier: str, price: int, **updates: object) -> dict[str, object]:
+    """Создаёт карточку с действительной датой и минимальными характеристиками."""
+    return {
+        "id": identifier,
+        "marka": "Mitsubishi",
+        "model": "L200",
+        "price": price,
+        "url": "https://www.avito.ru/moskva/avtomobili/mitsubishi_l200_2026_8527891831",
+        "dt": datetime.now(UTC).isoformat(),
+        "year": 2026,
+        "run": 30,
+        "horse": 184,
+        "damaged": 0,
+        "onorder": 0,
+        **updates,
+    }
+
+
+async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> None:
+    """Отбрасывает старые и заказные машины до сортировки по цене."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        return_value={
+            "count": 5,
+            "ads": [
+                ad("a", 500),
+                ad("b", 300),
+                ad("c", 100, onorder=1),
+                ad("d", 50, damaged=1),
+                ad("e", 10, dt=(datetime.now(UTC) - timedelta(days=20)).isoformat()),
+            ],
+        }
+    )
+    filters = CarSearchFilters(
+        brand="Mitsubishi",
+        model="L200",
+        search_recent_days=14,
+        search_in_stock=True,
+        search_no_damage=True,
+    )
+    cars = await provider.search(filters)
+    assert [car.price for car in cars] == [300, 500]
+    params = provider._get.await_args.args[1]
+    assert params["source"] == "avito.ru" and params["sort"] == "time_desc"
+
+
+@pytest.mark.parametrize(
+    ("status", "description", "accepted"),
+    [
+        ("alive", "Автомобиль в наличии", True),
+        ("removed", "Автомобиль в наличии", False),
+        ("alive", "Под заказ, ранее был в наличии", False),
+        ("alive", "Не в наличии", False),
+        ("alive", "Автомобиль", False),
+    ],
+)
+async def test_detail_requires_active_ad_and_confirmed_stock(
+    status: str,
+    description: str,
+    accepted: bool,
+) -> None:
+    """Не допускает снятые объявления и неподтверждённое наличие в результаты."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 1, "ads": [ad("a", 500)]},
+            {
+                "status": status,
+                "price": 450,
+                "info": description,
+                "checkedAt": datetime.now(UTC).isoformat(),
+            },
+        ]
+    )
+    cars = await provider.search(CarSearchFilters(search_in_stock=True))
+    if accepted:
+        result = await provider.get_listing(cars[0].external_id)
+        assert result.price == 450 and result.description_original == description
+    else:
+        with pytest.raises(InvalidListing):
+            await provider.get_listing(cars[0].external_id)
+
+
+async def test_old_check_cannot_confirm_availability() -> None:
+    """Не принимает устаревшую проверку активного объявления за свежую."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 1, "ads": [ad("a", 500)]},
+            {
+                "status": "alive",
+                "price": 500,
+                "info": "В наличии",
+                "checkedAt": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+            },
+        ]
+    )
+    cars = await provider.search(CarSearchFilters(search_in_stock=True))
+    with pytest.raises(ProviderUnavailable):
+        await provider.get_listing(cars[0].external_id)
+
+
+async def test_candidates_respect_power_before_sorting() -> None:
+    """Не занимает место дешёвым автомобилем с неподходящей мощностью."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        return_value={
+            "count": 2,
+            "ads": [ad("a", 100, horse=100), ad("b", 200, horse=184)],
+        }
+    )
+    cars = await provider.search(CarSearchFilters(brand="Mitsubishi", model="L200", power_hp=184))
+    assert [car.price for car in cars] == [200]
+
+
+async def test_live_description_supplies_offer_features() -> None:
+    """Извлекает оснащение из обновлённого описания без заголовка и маркеров."""
+    provider = AvtonikaProvider()
+    description = (
+        "Автомобиль в наличии!\u2028V-Series\u2028Панорамная крыша Power SkyGlass"
+        "\u2028Камера заднего вида с омывателем\u2028Подогрев сидений отсутствует"
+        "\u2028За доплату:\u2028Адаптивные фары\u2028Лизинг с НДС и без НДС"
+    )
+    provider._get = AsyncMock(side_effect=[
+        {"count": 1, "ads": [ad("a", 500)]},
+        {"status": "alive", "price": 500, "info": description,
+         "checkedAt": datetime.now(UTC).isoformat()},
+    ])
+    cars = await provider.search(CarSearchFilters(search_in_stock=True))
+    listing = await provider.get_listing(cars[0].external_id)
+    assert set(proposal_features(listing)) == {
+        "Панорамная крыша Power SkyGlass", "Камера заднего вида с омывателем",
+    }

@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     api_key: str = ""
 
-    enabled_providers: str = "auto_ru,drom,avito"
+    enabled_providers: str = "auto_ru,drom,avtonika"
+    avtonika_api_url: str = "https://api.avtonika.su"
+    avtonika_device_id: str = ""
     browser_headless: bool = True
     browser_executable_path: str | None = None
     browser_error_screenshot_dir: str = ""

@@ -152,10 +152,16 @@ POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
 
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     """Подставляет пробег по умолчанию с учётом требования нового автомобиля."""
+    if (
+        filters.max_mileage_km in (None, 0)
+        and re.search(r"\bбез\s+пробега\b", filters.search_request, re.I)
+        and not re.search(r"\b0\s*км\b", filters.search_request, re.I)
+    ):
+        return filters.model_copy(update={"max_mileage_km": INITIAL_MILEAGE_KM})
     if filters.max_mileage_km is not None:
         return filters
     if filters.vehicle_condition == "new":
-        return filters.model_copy(update={"max_mileage_km": 0})
+        return filters.model_copy(update={"max_mileage_km": INITIAL_MILEAGE_KM})
     return filters.model_copy(update={"max_mileage_km": NEW_CAR_MAX_MILEAGE_KM})
 
 
@@ -397,7 +403,7 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
         and not _matches_model(
             listing,
             "Escalade-V"
-            if listing.source == "avito" and avito_escalade_v(filters)
+            if listing.source in {"avito", "avtonika"} and avito_escalade_v(filters)
             else lexus_variant or filters.model,
             filters.modification,
         )

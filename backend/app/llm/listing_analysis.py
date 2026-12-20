@@ -88,7 +88,7 @@ def listing_source_text(listing: CarListing) -> str:
     if listing.description_original.strip():
         sections.append(f"Полное описание продавца:\n{listing.description_original}")
     # Keep the entire parsed listing text so a feature near the end is not lost.
-    return "\n\n".join(sections)
+    return "\n".join("\n\n".join(sections).splitlines())
 
 
 def _unqualified_quote(source: str, quote: str) -> bool:

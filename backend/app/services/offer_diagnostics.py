@@ -287,6 +287,10 @@ class OfferDiagnostics:
             caption += f", {price} ₽"
         self._entries[key] = ListingDecision(caption, reason, manual_review, preliminary_match)
 
+    def request_summary(self) -> str:
+        """Возвращает только условия заявки без ссылок и данных найденных объявлений."""
+        return "\n".join(self._search_lines)
+
     def summary(self, message: str | None = None) -> str:
         """Формирует текст для истории заявок и различает пустую выборку и отказы."""
         lines = [*self._search_lines, ""] if self._search_lines and message is None else []

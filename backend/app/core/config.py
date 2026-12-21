@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_manual_search_chat_id: str = ""
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 

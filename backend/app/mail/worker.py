@@ -11,9 +11,11 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from functools import partial
+from html import escape
 from pathlib import Path
 from time import monotonic
 
+import httpx
 from dishka import Provider, Scope, make_async_container, provide
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -38,7 +40,13 @@ from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
 from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
-from app.services.mailbox import ImapReadError, Mailbox, PartialDeliveryError, RetryableSendError
+from app.services.mailbox import (
+    ImapReadError,
+    IncomingMail,
+    Mailbox,
+    PartialDeliveryError,
+    RetryableSendError,
+)
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -48,6 +56,34 @@ from app.services.trim_review import TrimCatalog
 log = logging.getLogger("app.mail.worker")
 MAX_TRANSIENT_RETRY_SECONDS = 300
 CANCELLATION_CHECK_SECONDS = 2
+
+
+async def _notify_manual_search(
+    settings: Settings,
+    message: IncomingMail,
+    diagnostics: OfferDiagnostics,
+) -> None:
+    """Сообщает в служебный Telegram-чат о заявке без подходящего предложения."""
+    token = settings.telegram_bot_token.get_secret_value()
+    chat_id = settings.telegram_manual_search_chat_id
+    if not token or not chat_id:
+        log.info("Telegram manual-search notification is not configured")
+        return
+    text = (
+        "<b>Нужен ручной поиск автомобиля</b>\n"
+        f"Заявка: {escape(message.subject or '(без темы)')}\n\n"
+        f"{escape(diagnostics.request_summary())}\n\n"
+        "Подходящего автомобиля в наличии не нашлось. Проверьте вручную."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            )
+            response.raise_for_status()
+    except httpx.HTTPError:
+        log.warning("Telegram manual-search notification failed", exc_info=True)
 
 
 class MailPricing(BaseSettings):
@@ -376,6 +412,7 @@ async def process_message(
                     raise
                 raise OfferPreparationError("Превышено время обработки заявки.") from error
             if offer is None or not offer.pdf:
+                await _notify_manual_search(processing.settings, message, diagnostics)
                 await store.finish_message(
                     claim, NO_OFFER_STATUS, processing_error=diagnostics.summary()
                 )
@@ -394,6 +431,7 @@ async def process_message(
             # Restart under the mailbox lock so uncertain database commits are recovered.
             raise
         except NoPreparedOffer as exc:
+            await _notify_manual_search(processing.settings, message, diagnostics)
             await store.finish_message(
                 claim,
                 NO_OFFER_STATUS,

@@ -5,11 +5,12 @@ import json
 import logging
 from collections.abc import Iterable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from hashlib import sha256
 from io import BytesIO
 from math import ceil, floor
+from time import monotonic
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -17,6 +18,7 @@ import cv2
 import httpx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from pydantic import TypeAdapter
 
 from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
@@ -41,6 +43,8 @@ from app.services.result_cache import RESULT_TTL_SECONDS, AnalysisCache
 
 log = logging.getLogger(__name__)
 _AGENT_RETOUCH_LIMIT = 2
+_VERIFIED_TTL = 30 * 24 * 60 * 60
+_REVIEW = TypeAdapter(PhotoReview)
 _EDIT_INSTRUCTION = (
     "Use the built-in image_gen tool to edit this exact photo once. Remove dealer branding, "
     "showroom lettering, listing watermarks and VAT overlays. Fill only those areas with "
@@ -78,6 +82,7 @@ class RetouchFallback:
     retry_cover: int | None = None
     backup_only: bool = False
     cover_cache: CoverCache | None = None
+    cache: AnalysisCache | None = None
 
 
 class FinalPhotoCheck(StrEnum):
@@ -120,19 +125,20 @@ async def review_images(
 ) -> list[PhotoReview]:
     """Запрашивает у модели разметку фотографий и разбирает её ответ."""
     messages = review_messages(len(images), already_masked=already_masked)
-    if cache is not None and not already_masked:
+    if cache is not None:
         hashes = [sha256(image).hexdigest() for image in images]
-        key = cache.key("gallery-v1", [messages, hashes])
+        key = cache.key("masked-v1" if already_masked else "gallery-v1", [messages, hashes])
         saved = await cache.storage.get(key)
         if saved:
             try:
                 return parse_review_response(saved.decode(), len(images))
             except ValueError:
-                log.warning("Повреждён кэш первичной проверки галереи")
+                log.warning("Повреждён кэш проверки галереи")
     response = await client.run(messages, images)
     reviews = parse_review_response(response, len(images))
-    if cache is not None and not already_masked:
-        await cache.storage.set(key, response.encode(), RESULT_TTL_SECONDS)
+    if cache is not None:
+        ttl = _VERIFIED_TTL if already_masked else RESULT_TTL_SECONDS
+        await cache.storage.set(key, response.encode(), ttl)
     return reviews
 
 
@@ -426,6 +432,49 @@ async def retouch_with_editor(
     return RetouchResult(FinalPhotoCheck.ACCEPTED, result, review)
 
 
+async def _verified_retouch(
+    image: bytes,
+    review: PhotoReview,
+    client: ImageReviewer,
+    fallback: RetouchFallback,
+    *,
+    retry_sign: bool = False,
+) -> RetouchResult:
+    """Повторно использует только принятую ретушь с проверенным ракурсом и автомобилем."""
+    editor = fallback.editor
+    if editor is None:
+        return RetouchResult(FinalPhotoCheck.REJECTED)
+    cache = fallback.cache
+    if cache:
+        key = cache.key(
+            "verified-retouch-v1",
+            [
+                sha256(image).hexdigest(), asdict(review), _EDIT_INSTRUCTION,
+                review_messages(1, already_masked=True),
+            ],
+        )
+        saved = await cache.storage.get(key)
+        if saved and saved[:32] == sha256(key.encode() + saved[32:]).digest():
+            metadata, _, photo = saved[32:].partition(b"\n")
+            if photo:
+                try:
+                    final = _REVIEW.validate_json(metadata)
+                except ValueError:
+                    log.warning("Повреждены данные проверки ретуши")
+                else:
+                    log.info("Использована проверенная ретушь из кэша")
+                    return RetouchResult(FinalPhotoCheck.ACCEPTED, photo, final)
+    started = monotonic()
+    result = await retouch_with_editor(image, review, client, editor, retry_sign=retry_sign)
+    log.info("Ретушь с проверкой duration_seconds=%.1f", monotonic() - started)
+    if cache and result.image and result.review and result.decision == FinalPhotoCheck.ACCEPTED:
+        data = _REVIEW.dump_json(result.review) + b"\n" + result.image
+        if len(data) <= 1_000_000:
+            checksum = sha256(key.encode() + data).digest()
+            await cache.storage.set(key, checksum + data, _VERIFIED_TTL)
+    return result
+
+
 async def retouch_candidate(
     index: int,
     image: bytes,
@@ -440,7 +489,7 @@ async def retouch_candidate(
     if editor is None or not fallback.remaining:
         return RetouchResult(FinalPhotoCheck.REJECTED)
     fallback.remaining -= 1
-    result = await retouch_with_editor(image, review, client, editor)
+    result = await _verified_retouch(image, review, client, fallback)
     log.info("Ретушь фото %s, ракурс %s, результат %s", index, review.view, result.decision)
     if not is_cover or result.decision != FinalPhotoCheck.TEXT_REMAINS:
         return result
@@ -457,7 +506,7 @@ async def retouch_candidate(
         and fallback.remaining
         and (review.text_regions or artifacts)
     ):
-        retry = await retouch_with_editor(image, review, client, editor, retry_sign=True)
+        retry = await _verified_retouch(image, review, client, fallback, retry_sign=True)
         log.info("Повторная ретушь первого фото, результат %s", retry.decision)
         # При двух отказах оставляем один вызов только для запасного внешнего ракурса.
         fallback.remaining -= 1
@@ -496,7 +545,9 @@ async def process_selected_photos(
             edited[i] = image
         elif _needs_text_retouch(initial) and not _drom_only(initial):
             agent_candidates.add(i)
-    second_pass = await review_in_batches(list(edited.values()), client, already_masked=True)
+    second_pass = await review_in_batches(
+        list(edited.values()), client, already_masked=True, cache=fallback.cache,
+    )
     for (i, image), review in zip(edited.items(), second_pass, strict=True):
         decision, result = await _finish_photo_review(image, reviews[i], review)
         if decision == FinalPhotoCheck.WATERMARK and result is not None:
@@ -604,11 +655,11 @@ async def recover_cover(
     retry = fallback.retry_cover
     if retry is not None and fallback.remaining and fallback.editor is not None:
         fallback.remaining -= 1
-        result = await retouch_with_editor(
+        result = await _verified_retouch(
             images[retry],
             reviews[retry],
             client,
-            fallback.editor,
+            fallback,
             retry_sign=True,
         )
         log.info("Повторная ретушь обложки %s, результат %s", retry, result.decision.value)
@@ -763,6 +814,7 @@ async def prepare_reviewed_photos(
     cover_cache: CoverCache | None = None,
     *,
     cache: AnalysisCache | None = None,
+    prioritize_cover: bool = False,
     excluded_interior_colors: Iterable[str] = (),
     colors: PhotoColorRequirements = PhotoColorRequirements(),
 ) -> ReviewedPhotos:
@@ -784,6 +836,7 @@ async def prepare_reviewed_photos(
     fallback = RetouchFallback(
         client if isinstance(client, ImageEditor) else None,
         cover_cache=cover_cache,
+        cache=cache,
     )
     limit = min(len(urls), 30)
     offset = 0
@@ -799,13 +852,29 @@ async def prepare_reviewed_photos(
         if mismatch or (missing_color and offset >= limit):
             return ReviewedPhotos([], verified_body_color=paint, verified_interior_color=seats)
         safe_indexes, enough_photos = _gallery_candidates(reviews, processed)
-        if offset < limit and (not enough_photos or missing_color):
+        # Если цвет ещё может измениться по итогам галереи, не тратим ретушь заранее.
+        early_cover = (
+            select_cover(safe_indexes, reviews)
+            if prioritize_cover and not colors.requested and not fallback.cover_ready else None
+        )
+        if early_cover is not None and early_cover in processed:
+            early_cover = None
+        if offset < limit and (not enough_photos or missing_color) and early_cover is None:
+            started = monotonic()
             batch = await _load_photo_batch(urls[offset : min(offset + 6, limit)], seen)
+            downloaded = monotonic()
             offset += 6
             if batch:
                 images.extend(batch)
                 reviews.extend(await review_in_batches(batch, client, cache=cache))
+            log.info(
+                "Партия фото offset=%s count=%s download_seconds=%.1f review_seconds=%.1f",
+                offset - 6, len(batch), downloaded - started, monotonic() - downloaded,
+            )
             continue
+        if prioritize_cover:
+            # При равном ракурсе предпочитаем снимок без надписей или уже очищенный.
+            safe_indexes.sort(key=lambda i: i not in processed and _needs_text_retouch(reviews[i]))
         chosen = select_photo_indexes(safe_indexes, reviews)
         if cover_cache and chosen and chosen[0] == 0 and 0 not in processed:
             cached = await cover_cache.get(images[0])
@@ -813,7 +882,10 @@ async def prepare_reviewed_photos(
                 processed[0] = cached
                 fallback.cover_ready = True
                 log.info("Использована проверенная обложка для того же первого снимка")
+                continue
         pending = [i for i in chosen if i is not None and i not in processed]
+        if early_cover is not None and pending and chosen[0] in pending:
+            pending = pending[:1]
         if not pending:
             break
         batch_result = await process_selected_photos(pending, images, reviews, client, fallback)

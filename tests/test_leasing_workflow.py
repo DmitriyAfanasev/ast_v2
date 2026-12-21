@@ -336,10 +336,10 @@ def fortuner() -> CarListing:
     [
         ("initial", 1),
         ("month", 2),
-        ("alternative", 3),
-        ("photo", 3),
-        ("previous", 5),
-        ("none", 5),
+        ("alternative", 5),
+        ("photo", 5),
+        ("previous", 7),
+        ("none", 7),
     ],
 )
 async def test_offer_expands_search_before_changing_year(
@@ -518,6 +518,73 @@ async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("current_white", [False, True])
+async def test_unspecified_year_prefers_cheaper_white_previous_year(
+    monkeypatch: pytest.MonkeyPatch,
+    current_white: bool,
+) -> None:
+    """Сохраняет приоритет текущего года, если белый вариант там найден."""
+    year = datetime.now().year
+    filters_seen: list[CarSearchFilters] = []
+    cars = [
+        CarListing(
+            source="drom", external_id=key, source_url=f"https://example.com/{key}",
+            brand="Li Auto", model="L7", year=car_year, price=price,
+            currency="RUB", country="RU", color=color, mileage_km=0,
+            equipment=["Климат-контроль"], photos=[f"https://example.com/{key}.jpg"],
+        )
+        for key, car_year, price, color in (
+            ("blue", year, Decimal(10_390_000), "blue"),
+            ("white", year - 1, Decimal(8_150_000), "white"),
+            *([("current-white", year, Decimal(10_200_000), "white")] if current_white else []),
+        )
+    ]
+
+    class Provider:
+        """Отдаёт карточки двух лет с актуальными данными."""
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Запоминает параметры и возвращает объявления в порядке площадки."""
+            filters_seen.append(filters)
+            return [
+                car for car in cars
+                if (filters.year_from is None or car.year >= filters.year_from)
+                and (filters.year_to is None or car.year <= filters.year_to)
+                and (not filters.search_colors or car.color in filters.search_colors)
+            ]
+
+        async def get_listing(self, listing_id: str) -> CarListing:
+            """Подтверждает наличие карточки на момент подготовки КП."""
+            return next(car for car in cars if car.external_id == listing_id)
+
+    async def extract(text: str, client: object) -> CarSearchFilters:
+        """Имитирует разбор короткого письма без года и цвета."""
+        return CarSearchFilters(brand="Li Auto", model="L7")
+
+    async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:
+        """Сохраняет подтверждённые характеристики объявления."""
+        return car, VatStatus.UNKNOWN
+
+    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: Provider())
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(return_value=ReviewedPhotos([b"cover"], verified_body_color="white")),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    offer = await prepare_offer(
+        "Ищу белый лисян 7", Settings(enabled_providers="drom"), Decimal(0), Decimal(0),
+    )
+    expected = "current-white" if current_white else "white"
+    assert offer is not None and offer.listing_url == f"https://example.com/{expected}"
+    assert filters_seen[0].year_from == year
+    assert any(query.year_from == year - 1 and query.year_to == year - 1 for query in filters_seen) is not current_white
+    assert all(query.search_colors == ["white"] for query in filters_seen)
+    assert filters_seen[0].search_colors == ["white"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_call", [1, 2])
 @pytest.mark.parametrize(
     "error,expected_calls,success",
@@ -690,20 +757,34 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
     filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
-    review = AsyncMock(return_value=[b"cover"])
+    backup_started = asyncio.Event()
+    backup_stopped = asyncio.Event()
+
+    async def review(urls: list[str], client: object) -> list[bytes]:
+        """Задерживает основной кадр до запуска резерва и проверяет отмену резерва."""
+        if urls == fortuner.photos:
+            backup_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                backup_stopped.set()
+        await backup_started.wait()
+        return [urls[0].encode()]
+
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr(
         "app.services.leasing_workflow.render_offer",
-        lambda car, total, photos: str(total).encode(),
+        lambda car, total, photos: str(total).encode() + b" " + photos[0],
     )
     async with asyncio.timeout(3):
         offer = await prepare_offer(
             "Fortuner", Settings(enabled_providers="auto_ru,drom"), Decimal(0), Decimal(0),
             provider_factory={"auto_ru": auto, "drom": drom}.__getitem__,
         )
-    assert offer and offer.listing_url == lower.source_url and offer.pdf == b"1100000.00"
+    assert offer and offer.listing_url == lower.source_url
+    assert offer.pdf == b"1100000.00 https://example.com/current.jpg"
     assert drom.get_listing.await_count == 1
-    assert review.await_args.args[0] == ["https://example.com/current.jpg"]
+    assert backup_stopped.is_set()
 
 
 @pytest.mark.parametrize("removed", ["vat", "photos", "equipment"])

@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum, auto
+from time import monotonic
 
 from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
@@ -122,6 +124,13 @@ async def _extract_filters(
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     filters = apply_mileage_default(resolve_catalog_model(filters))
+    if not filters.color and not filters.preferred_body_colors:
+        # Короткие письма вроде «Ищу белый лисян 7» иногда теряют цвет при разборе.
+        request = filters.search_request.casefold()
+        white = re.search(r"\bбел(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
+        black = re.search(r"\bч[её]рн(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
+        if bool(white) != bool(black):
+            filters = filters.model_copy(update={"color": "white" if white else "black"})
     if (
         filters.year_from is None
         and filters.year_to is None
@@ -184,32 +193,100 @@ async def _analyze_detail(
         return listing
 
 
+class _PhotoClient:
+    """Ограничивает суммарное число проверок и ретушей двух галерей."""
+
+    def __init__(self, settings: Settings) -> None:
+        """Создаёт общий для двух автомобилей лимит процессов Codex."""
+        self.client = photo_client(settings)
+        self.limit = asyncio.Semaphore(2)
+
+    async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
+        """Проверяет снимки, освобождая слот при отмене."""
+        async with self.limit:
+            return await self.client.run(messages, images)
+
+    async def edit_image(self, prompt: str, image: bytes) -> bytes:
+        """Ретуширует снимок в пределах того же лимита."""
+        async with self.limit:
+            return await self.client.edit_image(prompt, image)
+
+
+class _PhotoQueue:
+    """Готовит две галереи, но возвращает результат только выбранного объявления."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        filters: CarSearchFilters,
+        cache: AnalysisCache | None,
+    ) -> None:
+        """Изолирует задачи в пределах одного набора требований к цветам."""
+        self.client = _PhotoClient(settings)
+        self.colors = photo_color_requirements(filters)
+        self.cache = cache
+        self.tasks: dict[tuple[str, str, tuple[str, ...]], asyncio.Task[ReviewedPhotos]] = {}
+
+    async def _prepare(self, listing: CarListing) -> ReviewedPhotos:
+        """Замеряет полную длительность обработки галереи, включая ожидание модели."""
+        start = monotonic()
+        try:
+            urls = list(listing.photos)
+            if self.cache:
+                return await prepare_reviewed_photos(
+                    urls, self.client, colors=self.colors, cache=self.cache, prioritize_cover=True,
+                )
+            if self.colors.requested:
+                return await prepare_reviewed_photos(urls, self.client, colors=self.colors)
+            return await prepare_reviewed_photos(urls, self.client)
+        finally:
+            log.info(
+                "Галерея source=%s id=%s duration_seconds=%.1f",
+                listing.source, listing.external_id, monotonic() - start,
+            )
+
+    async def _discard(self, tasks: list[asyncio.Task[ReviewedPhotos]]) -> None:
+        """Дожидается остановки ненужных проверок, включая дочерние процессы."""
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def close(self) -> None:
+        """Останавливает резервную обработку при любом выходе из подбора."""
+        await self._discard(list(self.tasks.values()))
+        self.tasks.clear()
+
+    async def get(self, chosen: CarListing, backup: CarListing | None) -> ReviewedPhotos:
+        """После обновления карточки использует результат лишь при совпадении всех URL."""
+        listings = [chosen] if backup is None else [chosen, backup]
+        wanted = {(c.source, c.external_id, tuple(c.photos)): c for c in listings}
+        stale = [self.tasks.pop(key) for key in self.tasks.keys() - wanted.keys()]
+        if stale:
+            await self._discard(stale)
+        for key, listing in wanted.items():
+            if key not in self.tasks:
+                self.tasks[key] = asyncio.create_task(self._prepare(listing))
+        primary = next(iter(wanted))
+        try:
+            return await self.tasks[primary]
+        finally:
+            self.tasks.pop(primary)
+
+
 async def _render_candidate(
     chosen: LeasingCandidate,
     total: Decimal,
     filters: CarSearchFilters,
-    settings: Settings,
+    backup: LeasingCandidate | None,
     report_stage: ReportStage,
     diagnostics: OfferDiagnostics,
-    cache: AnalysisCache | None,
+    photos: _PhotoQueue,
 ) -> PreparedOffer | CandidatePhotoRejection:
     """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF."""
     await report_stage(OfferStage.PREPARING_PHOTOS)
     colors = photo_color_requirements(filters)
     try:
-        client = photo_client(settings)
-        if cache:
-            selected_photos = await prepare_reviewed_photos(
-                chosen.listing.photos, client, colors=colors, cache=cache,
-            )
-        elif colors.requested:
-            selected_photos = await prepare_reviewed_photos(
-                chosen.listing.photos,
-                client,
-                colors=colors,
-            )
-        else:
-            selected_photos = await prepare_reviewed_photos(chosen.listing.photos, client)
+        selected_photos = await photos.get(chosen.listing, backup.listing if backup else None)
     except Exception as exc:
         diagnostics.observe(chosen.listing, reason="Не удалось обработать фотографии.")
         log.warning(
@@ -343,6 +420,21 @@ async def _refresh_candidate(
     return updated
 
 
+def _preferred_candidate(
+    request: _OfferRequest,
+    filters: CarSearchFilters,
+    candidates: list[LeasingCandidate],
+    confirmed: list[LeasingCandidate],
+) -> LeasingCandidate | None:
+    """Применяет одинаковое ранжирование к основной и резервной карточкам."""
+    return select_candidate(
+        candidates if filters.sort_by_price else confirmed or candidates,
+        vat_rate=request.vat,
+        markup=request.markup,
+        prefer_default_colors=use_default_color_priority(filters),
+    )
+
+
 async def _select_offer(
     request: _OfferRequest,
     candidates: list[LeasingCandidate],
@@ -351,7 +443,7 @@ async def _select_offer(
     trim_review: TrimReview | None,
     refreshed: set[tuple[str, str]],
     remaining_price: Decimal | None,
-    gallery_cache: AnalysisCache | None,
+    photos: _PhotoQueue,
 ) -> PreparedOffer | None:
     """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
     diagnostics = request.diagnostics
@@ -363,12 +455,7 @@ async def _select_offer(
         confirmed = [
             item for item in candidates if not matches_required_evidence(item.listing, filters)
         ]
-        chosen = select_candidate(
-            candidates if filters.sort_by_price else confirmed or candidates,
-            vat_rate=request.vat,
-            markup=request.markup,
-            prefer_default_colors=use_default_color_priority(filters),
-        )
+        chosen = _preferred_candidate(request, filters, candidates, confirmed)
         if chosen is None:
             break
         if remaining_price is not None and request.price(chosen) >= remaining_price:
@@ -416,14 +503,22 @@ async def _select_offer(
             had_confirmed_candidate |= bool(confirmed)
             candidates.remove(chosen)
             continue
+        others = [
+            item for item in candidates
+            if item is not chosen and item.listing.photos and proposal_features(item.listing)
+            and (remaining_price is None or request.price(item) < remaining_price)
+        ]
+        backup = _preferred_candidate(
+            request, filters, others, [item for item in others if item in confirmed],
+        )
         offer = await _render_candidate(
             chosen,
             request.price(chosen),
             filters,
-            request.settings,
+            backup,
             request.report_stage,
             diagnostics,
-            gallery_cache,
+            photos,
         )
         if isinstance(offer, PreparedOffer):
             return offer
@@ -530,14 +625,17 @@ async def _prepare_from_results(
             len(candidates),
             len(candidates) if colors.requested else 0,
         )
+        photos = _PhotoQueue(settings, filters, gallery_cache)
         try:
             offer = await _select_offer(
                 request, candidates, filters, analyze_detail, trim_review,
-                refreshed, remaining_price, gallery_cache,
+                refreshed, remaining_price, photos,
             )
         except NoPreparedOffer as error:
             failure = error
             offer = None
+        finally:
+            await photos.close()
         if offer is not None:
             return offer
     if failure:

@@ -3,13 +3,16 @@
 import json
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from app.infra.file_cache import FileCache
 from app.llm.codex_cli import CodexClient
 from app.services.cover_cache import CoverCache
 from app.services.photo_review import prepare_reviewed_photos
 from app.services.photo_rules import PhotoReview
+from app.services.result_cache import AnalysisCache
 from PIL import Image
 from test_photo_review import photo
 
@@ -166,3 +169,37 @@ async def test_alternative_exterior_before_interior(monkeypatch: pytest.MonkeyPa
     photos = await prepare_reviewed_photos(["0", "1", "2"], client)
     assert [call.args[1] for call in client.edit_image.await_args_list] == [images[0], images[2]]
     assert photos[0] is not None
+
+
+async def test_cached_mail_retouch_requires_verified_image(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Отказ сверки не блокирует повтор, принятый снимок переиспользуется для той же модели."""
+    original = photo("red")
+    monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda *_: original)
+    front = PhotoReview(
+        True, True, False, [], view="front", view_certain=True, categorized=True,
+        text_unsafe=True, dealer_brand_visible=True,
+    )
+    clean = replace(front, text_unsafe=False, dealer_brand_visible=False)
+    reviews = AsyncMock(side_effect=[[front], [], [clean]] * 3 + [[front], []])
+    monkeypatch.setattr("app.services.photo_review.review_in_batches", reviews)
+    client = AsyncMock(spec=CodexClient)
+    client.edit_image.return_value = photo("green")
+    client.run.side_effect = [
+        '{"vehicle_unchanged":false,"same_framing":true}',
+        '{"vehicle_unchanged":true,"same_framing":true}',
+        '{"vehicle_unchanged":true,"same_framing":true}',
+    ]
+    storage = FileCache(tmp_path)
+    cache = AnalysisCache(storage, "model", "medium")
+    rejected = await prepare_reviewed_photos(["front"], client, cache=cache, prioritize_cover=True)
+    assert not rejected or not rejected[0]
+    accepted = await prepare_reviewed_photos(["front"], client, cache=cache, prioritize_cover=True)
+    assert accepted[0]
+    other = AnalysisCache(storage, "other", "medium")
+    await prepare_reviewed_photos(["front"], client, cache=other, prioritize_cover=True)
+    repeated = await prepare_reviewed_photos(["another-url"], client, cache=cache, prioritize_cover=True)
+    assert repeated[0] == accepted[0]
+    assert client.edit_image.await_count == 3

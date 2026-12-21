@@ -180,6 +180,19 @@ def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilter
     if initial != limit or days < RECENT_DAYS:
         yield extended
 
+    if filters.color and filters.year_from is not None and filters.year_from > 1886:
+        # Сначала проверяем тот же цвет у машин прошлого года, сохраняя пробег.
+        previous_color = extended.model_copy(
+            update={
+                "year_from": filters.year_from - 1,
+                "year_to": filters.year_from - 1,
+                "max_mileage_km": initial,
+            },
+        ).with_catalog_engine(None)
+        yield previous_color
+        if initial != limit:
+            yield previous_color.model_copy(update={"max_mileage_km": limit})
+
     alternative = extended.model_copy(
         update={
             "color": None,

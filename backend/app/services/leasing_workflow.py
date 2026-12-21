@@ -757,8 +757,7 @@ async def prepare_offer(
             MAX_DETAIL_CANDIDATES,
         )
         attempted_details.update(selected_keys)
-        if selected_keys:
-            await report_stage(OfferStage.LOADING_LISTINGS)
+        await report_stage(OfferStage.LOADING_LISTINGS)
         await asyncio.gather(
             *(fetch_cards(name, result, selected_keys) for name, result in results.items())
         )
@@ -790,8 +789,7 @@ async def prepare_offer(
             )
             selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
             attempted_details.update(selected_keys)
-            if selected_keys:
-                await report_stage(OfferStage.LOADING_LISTINGS)
+            await report_stage(OfferStage.LOADING_LISTINGS)
             await fetch_cards("codex", (provider, new_listings), selected_keys)
             cards.merge({"codex": (provider, new_listings)}, batches)
         if new_listings and (

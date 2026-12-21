@@ -8,6 +8,7 @@ from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock
 from app.domain.location import matches_city
 from app.domain.mercedes import is_e_class
+from app.domain.model_alternatives import model_alternatives
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
 from app.pricing.engine import PricingEngine
@@ -115,11 +116,14 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
                 if not series:
                     return False
                 continue
-            if matches_model_name(
-                listing.brand,
-                str(wanted),
-                catalog_listing_model(listing),
-                listing.title,
+            if any(
+                matches_model_name(
+                    listing.brand,
+                    model,
+                    catalog_listing_model(listing),
+                    listing.title,
+                )
+                for model in model_alternatives(str(wanted))
             ):
                 continue
             return False

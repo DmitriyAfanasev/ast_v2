@@ -49,6 +49,7 @@ from app.services.marketplace_search import (
 )
 from app.services.offer_cards import (
     EXCLUDED_SELLER_REASON,
+    MAX_DETAIL_CANDIDATES,
     OUT_OF_STOCK_REASON,
     _analysis_batches,
     _eligible_candidates,
@@ -57,6 +58,7 @@ from app.services.offer_cards import (
     _load_detail,
     _OfferCards,
     _outside_publication_period,
+    _prioritize_details,
     _rejection_reasons,
     _verified_candidate,
 )
@@ -717,11 +719,16 @@ async def prepare_offer(
 
     detail_limit = asyncio.Semaphore(3)
     batches: dict[str, list[CarListing]] = {}
+    attempted_details: set[tuple[str, str]] = set()
 
-    async def fetch_cards(name: str, result: SearchResult) -> None:
-        """Запускает загрузку карточек до завершения остальных поисков."""
+    async def fetch_cards(
+        name: str,
+        result: SearchResult,
+        selected_keys: frozenset[tuple[str, str]],
+    ) -> None:
+        """Загружает только карточки, выбранные по общей цене всех площадок."""
         batches[name] = await cards.fetch(
-            name, result, attempt, diagnostics, excluded_sellers, detail_limit,
+            name, result, attempt, diagnostics, excluded_sellers, detail_limit, selected_keys,
         )
 
     for attempt in offer_search_attempts(filters):
@@ -732,7 +739,28 @@ async def prepare_offer(
             report_progress,
             diagnostics=diagnostics,
             provider_factory=provider_factory,
-            on_result=fetch_cards,
+        )
+        selected = _prioritize_details(
+            results,
+            attempt,
+            diagnostics,
+            excluded_sellers,
+            limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
+            excluded_keys=frozenset(attempted_details),
+        )
+        selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
+        log.info(
+            "Leasing detail shortlist: found=%s selected=%s total_selected=%s limit=%s",
+            sum(len(listings) for _, listings in results.values()),
+            len(selected_keys),
+            len(attempted_details) + len(selected_keys),
+            MAX_DETAIL_CANDIDATES,
+        )
+        attempted_details.update(selected_keys)
+        if selected_keys:
+            await report_stage(OfferStage.LOADING_LISTINGS)
+        await asyncio.gather(
+            *(fetch_cards(name, result, selected_keys) for name, result in results.items())
         )
         cards.merge(results, batches)
         if offer := await try_results(results, attempt):
@@ -742,6 +770,8 @@ async def prepare_offer(
         provider, _ = results["codex"]
         if not isinstance(provider, SupplementalSearchProvider):
             continue
+        if len(attempted_details) >= MAX_DETAIL_CANDIDATES:
+            continue
         await report_stage(OfferStage.SEARCHING)
         try:
             new_listings = await provider.search_additional(_marketplace_filters(attempt))
@@ -749,8 +779,20 @@ async def prepare_offer(
             log.warning("Leasing supplemental search unavailable: %s", _exception_types(error))
             continue
         if new_listings:
-            await report_stage(OfferStage.LOADING_LISTINGS)
-            await fetch_cards("codex", (provider, new_listings))
+            supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
+            selected = _prioritize_details(
+                supplemental,
+                attempt,
+                diagnostics,
+                excluded_sellers,
+                limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
+                excluded_keys=frozenset(attempted_details),
+            )
+            selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
+            attempted_details.update(selected_keys)
+            if selected_keys:
+                await report_stage(OfferStage.LOADING_LISTINGS)
+            await fetch_cards("codex", (provider, new_listings), selected_keys)
             cards.merge({"codex": (provider, new_listings)}, batches)
         if new_listings and (
             offer := await try_results({"codex": (provider, new_listings)}, attempt)

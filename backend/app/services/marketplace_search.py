@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.domain.fuel import allows_petrol_hybrids
 from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
+from app.domain.model_alternatives import model_alternatives
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives, lexus_search_variant
 from app.providers.base import (
@@ -174,6 +175,39 @@ def _provider_filters(
     return provider_filters
 
 
+async def _search_alternative_models(
+    name: str,
+    provider: Provider,
+    filters: CarSearchFilters,
+    search_filters: CarSearchFilters,
+) -> SearchResult:
+    """Объединяет самостоятельные поиски допустимых моделей одной площадки."""
+    alternatives = model_alternatives(search_filters.model)
+    merged: dict[tuple[str, str], CarListing] = {}
+    last_error: Exception | None = None
+    succeeded = False
+    for model in alternatives:
+        try:
+            _, listings = await _search_provider(
+                name,
+                provider,
+                filters.model_copy(update={"model": model}),
+                search_filters.model_copy(update={"model": model}),
+            )
+        except Exception as exc:
+            last_error = exc
+            if isinstance(exc, ProviderAccessRestricted):
+                break
+            log.warning("Leasing provider %s failed for model %s", name, model)
+            continue
+        succeeded = True
+        for listing in listings:
+            merged.setdefault((listing.source, listing.external_id), listing)
+    if not succeeded and last_error is not None:
+        raise last_error
+    return provider, list(merged.values())
+
+
 async def _search_provider(
     name: str,
     provider: Provider,
@@ -181,6 +215,8 @@ async def _search_provider(
     search_filters: CarSearchFilters,
 ) -> SearchResult:
     """Ищет объявления на одной площадке с повтором временного сбоя."""
+    if len(model_alternatives(search_filters.model)) > 1:
+        return await _search_alternative_models(name, provider, filters, search_filters)
     provider_filters = _provider_filters(name, filters, search_filters)
     logged_fields = {
         "brand",

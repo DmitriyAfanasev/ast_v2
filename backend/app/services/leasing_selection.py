@@ -14,6 +14,7 @@ from app.domain.mercedes import (
     e_class_search_indexes,
     s_class_long_confirmed,
 )
+from app.domain.model_alternatives import model_alternatives
 from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
@@ -146,6 +147,7 @@ class LeasingCandidate:
 SEARCH_RECENT_DAYS = 14
 INITIAL_MILEAGE_KM = 1_000
 NEW_CAR_MAX_MILEAGE_KM = 10_000
+USED_CAR_MAX_MILEAGE_KM = 10_000
 PREVIOUS_PRODUCTION_YEARS = 2
 POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
 
@@ -162,14 +164,20 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
         return filters
     if filters.vehicle_condition == "new":
         return filters.model_copy(update={"max_mileage_km": INITIAL_MILEAGE_KM})
+    if filters.vehicle_condition == "used":
+        return filters.model_copy(update={"max_mileage_km": USED_CAR_MAX_MILEAGE_KM})
     return filters.model_copy(update={"max_mileage_km": NEW_CAR_MAX_MILEAGE_KM})
 
 
 def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
     """Расширяет период и пробег, затем снимает пожелания до смены года выпуска."""
     maximum = filters.max_mileage_km
-    limit = min(maximum, NEW_CAR_MAX_MILEAGE_KM) if maximum is not None else NEW_CAR_MAX_MILEAGE_KM
-    initial = min(limit, INITIAL_MILEAGE_KM)
+    if filters.vehicle_condition == "used":
+        limit = maximum if maximum is not None else USED_CAR_MAX_MILEAGE_KM
+        initial = limit
+    else:
+        limit = min(maximum, NEW_CAR_MAX_MILEAGE_KM) if maximum is not None else NEW_CAR_MAX_MILEAGE_KM
+        initial = min(limit, INITIAL_MILEAGE_KM)
     days = filters.search_recent_days or SEARCH_RECENT_DAYS
     yield filters.model_copy(update={"max_mileage_km": initial, "search_recent_days": days})
     if not filters.brand or not filters.model:
@@ -394,10 +402,13 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
     """Проверяет модель, поколение, модификацию и комплектацию."""
     if not matches_generation(listing, filters):
         yield "generation_code"
-    if (
-        filters.vehicle_condition
-        and filters.vehicle_condition != "new"
-        and listing.extra.get("vehicle_condition") != filters.vehicle_condition
+    if filters.vehicle_condition == "used" and not (
+        listing.extra.get("vehicle_condition") == "used"
+        or (
+            listing.extra.get("vehicle_condition") != "new"
+            and listing.mileage_km is not None
+            and listing.mileage_km > 0
+        )
     ):
         yield "vehicle_condition"
     if filters.brand and listing.brand.casefold() != filters.brand.casefold():
@@ -413,12 +424,13 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
             yield "model"
     elif (
         filters.model
-        and not _matches_model(
-            listing,
-            "Escalade-V"
-            if listing.source in {"avito", "avtonika"} and avito_escalade_v(filters)
-            else lexus_variant or filters.model,
-            filters.modification,
+        and not any(
+            _matches_model(listing, model, filters.modification)
+            for model in model_alternatives(
+                "Escalade-V"
+                if listing.source in {"avito", "avtonika"} and avito_escalade_v(filters)
+                else lexus_variant or filters.model
+            )
         )
         and not (filters.generation_code and camry_generation(listing) == filters.generation_code)
     ):

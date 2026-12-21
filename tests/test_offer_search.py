@@ -12,8 +12,9 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import Provider as MarketplaceProvider
 from app.providers.base import ProviderAccessRestricted, ProviderFailure, ProviderUnavailable
+from app.providers.base import matches as provider_matches
 from app.providers.model_routes import catalog_search_path
-from app.services.leasing_selection import VatStatus
+from app.services.leasing_selection import VatStatus, listing_rejections
 from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
 from app.services.marketplace_search import OfferPreparationError, _search_marketplaces
 from app.services.offer_cards import (
@@ -26,6 +27,45 @@ from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
+
+
+async def test_alternative_zeekr_models_search_separately_and_accept_both() -> None:
+    """Ищет 8X и 9X по отдельным маршрутам и допускает обе модели в итоговый подбор."""
+    listings = {
+        model: CarListing(
+            source="auto_ru",
+            external_id=model,
+            brand="Zeekr",
+            model=model,
+            title=f"Zeekr {model}",
+            price=8_000_000,
+            currency="RUB",
+            country="RU",
+            year=2026,
+        )
+        for model in ("8X", "9X", "001")
+    }
+    routes: list[str | None] = []
+
+    class Marketplace:
+        """Возвращает объявления для запрошенного каталожного маршрута."""
+
+        async def search(self, filters: CarSearchFilters) -> list[CarListing]:
+            """Проверяет доступный маршрут и фильтрует карточку как адаптер площадки."""
+            routes.append(catalog_search_path(filters, "auto_ru"))
+            return [item for item in listings.values() if provider_matches(item, filters)]
+
+    filters = CarSearchFilters(brand="Zeekr", model="8X или 9X", year_from=2026)
+    results = await _search_marketplaces(
+        ["auto_ru"],
+        filters,
+        None,
+        provider_factory=lambda _: Marketplace(),
+    )
+    assert routes == ["zeekr/8x", "zeekr/9x"]
+    assert {item.model for item in results["auto_ru"][1]} == {"8X", "9X"}
+    assert all(not list(listing_rejections(listings[model], filters)) for model in ("8X", "9X"))
+    assert "model" in listing_rejections(listings["001"], filters)
 
 
 @pytest.mark.parametrize(
@@ -79,6 +119,74 @@ def test_excluded_location_before_loading_and_analysis() -> None:
     assert next(_analysis_batches([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)))[0] == [
         allowed,
     ]
+
+
+def test_detail_shortlist_uses_cheapest_across_marketplaces() -> None:
+    """Выбирает общие 15 самых дешёвых, пропуская известное несоответствие заявке."""
+    filters = CarSearchFilters(brand="Zeekr", model="8X", vehicle_condition="used")
+    results = {
+        source: (
+            None,
+            [
+                CarListing(
+                    source=source,
+                    external_id=str(index),
+                    brand="Zeekr",
+                    model="8X",
+                    price=Decimal(7_000_000 + index * 100_000 + offset),
+                    currency="RUB",
+                    country="RU",
+                    extra={"vehicle_condition": "new"} if index == 0 else {},
+                )
+                for index in range(20)
+            ],
+        )
+        for source, offset in (("auto_ru", 0), ("drom", 50_000))
+    }
+    selected = _prioritize_details(results, filters, OfferDiagnostics())
+    assert len(selected) == 15
+    assert {car.source for _, car in selected} == {"auto_ru", "drom"}
+    assert all(car.external_id != "0" for _, car in selected)
+    assert [car.price for _, car in selected] == sorted(car.price for _, car in selected)
+    assert selected[-1][1].price == Decimal(7_800_000)
+
+
+async def test_offer_loads_at_most_fifteen_details_across_search_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Повторные поиски не увеличивают число дорогих загрузок сверх лимита заявки."""
+    filters = CarSearchFilters(brand="Zeekr", model="8X", year_from=2026)
+    providers = {}
+    for source, offset in (("auto_ru", 0), ("drom", 50_000)):
+        listings = [
+            CarListing(
+                source=source,
+                external_id=str(index),
+                brand="Zeekr",
+                model="8X",
+                price=Decimal(7_000_000 + index * 100_000 + offset),
+                currency="RUB",
+                country="RU",
+                year=2026,
+            )
+            for index in range(20)
+        ]
+        provider = AsyncMock()
+        provider.search.return_value = listings
+        provider.get_listing.side_effect = {car.external_id: car for car in listings}.__getitem__
+        providers[source] = provider
+    monkeypatch.setattr("app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr("app.services.leasing_workflow._prepare_from_results", AsyncMock(return_value=None))
+    offer = await prepare_offer(
+        "Zeekr 8X",
+        Settings(enabled_providers="auto_ru,drom"),
+        Decimal(0),
+        Decimal(0),
+        provider_factory=providers.__getitem__,
+    )
+    assert offer is None
+    assert sum(provider.get_listing.await_count for provider in providers.values()) == 15
+    assert all(provider.search.await_count > 1 for provider in providers.values())
 
 
 async def test_provider_failure_logs_safe_reason_and_cause(
@@ -477,6 +585,7 @@ async def test_leasing_search_uses_only_configured_russian_providers(
         city="Москва или Самара",
         year_from=2026,
         year_to=2027,
+        vehicle_condition="used",
     )
     providers = {name: AsyncMock() for name in expected}
     for provider in providers.values():
@@ -499,15 +608,16 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
 
     assert result is None
-    assert calls == expected * 4
+    assert calls == expected * 3
     for name, provider in providers.items():
         queries = [call.args[0] for call in provider.search.await_args_list]
         assert all(query.countries == ["RU"] for query in queries), name
         assert all(query.city == "Москва или Самара" for query in queries), name
+        assert all(query.vehicle_condition is None for query in queries), name
+        assert all(query.search_max_mileage_km == 10_000 for query in queries), name
         assert [(query.year_from, query.year_to) for query in queries] == [
             (2026, 2027),
             (2026, 2027),
-            (2024, 2025),
             (2024, 2025),
         ], name
 

@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 
 EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
+MAX_DETAIL_CANDIDATES = 15
 
 _EXCLUDED_LOCATIONS = frozenset(
     {
@@ -138,27 +139,26 @@ def _prioritize_details(
     filters: CarSearchFilters,
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str] = frozenset(),
+    *,
+    limit: int = MAX_DETAIL_CANDIDATES,
+    excluded_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
-    """Отбирает до 30 объявлений на источник для загрузки подробностей."""
-    pending = []
+    """Выбирает самые дешёвые карточки всех источников для подробной проверки."""
+    available: dict[tuple[str, str], tuple[Provider, CarListing]] = {}
     for provider, listings in results.values():
-        selected = 0
-        for listing in prioritize_search_results(listings, filters):
+        for listing in listings:
             diagnostics.observe(listing)
+            key = listing.source, listing.external_id
+            if key in excluded_keys or key in available:
+                continue
             if is_excluded_seller(listing, excluded_sellers):
                 diagnostics.observe(listing, reason=EXCLUDED_SELLER_REASON)
                 continue
             if _excluded_location(listing):
                 diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
                 continue
-            if selected >= 30:
-                log.info(
-                    "Leasing candidate source=%s id=%s url=%s not examined: "
-                    "provider detail limit=30",
-                    listing.source,
-                    listing.external_id,
-                    listing.source_url,
-                )
+            if is_out_of_stock(listing):
+                diagnostics.observe(listing, reason=OUT_OF_STOCK_REASON)
                 continue
             if _outside_production_year(listing, filters):
                 diagnostics.observe(
@@ -176,9 +176,23 @@ def _prioritize_details(
                     filters.year_to,
                 )
                 continue
-            pending.append((provider, listing))
-            selected += 1
-    return pending
+            if (
+                filters.vehicle_condition == "used"
+                and listing.extra.get("vehicle_condition") == "new"
+            ):
+                diagnostics.observe(listing, reason=describe_filter_rejection(["vehicle_condition"]))
+                continue
+            if listing.currency != "RUB" or listing.price <= 0:
+                continue
+            if filters.budget_rub is not None and listing.price > filters.budget_rub:
+                diagnostics.observe(listing, reason="Цена объявления выше бюджета.")
+                continue
+            available[key] = provider, listing
+    ranked = sorted(
+        available.values(),
+        key=lambda item: (item[1].price, item[1].source, item[1].external_id),
+    )
+    return ranked[:limit]
 
 
 @dataclass(frozen=True)
@@ -472,6 +486,7 @@ class _OfferCards:
         diagnostics: OfferDiagnostics,
         excluded_sellers: frozenset[str],
         limit: asyncio.Semaphore,
+        selected_keys: frozenset[tuple[str, str]] | None = None,
     ) -> list[CarListing]:
         """Читает источник сразу после выдачи, не занимая слоты ожиданием своей очереди."""
         provider, listings = result
@@ -480,7 +495,11 @@ class _OfferCards:
             if car.source == name and car.extra.get("details_fetched_at")
             and (name, car.external_id) in self.details
         ]
-        unseen = [car for car in listings if (car.source, car.external_id) not in self.details]
+        unseen = [
+            car for car in listings
+            if (car.source, car.external_id) not in self.details
+            and (selected_keys is None or (car.source, car.external_id) in selected_keys)
+        ]
         pending = _prioritize_details(
             {name: (provider, unseen)}, filters, diagnostics, excluded_sellers,
         )

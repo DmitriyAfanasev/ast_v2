@@ -10,6 +10,7 @@ from app.services.leasing_selection import (
     explicit_price_vat,
     final_price,
     listing_vat,
+    offer_search_attempts,
     score_listing,
     select_candidate,
     use_default_color_priority,
@@ -65,6 +66,19 @@ def test_petrol_hybrid_needs_consistent_engine_evidence(
 def test_mileage_default_preserves_explicit_limit() -> None:
     assert apply_mileage_default(CarSearchFilters()).max_mileage_km == 10000
     assert apply_mileage_default(CarSearchFilters(max_mileage_km=15000)).max_mileage_km == 15000
+    assert apply_mileage_default(CarSearchFilters(vehicle_condition="used")).max_mileage_km == 10000
+    assert (
+        apply_mileage_default(CarSearchFilters(vehicle_condition="used", max_mileage_km=20000))
+        .max_mileage_km == 20000
+    )
+    used = apply_mileage_default(
+        CarSearchFilters(brand="Zeekr", model="8X", vehicle_condition="used")
+    )
+    assert next(offer_search_attempts(used)).max_mileage_km == 10000
+    explicit = CarSearchFilters(
+        brand="Zeekr", model="8X", vehicle_condition="used", max_mileage_km=20000
+    )
+    assert next(offer_search_attempts(explicit)).max_mileage_km == 20000
 
 
 def test_price_and_unknown_vat() -> None:
@@ -219,6 +233,24 @@ def test_new_vehicle_matches_low_mileage():
         is not None
     )
     assert score_listing(listing.model_copy(update={"mileage_km": None}), filters) is not None
+
+
+def test_used_vehicle_accepts_recorded_mileage_without_used_label() -> None:
+    """Принимает подтверждённый пробег б/у машины без метки, отклоняя явную новую."""
+    listing = CarListing(
+        source="drom",
+        external_id="used",
+        brand="Zeekr",
+        model="8X",
+        price=8_000_000,
+        currency="RUB",
+        country="RU",
+        mileage_km=5_000,
+    )
+    filters = CarSearchFilters(brand="Zeekr", model="8X", vehicle_condition="used")
+    assert score_listing(listing, filters) is not None
+    assert score_listing(listing.model_copy(update={"extra": {"vehicle_condition": "new"}}), filters) is None
+    assert score_listing(listing.model_copy(update={"mileage_km": None}), filters) is None
 
 
 def test_required_drive_must_be_present_and_match() -> None:

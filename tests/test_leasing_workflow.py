@@ -718,12 +718,12 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     assert offer.pdf == total
 
 
-async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
+async def test_all_prices_arrive_before_details_and_drom_refreshes_once(
     monkeypatch: pytest.MonkeyPatch,
     fortuner: CarListing,
 ) -> None:
-    """Медленная выдача не задерживает карточки, уже подробный Дром обновляется перед КП."""
-    started = asyncio.Event()
+    """Ждёт цены всех площадок и обновляет уже подробный Дром перед КП."""
+    search_done = asyncio.Event()
     auto = AsyncMock()
     auto.search.return_value = [fortuner]
     drom = AsyncMock()
@@ -736,13 +736,14 @@ async def test_ready_source_loads_before_slow_search_and_drom_refreshes_once(
     )
 
     async def auto_detail(key: str) -> CarListing:
-        """Сигнализирует о начале чтения до появления выдачи Дрома."""
-        started.set()
+        """Проверяет, что цены Дрома уже доступны перед загрузкой карточек."""
+        assert search_done.is_set()
         return fortuner
 
     async def drom_search(filters: CarSearchFilters) -> list[CarListing]:
-        """Отвечает после начала загрузки Авто.ру."""
-        await started.wait()
+        """Отмечает завершение выдачи Дрома для общего отбора по цене."""
+        await asyncio.sleep(0.01)
+        search_done.set()
         return [lower]
 
     async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:

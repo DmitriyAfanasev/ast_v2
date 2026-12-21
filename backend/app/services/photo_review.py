@@ -8,31 +8,31 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from hashlib import sha256
-from io import BytesIO
-from math import ceil, floor
 from time import monotonic
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 import cv2
 import httpx
-import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 from pydantic import TypeAdapter
 
 from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
 from app.domain.photo_colors import ColorRule, PhotoColorRequirements
 from app.services.cover_cache import CoverCache
+from app.services.photo.gallery import (
+    ReviewedPhotos,
+    _fill_gallery,
+    _gallery_candidates,
+    _review_result,
+)
+from app.services.photo.image_ops import mask_photo, normalize_editor_image
 from app.services.photo_rules import (
     PhotoReview,
-    Region,
-    TextPolygon,
-    consensus_color,
     covered_by_existing_mask,
     parse_photo_color,
     parse_review_response,
-    region_bounds,
     review_messages,
     select_cover,
     select_photo_indexes,
@@ -94,28 +94,6 @@ class FinalPhotoCheck(StrEnum):
     REJECTED = "rejected"
 
 
-class ReviewedPhotos(list[bytes | None]):
-    """Выбранные фотографии с необязательными оценками цвета из галереи объявления."""
-
-    def __init__(
-        self,
-        images: Iterable[bytes | None],
-        *,
-        body_color: str | None = None,
-        verified_body_color: str | None = None,
-        interior_color: str | None = None,
-        verified_interior_color: str | None = None,
-        diagnostics: dict[str, int] | None = None,
-    ) -> None:
-        """Создаёт список фото и сохраняет необязательные оценки."""
-        super().__init__(images)
-        self.body_color = body_color
-        self.verified_body_color = verified_body_color
-        self.interior_color = interior_color
-        self.verified_interior_color = verified_interior_color
-        self.diagnostics = diagnostics or {}
-
-
 async def review_images(
     images: list[bytes],
     client: ImageReviewer,
@@ -140,56 +118,6 @@ async def review_images(
         ttl = _VERIFIED_TTL if already_masked else RESULT_TTL_SECONDS
         await cache.storage.set(key, response.encode(), ttl)
     return reviews
-
-
-def mask_photo(
-    content: bytes,
-    regions: list[Region],
-    *,
-    text_regions: list[TextPolygon] | None = None,
-) -> bytes:
-    """Локально восстанавливает фон под надписями и закрывает таблички."""
-    if not regions and not text_regions:
-        return content
-    with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as source:
-        image = source.convert("RGB")
-    width, height = image.size
-    if text_regions:
-        mask = Image.new("L", image.size)
-        draw_mask = ImageDraw.Draw(mask)
-        for polygon in text_regions:
-            points = [
-                (round(x * (width - 1) / 1000), round(y * (height - 1) / 1000)) for x, y in polygon
-            ]
-            draw_mask.polygon(points, fill=255)
-        mask_pixels = np.asarray(mask)
-        if np.count_nonzero(mask_pixels) > width * height * 0.08:
-            raise ValueError("Text retouching mask covers too much of the photo")
-        image = Image.fromarray(cv2.inpaint(np.asarray(image), mask_pixels, 3, cv2.INPAINT_TELEA))
-    draw = ImageDraw.Draw(image)
-    for region in regions:
-        if isinstance(region[0], int):
-            x1, y1, x2, y2 = region_bounds(region)
-            pad_x = max(3, ceil((x2 - x1) * width / 1000 * 0.10))
-            pad_y = max(3, ceil((y2 - y1) * height / 1000 * 0.10))
-            draw.rectangle(
-                (
-                    max(0, floor(x1 * width / 1000) - pad_x),
-                    max(0, floor(y1 * height / 1000) - pad_y),
-                    min(width - 1, ceil(x2 * width / 1000) + pad_x),
-                    min(height - 1, ceil(y2 * height / 1000) + pad_y),
-                ),
-                fill=(24, 24, 24),
-            )
-        else:
-            points = [
-                (round(x * (width - 1) / 1000), round(y * (height - 1) / 1000)) for x, y in region
-            ]
-            draw.polygon(points, fill=(24, 24, 24))
-            draw.line(points + [points[0]], fill=(24, 24, 24), width=2)
-    result = BytesIO()
-    image.save(result, "JPEG", quality=92)
-    return result.getvalue()
 
 
 async def review_in_batches(
@@ -291,51 +219,6 @@ async def _finish_photo_review(
             log.warning("Unable to apply additional photo masks", exc_info=True)
             return FinalPhotoCheck.REJECTED, None
     return (FinalPhotoCheck.WATERMARK if watermark_only else FinalPhotoCheck.ACCEPTED), image
-
-
-def normalize_editor_image(
-    original: bytes,
-    edited: bytes,
-    text_regions: list[TextPolygon],
-) -> bytes:
-    """Переносит отредактированный фон в отмеченные зоны и сохраняет остальной кадр."""
-    with (
-        Image.open(BytesIO(original)) as source,
-        Image.open(
-            BytesIO(edited),
-            formats=["PNG", "JPEG", "WEBP"],
-        ) as result,
-    ):
-        if (
-            max(result.size) > 4096
-            or getattr(result, "n_frames", 1) != 1
-            or abs(result.width * source.height / (result.height * source.width) - 1) > 0.03
-        ):
-            raise ValueError("Invalid edited photo dimensions")
-        resized = result.convert("RGB")
-        if text_regions:
-            mask = Image.new("L", source.size)
-            draw = ImageDraw.Draw(mask)
-            for polygon in text_regions:
-                coordinates = [
-                    (round(x * (source.width - 1) / 1000), round(y * (source.height - 1) / 1000))
-                    for x, y in polygon
-                ]
-                draw.polygon(coordinates, fill=255)
-            padding = min(12, max(1, round(min(source.size) * 0.01)))
-            mask = mask.filter(ImageFilter.MaxFilter(2 * padding + 1))
-            mask = mask.filter(ImageFilter.GaussianBlur(radius=padding / 3))
-            if sum(mask.histogram()[1:]) > source.width * source.height * 0.35:
-                raise ValueError("Edited background area is too large")
-            resized = Image.composite(
-                resized.resize(source.size, Image.Resampling.LANCZOS),
-                source.convert("RGB"),
-                mask,
-            )
-        resized.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
-        output = BytesIO()
-        resized.save(output, "JPEG", quality=94)
-        return output.getvalue()
 
 
 @dataclass(frozen=True)
@@ -711,101 +594,6 @@ async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
             log.warning("Unable to remove the Drom overlay before review", exc_info=True)
         batch.append(image)
     return batch
-
-
-def _gallery_candidates(
-    reviews: list[PhotoReview],
-    processed: dict[int, bytes | None],
-) -> tuple[list[int], bool]:
-    """Возвращает безопасные кадры и признак достаточности ракурсов."""
-    safe_indexes = [
-        i
-        for i, review in enumerate(reviews)
-        if review.vehicle_photo
-        and not (review.review_failed or review.uncertain)
-        and (i not in processed or processed[i] is not None)
-    ]
-    safe = [reviews[i] for i in safe_indexes]
-    found = {r.view for r in safe if r.view_certain}
-    enough_photos = (
-        len(safe) >= 6
-        and select_cover(safe_indexes, reviews) is not None
-        and (
-            not any(r.categorized for r in safe) or {"dashboard", "rear_seats", "door"} <= found
-        )
-    )
-    return safe_indexes, enough_photos
-
-
-def _fill_gallery(
-    chosen: list[int | None],
-    processed: dict[int, bytes | None],
-    watermark_backups: dict[int, bytes],
-) -> None:
-    """Заполняет пропуски проверенными снимками со знаком Дрома при наличии обложки."""
-    if chosen and chosen[0] is not None:
-        # Резервные снимки прошли проверку номеров и содержат только знак площадки.
-        for index in sorted(watermark_backups):
-            if index in chosen:
-                continue
-            try:
-                slot = chosen.index(None, 1)
-                chosen[slot] = index
-            except ValueError:
-                if len(chosen) >= 6:
-                    break
-                chosen.append(index)
-            processed[index] = watermark_backups[index]
-            log.info("Using photo %s with only the Drom watermark in the gallery", index)
-
-
-def _review_result(
-    url_count: int,
-    reviews: list[PhotoReview],
-    chosen: list[int | None],
-    processed: dict[int, bytes | None],
-    paint: str | None,
-    seats: str | None,
-) -> ReviewedPhotos:
-    """Собирает снимки, подтверждённые цвета и результаты проверки галереи."""
-    log.info(
-        "Photo review: listing_urls=%s downloaded_unique=%s review_failed=%s "
-        "plate_uncertain=%s text_unsafe=%s selected_after_final_check=%s cover_index=%s",
-        min(url_count, 30),
-        len(reviews),
-        sum(review.review_failed for review in reviews),
-        sum(not review.review_failed and review.uncertain for review in reviews),
-        sum(review.text_unsafe is True for review in reviews),
-        sum(i is not None for i in chosen),
-        chosen[0] if chosen else None,
-    )
-    if any(review.uncertain for review in reviews):
-        log.warning("Some photo regions were not confidently identified")
-    selected_images = [processed[i] if i is not None else None for i in chosen]
-    if not chosen and processed:
-        selected_images = [None]
-    return ReviewedPhotos(
-        selected_images,
-        body_color=paint or consensus_color(r.body_color for r in reviews if r.vehicle_photo),
-        verified_body_color=paint,
-        interior_color=seats
-        or consensus_color(r.interior_color for r in reviews if r.vehicle_photo),
-        verified_interior_color=seats,
-        diagnostics={
-            "photo_urls": url_count,
-            "downloaded_unique": len(reviews),
-            "review_failed": sum(review.review_failed for review in reviews),
-            "plate_uncertain": sum(
-                not review.review_failed and review.uncertain for review in reviews
-            ),
-            "text_unsafe": sum(review.text_unsafe is True for review in reviews),
-            "final_check_rejected": sum(image is None for image in processed.values()),
-            "confirmed_cover_candidates": sum(
-                r.vehicle_photo and select_cover([i], reviews) is not None
-                for i, r in enumerate(reviews)
-            ),
-        },
-    )
 
 
 async def prepare_reviewed_photos(

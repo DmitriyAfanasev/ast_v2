@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 
 import httpx
@@ -22,7 +21,7 @@ from app.providers.base import (
 )
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.model_identity import resolve_catalog_model
-from app.providers.model_routes import auto_ru_generation_paths, catalog_model_path
+from app.providers.model_routes import auto_ru_generation_paths
 from app.providers.registry import PROVIDER_ALIASES, get_provider
 from app.services.leasing_selection import (
     SEARCH_RECENT_DAYS,
@@ -31,6 +30,7 @@ from app.services.offer_diagnostics import (
     OfferDiagnostics,
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
+from app.services.provider_filter_rules import provider_filters as _provider_filters
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +118,15 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
 def _provider_names(settings: Settings) -> list[str]:
     """Определяет включённые площадки в порядке отправки запросов."""
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
+    unsupported = list(
+        dict.fromkeys(
+            name
+            for name in configured
+            if name and PROVIDER_ALIASES.get(name, name) not in PROVIDER_LABELS
+        )
+    )
+    if unsupported:
+        log.warning("Unsupported leasing providers in configuration: %s", unsupported)
     names = list(
         dict.fromkeys(
             canonical
@@ -129,50 +138,6 @@ def _provider_names(settings: Settings) -> list[str]:
         raise OfferPreparationError("Поиск недоступен. Ни одна площадка объявлений не настроена.")
     log.info("Leasing Russian providers: %s", names)
     return names
-
-
-def _provider_filters(
-    name: str,
-    filters: CarSearchFilters,
-    search_filters: CarSearchFilters,
-) -> CarSearchFilters:
-    """Уточняет название модели, год и границы цены с учётом возможностей источника."""
-    provider_filters = search_filters
-    model = (search_filters.model or "").replace(" ", "")
-    badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
-    combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
-    if (
-        name == "drom"
-        and re.fullmatch(r"[a-zA-Z]{2,}", model)
-        and badge
-        and not catalog_model_path(filters.brand, search_filters.model, "drom")
-        and not (filters.brand == "Lexus" and lexus_search_variant(model, filters.modification))
-    ):
-        provider_filters = provider_filters.model_copy(update={"model": model + badge[1]})
-    elif (
-        name == "auto_ru"
-        and combined
-        and filters.brand != "Lexus"
-        and not catalog_model_path(filters.brand, search_filters.model, "auto_ru")
-    ):
-        provider_filters = provider_filters.model_copy(update={"model": combined[1]})
-    if filters.year_from is not None or filters.year_to is not None:
-        provider_filters = provider_filters.model_copy(
-            update={
-                "year_from": filters.year_from,
-                "year_to": filters.year_to,
-            }
-        )
-    if name == "avito" and filters.currency == "RUB":
-        # Цена объявления и бюджет КП с учётом наценки имеют разные границы.
-        provider_filters = provider_filters.model_copy(
-            update={
-                "price_min": filters.price_min,
-                "price_max": filters.price_max,
-                "currency": filters.currency,
-            },
-        )
-    return provider_filters
 
 
 async def _search_alternative_models(

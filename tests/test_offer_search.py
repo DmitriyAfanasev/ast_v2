@@ -25,8 +25,43 @@ from app.services.offer_cards import (
 )
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
+from app.services.provider_filter_rules import provider_filters
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
+
+
+def test_provider_search_rules_keep_marketplace_specific_filters() -> None:
+    """Не переносит уточнения модели и цены одной площадки в запрос другой."""
+    request = CarSearchFilters(
+        brand="BMW",
+        model="ZX",
+        modification="123 Sport",
+        year_from=2025,
+        year_to=2026,
+        price_min=Decimal(100),
+        price_max=Decimal(200),
+        currency="RUB",
+    )
+    search = CarSearchFilters(brand="BMW", model="ZX")
+    drom = provider_filters("drom", request, search)
+    avito = provider_filters("avito", request, search)
+    codex = provider_filters("codex", request, search)
+
+    assert (drom.model, drom.price_min, drom.year_from, drom.year_to) == (
+        "ZX123",
+        None,
+        2025,
+        2026,
+    )
+    assert (avito.model, avito.price_min, avito.price_max, avito.currency) == (
+        "ZX",
+        Decimal(100),
+        Decimal(200),
+        "RUB",
+    )
+    assert (codex.model, codex.price_min, codex.year_from) == ("ZX", None, 2025)
+    auto_ru = provider_filters("auto_ru", request, search.model_copy(update={"model": "ZX123"}))
+    assert auto_ru.model == "ZX"
 
 
 async def test_alternative_zeekr_models_search_separately_and_accept_both() -> None:
@@ -575,10 +610,12 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
 )
 async def test_leasing_search_uses_only_configured_russian_providers(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     enabled: str,
     expected: list[str],
 ) -> None:
     """Передаёт город и обе границы года только выбранным площадкам без дублей."""
+    caplog.set_level(logging.WARNING)
     filters = CarSearchFilters(
         brand="Porsche",
         model="Panamera",
@@ -609,6 +646,8 @@ async def test_leasing_search_uses_only_configured_russian_providers(
 
     assert result is None
     assert calls == expected * 3
+    if "encar" in enabled:
+        assert "Unsupported leasing providers in configuration: ['encar', 'mobile_de']" in caplog.text
     for name, provider in providers.items():
         queries = [call.args[0] for call in provider.search.await_args_list]
         assert all(query.countries == ["RU"] for query in queries), name

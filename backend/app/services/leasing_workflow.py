@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,6 +13,7 @@ from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock
 from app.domain.photo_colors import photo_color_requirements
+from app.domain.request_fallbacks import restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.llm.engine_lookup import lookup_engine
@@ -126,25 +126,7 @@ async def _extract_filters(
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     filters = apply_mileage_default(resolve_catalog_model(filters))
-    if not filters.color and not filters.preferred_body_colors:
-        # Короткие письма вроде «Ищу белый лисян 7» иногда теряют цвет при разборе.
-        request = filters.search_request.casefold()
-        request = re.sub(
-            r"\b(?:салон|интерьер)\s+(?:не\s+)?(?:бел\w*|ч[её]рн\w*)\b",
-            "",
-            request,
-        )
-        white = re.search(r"\bбел(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
-        black = re.search(r"\bч[её]рн(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
-        if bool(white) != bool(black):
-            filters = filters.model_copy(update={"color": "white" if white else "black"})
-    if (
-        filters.year_from is None
-        and filters.year_to is None
-        and filters.model_year is None
-        and filters.generation is None
-    ):
-        filters = filters.model_copy(update={"year_from": datetime.now().year})
+    filters = restore_request_color_and_year(filters, datetime.now().year)
     log.info(
         "Leasing request parsed: brand=%s model=%s modification=%s trim=%s "
         "trim_level=%s year_from=%s year_to=%s",
@@ -442,6 +424,67 @@ def _preferred_candidate(
     )
 
 
+async def _refresh_selected_candidate(
+    request: _OfferRequest,
+    chosen: LeasingCandidate,
+    candidates: list[LeasingCandidate],
+    filters: CarSearchFilters,
+    refreshed: set[tuple[str, str]],
+    detail_limit: asyncio.Semaphore,
+    analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
+) -> bool:
+    """Обновляет выбранную карточку один раз и заменяет её в текущем наборе кандидатов."""
+    identity = (chosen.listing.source, chosen.listing.external_id)
+    provider = request.cards.providers.get(identity)
+    if identity in refreshed or provider is None:
+        return False
+    refreshed.add(identity)
+    updated = await _refresh_candidate(
+        request, provider, chosen.listing, filters, detail_limit, analyze_detail,
+    )
+    candidates.remove(chosen)
+    if updated is not None:
+        candidates.append(updated)
+    return True
+
+
+def _has_proposal_equipment(chosen: LeasingCandidate, diagnostics: OfferDiagnostics) -> bool:
+    """Проверяет оснащение выбранной карточки и записывает причину отказа."""
+    if proposal_features(chosen.listing):
+        return True
+    diagnostics.observe(
+        chosen.listing,
+        reason="Нет подтверждённых сведений об оснащении для КП.",
+    )
+    log.warning(
+        "Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
+        "equipment list unavailable",
+        chosen.listing.source,
+        chosen.listing.external_id,
+        chosen.listing.source_url,
+    )
+    return False
+
+
+def _backup_candidate(
+    request: _OfferRequest,
+    filters: CarSearchFilters,
+    candidates: list[LeasingCandidate],
+    confirmed: list[LeasingCandidate],
+    chosen: LeasingCandidate,
+    remaining_price: Decimal | None,
+) -> LeasingCandidate | None:
+    """Выбирает запасную карточку с фото, оснащением и допустимой ценой."""
+    others = [
+        item for item in candidates
+        if item is not chosen and item.listing.photos and proposal_features(item.listing)
+        and (remaining_price is None or request.price(item) < remaining_price)
+    ]
+    return _preferred_candidate(
+        request, filters, others, [item for item in others if item in confirmed],
+    )
+
+
 async def _select_offer(
     request: _OfferRequest,
     candidates: list[LeasingCandidate],
@@ -470,16 +513,9 @@ async def _select_offer(
             return None
         if trim_review is None:
             had_confirmed_candidate |= bool(confirmed) and not needs_color_check
-        identity = (chosen.listing.source, chosen.listing.external_id)
-        provider = request.cards.providers.get(identity)
-        if identity not in refreshed and provider is not None:
-            refreshed.add(identity)
-            updated = await _refresh_candidate(
-                request, provider, chosen.listing, filters, detail_limit, analyze_detail,
-            )
-            candidates.remove(chosen)
-            if updated is not None:
-                candidates.append(updated)
+        if await _refresh_selected_candidate(
+            request, chosen, candidates, filters, refreshed, detail_limit, analyze_detail,
+        ):
             continue
         if trim_review:
             await trim_review.load([chosen.listing])
@@ -494,29 +530,13 @@ async def _select_offer(
             chosen.score,
             request.price(chosen),
         )
-        if not proposal_features(chosen.listing):
-            diagnostics.observe(
-                chosen.listing,
-                reason="Нет подтверждённых сведений об оснащении для КП.",
-            )
-            log.warning(
-                "Leasing candidate source=%s id=%s url=%s cannot prepare offer: "
-                "equipment list unavailable",
-                chosen.listing.source,
-                chosen.listing.external_id,
-                chosen.listing.source_url,
-            )
+        if not _has_proposal_equipment(chosen, diagnostics):
             missing_equipment = True
             had_confirmed_candidate |= bool(confirmed)
             candidates.remove(chosen)
             continue
-        others = [
-            item for item in candidates
-            if item is not chosen and item.listing.photos and proposal_features(item.listing)
-            and (remaining_price is None or request.price(item) < remaining_price)
-        ]
-        backup = _preferred_candidate(
-            request, filters, others, [item for item in others if item in confirmed],
+        backup = _backup_candidate(
+            request, filters, candidates, confirmed, chosen, remaining_price,
         )
         offer = await _render_candidate(
             chosen,

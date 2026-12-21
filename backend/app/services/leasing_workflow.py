@@ -127,6 +127,11 @@ async def _extract_filters(
     if not filters.color and not filters.preferred_body_colors:
         # Короткие письма вроде «Ищу белый лисян 7» иногда теряют цвет при разборе.
         request = filters.search_request.casefold()
+        request = re.sub(
+            r"\b(?:салон|интерьер)\s+(?:не\s+)?(?:бел\w*|ч[её]рн\w*)\b",
+            "",
+            request,
+        )
         white = re.search(r"\bбел(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
         black = re.search(r"\bч[её]рн(?:ый|ую|ого)\b(?!\s+(?:салон|интерьер))", request)
         if bool(white) != bool(black):

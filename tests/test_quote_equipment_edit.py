@@ -70,9 +70,19 @@ def test_company_details_preserved_when_editing_equipment() -> None:
         assert before[0].get_pixmap().digest == plain[0].get_pixmap().digest
         assert "Камера" in after[0].get_text()
         assert after[1].rect == after[0].rect
-        # Номера всех четырёх счетов должны копироваться целиком, без пробелов и переносов.
-        accounts = re.findall(r"\b\d{20}\b", after[1].get_text())
-        assert len(set(accounts)) == 4
+        # Счета должны копироваться целиком и оставаться в разделе своего банка.
+        text = after[1].get_text()
+        alfa, sber = text.split("ПОВОЛЖСКИЙ БАНК ПАО СБЕРБАНК")
+        assert "АО «АЛЬФА-БАНК»" in alfa and "042202824" in alfa
+        assert re.findall(r"\b\d{20}\b", alfa) == [
+            "40702810929180015803",
+            "30101810200000000824",
+        ]
+        assert "043601607" in sber
+        assert re.findall(r"\b\d{20}\b", sber) == [
+            "40702810854400074955",
+            "30101810200000000607",
+        ]
         slide = before[1].get_pixmap()
         assert slide.digest == after[1].get_pixmap().digest == details[0].get_pixmap().digest
         # Над текстом шапка должна занимать всю ширину без боковых полос.

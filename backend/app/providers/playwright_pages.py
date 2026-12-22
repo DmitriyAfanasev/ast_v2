@@ -232,7 +232,10 @@ async def open_equipment_options(page: Page) -> list[str]:
     """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
-        if not await control.count() or not await control.first.is_visible():
+        # На части карточек кнопка появляется уже после DOMContentLoaded.
+        try:
+            await control.first.wait_for(state="visible", timeout=2000)
+        except PlaywrightTimeoutError:
             return []
         await control.first.click(timeout=5000)
         panel = page.locator('[role="dialog"] [class*="CardComplectationCurtain-"]')

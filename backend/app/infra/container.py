@@ -24,6 +24,8 @@ from app.infra.verification_mail import SmtpVerificationMail
 from app.mail.history import PostgresMailHistory
 from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRetries
 from app.mail.store import MailStore
+from app.messenger.bridge import BrowserBridge
+from app.messenger.protocol import Command, Snapshot
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
 
@@ -39,6 +41,11 @@ class ApplicationProvider(Provider):
     mail_decisions = alias(source=MailStore, provides=MailDecisions)
     mail_retries = alias(source=MailStore, provides=MailRetries)
     mail_cancellations = alias(source=MailStore, provides=MailCancellations)
+
+    @provide(scope=Scope.APP)
+    def messenger(self) -> BrowserBridge[Command, Snapshot]:
+        """Связывает HTTP-запросы оператора и браузера в процессе API."""
+        return BrowserBridge()
 
     @provide(scope=Scope.APP)
     def seller_exclusions(

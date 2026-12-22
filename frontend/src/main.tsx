@@ -6,6 +6,7 @@ import Icon from './WorkspaceIcon';
 import { loadSessionUser, logout, mailHistoryPermission, profileSetupHash, type SessionUser } from './auth';
 import LandingPage from './LandingPage';
 import LoginSection from './LoginSection';
+import Messenger from './Messenger';
 import MailWorkspace from './MailWorkspace';
 import ProfilePage, { ProfileEditor } from './ProfilePage';
 import QuoteWorkspace from './QuoteWorkspace';
@@ -30,6 +31,8 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
             <a href="/quote" aria-current={active('/quote')}><Icon name="document"/>Мои КП</a>
             {user.permissions.includes(mailHistoryPermission) &&
               <a href="/mail" aria-current={active('/mail')}><Icon name="mail"/>Почта</a>}
+            {user.roles.includes('admin') &&
+              <a href="/messenger" aria-current={active('/messenger')}><Icon name="chat"/>Переписка</a>}
             {user.roles.includes('admin') &&
               <a href="/seller-exclusions" aria-current={active('/seller-exclusions')} aria-label="Исключённые продавцы">
                 <Icon name="exclude"/><span><span className="nav-prefix">Исключённые </span>продавцы</span>
@@ -58,7 +61,7 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
 }
 
 type WorkspaceProps = {
-  path: '/mail' | '/profile' | '/quote' | '/seller-exclusions' | '/users';
+  path: '/mail' | '/messenger' | '/profile' | '/quote' | '/seller-exclusions' | '/users';
   checking: boolean;
   user: SessionUser | null;
 };
@@ -87,6 +90,11 @@ function Workspace({ path, checking, user }: WorkspaceProps) {
   }
   if (path === '/profile') {
     return <ProfilePage email={user.email}/>;
+  }
+  if (path === '/messenger') {
+    return user.roles.includes('admin')
+      ? <Messenger/>
+      : <div className="container quote-page access-message"><h1>Доступ ограничен</h1><p>Переписка доступна администраторам.</p></div>;
   }
   if (path === '/users') {
     return user.roles.includes('admin')
@@ -119,6 +127,8 @@ function App() {
   useEffect(() => {
     if (path === '/quote') {
       document.title = 'Мои КП — Автоподбор';
+    } else if (path === '/messenger') {
+      document.title = 'Переписка — Автоподбор';
     } else if (path === '/mail') {
       document.title = 'Почтовые заявки — Автоподбор';
     } else if (path === '/profile') {
@@ -153,7 +163,7 @@ function App() {
     <>
       <Header user={user} isAuth={isAuth} onLogout={endSession}/>
       {logoutError && <p role="alert" className="container error">{logoutError}</p>}
-      {path === '/mail' || path === '/profile' || path === '/quote' || path === '/seller-exclusions' || path === '/users'
+      {path === '/mail' || path === '/messenger' || path === '/profile' || path === '/quote' || path === '/seller-exclusions' || path === '/users'
         ? <Workspace path={path} user={user} checking={checking}/>
         : isAuth ? <LoginSection/> : <LandingPage/>}
       <footer>Автоподбор ИИ · Поиск, расчёт, предложение</footer>

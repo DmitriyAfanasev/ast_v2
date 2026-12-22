@@ -7,6 +7,7 @@ const paths = {
   plus: <path d="M12 5v14M5 12h14"/>,
   check: <path d="m5 12 4.5 4.5L19 7"/>,
   close: <path d="m6 6 12 12M18 6 6 18"/>,
+  chat: <><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7.5 9h9m-9 4h6"/></>,
   mail: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>,
   user: <><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></>,
   logout: <path d="M10 4H5v16h5m5-13 5 5-5 5m5-5H9"/>,

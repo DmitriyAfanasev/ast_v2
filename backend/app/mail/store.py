@@ -31,9 +31,8 @@ _LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущ
 
 
 def pending_request() -> dict[str, object]:
-    """Сбрасывает состояние попытки и сохраняет подтверждённый тип заявки."""
+    """Сбрасывает состояние попытки, оставляя выбор категории вызывающей стороне."""
     return {
-        "category": "request",
         "status": "pending_processing",
         "processing_error": None,
         "processing_claim": None,
@@ -299,7 +298,7 @@ class MailStore:
                 change = change.where(
                     MailMessage.request_text.regexp_match(r"\S"),
                     MailMessage.sender.is_not(None),
-                ).values(**pending_request())
+                ).values(category="request", **pending_request())
             else:
                 change = change.values(
                     category="other",
@@ -321,7 +320,7 @@ class MailStore:
                 await self._schedule_read(cursor.validity, uid)
 
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
-        """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
+        """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
         async with self.session.begin():
             cursor = await self.session.get(MailCursor, self.mailbox)
             if cursor is None or cursor.validity is None:
@@ -333,10 +332,25 @@ class MailStore:
                     MailMessage.mailbox == self.mailbox,
                     MailMessage.message_id == message_id,
                     MailMessage.validity == cursor.validity,
-                    MailMessage.category == "request",
-                    MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
-                    MailMessage.request_text.is_not(None),
-                    MailMessage.request_text != "",
+                    or_(
+                        and_(
+                            MailMessage.category == "request",
+                            MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
+                        ),
+                        and_(
+                            MailMessage.status == "failed_or_delivery_unknown",
+                            MailMessage.category.is_(None),
+                            MailMessage.processing_stage == OfferStage.CLASSIFYING,
+                            MailMessage.processing_error != "",
+                            MailMessage.search_started_at.is_(None),
+                            MailMessage.sender.regexp_match(r"\S"),
+                        ),
+                    ),
+                    MailMessage.request_text.regexp_match(r"\S"),
+                    MailMessage.sent_at.is_(None),
+                    MailMessage.response_text.is_(None),
+                    MailMessage.response_has_pdf.is_not(True),
+                    MailMessage.response_pdf.is_(None),
                     ~self.has_outgoing(),
                 )
                 .values(**pending_request())

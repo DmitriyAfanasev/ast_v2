@@ -144,8 +144,53 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
         await engine.dispose()
 
 
-@pytest.mark.parametrize("category", ["request", "other"])
-async def test_manual_choice_in_browser(category: str) -> None:
+@pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL с применёнными миграциями")
+async def test_retry_after_classification_failure() -> None:
+    """Повтор не подтверждает категорию, не дублирует задание и не затрагивает готовый ответ."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    address = f"retry-{uuid4()}@example.org"
+    try:
+        async with sessions() as session, sessions() as another:
+            store = MailStore(session, address)
+            await store.ensure_cursor()
+            await store.initialize_cursor(7, 0)
+            await store.ingest(
+                7,
+                [IncomingMail(1, "test@example.org", "Поиск", "id", "Ищу GLE 450d")],
+            )
+            claim = await store.claim_message(7)
+            assert claim is not None
+            await store.finish_message(
+                claim, "failed_or_delivery_unknown", processing_error="Ошибка классификации",
+            )
+            results = await asyncio.gather(
+                store.retry_failed_request("id"),
+                MailStore(another, address).retry_failed_request("id"),
+            )
+            assert set(results) == {MailRetryResult.QUEUED, MailRetryResult.NOT_RETRYABLE}
+            retry = await store.claim_message(7)
+            assert retry is not None and not retry.confirmed_request
+            assert retry.message.text == "Ищу GLE 450d"
+            await store.finish_message(
+                retry, "failed_or_delivery_unknown", processing_error="Ошибка классификации",
+            )
+            async with session.begin():
+                row = await session.get(MailMessage, (address, "id"))
+                assert row is not None
+                row.response_text = "Сохранённый ответ"
+            assert await store.retry_failed_request("id") == MailRetryResult.NOT_RETRYABLE
+            assert await store.claim_message(7) is None
+    finally:
+        async with engine.begin() as conn:
+            for model in (MailMessage, MailCursor):
+                await conn.execute(delete(model).where(model.mailbox == address))
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("category", ["request", "other", None])
+async def test_manual_choice_in_browser(category: str | None) -> None:
     """Проверяет ручной выбор на узком экране с имитацией API и без доступа к почте."""
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     executable = os.getenv("TEST_PROFILE_CHROMIUM")
@@ -157,8 +202,10 @@ async def test_manual_choice_in_browser(category: str) -> None:
         "subject": "Пересылка",
         "sender": "demo@example.org",
         "request_text": "> Ищу Zeekr X",
-        "status": "classification_uncertain",
-        "category": "uncertain",
+        "status": "classification_uncertain" if category else "failed_or_delivery_unknown",
+        "category": "uncertain" if category else None,
+        "processing_stage": "classifying",
+        "processing_error": "Не удалось определить тип обращения.",
     }
 
     async def respond(route: Route) -> None:
@@ -175,6 +222,10 @@ async def test_manual_choice_in_browser(category: str) -> None:
                     "permissions": [MAIL_HISTORY_READ],
                 },
             )
+        elif url.path == "/api/mail/requests/retry" and route.request.method == "POST":
+            decisions.append(route.request.post_data_json)
+            item.update(status="pending_processing", processing_error=None, processing_stage=None)
+            await route.fulfill(status=status.HTTP_202_ACCEPTED, json={"status": "queued"})
         elif url.path == "/api/mail/requests/classify" and route.request.method == "POST":
             decisions.append(route.request.post_data_json)
             item.update(
@@ -208,6 +259,12 @@ async def test_manual_choice_in_browser(category: str) -> None:
             await page.get_by_text("Пересылка", exact=True).click()
             await expect(page.get_by_text("> Ищу Zeekr X")).to_be_visible()
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if category is None:
+                await page.get_by_role("button", name="Повторить обработку").click()
+                await expect(page.get_by_text("Ожидает обработки")).to_be_visible()
+                assert decisions == [{"message_id": "id"}]
+                await expect(page.get_by_text("Повторить обработку")).to_have_count(0)
+                return
             if category == "other":
                 button = page.get_by_role("button", name="Другое")
                 page.once("dialog", lambda dialog: dialog.dismiss())

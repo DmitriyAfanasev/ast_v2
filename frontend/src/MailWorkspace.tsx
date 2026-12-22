@@ -306,13 +306,18 @@ export default function MailWorkspace() {
             : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
           const listing = listingLink(item.listing_url);
           const providers = item.status !== 'processing' ? providerProgress(item) : '';
-          const retryable = (noOffer || status === 'failed_or_delivery_unknown')
-            && item.category === 'request' && !item.outgoing_state;
+          const failed = status === 'failed_or_delivery_unknown';
+          const retryClassification = failed && item.category === null && item.processing_stage === 'classifying'
+            && Boolean(item.processing_error && item.sender?.trim()) && !item.search_started_at;
+          const retryable = (retryClassification || ((noOffer || failed) && item.category === 'request'))
+            && item.request_text?.trim() && !item.outgoing_state && !item.sent_at
+            && !item.response_has_pdf && item.response_text == null;
+          const retryLabel = retryClassification ? 'Повторить обработку' : 'Повторить поиск';
           const review = reason && <div className={`workspace-notice ${noOffer ? 'mail-review' : 'workspace-notice-error'}`}>
             <strong>{noOffer ? 'Результат подбора' : 'Причина'}</strong>
             <div className="mail-review-reason">{reviewReason(reason)}</div>
             {retryable && <button className="mail-retry" onClick={() => void runAction(item, 'retry')} disabled={controlsDisabled}>
-              <Icon name="refresh"/>{busyMessageId === item.message_id ? 'Повторяем поиск…' : 'Повторить поиск'}
+              <Icon name="refresh"/>{busyMessageId === item.message_id ? 'Ставим в очередь…' : retryLabel}
             </button>}
           </div>;
           return (

@@ -50,9 +50,9 @@ from app.services.marketplace_search import (
 )
 from app.services.offer_cards import (
     EXCLUDED_SELLER_REASON,
-    MAX_DETAIL_CANDIDATES,
     OUT_OF_STOCK_REASON,
     _analysis_batches,
+    _detail_batches,
     _eligible_candidates,
     _excluded_location,
     _ExcludedDetail,
@@ -721,7 +721,6 @@ async def prepare_offer(
     request = _OfferRequest(
         settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache,
     )
-    cards = request.cards
     provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None
 
@@ -729,51 +728,41 @@ async def prepare_offer(
         results: dict[str, SearchResult],
         attempt: CarSearchFilters,
     ) -> PreparedOffer | None:
-        """Сохраняет причину отсутствия КП на случай исчерпания всех вариантов."""
+        """Проверяет партии до готового КП или исчерпания текущей выдачи."""
         nonlocal failure
-        try:
-            return await _prepare_from_results(
-                request, results, attempt, trim_review if attempt.trim_level == "maximum" else None,
-            )
-        except NoPreparedOffer as error:
-            failure = error
-            return None
-
-    detail_limit = asyncio.Semaphore(3)
-    attempted_details: set[tuple[str, str]] = set()
-    # Модельный год часто указан только в описании, доступном после загрузки.
-    max_details = MAX_DETAIL_CANDIDATES * (2 if filters.model_year is not None else 1)
-
-    async def load_batch(results: dict[str, SearchResult], attempt: CarSearchFilters) -> int:
-        """Загружает до 15 новых карточек, учитывая общий лимит всех попыток и источников."""
-        selected = _prioritize_details(
+        cards = request.cards
+        ranked = _prioritize_details(
             results,
             attempt,
             diagnostics,
             excluded_sellers,
-            limit=min(MAX_DETAIL_CANDIDATES, max_details - len(attempted_details)),
-            excluded_keys=frozenset(attempted_details),
+            vat=vat,
+            markup=markup,
+            excluded_keys=frozenset(cards.attempted),
         )
-        keys = frozenset((car.source, car.external_id) for _, car in selected)
-        attempted_details.update(keys)
-        log.info(
-            "Leasing detail shortlist: found=%s selected=%s total_selected=%s limit=%s",
-            sum(len(listings) for _, listings in results.values()),
-            len(keys),
-            len(attempted_details),
-            max_details,
-        )
-        await report_stage(OfferStage.LOADING_LISTINGS)
-        batches = await asyncio.gather(
-            *(
-                cards.fetch(
-                    name, result, attempt, diagnostics, excluded_sellers, detail_limit, keys,
+        for index, batch in enumerate(_detail_batches(ranked, filters.search_request)):
+            log.info(
+                "Leasing detail batch: eligible=%s batch=%s selected=%s total_selected=%s",
+                len(ranked),
+                index + 1,
+                len(batch),
+                len(cards.attempted) + len(batch),
+            )
+            await report_stage(OfferStage.LOADING_LISTINGS)
+            await cards.load_batch(results, batch, diagnostics, refresh=index == 0)
+            try:
+                offer = await _prepare_from_results(
+                    request,
+                    results,
+                    attempt,
+                    trim_review if attempt.trim_level == "maximum" else None,
                 )
-                for name, result in results.items()
-            ),
-        )
-        cards.merge(results, dict(zip(results, batches, strict=True)))
-        return len(keys)
+            except NoPreparedOffer as error:
+                failure = error
+                continue
+            if offer:
+                return offer
+        return None
 
     for attempt in offer_search_attempts(filters):
         results = await _search_marketplaces(
@@ -783,19 +772,12 @@ async def prepare_offer(
             diagnostics=diagnostics,
             provider_factory=provider_factory,
         )
-        loaded = await load_batch(results, attempt)
         if offer := await try_results(results, attempt):
             return offer
-        if loaded == MAX_DETAIL_CANDIDATES and len(attempted_details) < max_details:
-            additional = await load_batch(results, attempt)
-            if additional and (offer := await try_results(results, attempt)):
-                return offer
         if "codex" not in results or not photo_color_requirements(attempt).interior.requested:
             continue
         provider, _ = results["codex"]
         if not isinstance(provider, SupplementalSearchProvider):
-            continue
-        if len(attempted_details) >= max_details:
             continue
         await report_stage(OfferStage.SEARCHING)
         try:
@@ -805,9 +787,12 @@ async def prepare_offer(
             continue
         if new_listings:
             supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
-            await load_batch(supplemental, attempt)
             if offer := await try_results(supplemental, attempt):
                 return offer
+    if request.cards.load_failed and not request.cards.details:
+        raise OfferPreparationError(
+            "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
+        )
     if failure:
         raise failure
     return None

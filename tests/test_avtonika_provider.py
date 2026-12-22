@@ -60,6 +60,16 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
     assert params["source"] == "avito.ru" and params["sort"] == "time_desc"
 
 
+async def test_avtonika_keeps_later_candidates_for_offer_batches() -> None:
+    """Карточки после первых двадцати доступны для проверки цены КП и ссылок из письма."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        return_value={"count": 24, "ads": [ad(str(i), 500 + i) for i in range(24)]},
+    )
+    cars = await provider.search(CarSearchFilters(limit=22))
+    assert [car.external_id for car in cars] == [str(i) for i in range(22)]
+
+
 @pytest.mark.parametrize(
     ("status", "description", "accepted"),
     [
@@ -68,6 +78,20 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
         ("alive", "Под заказ, ранее был в наличии", False),
         ("alive", "Не в наличии", False),
         ("alive", "Автомобиль", False),
+        ("alive", "Машина находится на нашей площадке", True),
+        ("alive", "Автомобиль на складе в Москве", True),
+        ("alive", "Авто уже в нашем автосалоне", True),
+        ("alive", "Готов к выдаче сегодня", True),
+        ("alive", "Не готов к выдаче", False),
+        ("alive", "Будет готов к выдаче через месяц", False),
+        ("alive", "В наличии — нет", False),
+        ("alive", "Автомобиль на складе в Китае", False),
+        ("alive", "Запчасти на складе", False),
+        ("alive", "В наличии нет, привезём", False),
+        ("alive", "В наличии, но в резерве", False),
+        ("alive", "Готов к выдаче, пока в пути", False),
+        ("alive", "Готов к выдаче под-заказ", False),
+        ("alive", "Авто на нашей площадке, продано", False),
     ],
 )
 async def test_detail_requires_active_ad_and_confirmed_stock(
@@ -169,7 +193,7 @@ async def test_closed_and_order_only_are_not_loading_errors() -> None:
     cards = _OfferCards()
     diagnostics = OfferDiagnostics()
     batch = await cards.fetch(
-        provider.name, results, filters, diagnostics, frozenset(), asyncio.Semaphore(2),
+        provider.name, results, diagnostics, asyncio.Semaphore(2),
     )
     cards.merge({provider.name: results}, {provider.name: batch})
     assert not cards.details

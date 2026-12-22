@@ -150,15 +150,38 @@ def _listing(ad: AvtonikaAd) -> CarListing:
     )
 
 
+_UNAVAILABLE = re.compile(
+    r"\b(?:(?:нет|не|был[аои]?|будет)\s+в\s+наличии|в\s+наличии\s+(?:нет|не\s+будет)"
+    r"|ожидается|в\s+(?:пути|дороге|транзите|резерве|брони)|забронирован[аоы]?"
+    r"|(?:автомобиль|авто|машина|в\s+наличии)\s+отсутствует"
+    r"|снят[аоы]?\s+с\s+продажи|на\s+брони"
+    r"|заказн(?:ой|ая|ые)|привез[её]м"
+    r"|(?:не|нет|будет|был[ао]?)\s+(?:готов[аоы]?|на\s+складе|в\s+(?:авто)?салоне)"
+    r"|готов[ао]?\s+к\s+(?:выдаче|передаче)\s+(?:через|после|будет)"
+    r"|в\s+наличии\s*[-–—:]\s*нет"
+    r"|на\s+(?:нашем\s+)?складе\s+нет"
+    r"|(?:на\s+(?:нашем\s+)?складе|в\s+наличии|у\s+дилера)\s+"
+    r"в\s+(?:китае|корее|оаэ|японии|германии))\b",
+    re.I,
+)
+_IN_STOCK = re.compile(
+    r"\b(?:в\s+наличии|готов[ао]?\s+к\s+(?:выдаче|передаче)"
+    r"|(?:автомобиль|авто|машина|а/м)\s+(?:уже\s+)?(?:находится\s+|стоит\s+)?"
+    r"(?:на\s+(?:нашем\s+)?складе|на\s+(?:нашей\s+)?площадке"
+    r"|в\s+(?:нашем\s+)?(?:авто)?салоне|у\s+дилера))\b",
+    re.I,
+)
+
+
 def _require_stock(text: str) -> None:
     """Различает явный отказ и отсутствие подтверждения наличия у продавца."""
     if re.search(r"\bпродан[аоы]?\b", text, re.I):
         raise ListingExcluded("В описании указано, что автомобиль продан.")
-    if re.search(r"\b(?:под|на)\s+заказ\b", text, re.I):
+    if re.search(r"\b(?:под|на)[\s-]+заказ\b", text, re.I):
         raise ListingExcluded("В описании указана поставка под заказ.")
-    if re.search(r"\b(?:(?:нет|не)\s+в\s+наличии|ожидается|в\s+пути)\b", text, re.I):
+    if _UNAVAILABLE.search(text):
         raise ListingExcluded("По описанию автомобиль недоступен из наличия.")
-    if not re.search(r"\bв\s+наличии\b", text, re.I):
+    if not _IN_STOCK.search(text):
         raise ListingExcluded("Объявление активно, но наличие автомобиля не подтверждено.")
 
 
@@ -207,7 +230,7 @@ class AvtonikaProvider:
             raise ProviderUnavailable("Автоника: ошибка получения данных") from exc
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Отбирает до 20 дешёвых карточек из первых 100 свежих результатов Авито."""
+        """Возвращает до запрошенного лимита из первых 100 свежих результатов Авито."""
         if filters.countries and "RU" not in filters.countries:
             return []
         params = _search_params(filters)
@@ -251,10 +274,9 @@ class AvtonikaProvider:
             if offset + len(response.ads) >= response.count or len(response.ads) < limit:
                 break
         found.sort(key=lambda listing: listing.price)
-        log.info(
-            "Автоника: найдено подходящих карточек=%s, отобрано=%s", len(found), min(20, len(found))
-        )
-        return found[: min(20, filters.limit)]
+        selected = found[:filters.limit]
+        log.info("Автоника: найдено подходящих карточек=%s, отобрано=%s", len(found), len(selected))
+        return selected
 
     async def get_listing(self, listing_id: str) -> CarListing:
         """Проверяет, что объявление активно и автомобиль явно указан в наличии."""

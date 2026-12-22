@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from app.domain.errors import ListingExcluded
+from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.publication import is_recent_publication
@@ -22,10 +22,12 @@ from app.providers.base import (
 )
 from app.providers.browser_profile import detail_timeout
 from app.providers.registry import detail_batch
+from app.quotes.links import resolve_link
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
     SEARCH_RECENT_DAYS,
     LeasingCandidate,
+    VatStatus,
     color_priority,
     final_price,
     listing_rejections,
@@ -36,10 +38,7 @@ from app.services.leasing_selection import (
     score_listing,
     use_default_color_priority,
 )
-from app.services.marketplace_search import (
-    OfferPreparationError,
-    SearchResult,
-)
+from app.services.marketplace_search import SearchResult
 from app.services.offer_diagnostics import (
     OfferDiagnostics,
     describe_filter_rejection,
@@ -135,16 +134,38 @@ def _outside_production_year(listing: CarListing, filters: CarSearchFilters) -> 
     )
 
 
+def _listing_key(url: str | None) -> tuple[str, str] | None:
+    """Сверяет объявления по площадке и публичному ID, включая выдачу Автоники."""
+    if not url:
+        return None
+    try:
+        platform, canonical = resolve_link(re.sub(r"^http://", "https://", url, flags=re.I))
+    except InvalidListing:
+        return None
+    slug = canonical.rstrip("/").rsplit("/", 1)[-1]
+    return platform, slug.rsplit("_", 1)[-1] if platform == "avito" else slug
+
+
+def _reference_keys(text: str) -> set[tuple[str, str]]:
+    """Распознаёт ссылки из письма без сетевых обращений по присланным адресам."""
+    return {
+        key
+        for url in re.findall(r"""https?://[^\s<>"']+""", text, re.I)
+        if (key := _listing_key(url.rstrip(".,;:!?)]}»"))) is not None
+    }
+
+
 def _prioritize_details(
     results: dict[str, SearchResult],
     filters: CarSearchFilters,
     diagnostics: OfferDiagnostics,
     excluded_sellers: frozenset[str] = frozenset(),
     *,
-    limit: int = MAX_DETAIL_CANDIDATES,
+    vat: Decimal = Decimal(0),
+    markup: Decimal = Decimal(0),
     excluded_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
-    """Даёт приоритет подтверждённому модельному году, затем меньшей цене."""
+    """Сортирует подходящую выдачу по модельному году и оценке цены КП."""
     available: dict[tuple[str, str], tuple[Provider, CarListing]] = {}
     for provider, listings in results.values():
         for listing in listings:
@@ -189,17 +210,45 @@ def _prioritize_details(
                 diagnostics.observe(listing, reason="Цена объявления выше бюджета.")
                 continue
             available[key] = provider, listing
-    ranked = sorted(
-        available.values(),
-        key=lambda item: (
-            not matches_model_year(item[1], filters),
-            filters.model_year is not None and not matches_mercedes_diesel(item[1], filters),
-            item[1].price,
-            item[1].source,
-            item[1].external_id,
-        ),
-    )
-    return ranked[:limit]
+
+    def priority(
+        item: tuple[Provider, CarListing],
+    ) -> tuple[bool, bool, bool, Decimal, bool, str, str]:
+        """Оставляет шанс уточнить НДС даже при предварительном превышении бюджета."""
+        car = item[1]
+        status = listing_vat(car)
+        price = final_price(LeasingCandidate(car, status, Decimal(0)), vat, markup)
+        return (
+            filters.budget_rub is not None and price > filters.budget_rub,
+            not matches_model_year(car, filters),
+            filters.model_year is not None and not matches_mercedes_diesel(car, filters),
+            price,
+            status != VatStatus.INCLUDED,
+            car.source,
+            car.external_id,
+        )
+
+    return sorted(available.values(), key=priority)
+
+
+def _detail_batches(
+    ranked: list[tuple[Provider, CarListing]],
+    text: str,
+) -> Iterator[list[tuple[Provider, CarListing]]]:
+    """Проверяет примеры клиента отдельно перед остальными партиями текущей выдачи."""
+    references = _reference_keys(text)
+    examples, others = [], []
+    for item in ranked:
+        if references and _listing_key(item[1].source_url) in references:
+            examples.append(item)
+        else:
+            others.append(item)
+    for group in (examples, others):
+        for start in range(0, len(group), MAX_DETAIL_CANDIDATES):
+            yield group[start:start + MAX_DETAIL_CANDIDATES]
+    if not ranked:
+        # При расширении условий проверяем уже загруженные карточки даже без новых.
+        yield []
 
 
 @dataclass(frozen=True)
@@ -483,33 +532,51 @@ class _OfferCards:
     providers: dict[tuple[str, str], Provider] = field(default_factory=dict)
     examined: set[tuple[str, str, bool]] = field(default_factory=set)
     analyzed: set[tuple[str, str]] = field(default_factory=set)
+    attempted: set[tuple[str, str]] = field(default_factory=set)
     load_failed: bool = False
+
+    async def load_batch(
+        self,
+        results: dict[str, SearchResult],
+        batch: list[tuple[Provider, CarListing]],
+        diagnostics: OfferDiagnostics,
+        *,
+        refresh: bool,
+    ) -> None:
+        """Объединяет новые карточки и обновления из выдачи без повторной загрузки."""
+        names = {id(provider): name for name, (provider, _) in results.items()}
+        selected: dict[str, list[CarListing]] = {name: [] for name in results}
+        for provider, car in batch:
+            selected[names[id(provider)]].append(car)
+            self.attempted.add((car.source, car.external_id))
+        limit = asyncio.Semaphore(3)
+        loaded = await asyncio.gather(
+            *(
+                self.fetch(name, (provider, selected[name]), diagnostics, limit)
+                for name, (provider, _) in results.items()
+            ),
+        )
+        batches = dict(zip(results, loaded, strict=True))
+        if refresh:
+            for name, (_, listings) in results.items():
+                batches[name].extend(
+                    car for car in listings
+                    if car.source == name and car.extra.get("details_fetched_at")
+                    and (name, car.external_id) in self.details
+                )
+        self.merge(results, batches)
 
     async def fetch(
         self,
         name: str,
         result: SearchResult,
-        filters: CarSearchFilters,
         diagnostics: OfferDiagnostics,
-        excluded_sellers: frozenset[str],
         limit: asyncio.Semaphore,
-        selected_keys: frozenset[tuple[str, str]] | None = None,
     ) -> list[CarListing]:
-        """Читает источник сразу после выдачи, не занимая слоты ожиданием своей очереди."""
+        """Читает уже отобранные карточки в пределах общего лимита параллелизма."""
         provider, listings = result
-        updates = [
-            car for car in listings
-            if car.source == name and car.extra.get("details_fetched_at")
-            and (name, car.external_id) in self.details
-        ]
-        unseen = [
-            car for car in listings
-            if (car.source, car.external_id) not in self.details
-            and (selected_keys is None or (car.source, car.external_id) in selected_keys)
-        ]
-        pending = _prioritize_details(
-            {name: (provider, unseen)}, filters, diagnostics, excluded_sellers,
-        )
+        if not listings:
+            return []
         local = asyncio.Semaphore(1 if name in {"auto_ru", "avito"} else 2)
 
         async def fetch_one(listing: CarListing) -> CarListing | None:
@@ -527,8 +594,8 @@ class _OfferCards:
             return detail
 
         async with detail_batch(provider):
-            loaded = await asyncio.gather(*(fetch_one(item) for _, item in pending))
-        return updates + [item for item in loaded if item is not None]
+            loaded = await asyncio.gather(*(fetch_one(item) for item in listings))
+        return [item for item in loaded if item is not None]
 
     def _replace(self, detail: CarListing) -> None:
         """Сбрасывает выводы по старой версии, включая причины пропуска при расширении."""
@@ -598,11 +665,6 @@ class _OfferCards:
                 self._replace(detail)
                 if detail.source == name:
                     self.providers[key] = provider
-
-        if self.load_failed and not self.details:
-            raise OfferPreparationError(
-                "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
-            )
 
     def available(
         self,

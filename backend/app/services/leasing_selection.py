@@ -389,6 +389,20 @@ def _matches_model(listing: CarListing, requested_model: str, modification: str 
     )
 
 
+def matches_mercedes_diesel(listing: CarListing, filters: CarSearchFilters) -> bool:
+    """Сверяет дизельный индекс Mercedes по заголовку с раздельной или слитной буквой d."""
+    if listing.brand != "Mercedes-Benz" or filters.brand != listing.brand:
+        return False
+    family = model_comparison_key(filters.brand, filters.model or "")
+    if family not in {"g", "gle"}:
+        return False
+    badge = re.fullmatch(rf"(?:{family}[\s-]*)?(\d{{3}})\s*d", filters.modification or "", re.I)
+    if not badge:
+        return False
+    pattern = rf"(?<!\w)(?:{family}[\s-]*)?{badge[1]}\s*d(?!\w)"
+    return re.search(pattern, listing.title, re.I) is not None
+
+
 def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
     """Сверяет рестайлинг по названию карточки и данным о поколении."""
     labels = generation_labels(listing)
@@ -469,6 +483,7 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
         if (
             not re.search(r"(?<!\w)" + badge + r"(?!\w)", text)
             and not split_match
+            and not matches_mercedes_diesel(listing, filters)
             and not _bmw_x3_long_30l(listing, modification)
         ):
             yield "modification"

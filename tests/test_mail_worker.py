@@ -335,7 +335,11 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_engine_catalog")
-async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("timeout_first", [False, True])
+async def test_mail_search_uses_subject_and_body(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_first: bool,
+) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(
         incoming(11),
@@ -344,7 +348,8 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
     )
     claim = ClaimedMail(message, VALIDITY, uuid4())
     classifier = AsyncMock()
-    classifier.complete.return_value = '{"kind": "request"}'
+    answer = '{"kind": "request"}'
+    classifier.complete.side_effect = [TimeoutError(), answer] if timeout_first else [answer]
     extractor = AsyncMock()
     extractor.complete.return_value = (
         '{"brand": "Aston Martin", "model": "DBX", "vat_required": true, '
@@ -375,6 +380,23 @@ async def test_mail_search_uses_subject_and_body(monkeypatch: pytest.MonkeyPatch
     assert filters.vat_required
     assert filters.preferences == "Новый или небольшой пробег"
     assert filters.search_request == prompt
+
+
+async def test_classifier_deadlines_allow_manual_decision() -> None:
+    """После двух тайм-аутов оператор может подтвердить заявку без автоматического ответа."""
+    claim = ClaimedMail(incoming(11), VALIDITY, uuid4())
+    classifier = AsyncMock()
+    classifier.complete.side_effect = [TimeoutError(), TimeoutError()]
+    processing = worker.MailProcessing(
+        Settings(_env_file=None),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        classifier,
+    )
+    store = Mock(spec=MailStore)
+    await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
+    store.set_category.assert_awaited_once_with(claim, "uncertain")
+    assert store.finish_message.await_args.args[1] == "classification_uncertain"
+    store.queue_reply.assert_not_awaited()
 
 
 @pytest.mark.asyncio

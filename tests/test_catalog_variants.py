@@ -241,3 +241,32 @@ def test_unique_catalog_routes(catalog: str) -> None:
             model = ast.literal_eval(key)
             assert model not in routes, (model, routes.get(model), ast.unparse(value))
             routes[model] = ast.unparse(value)
+
+
+def test_prado_series_routes_and_generation_evidence() -> None:
+    """Поиск Prado 250 идёт по каталогу Prado и не принимает другое поколение."""
+    filters = resolve_catalog_model(
+        CarSearchFilters(brand="Toyota", model="Land Cruiser Prado 250 Series"),
+    )
+    assert catalog_search_path(filters, "auto_ru") == "toyota/land_cruiser_prado/23669252"
+    assert catalog_search_path(filters, "drom") == "toyota/land_cruiser_prado/generation5"
+    car = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand="Toyota",
+        model="Land Cruiser Prado",
+        title="Toyota Land Cruiser Prado 250 Series",
+        price=10_990_000,
+        country="RU",
+        currency="RUB",
+    )
+    assert score_listing(car, filters) is not None
+    assert score_listing(car.model_copy(update={"title": "Prado 150 Series"}), filters) is None
+    drom = car.model_copy(
+        update={
+            "source": "drom",
+            "title": "Prado",
+            "extra": {"attributes": {"Поколение": "5 поколение"}},
+        },
+    )
+    assert score_listing(drom, filters) is not None

@@ -86,6 +86,10 @@ def _suffix_number(value: str, entries: tuple[Generation, ...]) -> int | None:
 
 def split_generation(brand: str, model: str) -> tuple[str, Generation | None]:
     """Отделяет от полного имени только известное для этой модели поколение."""
+    if brand == "Toyota" and re.fullmatch(
+        r"(?:Land\s+Cruiser\s+)?Prado\s+(?:J?250)(?:\s+Series)?", model, re.I,
+    ):
+        model = "Land Cruiser Prado J250"
     if brand == "Mercedes-Benz":
         # Нормализация модели может объединить буквы с индексом, например GLE 167 → GLE167.
         suffix = re.fullmatch(

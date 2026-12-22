@@ -11,6 +11,7 @@ from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
     ProviderUnavailable,
+    matches,
 )
 from app.providers.model_identity import is_catalog_variant, resolve_catalog_model
 
@@ -55,6 +56,14 @@ async def search_with_engine(
         if exc.status_code != 404:
             raise
         results = []
+    if not query.model and filters.model:
+        # Поиск по мощности охватывает всю марку. Чужие модели занимают лимит карточек.
+        identity = CarSearchFilters(
+            brand=filters.brand,
+            model=filters.model,
+            modification=filters.modification,
+        )
+        results = [car for car in results if matches(car, identity, allow_missing=True)]
     badge = filters.modification or filters.model or ""
     key = re.sub(r"[\s_-]+", "", badge.casefold())
     if results and (

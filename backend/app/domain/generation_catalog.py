@@ -25,6 +25,7 @@ class Generation:
 
 
 _GENERATIONS: dict[tuple[str, str], tuple[Generation, ...]] = {
+    ("Toyota", "Land Cruiser Prado"): (Generation(5, ("J250", "250 SERIES"), (23669252,)),),
     ("BMW", "X5"): (
         Generation(5, ("G65",), (25069841,)),
         Generation(4, ("G05", "G18"), (21307931, 23510867)),

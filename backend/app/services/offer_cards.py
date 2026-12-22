@@ -30,6 +30,7 @@ from app.services.leasing_selection import (
     final_price,
     listing_rejections,
     listing_vat,
+    matches_mercedes_diesel,
     matches_required_evidence,
     preference_score,
     score_listing,
@@ -143,7 +144,7 @@ def _prioritize_details(
     limit: int = MAX_DETAIL_CANDIDATES,
     excluded_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
-    """Выбирает самые дешёвые карточки всех источников для подробной проверки."""
+    """Даёт приоритет подтверждённому модельному году, затем меньшей цене."""
     available: dict[tuple[str, str], tuple[Provider, CarListing]] = {}
     for provider, listings in results.values():
         for listing in listings:
@@ -190,7 +191,13 @@ def _prioritize_details(
             available[key] = provider, listing
     ranked = sorted(
         available.values(),
-        key=lambda item: (item[1].price, item[1].source, item[1].external_id),
+        key=lambda item: (
+            not matches_model_year(item[1], filters),
+            filters.model_year is not None and not matches_mercedes_diesel(item[1], filters),
+            item[1].price,
+            item[1].source,
+            item[1].external_id,
+        ),
     )
     return ranked[:limit]
 

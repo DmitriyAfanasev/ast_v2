@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock
 from app.domain.photo_colors import photo_color_requirements
-from app.domain.request_fallbacks import restore_request_color_and_year
+from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.llm.engine_lookup import lookup_engine
@@ -29,6 +29,7 @@ from app.providers.registry import get_provider, request_providers
 from app.quotes.ports import Cache
 from app.services.equipment_reference_cache import save_equipment_reference
 from app.services.leasing_selection import (
+    NEW_CAR_MAX_MILEAGE_KM,
     LeasingCandidate,
     apply_mileage_default,
     final_price,
@@ -125,6 +126,7 @@ async def _extract_filters(
         filters = await _request_parameters(text, settings, cache)
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
+    filters = restore_listing_reference(filters, NEW_CAR_MAX_MILEAGE_KM)
     filters = apply_mileage_default(resolve_catalog_model(filters))
     filters = restore_request_color_and_year(filters, datetime.now().year)
     log.info(
@@ -738,21 +740,42 @@ async def prepare_offer(
             return None
 
     detail_limit = asyncio.Semaphore(3)
-    batches: dict[str, list[CarListing]] = {}
     attempted_details: set[tuple[str, str]] = set()
+    # Модельный год часто указан только в описании, доступном после загрузки.
+    max_details = MAX_DETAIL_CANDIDATES * (2 if filters.model_year is not None else 1)
 
-    async def fetch_cards(
-        name: str,
-        result: SearchResult,
-        selected_keys: frozenset[tuple[str, str]],
-    ) -> None:
-        """Загружает только карточки, выбранные по общей цене всех площадок."""
-        batches[name] = await cards.fetch(
-            name, result, attempt, diagnostics, excluded_sellers, detail_limit, selected_keys,
+    async def load_batch(results: dict[str, SearchResult], attempt: CarSearchFilters) -> int:
+        """Загружает до 15 новых карточек, учитывая общий лимит всех попыток и источников."""
+        selected = _prioritize_details(
+            results,
+            attempt,
+            diagnostics,
+            excluded_sellers,
+            limit=min(MAX_DETAIL_CANDIDATES, max_details - len(attempted_details)),
+            excluded_keys=frozenset(attempted_details),
         )
+        keys = frozenset((car.source, car.external_id) for _, car in selected)
+        attempted_details.update(keys)
+        log.info(
+            "Leasing detail shortlist: found=%s selected=%s total_selected=%s limit=%s",
+            sum(len(listings) for _, listings in results.values()),
+            len(keys),
+            len(attempted_details),
+            max_details,
+        )
+        await report_stage(OfferStage.LOADING_LISTINGS)
+        batches = await asyncio.gather(
+            *(
+                cards.fetch(
+                    name, result, attempt, diagnostics, excluded_sellers, detail_limit, keys,
+                )
+                for name, result in results.items()
+            ),
+        )
+        cards.merge(results, dict(zip(results, batches, strict=True)))
+        return len(keys)
 
     for attempt in offer_search_attempts(filters):
-        batches.clear()
         results = await _search_marketplaces(
             names,
             attempt,
@@ -760,36 +783,19 @@ async def prepare_offer(
             diagnostics=diagnostics,
             provider_factory=provider_factory,
         )
-        selected = _prioritize_details(
-            results,
-            attempt,
-            diagnostics,
-            excluded_sellers,
-            limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
-            excluded_keys=frozenset(attempted_details),
-        )
-        selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
-        log.info(
-            "Leasing detail shortlist: found=%s selected=%s total_selected=%s limit=%s",
-            sum(len(listings) for _, listings in results.values()),
-            len(selected_keys),
-            len(attempted_details) + len(selected_keys),
-            MAX_DETAIL_CANDIDATES,
-        )
-        attempted_details.update(selected_keys)
-        await report_stage(OfferStage.LOADING_LISTINGS)
-        await asyncio.gather(
-            *(fetch_cards(name, result, selected_keys) for name, result in results.items())
-        )
-        cards.merge(results, batches)
+        loaded = await load_batch(results, attempt)
         if offer := await try_results(results, attempt):
             return offer
+        if loaded == MAX_DETAIL_CANDIDATES and len(attempted_details) < max_details:
+            additional = await load_batch(results, attempt)
+            if additional and (offer := await try_results(results, attempt)):
+                return offer
         if "codex" not in results or not photo_color_requirements(attempt).interior.requested:
             continue
         provider, _ = results["codex"]
         if not isinstance(provider, SupplementalSearchProvider):
             continue
-        if len(attempted_details) >= MAX_DETAIL_CANDIDATES:
+        if len(attempted_details) >= max_details:
             continue
         await report_stage(OfferStage.SEARCHING)
         try:
@@ -799,23 +805,9 @@ async def prepare_offer(
             continue
         if new_listings:
             supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
-            selected = _prioritize_details(
-                supplemental,
-                attempt,
-                diagnostics,
-                excluded_sellers,
-                limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
-                excluded_keys=frozenset(attempted_details),
-            )
-            selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
-            attempted_details.update(selected_keys)
-            await report_stage(OfferStage.LOADING_LISTINGS)
-            await fetch_cards("codex", (provider, new_listings), selected_keys)
-            cards.merge({"codex": (provider, new_listings)}, batches)
-        if new_listings and (
-            offer := await try_results({"codex": (provider, new_listings)}, attempt)
-        ):
-            return offer
+            await load_batch(supplemental, attempt)
+            if offer := await try_results(supplemental, attempt):
+                return offer
     if failure:
         raise failure
     return None

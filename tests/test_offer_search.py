@@ -937,3 +937,66 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
     assert "id=bad-photo url=https://example.com/2 rejected: no verified front photo" in caplog.text
     assert "'downloaded_unique': 0" in caplog.text
     assert "listings filtered by the marketplace are not individually visible" in caplog.text
+
+
+async def test_model_year_in_description_after_first_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет вторую партию и не подменяет модельный год календарным или индексом мотора."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="G-Class",
+        year_from=2026,
+        model_year=2027,
+        modification="G 450d",
+        restyling="any",
+    )
+    cars = [
+        CarListing(
+            source="auto_ru",
+            external_id=str(index),
+            source_url=f"https://example.com/{index}",
+            brand="Mercedes-Benz",
+            model="G-Class",
+            title="Mercedes-Benz G-Класс 450 d III (W465) Рестайлинг",
+            year=2026,
+            price=23_000_000 + index,
+            currency="RUB",
+            country="RU",
+            photos=["https://example.com/photo.jpg"],
+            equipment=["Подогрев сидений"],
+        )
+        for index in range(17)
+    ]
+    details = {car.external_id: car for car in cars}
+    winner = cars[-1].model_copy(
+        update={"description_original": "Выпуск 2026, 2027 модельный год. Капот без петель."},
+    )
+    details["16"] = winner
+    details["15"] = winner.model_copy(
+        update={
+            "external_id": "15",
+            "source_url": cars[15].source_url,
+            "title": "Mercedes-Benz G-Класс 400 d Рестайлинг",
+        },
+    )
+    provider = AsyncMock()
+    provider.search.return_value = cars
+    provider.get_listing.side_effect = details.__getitem__
+    monkeypatch.setattr(
+        "app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.analyze_listing",
+        AsyncMock(side_effect=lambda car, client: (car, VatStatus.UNKNOWN)),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"photo"]),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    offer = await prepare_offer(
+        "G 450d 2027 модельный год",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+        provider_factory=lambda name: provider,
+    )
+    assert offer == PreparedOffer(b"pdf", winner.source_url)

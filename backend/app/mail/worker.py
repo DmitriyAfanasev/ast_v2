@@ -305,6 +305,19 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
             await mark_processed_read(store, mailbox, uid, validity)
 
 
+async def _classify_with_retry(message: IncomingMail, classifier: CompletionClient) -> MailKind:
+    """Повторяет классификацию после тайм-аута и оставляет решение оператору при втором сбое."""
+    try:
+        return await classify_mail(message.subject, message.text, classifier)
+    except TimeoutError:
+        log.warning("Истёк срок классификации письма, повторяем один раз")
+    try:
+        return await classify_mail(message.subject, message.text, classifier)
+    except TimeoutError:
+        log.warning("Повторная классификация не завершилась в срок, нужна проверка")
+        return MailKind.UNCERTAIN
+
+
 async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailProcessing) -> bool:
     """Классифицирует письмо и завершает обращения, не требующие поиска."""
     message = claim.message
@@ -319,7 +332,7 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
     elif claim.confirmed_request:
         kind = MailKind.REQUEST
     else:
-        kind = await classify_mail(message.subject, message.text, processing.classifier)
+        kind = await _classify_with_retry(message, processing.classifier)
     if not claim.confirmed_request or kind != MailKind.REQUEST:
         await store.set_category(claim, kind.value)
     if kind != MailKind.REQUEST:

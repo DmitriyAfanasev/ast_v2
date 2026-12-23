@@ -139,6 +139,140 @@ async def test_profiles_and_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             await inbox.close()
 
 
+AUTO_CHAT = """
+<!doctype html><meta charset="utf-8">
+<button onclick="showPanel()">Сообщения</button>
+<div hidden class="Modal_visible" style="position:fixed;inset:0">
+  <button class="AdminsMarketingPopup__mainButton-abc">Опрос</button>
+</div>
+<main hidden class="ChatApp__inner-root ChatApp_visible-ab12">
+  <section data-testid="chat-list-root">
+    <div class="ChatListTabs-tab">Поддержка</div><div class="AiChatPreview-ai">Помощник</div>
+    <div class="ChatSnippet2-abc01" onclick="openChat(this)">
+      <img class="ChatSnippet2__thumbImage-01" src="https://images.test/car.jpg?size=56">
+      <div class="ChatSnippet2__userName-42">Салон</div>
+      <div class="ChatSnippet2__date-date">12:30</div>
+      <span class="ChatSnippet2__mmm-a_b">Kia Rio</span>
+      <span class="ChatSnippet2__price-04">Цена по запросу</span>
+      <div class="ChatSnippet2__message-05">В наличии</div>
+    </div>
+  </section>
+  <section class="ChatApp__right-r" hidden>
+    <a class="ChatHeadUserInfo-a" href="/seller/42/">
+      <div class="ChatHeadUserInfo__name-b">Салон</div>
+    </a>
+    <a class="ChatOfferCard-c" href="/cars/used/sale/kia/rio/42/">
+      <img class="ChatOfferCard__image-d" src="https://images.test/car.jpg?size=96">
+      <div class="ChatOfferCard__title-e">Kia Rio, 2021</div>
+    </a>
+    <div class="ChatMessages-history">
+      <div class="ChatMessage-1 ChatMessage_received-2">
+        <div class="ChatMessage__text-x">В наличии</div>
+        <span class="ChatMessage__time-y">12:30</span>
+      </div>
+    </div>
+    <div data-testid="chat-input-root">
+      <textarea class="ChatInput__textarea-input" oninput="toggle()"></textarea>
+      <span hidden class="ChatInput__sendButton-123" onclick="reply()">Отправить</span>
+    </div>
+  </section>
+</main>
+<script>
+function showPanel() {
+  const popup = document.querySelector('.Modal_visible');
+  if (popup) setTimeout(() => popup.hidden = false, 120);
+  else document.querySelector('main').hidden = false;
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') document.querySelector('.Modal_visible').remove();
+});
+function openChat(row) {
+  row.classList.add('ChatSnippet2_selected-yes');
+  document.querySelector('.ChatApp__right-r').hidden = false;
+}
+const editor = document.querySelector('textarea');
+function toggle() { document.querySelector('.ChatInput__sendButton-123').hidden = !editor.value; }
+function reply() {
+  const node = document.createElement('div');
+  node.className = 'ChatMessage-3 ChatMessage_sent-4';
+  node.innerHTML = '<div class="ChatMessage__text-t"></div>';
+  node.firstChild.innerText = editor.value;
+  document.querySelector('.ChatMessages-history').append(node);
+  document.querySelector('.ChatSnippet2__message-05').innerText = editor.value;
+  editor.value = '';
+  toggle();
+}
+</script>
+"""
+
+
+async def test_auto_ru_conversation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Читает новую панель Авто.ру и отменяет ответ при подмене ссылки или дублировании чата."""
+
+    async def route_page(route: Route) -> None:
+        """Подменяет главную страницу и блокирует обращения за картинками."""
+        if route.request.url == "https://auto.ru/":
+            await route.fulfill(content_type="text/html; charset=utf-8", body=AUTO_CHAT)
+        else:
+            await route.abort()
+
+    async with async_playwright() as pw:
+        launch = pw.chromium.launch_persistent_context
+
+        async def offline(profile: Path, **options: Any) -> BrowserContext:
+            """Открывает имитацию Авто.ру в изолированном профиле."""
+            options.update(headless=True, service_workers="block")
+            context = await launch(profile, **options)
+            await context.route("**/*", route_page)
+            return context
+
+        monkeypatch.setattr(pw.chromium, "launch_persistent_context", offline)
+        config = BrowserSettings.model_construct(executable=EXECUTABLE or "")
+        inbox = DesktopInbox(config, pw.chromium, tmp_path)
+        site = Site.AUTO_RU
+        try:
+            snapshot = await inbox.execute(Command(action="open", site=site))
+            context = inbox.windows[site].context
+            assert context
+            page = context.pages[0]
+            (row,) = next(a.threads for a in snapshot.accounts if a.site == site)
+            assert (row.title, row.subject, row.preview, row.time) == (
+                "Салон",
+                "Kia Rio",
+                "В наличии",
+                "12:30",
+            )
+            read = Command(action="read", site=site, thread=row.id)
+            dialog = (await inbox.execute(read)).dialog
+            assert dialog and dialog.revision
+            assert [(m.direction, m.text, m.time) for m in dialog.messages] == [
+                ("in", "В наличии", "12:30"),
+            ]
+            command = Command(
+                action="send",
+                site=site,
+                thread=row.id,
+                text="Цена с НДС?",
+                revision=dialog.revision,
+            )
+            delivered = await inbox.execute(command)
+            assert delivered.sent and delivered.dialog
+            assert delivered.dialog.messages[-1].direction == "out"
+            assert delivered.dialog.thread == row.id
+            command.revision = delivered.dialog.revision
+            await page.locator(".ChatHeadUserInfo-a").evaluate("a => a.href = '/seller/43/'")
+            assert not (await inbox.execute(command)).sent
+            await expect(page.locator("textarea")).to_have_value("")
+            await page.locator(".ChatOfferCard__image-d").evaluate("img => img.src = '/other.jpg'")
+            sync = Command(action="sync", site=site, thread=row.id)
+            assert (await inbox.execute(sync)).dialog is None
+            await page.locator(".ChatSnippet2-abc01").evaluate("e => e.after(e.cloneNode(true))")
+            duplicate = await inbox.execute(sync)
+            assert not next(a.threads for a in duplicate.accounts if a.site == site)
+        finally:
+            await inbox.close()
+
+
 async def test_drom_conversation(tmp_path: Path) -> None:
     """Считает только строки списка и запрещает ответ при расхождении адреса и выбора."""
     markup = """

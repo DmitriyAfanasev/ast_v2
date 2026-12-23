@@ -147,8 +147,26 @@ def locators(site: Site, settings: BrowserSettings) -> Selectors:
                 + ', form[data-marker="reply"] [data-marker="reply/sendMessage"]',
             )
         case Site.AUTO_RU:
+            base = Selectors(row=common)
+            fallback = common + ', .ChatListItem, .ChatList__item, a[href*="/chats/"]'
             defaults = Selectors(
-                row=common + ', .ChatListItem, .ChatList__item, a[href*="/chats/"]',
+                row='[data-testid="chat-list-root"] [class*="ChatSnippet2-"], '
+                + f'body:not(:has([data-testid="chat-list-root"])) :is({fallback})',
+                title=base.title + ', [class*="ChatSnippet2__userName-"]',
+                subject=base.subject + ', [class*="ChatSnippet2__mmm-"]',
+                preview=base.preview + ', [class*="ChatSnippet2__message-"]',
+                time=base.time + ', [class*="ChatSnippet2__date-"], [class*="ChatMessage__time-"]',
+                active=base.active + ', [class*="ChatSnippet2_selected-"]',
+                unread=base.unread
+                + ', [class*="ChatSnippet2_unread-"], [class*="ChatSnippet2__unread"]',
+                message=base.message + ', [class*="ChatMessages-"] [class*="ChatMessage-"]',
+                body=base.body + ', [class*="ChatMessage__text-"]',
+                out=base.out + ', [class*="ChatMessage_sent-"]',
+                incoming=base.incoming + ', [class*="ChatMessage_received-"]',
+                editor=base.editor
+                + ', [data-testid="chat-input-root"] textarea[class*="ChatInput__textarea-"]',
+                send=base.send
+                + ', [data-testid="chat-input-root"] [class*="ChatInput__sendButton-"]',
             )
         case Site.DROM:
             base = Selectors(row=common)

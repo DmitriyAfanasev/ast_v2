@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 
-from playwright.async_api import BrowserContext, BrowserType, Frame, Page
+from playwright.async_api import BrowserContext, BrowserType, Frame, Locator, Page
 from playwright.async_api import Error as BrowserError
 from playwright.async_api import TimeoutError as BrowserTimeout
 
@@ -37,6 +37,7 @@ class View(Account):
     """Дополняет список чатов локальным состоянием активного диалога."""
 
     document_id: float
+    recipient: str
     active: str
     messages: list[Message]
     writable: bool
@@ -60,6 +61,7 @@ class Reply:
     document_id: float
     url: str
     identity: str
+    recipient: str
     messages: list[Message]
     revision: str
 
@@ -91,8 +93,11 @@ class Window:
     async def open(self, chromium: BrowserType, directory: Path) -> None:
         """Открывает видимое окно входа или выводит существующий чат на передний план."""
         if self.context and self.context.pages:
-            frame, _ = await self._find()
-            await (frame.page if frame else self.context.pages[0]).bring_to_front()
+            frame, view = await self._find()
+            page = frame.page if frame else self.context.pages[0]
+            if self.site == Site.AUTO_RU and not frame and view and view.state == "unknown":
+                await self._open_inbox(page, page.url)
+            await page.bring_to_front()
             return
         await self.close()
         url = self.config.start_url(self.site)
@@ -115,7 +120,9 @@ class Window:
             stack.push_async_callback(context.close)
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(url, wait_until="commit", timeout=10000)
-            await self._open_inbox(page, url)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(16):
+                    await self._open_inbox(page, url)
             self.stack = stack.pop_all()
             self.context = context
             self.salt = token_urlsafe()
@@ -135,12 +142,36 @@ class Window:
         else:
             return
         with suppress(BrowserTimeout):
-            await menu.or_(page.locator(self.selectors["login"])).first.wait_for(
+            login = page.locator(f":is({self.selectors['login']}):visible")
+            await menu.or_(login).first.wait_for(
                 state="visible",
                 timeout=6500,
             )
-            if await menu.count() == 1 and is_site(self.site, page.url):
+            if await menu.count() != 1 or not is_site(self.site, page.url):
+                return
+            if self.site == Site.AUTO_RU:
+                await self._open_auto_ru_chats(page, menu)
+            else:
                 await menu.click(timeout=2600)
+
+    async def _open_auto_ru_chats(self, page: Page, menu: Locator) -> None:
+        """Дожидается панели и закрывает только рекламное окно, в том числе запоздалое."""
+        panel = page.locator('[data-testid="chat-list-root"]:visible')
+        promo = page.locator('.Modal_visible:has([class*="AdminsMarketingPopup__"]):visible')
+        if not await panel.count() and not await promo.count():
+            # Кнопка появляется раньше, чем Авто.ру подключает обработчик нажатия.
+            with suppress(BrowserTimeout):
+                await menu.click(timeout=3000)
+            with suppress(BrowserTimeout):
+                await panel.or_(promo).first.wait_for(state="visible", timeout=6500)
+        if not is_site(self.site, page.url):
+            return
+        modals = page.locator(".Modal_visible:visible")
+        if await promo.count() == 1 and await modals.count() == 1:
+            await page.keyboard.press("Escape")
+            await promo.wait_for(state="hidden", timeout=1400)
+        if not await panel.count() and not await modals.count() and is_site(self.site, page.url):
+            await menu.click(timeout=2600)
 
     async def show_listing(self, url: str) -> None:
         """Открывает автомобиль для первого обращения, не отправляя сообщений."""
@@ -284,6 +315,7 @@ class Window:
             or view.document_id != reply.document_id
             or frame.url != reply.url
             or identity != reply.identity
+            or view.recipient != reply.recipient
             or view.active != identity
             or reply.messages != view.messages
             or view.draft
@@ -297,6 +329,7 @@ class Window:
             "key": identity,
             "url": reply.url,
             "documentId": reply.document_id,
+            "recipient": reply.recipient,
             "channel": self._chat_identity(frame),
         }
         handle = await frame.evaluate_handle(DOM, {**args, "action": "prepare"})
@@ -320,7 +353,7 @@ class Window:
         for _ in range(12):
             await asyncio.sleep(0.3)
             updated = await self._view(frame)
-            if updated.active != identity:
+            if updated.active != identity or updated.recipient != reply.recipient:
                 break
             if (
                 updated.messages
@@ -366,6 +399,7 @@ class Window:
                 and previous.document_id == view.document_id
                 and previous.url == frame.url
                 and previous.identity == view.active
+                and previous.recipient == view.recipient
                 and previous.messages == view.messages
             ):
                 revision = previous.revision
@@ -376,6 +410,7 @@ class Window:
                 view.document_id,
                 frame.url,
                 view.active,
+                view.recipient,
                 view.messages,
                 revision,
             )

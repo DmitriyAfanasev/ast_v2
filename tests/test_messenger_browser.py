@@ -139,6 +139,79 @@ async def test_profiles_and_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             await inbox.close()
 
 
+async def test_drom_conversation(tmp_path: Path) -> None:
+    """Считает только строки списка и запрещает ответ при расхождении адреса и выбора."""
+    markup = """
+    <ul class="dialog-list">
+      <li><a class="dialog-list__link">
+        <div class="dialog-brief dialog-brief_selected" data-dialog-id="42">
+          <span class="bzr-dialog__message-dt">15:23</span>
+          <div class="dialog-brief__latest_msg">Цена с НДС?</div>
+          <div class="dialog-brief__interlocutor">Салон</div>
+        </div>
+      </a></li>
+    </ul>
+    <div data-dialog-id="42">
+      <div data-message-id="100" class="bzr-dialog__msg-container">
+        <div class="bzr-dialog__message bzr-dialog__message_out">
+          <div class="bzr-dialog__message-body">
+            <div class="bzr-dialog__message-meta"><span class="bzr-dialog__message-dt">15:23</span></div>
+            <div class="bzr-dialog__body-copy">Цена с НДС?</div>
+          </div>
+        </div>
+      </div>
+      <div data-message-id="101" class="bzr-dialog__msg-container">
+        <div class="bzr-dialog__message bzr-dialog__message_in">
+          <div class="bzr-dialog__message-body">
+            <div class="bzr-dialog__message-meta"><span class="bzr-dialog__message-dt">15:24</span></div>
+            <div class="bzr-dialog__body-copy">Уточним</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <form class="dialogForm">
+      <textarea class="bzr-dialog__panel-textarea"></textarea>
+      <button class="bzr-dialog__panel-submit" type="submit"></button>
+    </form>
+    """
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=EXECUTABLE, headless=True)
+        try:
+            context = await browser.new_context(service_workers="block")
+            page = await context.new_page()
+            await page.route(
+                "**/*",
+                lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=markup),
+            )
+            await page.goto("https://my.drom.ru/personal/messaging-modal/dialog-42")
+            inbox = DesktopInbox(BrowserSettings.model_construct(), pw.chromium, tmp_path)
+            inbox.windows[Site.DROM].context = context
+            snapshot = await inbox.execute(Command(action="sync"))
+            account = next(a for a in snapshot.accounts if a.site == Site.DROM)
+            (row,) = account.threads
+            assert (row.title, row.preview, row.time) == ("Салон", "Цена с НДС?", "15:23")
+            read = Command(action="read", site=Site.DROM, thread=row.id)
+            dialog = (await inbox.execute(read)).dialog
+            assert dialog and dialog.revision
+            assert [(m.direction, m.text) for m in dialog.messages] == [
+                ("out", "Цена с НДС?"),
+                ("in", "Уточним"),
+            ]
+            await page.evaluate("history.replaceState({}, '', 'dialog-43')")
+            stale = Command(
+                action="send",
+                site=Site.DROM,
+                thread=row.id,
+                text="Вопрос",
+                revision=dialog.revision,
+            )
+            result = await inbox.execute(stale)
+            assert not result.sent and result.dialog is None
+            await expect(page.locator("textarea")).to_have_value("")
+        finally:
+            await browser.close()
+
+
 async def test_avito_channel_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Сохраняет список при переходе в отдельный чат и блокирует подмену адресата."""
     listing = """

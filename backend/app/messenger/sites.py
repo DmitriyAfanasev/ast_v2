@@ -151,8 +151,21 @@ def locators(site: Site, settings: BrowserSettings) -> Selectors:
                 row=common + ', .ChatListItem, .ChatList__item, a[href*="/chats/"]',
             )
         case Site.DROM:
+            base = Selectors(row=common)
+            fallback = common + ', [data-ftid="chat-item"], a[href*="/dialog/"], a[href*="/chat/"]'
             defaults = Selectors(
-                row=common + ', [data-ftid="chat-item"], a[href*="/dialog/"], a[href*="/chat/"]',
-                empty=Selectors(row=common).empty + ", .emptyPersonal.emptyMessages",
+                row=".dialog-list .dialog-brief[data-dialog-id], "
+                + f"body:not(:has(.dialog-list)) :is({fallback})",
+                title=base.title + ", .dialog-brief__interlocutor",
+                preview=base.preview + ", .dialog-brief__latest_msg",
+                time=base.time + ", .bzr-dialog__message-dt",
+                empty=base.empty + ", .emptyPersonal.emptyMessages",
+                message=".bzr-dialog__msg-container > .bzr-dialog__message, "
+                + f"body:not(:has(.bzr-dialog__msg-container)) :is({base.message})",
+                body=base.body + ", .bzr-dialog__body-copy",
+                out=base.out + ", .bzr-dialog__message_out",
+                incoming=base.incoming + ", .bzr-dialog__message_in",
+                editor=base.editor + ", form.dialogForm textarea.bzr-dialog__panel-textarea",
+                send=base.send + ', form.dialogForm button.bzr-dialog__panel-submit[type="submit"]',
             )
     return Selectors.model_validate({**defaults.model_dump(), **settings.selectors.get(site, {})})

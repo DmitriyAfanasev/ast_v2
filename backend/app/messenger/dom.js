@@ -23,9 +23,14 @@
     const subject = part(row, s.subject);
     if (!title || !id || id.length > 512) return null;
     const identity = JSON.stringify([id, title, subject]);
-    const current = Boolean(path && path === location.pathname + location.search + location.hash);
+    const drom = location.origin === 'https://my.drom.ru' &&
+      row.matches('.dialog-list .dialog-brief[data-dialog-id]');
+    const current = drom
+      ? row.matches('.dialog-brief_selected') && /^\d+$/.test(row.dataset.dialogId) &&
+        location.pathname === '/personal/messaging-modal/dialog-' + row.dataset.dialogId
+      : Boolean(path && path === location.pathname + location.search + location.hash);
     return {
-      row, identity, current, link, marked: row.matches(s.active),
+      row, identity, current, link, drom, marked: !drom && row.matches(s.active),
       item: {
         id: identity, title, subject,
         preview: part(row, s.preview, 380) || lines.slice(1).join(' ').slice(0, 380),
@@ -59,7 +64,9 @@
   const send = one(document, s.send);
   const delayedSend = detail && editor?.matches('form[data-marker="reply"] textarea[data-marker="reply/input"]') &&
     one(editor.form, '[data-marker="reply/startVoiceRecord"]');
-  const writable = Boolean(editor && (send || delayedSend) && !editor.readOnly && !editor.disabled &&
+  const sameForm = !selected?.drom || (editor?.form?.matches('form.dialogForm') &&
+    send?.matches('.bzr-dialog__panel-submit') && send.form === editor.form);
+  const writable = Boolean(sameForm && editor && (send || delayedSend) && !editor.readOnly && !editor.disabled &&
     (editor.tagName === 'TEXTAREA' || editor.isContentEditable));
   if (action === 'prepare') {
     if (state !== 'ready' || !writable || selected?.identity !== key ||

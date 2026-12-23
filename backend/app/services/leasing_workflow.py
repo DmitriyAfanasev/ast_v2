@@ -10,7 +10,7 @@ from enum import Enum, auto
 from time import monotonic
 
 from app.core.config import Settings
-from app.documents.offer import proposal_features, render_offer
+from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock
 from app.domain.photo_colors import photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
@@ -75,12 +75,18 @@ from app.services.result_cache import AnalysisCache, read_result, result_key, sa
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True)
 class PreparedOffer:
-    """Готовый документ и ссылка на выбранное объявление."""
+    """Готовый документ с источником и данными об автомобиле и цене для отчёта."""
 
     pdf: bytes
     listing_url: str | None
+    vehicle: str | None = field(default=None, compare=False)
+    price_rub: Decimal | None = field(default=None, compare=False)
+    listing_price_rub: Decimal | None = field(default=None, compare=False)
+    listing_city: str | None = field(default=None, compare=False)
 
 
 class NoPreparedOffer(OfferPreparationError):
@@ -339,7 +345,16 @@ async def _render_candidate(
         raise OfferPreparationError(
             "Не удалось сформировать PDF коммерческого предложения."
         ) from exc
-    return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
+    vehicle = display_vehicle(chosen.listing)
+    name = f"{vehicle.make} {vehicle.model}"
+    return PreparedOffer(
+        pdf=pdf,
+        listing_url=chosen.listing.source_url or None,
+        vehicle=f"{name}, {vehicle.year}" if vehicle.year else name,
+        price_rub=total,
+        listing_price_rub=chosen.listing.price,
+        listing_city=chosen.listing.city,
+    )
 
 
 @dataclass(frozen=True)

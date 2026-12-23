@@ -17,6 +17,7 @@ from app.infra.models.role import Role
 from app.infra.models.role_permission import RolePermission
 from app.infra.models.seller_exclusion import SellerExclusionRow
 from app.infra.models.session import Session
+from app.infra.models.telegram_outbox import TelegramOutbox
 from app.infra.models.user import User
 from app.infra.models.user_role import UserRole
 from app.infra.models.verification_send import VerificationSend
@@ -39,6 +40,7 @@ __all__ = [
     "RolePermission",
     "SellerExclusionRow",
     "Session",
+    "TelegramOutbox",
     "User",
     "UserRole",
     "VerificationSend",

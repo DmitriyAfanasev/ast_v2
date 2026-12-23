@@ -1,5 +1,6 @@
 """Типизированные параметры приложения и инфраструктуры."""
 
+from datetime import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -68,10 +69,21 @@ class Settings(BaseSettings):
     mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_manual_search_chat_id: str = ""
+    telegram_reports_chat_id: str = ""
+    telegram_report_time: time = time(17)
+    telegram_report_timezone: str = "Europe/Samara"
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 
     company_contact: str = "AST Auto · demo@example.test"
+
+    @field_validator("telegram_report_time")
+    @classmethod
+    def local_report_time(cls, value: time) -> time:
+        """Принимает местное время без смещения, зона задаётся отдельно."""
+        if value.tzinfo is not None:
+            raise ValueError("Укажите местное время отчёта без часового пояса")
+        return value
 
     @field_validator("auth_public_url", mode="before")
     @classmethod

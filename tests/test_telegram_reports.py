@@ -1,0 +1,345 @@
+"""Проверки закрытой группы без обращений к Telegram и реальной почте."""
+
+import json
+import os
+from collections.abc import AsyncIterator
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+from unittest.mock import Mock
+from uuid import uuid4
+
+import httpx
+import pytest
+from app.infra.database import create_engine
+from app.infra.models import MailMessage, MailPendingOutgoing
+from app.infra.telegram import TelegramBot
+from app.mail.models import RESEND_UNCONFIRMED
+from app.mail.reports import ReportRow, daily_report, notification
+from app.mail.store import MailStore
+from app.mail.telegram import TelegramReports
+from app.mail.worker import send_queued_replies
+from app.services.mailbox import IncomingMail, Mailbox, MailSettings
+from pydantic import SecretStr
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+NOW = datetime(2032, 1, 3, 17, tzinfo=timezone(timedelta(hours=4)))
+URL = "https://auto.ru/cars/used/sale/123/?a=1&b=2"
+
+
+@pytest.mark.parametrize(
+    ("link", "chat", "topic"),
+    [
+        ("https://t.me/test_team/1", "@test_team", None),
+        ("https://t.me/test_team/7/13", "@test_team", 7),
+        ("https://t.me/c/1234567890/7", "-1001234567890", 7),
+    ],
+)
+async def test_bot_routes_topic_links(link: str, chat: str, topic: int | None) -> None:
+    """Направляет отчёт в общую тему, а ручной поиск в тему из ссылки на сообщение."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Проверяет параметры адресата в запросе Bot API."""
+        payload = json.loads(request.content)
+        assert payload["chat_id"] == chat
+        if topic is None:
+            assert "message_thread_id" not in payload
+        else:
+            assert payload["message_thread_id"] == topic
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        await TelegramBot(client, SecretStr("fake")).send(link, "Тест")
+
+
+def test_report_preserves_rows_and_escapes_untrusted_text() -> None:
+    """Длинная сводка сохраняет каждую заявку, не пропускает разметку и чужие ссылки."""
+    rows = [
+        ReportRow(
+            i,
+            "<b>Тема</b>",
+            "sent" if i <= 80 else "no_offer",
+            listing_url="https://external.example.org",
+            received_at=NOW - timedelta(minutes=i),
+        )
+        for i in range(1, 150)
+    ]
+    pages = daily_report(rows, NOW)
+    assert len(pages) > 1
+    assert all(len(page.encode("utf-16-le")) <= 8192 for page in pages)
+    assert all(page.count("<table") == page.count("</table>") for page in pages)
+    header = "<th>Авто</th><th>Город</th><th>Цена</th><th>Цена в КП</th><th>Статус</th>"
+    assert all(header in page for page in pages)
+    text = "\n".join(pages)
+    assert text.count("&lt;b&gt;Тема&lt;/b&gt;") == len(rows)
+    assert "№" not in text
+    assert "external.example.org" not in text
+    assert text.count("<td>Нет вариантов</td>") == 69
+    assert text.count("<td>Отправлено</td>") == 80
+    assert text.count("<tr><td>") == len(rows)
+    legacy = ReportRow(150, "Старое КП", "sent", received_at=NOW)
+    current = ReportRow(151, "Новое КП", "sent", price_rub=Decimal(5000000), received_at=NOW)
+    assert "Сумма отправленных КП" not in daily_report([legacy, current], NOW)[0]
+
+
+def test_report_keeps_search_conditions_out_of_vehicle_names() -> None:
+    """Различает отсутствие вариантов, ошибку поиска и неподтверждённую отправку."""
+    rows = [
+        ReportRow(
+            1,
+            "Toyota Land Cruiser 300",
+            "no_offer",
+            received_at=NOW,
+            search_summary="Год выпуска — от 2024 • Пробег — до 10 000 км",
+        ),
+        ReportRow(
+            2,
+            "Запрос КП",
+            "failed_or_delivery_unknown",
+            received_at=NOW,
+            search_summary="Поиск по запросу «Audi Q7»\n• Год выпуска — от 2023",
+        ),
+        ReportRow(
+            3,
+            "Запрос КП",
+            "failed_or_delivery_unknown",
+            vehicle="Mercedes-Benz GLE",
+            listing_city="Самара",
+            listing_price_rub=Decimal(8500000),
+            price_rub=Decimal(8700000),
+            received_at=NOW,
+        ),
+    ]
+    (report,) = daily_report(rows, NOW)
+    assert "Год выпуска" not in report
+    toyota, audi, mercedes = report.split("<tr><td>")[1:]
+    assert "Toyota Land Cruiser 300" in toyota and "<td>Нет вариантов</td>" in toyota
+    assert "Audi Q7" in audi and "<td>Ошибка</td>" in audi
+    assert "Mercedes-Benz GLE" in mercedes and "<td>Нет подтверждения</td>" in mercedes
+    assert "Самара" in report and "8 500 000 ₽" in report and "8 700 000 ₽" in report
+
+
+def test_unconfirmed_resend_shows_created_offer_without_delivery_claim() -> None:
+    """Скрывает предупреждение о повторе, сохраняя данные КП и другие ошибки доставки."""
+    row = ReportRow(
+        4,
+        "Подбор Mercedes-Benz GLE",
+        "delivery_unknown",
+        vehicle="Mercedes-Benz GLE, 2024",
+        listing_city="Самара",
+        listing_price_rub=Decimal(8500000),
+        price_rub=Decimal(8700000),
+    )
+    (text,) = notification(row, reason=RESEND_UNCONFIRMED)
+    assert text.splitlines()[0] == "<b>КП создано</b>"
+    assert RESEND_UNCONFIRMED not in text and "Отправлено на" not in text
+    assert "8 500 000 ₽" in text and "8 700 000 ₽" in text and "Самара" in text
+    partial = "SMTP принял письмо для части адресатов. Проверьте вручную."
+    assert partial in notification(row, reason=partial)[0]
+
+
+def test_sent_notice_includes_partial_search_failure_and_all_recipients() -> None:
+    """Сбой одной площадки виден даже при готовом КП, длинный список почт не теряется."""
+    row = ReportRow(
+        12,
+        "Подбор BMW",
+        "sent",
+        "BMW X5, 2025",
+        Decimal("4923000.80"),
+        URL,
+        search_providers={"avito": "failed", "drom": "done"},
+    )
+    recipients = tuple(f"office{i}@example.org" for i in range(200))
+    pages = notification(row, recipients=recipients)
+    text = "\n".join(pages)
+    assert "4 923 001 ₽" in text and "BMW X5, 2025" in text
+    assert "Подбор BMW" in text and "№" not in text
+    assert "avito" in text and "drom" not in text
+    assert all(text.count(address) == 1 for address in recipients)
+    assert len(pages) > 1 and all(len(page) <= 4096 for page in pages)
+
+
+@pytest.fixture
+async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Изолирует заявки и очередь каждого теста во внешней транзакции PostgreSQL."""
+    url = os.getenv("TEST_MAIL_DATABASE_URL")
+    if not url:
+        pytest.skip("Нужен выделенный PostgreSQL с применёнными миграциями")
+    engine = create_engine(url)
+    try:
+        async with engine.connect() as connection:
+            await connection.begin()
+            yield async_sessionmaker(
+                connection,
+                join_transaction_mode="create_savepoint",
+                expire_on_commit=False,
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("reconcile", [True, False])
+async def test_confirmed_mail_and_telegram_retry(
+    sessions: async_sessionmaker[AsyncSession],
+    reconcile: bool,
+) -> None:
+    """Подтверждение через SMTP или IMAP создаёт одно уведомление, повтор не трогает почту."""
+    sent: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Имитирует ограничение частоты при первой попытке."""
+        payload = json.loads(request.content)
+        assert payload["chat_id"] == "-123"
+        sent.append(payload["text"])
+        if len(sent) == 1:
+            return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 15}})
+        return httpx.Response(200, json={"ok": True})
+
+    address = f"{uuid4()}@example.org"
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+        sessions() as session,
+    ):
+        bot = TelegramBot(client, SecretStr("fake"))
+        reports = TelegramReports(sessions, bot, address, "-123", time(17), "Europe/Samara")
+        store = MailStore(session, address, "-123")
+        await store.ensure_cursor()
+        await store.initialize_cursor(1, 0)
+        mail = IncomingMail(1, "to@example.org", "Заявка", "<1@example.org>", "copy@example.org")
+        await store.ingest(1, [mail])
+        claim = await store.claim_message(1)
+        assert claim
+        await store.set_category(claim, "request")
+        message = Mailbox(MailSettings(address, "test")).build_reply(mail, "КП", b"pdf")
+        await store.queue_reply(
+            claim,
+            message.as_bytes(),
+            "КП",
+            b"pdf",
+            vehicle="Audi Q5",
+            price_rub=Decimal(5000000),
+            listing_price_rub=Decimal(4600000),
+            listing_city="Казань",
+            listing_url=URL,
+            search_summary="Поиск по запросу «Audi Q5» • Год выпуска — от 2023",
+        )
+        mailbox = Mock(spec=Mailbox)
+        if reconcile:
+            assert await store.claim_outgoing(mail.message_id)
+            mailbox.has_sent_reply.return_value = True
+            await store.recover_sending()
+            async with session.begin():
+                await session.execute(
+                    update(MailPendingOutgoing)
+                    .where(MailPendingOutgoing.mailbox == address)
+                    .values(next_attempt=func.now()),
+                )
+        await reports.deliver(NOW)
+        assert not sent
+        await send_queued_replies(store, mailbox)
+        await reports.deliver(NOW)
+        await reports.deliver(NOW + timedelta(seconds=14))
+        assert len(sent) == 1
+        await reports.deliver(NOW + timedelta(seconds=16))
+        await reports.deliver(NOW + timedelta(minutes=5))
+        assert len(sent) == 2 and sent[0] == sent[1]
+        assert "to@example.org" in sent[0] and "copy@example.org" in sent[0]
+        assert "Audi Q5" in sent[0] and "5 000 000 ₽" in sent[0]
+        assert "Казань" in sent[0] and "4 600 000 ₽" in sent[0]
+        assert 'a=1&amp;b=2">Audi Q5</a>' in sent[0]
+        assert "Год выпуска — от 2023" in sent[0]
+        assert mailbox.send_prepared.call_count == (0 if reconcile else 1)
+
+
+async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """Учитывает только запросы, сохраняет позднюю заявку и не дублирует отчёт при рестарте."""
+    address = f"{uuid4()}@example.org"
+    messages: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Принимает сообщения только в тестовом транспорте."""
+        payload = json.loads(request.content)
+        if "rich_message" in payload:
+            assert request.url.path.endswith("/sendRichMessage")
+            messages.append(payload["rich_message"]["html"])
+        else:
+            messages.append(payload["text"])
+        return httpx.Response(200, json={"ok": True})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+        sessions() as session,
+    ):
+        reports = TelegramReports(
+            sessions,
+            TelegramBot(client, SecretStr("fake")),
+            address,
+            "-123",
+            time(17),
+            "Europe/Samara",
+        )
+        store = MailStore(session, address, "-123")
+        await store.ensure_cursor()
+        await store.initialize_cursor(1, 0)
+        mail = IncomingMail(
+            1,
+            "to@example.org",
+            "Audi Q5",
+            "<1@example.org>",
+            "частная переписка",
+            received_at=NOW - timedelta(hours=2),
+        )
+        await store.ingest(1, [mail])
+        claim = await store.claim_message(1)
+        assert claim
+        await store.set_category(claim, "request")
+        await store.finish_message(
+            claim, "failed_or_delivery_unknown", processing_error="Таймаут поиска"
+        )
+        await reports.deliver(NOW)
+        assert "Таймаут поиска" in messages[0] and "частная переписка" not in messages[0]
+        async with session.begin():
+            for uid, hour, category in [(2, 1, "request"), (3, -1, "other"), (4, -1, "request")]:
+                session.add(
+                    MailMessage(
+                        mailbox=address,
+                        message_id=str(uid),
+                        uid=uid,
+                        category=category,
+                        received_at=NOW + timedelta(hours=hour),
+                        offer_vehicle=f"BMW X{uid}",
+                        offer_price_rub=Decimal(4000000),
+                        listing_price_rub=Decimal(3700000),
+                        listing_city="Самара",
+                        listing_url=URL,
+                        status="sent",
+                    ),
+                )
+        await reports.schedule(NOW - timedelta(minutes=1))
+        await reports.deliver(NOW)
+        assert len(messages) == 1
+        await reports.schedule(NOW)
+        await reports.deliver(NOW)
+        await reports.schedule(NOW + timedelta(hours=1))
+        await reports.deliver(NOW + timedelta(hours=1))
+        assert len(messages) == 2
+        assert "15:00" not in messages[1] and "17:00" not in messages[1]
+        assert "<td>Ошибка</td>" in messages[1] and "Самара" in messages[1]
+        assert "Сумма отправленных КП" not in messages[1]
+        assert messages[1].count("4 000 000 ₽") == 1
+        assert (
+            "BMW X4</a></td><td>Самара</td><td>3 700 000 ₽</td>"
+            "<td><b>4 000 000 ₽</b></td><td>Отправлено</td>" in messages[1]
+        )
+        assert (
+            "BMW X4" in messages[1]
+            and "4 000 000 ₽" in messages[1]
+            and 'a=1&amp;b=2">BMW X4</a>' in messages[1]
+        )
+        assert "BMW X3" not in messages[1] and "BMW X2" not in messages[1]
+        tomorrow = NOW + timedelta(days=1)
+        await reports.schedule(tomorrow)
+        await reports.deliver(tomorrow)
+        await reports.deliver(tomorrow + timedelta(seconds=5))
+        assert "Вчера после сводки" in messages[3]
+        assert "BMW X2" in messages[3] and "BMW X4" not in messages[3]

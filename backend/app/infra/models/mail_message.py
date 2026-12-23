@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -8,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Index,
     LargeBinary,
+    Numeric,
     Text,
     Uuid,
     func,
@@ -60,6 +62,11 @@ class MailMessage(Base):
     response_has_pdf: Mapped[bool | None] = mapped_column(Boolean)
     response_pdf: Mapped[bytes | None] = mapped_column(LargeBinary)
     listing_url: Mapped[str | None] = mapped_column(Text)
+    listing_price_rub: Mapped[Decimal | None] = mapped_column(Numeric)
+    listing_city: Mapped[str | None] = mapped_column(Text)
+    offer_vehicle: Mapped[str | None] = mapped_column(Text)
+    search_summary: Mapped[str | None] = mapped_column(Text)
+    offer_price_rub: Mapped[Decimal | None] = mapped_column(Numeric)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     received_at_source: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

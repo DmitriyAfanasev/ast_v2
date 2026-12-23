@@ -1,0 +1,85 @@
+"""Доставка сообщений внутренней группы через Telegram Bot API."""
+
+import re
+from dataclasses import dataclass
+
+import httpx
+from pydantic import SecretStr
+
+
+@dataclass(frozen=True)
+class TelegramTarget:
+    """Адрес чата и необязательная тема форума для Bot API."""
+
+    chat_id: str
+    thread_id: int | None = None
+
+
+def telegram_target(value: str) -> TelegramTarget:
+    """Разбирает ID, имя или ссылку на тему, включая ссылку на сообщение внутри неё."""
+    value = value.strip()
+    link = re.fullmatch(
+        r"https://t\.me/(?P<chat>c/[0-9]+|[a-zA-Z][a-zA-Z0-9_]{3,31})"
+        r"(?:/(?P<topic>[1-9][0-9]{0,9})(?:/[0-9]+)?)?/?",
+        value,
+    )
+    if not link:
+        return TelegramTarget(value)
+    chat = link["chat"]
+    chat_id = "-100" + chat[2:] if chat.startswith("c/") else "@" + chat
+    topic = int(link["topic"] or 1)
+    # В общую тему форума Telegram отправляет сообщения без message_thread_id.
+    return TelegramTarget(chat_id, topic if topic != 1 else None)
+
+
+class TelegramUnavailable(Exception):
+    """Задаёт задержку в секундах до повторной отправки без раскрытия токена."""
+
+    def __init__(self, retry_after: int = 60) -> None:
+        """Принимает паузу, рекомендованную Telegram."""
+        super().__init__("Telegram не подтвердил отправку сообщения")
+        self.retry_after = retry_after
+
+
+class TelegramBot:
+    """Отправляет сообщения без предварительного просмотра ссылок."""
+
+    def __init__(self, client: httpx.AsyncClient, token: SecretStr) -> None:
+        """Использует клиент с временем жизни воркера."""
+        self.client = client
+        self.token = token
+
+    async def send(
+        self,
+        chat: str,
+        text: str,
+        *,
+        rich: bool = False,
+    ) -> None:
+        """Проверяет подтверждение Bot API и исключает URL с токеном из ошибки."""
+        target = telegram_target(chat)
+        method = "sendRichMessage" if rich else "sendMessage"
+        content = (
+            {"rich_message": {"html": text}}
+            if rich
+            else {"parse_mode": "HTML", "text": text, "link_preview_options": {"is_disabled": True}}
+        )
+        try:
+            response = await self.client.post(
+                f"https://api.telegram.org/bot{self.token.get_secret_value()}/{method}",
+                json={
+                    "chat_id": target.chat_id,
+                    **({"message_thread_id": target.thread_id} if target.thread_id else {}),
+                    **content,
+                },
+            )
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise TelegramUnavailable() from error
+        if not isinstance(data, dict):
+            raise TelegramUnavailable()
+        if response.is_success and data.get("ok") is True:
+            return
+        params = data.get("parameters")
+        wait = params.get("retry_after") if isinstance(params, dict) else None
+        raise TelegramUnavailable(max(4, wait) if isinstance(wait, int) else 60)

@@ -298,8 +298,7 @@ def _cover_fields(
             if listing.mileage_km is not None and not is_new_without_mileage
             else "",
             "MILEAGE_STYLE": "mileage-new" if is_new_without_mileage else "",
-            "DELIVERY_SHORT": "РФ" if listing.country == "RU" else listing.country,
-            "DELIVERY_UNIT": listing.city or "",
+            "COUNTRY": "Россия" if listing.country == "RU" else listing.country,
             "CLIENT_PRICE": price + " ₽",
             "PRICE_LABEL": "Предварительная",
             "PRICE_INCLUDES": price_note,
@@ -310,7 +309,6 @@ def _cover_fields(
             "INTERIOR_COLOR": interior_color,
             "DRIVE": drive or "Не указан",
             "COLOR": body_color,
-            "AVAILABILITY": listing.city or "Не подтверждено",
             "ENGINE_VOLUME": str(listing.engine_volume_cm3 / 1000)
             if listing.engine_volume_cm3
             else str(listing.extra.get("engine_volume_display", "—")).removesuffix(" л"),
@@ -420,10 +418,10 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
     )
     source = source.replace(
         '<div class="st"><div class="k">{{DELIVERY_SHORT}}'
-        '<small>{{DELIVERY_UNIT}}</small></div>'
+        "<small>{{DELIVERY_UNIT}}</small></div>"
         '<div class="t">Срок поставки</div></div>',
-        '<div class="st city-stat"><div class="k">{{DELIVERY_SHORT}}</div>'
-        '<div class="t">{{DELIVERY_UNIT}}</div></div>',
+        '<div class="st location-stat"><div class="k">{{COUNTRY}}</div>'
+        '<div class="t">Местоположение</div></div>',
     )
     source = source.replace(
         '<div class="trim">{{TRIM}}</div>',
@@ -437,6 +435,7 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
         "<dt>Руль</dt><dd>{{STEERING}}</dd>", "<dt>Привод</dt><dd>{{DRIVE}}</dd>"
     )
     source = source.replace('<div class="tag">{{TAGLINE}}</div>', "")
+    source = source.replace("<span>{{AVAILABILITY}}</span>", "")
     source = source.replace(
         "<span>{{COLOR}}</span>", "{% if COLOR %}<span>{{COLOR}}</span>{% endif %}"
     )
@@ -540,7 +539,8 @@ def _cover_html(
         ".stats .st{min-width:0}"
         ".stats .st .k{height:8mm;line-height:8mm;white-space:nowrap}"
         ".stats .st .t{margin-top:0;line-height:3mm}"
-        ".city-stat .t{font-size:5.7pt;letter-spacing:.08em;overflow-wrap:anywhere}"
+        ".location-stat{padding-left:2mm}"
+        ".location-stat .t{font-size:5.7pt;letter-spacing:.02em}"
         ".cols{grid-template-columns:62mm minmax(0,1fr)}"
         ".equipment-lists{display:flex;gap:4mm}"
         ".equipment-lists ul{flex:1;min-width:0;overflow-wrap:anywhere}"

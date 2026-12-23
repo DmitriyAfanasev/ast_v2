@@ -102,7 +102,8 @@ async def test_avito_quote_pdf(
         assert len(pages) == 1
         cover = "".join(pages[0].extract_text().split())
         assert "DBX" in cover and ("42000000" if manual else "43246600") in cover
-        assert "МОСКВА" in cover.upper()
+        assert "Россия" in cover and "МОСКВА" not in cover.upper()
+        assert "МАШИНОСТРОЕНИЯ" not in cover.upper() and "ДУБРОВКА" not in cover.upper()
         assert "Пневмоподвеска" in cover and "Обогревруля" in cover
         assert "Harman-Kardon" in cover and "AppleCarPlay/AndroidAuto" in cover
         assert "Доставка" not in cover and "требуетуточнения" not in cover

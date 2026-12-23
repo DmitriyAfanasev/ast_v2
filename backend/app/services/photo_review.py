@@ -105,7 +105,7 @@ async def review_images(
     messages = review_messages(len(images), already_masked=already_masked)
     if cache is not None:
         hashes = [sha256(image).hexdigest() for image in images]
-        key = cache.key("masked-v1" if already_masked else "gallery-v1", [messages, hashes])
+        key = cache.key("masked-v1" if already_masked else "gallery-v2", [messages, hashes])
         saved = await cache.storage.get(key)
         if saved:
             try:

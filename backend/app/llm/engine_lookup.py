@@ -50,7 +50,7 @@ async def lookup_engine(
         identity["model_year"] = filters.model_year
     if filters.nominal_engine_volume_cm3 is not None:
         identity["nominal_engine_volume_cm3"] = filters.nominal_engine_volume_cm3
-    key = result_key("catalog-engine-v1", json.dumps(identity, sort_keys=True, ensure_ascii=False))
+    key = result_key("catalog-engine-v2", json.dumps(identity, sort_keys=True, ensure_ascii=False))
     cached = await read_result(cache, key, CatalogEngine)
     if cached is not None:
         return cached

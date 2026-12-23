@@ -114,7 +114,13 @@ class ApplicationProvider(Provider):
     @provide(scope=Scope.REQUEST)
     def mail(self, session: AsyncSession, settings: Settings) -> MailStore:
         """Создаёт хранилище настроенного почтового ящика."""
-        return MailStore(session=session, mailbox=settings.mail_address)
+        return MailStore(
+            session=session,
+            mailbox=settings.mail_address,
+            reports_chat=settings.telegram_reports_chat_id.strip()
+            if settings.telegram_bot_token.get_secret_value()
+            else "",
+        )
 
     @provide(scope=Scope.REQUEST)
     def mail_history(self, session: AsyncSession, settings: Settings) -> MailHistory:

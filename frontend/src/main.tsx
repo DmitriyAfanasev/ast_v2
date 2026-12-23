@@ -37,7 +37,8 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
               <a href="/seller-exclusions" aria-current={active('/seller-exclusions')} aria-label="Исключённые продавцы">
                 <Icon name="exclude"/><span><span className="nav-prefix">Исключённые </span>продавцы</span>
               </a>}
-            <a href="/users" aria-current={active('/users')}><Icon name="user"/>Пользователи</a>
+            {user.roles.includes('admin') &&
+              <a href="/users" aria-current={active('/users')}><Icon name="user"/>Пользователи</a>}
           </nav>
           <div className="account-nav">
             <a href="/profile" aria-current={active('/profile')}><Icon name="user"/>Профиль</a>

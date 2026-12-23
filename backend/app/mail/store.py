@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,8 +21,10 @@ from app.infra.models import (
     MailPendingOutgoing,
     MailPendingReadFlag,
     MailPendingSentCopy,
+    TelegramOutbox,
 )
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
+from app.mail.reports import ReportRow, notification
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
@@ -31,14 +34,14 @@ _LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущ
 
 
 def pending_request() -> dict[str, object]:
-    """Сбрасывает состояние попытки и сохраняет подтверждённый тип заявки."""
+    """Сбрасывает состояние попытки, оставляя выбор категории вызывающей стороне."""
     return {
-        "category": "request",
         "status": "pending_processing",
         "processing_error": None,
         "processing_claim": None,
         "processing_stage": None,
         "search_providers": None,
+        "search_summary": None,
         "processing_started_at": None,
         "processing_finished_at": None,
         "search_started_at": None,
@@ -107,12 +110,45 @@ class ClaimedMail:
 class MailStore:
     """Хранит курсор, письма и отложенные действия почтового ящика."""
 
-    def __init__(self, session: AsyncSession, mailbox: str) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        mailbox: str,
+        reports_chat: str = "",
+    ) -> None:
         """Принимает сессию БД и нормализованный адрес ящика."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
+        self.reports_chat = reports_chat
         if not self.mailbox:
             raise ValueError("Не настроен MAIL_ADDRESS")
+
+    def _notify(
+        self,
+        row: ReportRow,
+        *,
+        recipients: tuple[str, ...] = (),
+        reason: str | None = None,
+        sender: str | None = None,
+        pdf_message_id: str | None = None,
+    ) -> None:
+        """Ставит уведомление в очередь в транзакции результата обработки."""
+        if self.reports_chat:
+            parts = notification(
+                row,
+                recipients=recipients,
+                reason=reason,
+                sender=sender,
+                with_pdf=pdf_message_id is not None,
+            )
+            self.session.add(
+                TelegramOutbox(
+                    mailbox=self.mailbox,
+                    chat_id=self.reports_chat,
+                    parts=parts,
+                    pdf_message_id=pdf_message_id,
+                ),
+            )
 
     def message_filter(
         self,
@@ -299,7 +335,7 @@ class MailStore:
                 change = change.where(
                     MailMessage.request_text.regexp_match(r"\S"),
                     MailMessage.sender.is_not(None),
-                ).values(**pending_request())
+                ).values(category="request", **pending_request())
             else:
                 change = change.values(
                     category="other",
@@ -321,7 +357,7 @@ class MailStore:
                 await self._schedule_read(cursor.validity, uid)
 
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
-        """Ставит заявку в очередь, если ответ на неё ещё не был подготовлен."""
+        """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
         async with self.session.begin():
             cursor = await self.session.get(MailCursor, self.mailbox)
             if cursor is None or cursor.validity is None:
@@ -333,10 +369,25 @@ class MailStore:
                     MailMessage.mailbox == self.mailbox,
                     MailMessage.message_id == message_id,
                     MailMessage.validity == cursor.validity,
-                    MailMessage.category == "request",
-                    MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
-                    MailMessage.request_text.is_not(None),
-                    MailMessage.request_text != "",
+                    or_(
+                        and_(
+                            MailMessage.category == "request",
+                            MailMessage.status.in_(("failed_or_delivery_unknown", NO_OFFER_STATUS)),
+                        ),
+                        and_(
+                            MailMessage.status == "failed_or_delivery_unknown",
+                            MailMessage.category.is_(None),
+                            MailMessage.processing_stage == OfferStage.CLASSIFYING,
+                            MailMessage.processing_error != "",
+                            MailMessage.search_started_at.is_(None),
+                            MailMessage.sender.regexp_match(r"\S"),
+                        ),
+                    ),
+                    MailMessage.request_text.regexp_match(r"\S"),
+                    MailMessage.sent_at.is_(None),
+                    MailMessage.response_text.is_(None),
+                    MailMessage.response_has_pdf.is_not(True),
+                    MailMessage.response_pdf.is_(None),
                     ~self.has_outgoing(),
                 )
                 .values(**pending_request())
@@ -429,12 +480,15 @@ class MailStore:
         status: str,
         *,
         processing_error: str | None = None,
+        search_summary: str = "",
+        notification_reason: str | None = None,
     ) -> None:
         """Завершает обработку письма и при необходимости ставит флаг прочтения."""
         async with self.session.begin():
             values: dict[str, object] = {
                 "status": status,
                 "processing_error": processing_error,
+                "search_summary": search_summary or None,
                 "processing_claim": None,
                 "incoming_references": None,
                 "incoming_automated": None,
@@ -444,11 +498,29 @@ class MailStore:
             }
             if status == "ignored_other":
                 values.update(ignored_fields())
-            message_id = await self.session.scalar(
-                self.processing_update(claim).values(**values).returning(MailMessage.message_id)
+            result = await self.session.execute(
+                self.processing_update(claim)
+                .values(**values)
+                .returning(MailMessage.search_providers),
             )
-            if message_id is not None and status == "ignored_other":
+            updated = result.one_or_none()
+            if updated is None:
+                return
+            if status == "ignored_other":
                 await self._schedule_read(claim.validity, claim.message.uid)
+            elif status in (NO_OFFER_STATUS, "failed_or_delivery_unknown"):
+                message = claim.message
+                self._notify(
+                    ReportRow(
+                        message.uid,
+                        message.subject,
+                        status,
+                        search_providers=updated[0],
+                        search_summary=search_summary,
+                    ),
+                    reason=notification_reason or processing_error,
+                    sender=message.sender,
+                )
 
     async def queue_reply(
         self,
@@ -458,6 +530,11 @@ class MailStore:
         pdf: bytes | None,
         *,
         listing_url: str | None = None,
+        vehicle: str | None = None,
+        price_rub: Decimal | None = None,
+        listing_price_rub: Decimal | None = None,
+        listing_city: str | None = None,
+        search_summary: str = "",
     ) -> None:
         """Атомарно сохраняет ответ и исходящее письмо для отправки."""
         async with self.session.begin():
@@ -475,6 +552,11 @@ class MailStore:
                     response_has_pdf=pdf is not None,
                     response_pdf=pdf,
                     listing_url=listing_url,
+                    offer_vehicle=vehicle,
+                    offer_price_rub=price_rub,
+                    listing_price_rub=listing_price_rub,
+                    listing_city=listing_city,
+                    search_summary=search_summary or None,
                     updated_at=func.now(),
                     **finish_timing(),
                 )
@@ -641,7 +723,7 @@ class MailStore:
             )
             if changed is None:
                 raise StateConflict("Состояние отправки изменилось при проверке доставки")
-            await self.session.execute(
+            result = await self.session.execute(
                 update(MailMessage)
                 .where(*self.message_filter(MailMessage, message_id))
                 .values(
@@ -649,7 +731,32 @@ class MailStore:
                     processing_error=manual_reason or DELIVERY_UNKNOWN,
                     updated_at=func.now(),
                 )
+                .returning(
+                    MailMessage.uid,
+                    MailMessage.subject,
+                    MailMessage.response_has_pdf,
+                    MailMessage.offer_vehicle,
+                    MailMessage.offer_price_rub,
+                    MailMessage.listing_url,
+                    MailMessage.listing_price_rub,
+                    MailMessage.listing_city,
+                ),
             )
+            if manual_reason and (row := result.one_or_none()):
+                self._notify(
+                    ReportRow(
+                        row.uid,
+                        row.subject,
+                        "delivery_unknown",
+                        row.offer_vehicle,
+                        row.offer_price_rub,
+                        row.listing_url,
+                        listing_price_rub=row.listing_price_rub,
+                        listing_city=row.listing_city,
+                    ),
+                    reason=manual_reason,
+                    pdf_message_id=message_id if row.response_has_pdf else None,
+                )
 
     async def sent_outgoing(
         self,
@@ -658,6 +765,7 @@ class MailStore:
         validity: int,
         outgoing_id: str,
         raw: bytes | None,
+        recipients: tuple[str, ...] = (),
     ) -> None:
         """Фиксирует отправку и прочтение, пропуская архивацию найденного в IMAP ответа."""
         async with self.session.begin():
@@ -671,7 +779,7 @@ class MailStore:
             )
             if not pending:
                 raise RuntimeError("Состояние отправки изменилось; требуется ручная проверка")
-            await self.session.execute(
+            result = await self.session.execute(
                 update(MailMessage)
                 .where(*self.message_filter(MailMessage, message_id))
                 .values(
@@ -679,8 +787,36 @@ class MailStore:
                     processing_error=None,
                     sent_at=func.now(),
                     updated_at=func.now(),
+                )
+                .returning(
+                    MailMessage.subject,
+                    MailMessage.offer_vehicle,
+                    MailMessage.offer_price_rub,
+                    MailMessage.listing_url,
+                    MailMessage.listing_price_rub,
+                    MailMessage.listing_city,
+                    MailMessage.search_providers,
+                    MailMessage.search_summary,
+                    MailMessage.response_has_pdf,
                 ),
             )
+            if (sent := result.one_or_none()) and sent.response_has_pdf:
+                self._notify(
+                    ReportRow(
+                        uid,
+                        sent.subject,
+                        "sent",
+                        sent.offer_vehicle,
+                        sent.offer_price_rub,
+                        sent.listing_url,
+                        listing_price_rub=sent.listing_price_rub,
+                        listing_city=sent.listing_city,
+                        search_providers=sent.search_providers,
+                        search_summary=sent.search_summary,
+                    ),
+                    recipients=recipients,
+                    pdf_message_id=message_id,
+                )
             await self._schedule_read(validity, uid)
             if raw is not None:
                 await self.session.execute(

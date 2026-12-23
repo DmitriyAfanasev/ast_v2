@@ -74,6 +74,7 @@ async def test_parallel_provider_search_reports_each_completion(
         price=Decimal(12_000_000),
         currency="RUB",
         country="RU",
+        city="Самара",
         equipment=["Климат-контроль"],
     )
     drom = auto.model_copy(
@@ -81,6 +82,7 @@ async def test_parallel_provider_search_reports_each_completion(
             "source": "drom",
             "source_url": "https://example.com/drom",
             "price": Decimal(10_000_000),
+            "city": "Казань",
         },
     )
 
@@ -118,7 +120,7 @@ async def test_parallel_provider_search_reports_each_completion(
             "Текст",
             Settings(enabled_providers="auto_ru,drom"),
             Decimal(0),
-            Decimal(0),
+            Decimal(200_000),
             report_progress=report,
             provider_factory=providers.__getitem__,
         ),
@@ -129,6 +131,10 @@ async def test_parallel_provider_search_reports_each_completion(
     else:
         expected = drom if selected == "drom" else auto
         assert offer == PreparedOffer(b"pdf", expected.source_url)
+        assert offer.vehicle == "Porsche Panamera, 2026"
+        assert offer.listing_city == expected.city
+        assert offer.listing_price_rub == expected.price
+        assert offer.price_rub == expected.price + Decimal(200_000)
     assert providers["auto_ru"].search.await_count == 1
     assert providers["drom"].search.await_count == drom_calls
     assert progress[:5] == [

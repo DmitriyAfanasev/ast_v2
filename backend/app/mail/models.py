@@ -5,10 +5,16 @@ from enum import StrEnum
 from typing import Literal, TypedDict
 
 MailHistoryStatus = Literal[
-    "pending_processing", "processing", "queued", "sent", "processing_error", "no_offer",
+    "pending_processing",
+    "processing",
+    "queued",
+    "sent",
+    "processing_error",
+    "no_offer",
 ]
 
 NO_OFFER_STATUS = "no_offer"
+RESEND_UNCONFIRMED = "После повторной отправки ответ не найден. Проверьте доставку вручную."
 
 
 class MailDecision(StrEnum):

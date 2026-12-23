@@ -1,8 +1,46 @@
 """Резервные правила для неполного разбора письма об автомобиле."""
 
 import re
+from decimal import Decimal
 
 from app.domain.schemas import CarSearchFilters
+
+
+def restore_listing_reference(filters: CarSearchFilters, new_limit_km: int) -> CarSearchFilters:
+    """Уточняет состояние и литраж по совпадающим параметрам примера с Авито."""
+    if not filters.brand or not filters.model:
+        return filters
+    name = re.escape(f"{filters.brand}_{filters.model}".replace(" ", "_"))
+    links = re.finditer(
+        rf"https?://(?:www\.|m\.)?avito\.ru/[^/\s]+/avtomobili/{name}_"
+        r"(?P<litres>[1-9]\.\d)_(?:amt|at|mt|cvt)_\d{4}_"
+        r"(?P<km>\d{1,6}(?:_\d{3})?)_km_\d+\b",
+        filters.search_request,
+        re.I,
+    )
+    examples = {(m["litres"], int(m["km"].replace("_", ""))) for m in links}
+    if len(examples) != 1:
+        return filters
+    litres, mileage = examples.pop()
+    result = filters.model_copy()
+    if (
+        result.vehicle_condition is None
+        and result.max_mileage_km == mileage
+        and mileage > new_limit_km
+    ):
+        result.vehicle_condition = "used"
+    volume = int(Decimal(litres) * 1000)
+    if (
+        (result.modification or "").replace(",", ".") == litres
+        and result.nominal_engine_volume_cm3 in (None, volume)
+        and (
+            result.engine_volume_cm3 is None
+            or volume - 50 <= result.engine_volume_cm3 < volume + 50
+        )
+    ):
+        result.modification = None
+        result.nominal_engine_volume_cm3 = volume
+    return result
 
 
 def restore_request_color_and_year(

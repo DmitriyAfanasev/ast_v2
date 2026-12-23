@@ -111,6 +111,8 @@ async def test_alternative_zeekr_models_search_separately_and_accept_both() -> N
         ("ДОНЕЦК", True),
         ("Луганск", True),
         ("г. Владикавказ", True),
+        ("Приморский край, г. Владивосток", True),
+        ("Находка, Приморский край", False),
         ("Дагестан", True),
         ("Махачкала", True),
         ("Москва", False),
@@ -179,17 +181,17 @@ def test_detail_shortlist_uses_cheapest_across_marketplaces() -> None:
         for source, offset in (("auto_ru", 0), ("drom", 50_000))
     }
     selected = _prioritize_details(results, filters, OfferDiagnostics())
-    assert len(selected) == 15
+    assert len(selected) == 38
     assert {car.source for _, car in selected} == {"auto_ru", "drom"}
     assert all(car.external_id != "0" for _, car in selected)
     assert [car.price for _, car in selected] == sorted(car.price for _, car in selected)
-    assert selected[-1][1].price == Decimal(7_800_000)
+    assert selected[14][1].price == Decimal(7_800_000)
 
 
-async def test_offer_loads_at_most_fifteen_details_across_search_attempts(
+async def test_offer_loads_unique_batches_across_search_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Повторные поиски не увеличивают число дорогих загрузок сверх лимита заявки."""
+    """Вся выдача загружается партиями по 15 без дублей при расширении поиска."""
     filters = CarSearchFilters(brand="Zeekr", model="8X", year_from=2026)
     providers = {}
     for source, offset in (("auto_ru", 0), ("drom", 50_000)):
@@ -211,7 +213,13 @@ async def test_offer_loads_at_most_fifteen_details_across_search_attempts(
         provider.get_listing.side_effect = {car.external_id: car for car in listings}.__getitem__
         providers[source] = provider
     monkeypatch.setattr("app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters))
-    monkeypatch.setattr("app.services.leasing_workflow._prepare_from_results", AsyncMock(return_value=None))
+    checkpoints: list[int] = []
+
+    async def no_offer(*args: object) -> None:
+        """Фиксирует число загруженных карточек между попытками подготовки КП."""
+        checkpoints.append(sum(provider.get_listing.await_count for provider in providers.values()))
+
+    monkeypatch.setattr("app.services.leasing_workflow._prepare_from_results", no_offer)
     offer = await prepare_offer(
         "Zeekr 8X",
         Settings(enabled_providers="auto_ru,drom"),
@@ -220,8 +228,110 @@ async def test_offer_loads_at_most_fifteen_details_across_search_attempts(
         provider_factory=providers.__getitem__,
     )
     assert offer is None
-    assert sum(provider.get_listing.await_count for provider in providers.values()) == 15
+    assert checkpoints[:3] == [15, 30, 40]
+    assert checkpoints[-1] == 40
+    for provider in providers.values():
+        assert {call.args[0] for call in provider.get_listing.await_args_list} == {
+            str(index) for index in range(20)
+        }
     assert all(provider.search.await_count > 1 for provider in providers.values())
+
+
+def test_bmw_x7_ranks_by_offer_price_without_discarding_unknown_vat() -> None:
+    """Более дорогой X7 с НДС выгоднее дешёвого без НДС, цену остальных можно уточнить."""
+    listings = [
+        CarListing(
+            source="auto_ru",
+            external_id=str(index),
+            brand="BMW",
+            model="X7",
+            price=price,
+            description_original=description,
+            currency="RUB",
+            country="RU",
+        )
+        for index, (price, description) in enumerate(
+            [(14_000_000, ""), (13_350_000, "Цена без НДС"), (15_290_000, "Цена с НДС")],
+        )
+    ]
+    selected = _prioritize_details(
+        {"auto_ru": (AsyncMock(), listings)},
+        CarSearchFilters(brand="BMW", model="X7", budget_rub=17_000_000),
+        OfferDiagnostics(),
+        vat=Decimal("0.22"),
+        markup=Decimal(200_000),
+    )
+    assert [car.price for _, car in selected] == [15_290_000, 13_350_000, 14_000_000]
+
+
+@pytest.mark.parametrize("included", [True, False])
+async def test_bmw_x1_checks_reference_before_cheaper_listings(
+    monkeypatch: pytest.MonkeyPatch,
+    included: bool,
+) -> None:
+    """Сначала проверяет пример из письма, при превышении бюджета ищет дальше."""
+    url = "https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_8533912964"
+    text = f"BMW X1 до 5.8 млн с НДС ({url}?utm_campaign=native)"
+    filters = CarSearchFilters(
+        brand="BMW",
+        model="X1",
+        year_from=2024,
+        year_to=2024,
+        budget_rub=5_800_000,
+        vat_required=True,
+        vehicle_condition="used",
+        max_mileage_km=55_184,
+        search_request=text,
+    )
+    reference = CarListing(
+        source="avtonika",
+        external_id="internal",
+        source_url=url,
+        brand="BMW",
+        model="X1",
+        year=2024,
+        mileage_km=55_184,
+        price=5_578_000,
+        currency="RUB",
+        country="RU",
+        photos=["https://example.com/photo.jpg"],
+        equipment=["Подогрев сидений"],
+    )
+    other = reference.model_copy(
+        update={
+            "external_id": "other",
+            "source_url": url.replace("8533912964", "8533912965"),
+            "price": Decimal(4_469_000),
+        },
+    )
+    provider = AsyncMock()
+    provider.search.return_value = [other, reference]
+    detail = reference.model_copy(
+        update={"description_original": "Цена с НДС" if included else ""},
+    )
+    provider.get_listing.side_effect = {"internal": detail, "other": other}.__getitem__
+    monkeypatch.setattr(
+        "app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.analyze_listing",
+        AsyncMock(side_effect=lambda car, client: (car, VatStatus.UNKNOWN)),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"photo"]),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    offer = await prepare_offer(
+        text,
+        Settings(enabled_providers="avtonika"),
+        Decimal("0.22"),
+        Decimal(200_000),
+        provider_factory=lambda name: provider,
+    )
+    assert provider.get_listing.await_args_list[0].args == ("internal",)
+    assert offer == PreparedOffer(b"pdf", url if included else other.source_url)
+    if included:
+        assert all(call.args == ("internal",) for call in provider.get_listing.await_args_list)
 
 
 async def test_provider_failure_logs_safe_reason_and_cause(
@@ -645,20 +755,100 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
 
     assert result is None
-    assert calls == expected * 3
+    assert calls == expected * 6
     if "encar" in enabled:
         assert "Unsupported leasing providers in configuration: ['encar', 'mobile_de']" in caplog.text
     for name, provider in providers.items():
         queries = [call.args[0] for call in provider.search.await_args_list]
         assert all(query.countries == ["RU"] for query in queries), name
-        assert all(query.city == "Москва или Самара" for query in queries), name
+        assert [query.city for query in queries] == ["Москва или Самара"] * 3 + [None] * 3, name
         assert all(query.vehicle_condition is None for query in queries), name
         assert all(query.search_max_mileage_km == 10_000 for query in queries), name
         assert [(query.year_from, query.year_to) for query in queries] == [
             (2026, 2027),
             (2026, 2027),
             (2024, 2025),
-        ], name
+        ] * 2, name
+
+
+@pytest.mark.parametrize("location", ["local", "cached", "national"])
+async def test_offer_expands_to_russia_after_local_search(
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+) -> None:
+    """Выбирает местную машину или находит её по РФ среди прежних и новых карточек."""
+    filters = CarSearchFilters(brand="Volkswagen", model="Tavendor", city="Челябинск")
+    candidate = CarListing(
+        source="auto_ru",
+        external_id="candidate",
+        source_url="https://example.com/candidate",
+        brand="Volkswagen",
+        model="Tavendor",
+        city="Челябинск" if location == "local" else "Екатеринбург",
+        price=5_000_000,
+        year=2026,
+        currency="RUB",
+        country="RU",
+        equipment=["Подогрев сидений"],
+    )
+    excluded = candidate.model_copy(
+        update={
+            "external_id": "excluded",
+            "source_url": "https://example.com/excluded",
+            "city": "Владивосток",
+            "price": Decimal(3_000_000),
+        },
+    )
+    others = [
+        candidate.model_copy(
+            update={
+                "external_id": str(index),
+                "city": "Казань",
+                "price": Decimal(4_000_000),
+                "source_url": f"https://example.com/{index}",
+                "mileage_km": 50_000,
+            },
+        )
+        for index in range(15)
+    ]
+    cards = {car.external_id: car for car in [candidate, excluded, *others]}
+    cities: list[str | None] = []
+
+    class Marketplace:
+        """Имитирует выдачу с объявлениями из соседних городов."""
+
+        async def search(self, query: CarSearchFilters) -> list[CarListing]:
+            """Показывает подходящую машину только на одном из этапов."""
+            cities.append(query.city)
+            if query.city:
+                if location == "cached":
+                    return [candidate]
+                return others if location == "national" else [*others, candidate]
+            return [excluded, candidate] if location == "national" else [excluded]
+
+        async def get_listing(self, external_id: str) -> CarListing:
+            """Подтверждает актуальность карточки."""
+            return cards[external_id]
+
+    monkeypatch.setattr(
+        "app.services.leasing_workflow._extract_filters",
+        AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(return_value=ReviewedPhotos([b"cover"])),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"offer")
+    offer = await prepare_offer(
+        "Volkswagen Tavendor в Челябинске",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+        provider_factory=lambda _: Marketplace(),
+    )
+    assert offer is not None and offer.listing_url == candidate.source_url
+    assert cities[0] == "Челябинск"
+    assert (None in cities) == (location != "local")
 
 
 async def test_offer_checks_next_model_year_candidates(
@@ -937,3 +1127,66 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
     assert "id=bad-photo url=https://example.com/2 rejected: no verified front photo" in caplog.text
     assert "'downloaded_unique': 0" in caplog.text
     assert "listings filtered by the marketplace are not individually visible" in caplog.text
+
+
+async def test_model_year_in_description_after_first_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет вторую партию и не подменяет модельный год календарным или индексом мотора."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz",
+        model="G-Class",
+        year_from=2026,
+        model_year=2027,
+        modification="G 450d",
+        restyling="any",
+    )
+    cars = [
+        CarListing(
+            source="auto_ru",
+            external_id=str(index),
+            source_url=f"https://example.com/{index}",
+            brand="Mercedes-Benz",
+            model="G-Class",
+            title="Mercedes-Benz G-Класс 450 d III (W465) Рестайлинг",
+            year=2026,
+            price=23_000_000 + index,
+            currency="RUB",
+            country="RU",
+            photos=["https://example.com/photo.jpg"],
+            equipment=["Подогрев сидений"],
+        )
+        for index in range(17)
+    ]
+    details = {car.external_id: car for car in cars}
+    winner = cars[-1].model_copy(
+        update={"description_original": "Выпуск 2026, 2027 модельный год. Капот без петель."},
+    )
+    details["16"] = winner
+    details["15"] = winner.model_copy(
+        update={
+            "external_id": "15",
+            "source_url": cars[15].source_url,
+            "title": "Mercedes-Benz G-Класс 400 d Рестайлинг",
+        },
+    )
+    provider = AsyncMock()
+    provider.search.return_value = cars
+    provider.get_listing.side_effect = details.__getitem__
+    monkeypatch.setattr(
+        "app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.analyze_listing",
+        AsyncMock(side_effect=lambda car, client: (car, VatStatus.UNKNOWN)),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"photo"]),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    offer = await prepare_offer(
+        "G 450d 2027 модельный год",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+        provider_factory=lambda name: provider,
+    )
+    assert offer == PreparedOffer(b"pdf", winner.source_url)

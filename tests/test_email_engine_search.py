@@ -239,3 +239,56 @@ async def test_explicit_engine_conditions_and_unknown_catalog() -> None:
     assert await lookup_engine(filters, client) is None
     client.complete_structured.side_effect = TimeoutError()
     assert await lookup_engine(filters, client) is None
+
+
+async def test_engine_search_filters_other_models_before_shortlisting() -> None:
+    """Однотипный двигатель X5 и X6 не должен вытеснить X7 из проверки карточек."""
+    filters = CarSearchFilters(brand="BMW", model="X7").with_catalog_engine(BMW_ENGINE)
+    cars = [
+        CarListing(
+            source="auto_ru",
+            external_id=model,
+            brand="BMW",
+            model=model,
+            price=15_000_000,
+            country="RU",
+            currency="RUB",
+        )
+        for model in ("X5", "X6", "X7")
+    ]
+    assert await search_with_engine(filters, AsyncMock(return_value=cars)) == [cars[-1]]
+
+
+@pytest.mark.usefixtures("offline_engine_catalog")
+async def test_listing_reference_keeps_mileage_and_volume(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Поиск по примеру допускает указанный пробег и сверяет 2.0 по объёму двигателя."""
+    request = CarSearchFilters(
+        brand="BMW",
+        model="X1",
+        modification="2.0",
+        max_mileage_km=55_184,
+        year_from=2024,
+        year_to=2024,
+    )
+    monkeypatch.setattr(workflow, "extract_request", AsyncMock(return_value=request))
+    filters = await workflow._extract_filters(
+        "Ищем такой вариант https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_1",
+        Settings(),
+    )
+    attempt = next(workflow.offer_search_attempts(filters))
+    assert workflow._marketplace_filters(attempt).search_max_mileage_km == 55_184
+    listing = CarListing(
+        source="drom",
+        external_id="1",
+        brand="BMW",
+        model="X1",
+        year=2024,
+        mileage_km=55_184,
+        engine_volume_cm3=1998,
+        price=5_195_000,
+        country="RU",
+        currency="RUB",
+    )
+    assert score_listing(listing, attempt) is not None
+    assert score_listing(listing.model_copy(update={"mileage_km": 55_185}), attempt) is None
+    assert score_listing(listing.model_copy(update={"engine_volume_cm3": 1499}), attempt) is None

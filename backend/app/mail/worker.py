@@ -10,6 +10,7 @@ from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import getaddresses
 from functools import partial
 from html import escape
 from pathlib import Path
@@ -21,7 +22,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import configure_logging, log_context
@@ -29,11 +30,13 @@ from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
+from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
-from app.mail.models import NO_OFFER_STATUS
+from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
+from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
@@ -69,6 +72,8 @@ async def _notify_manual_search(
     if not token or not chat_id:
         log.info("Telegram manual-search notification is not configured")
         return
+    if telegram_target(chat_id) == telegram_target(settings.telegram_reports_chat_id):
+        return
     text = (
         "<b>Нужен ручной поиск автомобиля</b>\n"
         f"Заявка: {escape(message.subject or '(без темы)')}\n\n"
@@ -77,13 +82,9 @@ async def _notify_manual_search(
     )
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
-            )
-            response.raise_for_status()
-    except httpx.HTTPError:
-        log.warning("Telegram manual-search notification failed", exc_info=True)
+            await TelegramBot(client, settings.telegram_bot_token).send(chat_id, text)
+    except TelegramUnavailable:
+        log.warning("Telegram manual-search notification failed for UID %s", message.uid)
 
 
 class MailPricing(BaseSettings):
@@ -108,6 +109,25 @@ class MailProcessing:
 
 class MailWorkerProvider(Provider):
     """Собирает зависимости IMAP, SMTP и обработки писем при запуске воркера."""
+
+    @provide(scope=Scope.APP)
+    async def reports(
+        self,
+        settings: Settings,
+        sessions: async_sessionmaker[AsyncSession],
+    ) -> AsyncIterator[TelegramReports]:
+        """Выделяет очереди Telegram свой HTTP-клиент и независимые сессии БД."""
+        async with httpx.AsyncClient(timeout=10) as client:
+            yield TelegramReports(
+                sessions,
+                TelegramBot(client, settings.telegram_bot_token),
+                settings.mail_address.strip().casefold(),
+                settings.telegram_reports_chat_id.strip()
+                if settings.telegram_bot_token.get_secret_value()
+                else "",
+                settings.telegram_report_time,
+                settings.telegram_report_timezone,
+            )
 
     @provide(scope=Scope.APP)
     async def avito(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
@@ -218,6 +238,7 @@ async def _reconcile_reply(
     mailbox: Mailbox,
     entry: OutgoingMail,
     outgoing_id: str,
+    recipients: tuple[str, ...],
 ) -> bool:
     """Разрешает один повтор только после успешной сверки без найденного ответа."""
     try:
@@ -231,14 +252,21 @@ async def _reconcile_reply(
         log.exception("Сбой сверки UID %s, отправка отложена", entry.uid)
         return False
     if found:
-        await store.sent_outgoing(entry.message_id, entry.uid, entry.validity, outgoing_id, None)
+        await store.sent_outgoing(
+            entry.message_id,
+            entry.uid,
+            entry.validity,
+            outgoing_id,
+            None,
+            recipients,
+        )
         log.info("В отправленных найден ответ на UID %s", entry.uid)
         await mark_processed_read(store, mailbox, entry.uid, entry.validity)
         return False
     if entry.resend_attempted:
         await store.unknown_outgoing(
             entry.message_id,
-            manual_reason="После повторной отправки ответ не найден. Проверьте доставку вручную.",
+            manual_reason=RESEND_UNCONFIRMED,
         )
         log.error("Повторная отправка ответа на UID %s не подтверждена", entry.uid)
         return False
@@ -262,6 +290,10 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
                 if not outgoing["Message-ID"]:
                     raise InvalidInput("Prepared mail has no Message-ID")
                 outgoing_id = str(outgoing["Message-ID"])
+                addresses = [
+                    str(value) for key in ("To", "Cc", "Bcc") for value in outgoing.get_all(key, [])
+                ]
+                recipients = tuple(address for _, address in getaddresses(addresses) if address)
             except Exception:
                 await store.unknown_outgoing(
                     message_id,
@@ -269,7 +301,13 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
                 )
                 log.exception("Повреждено исходящее письмо для UID %s", uid)
                 continue
-            if entry.check_sent and not await _reconcile_reply(store, mailbox, entry, outgoing_id):
+            if entry.check_sent and not await _reconcile_reply(
+                store,
+                mailbox,
+                entry,
+                outgoing_id,
+                recipients,
+            ):
                 continue
             try:
                 await asyncio.to_thread(mailbox.send_prepared, outgoing)
@@ -300,9 +338,29 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
                 )
                 log.exception("Ошибка отправки ответа на UID %s", uid)
                 continue
-            await store.sent_outgoing(message_id, uid, validity, outgoing_id, entry.message)
+            await store.sent_outgoing(
+                message_id,
+                uid,
+                validity,
+                outgoing_id,
+                entry.message,
+                recipients,
+            )
             await archive_reply(store, mailbox, outgoing)
             await mark_processed_read(store, mailbox, uid, validity)
+
+
+async def _classify_with_retry(message: IncomingMail, classifier: CompletionClient) -> MailKind:
+    """Повторяет классификацию после тайм-аута и оставляет решение оператору при втором сбое."""
+    try:
+        return await classify_mail(message.subject, message.text, classifier)
+    except TimeoutError:
+        log.warning("Истёк срок классификации письма, повторяем один раз")
+    try:
+        return await classify_mail(message.subject, message.text, classifier)
+    except TimeoutError:
+        log.warning("Повторная классификация не завершилась в срок, нужна проверка")
+        return MailKind.UNCERTAIN
 
 
 async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailProcessing) -> bool:
@@ -319,7 +377,7 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
     elif claim.confirmed_request:
         kind = MailKind.REQUEST
     else:
-        kind = await classify_mail(message.subject, message.text, processing.classifier)
+        kind = await _classify_with_retry(message, processing.classifier)
     if not claim.confirmed_request or kind != MailKind.REQUEST:
         await store.set_category(claim, kind.value)
     if kind != MailKind.REQUEST:
@@ -340,6 +398,7 @@ async def _queue_offer(
     mailbox: Mailbox,
     claim: ClaimedMail,
     offer: PreparedOffer,
+    search_summary: str,
 ) -> None:
     """Сохраняет готовый ответ вместе с PDF до попытки доставки."""
     message = claim.message
@@ -354,7 +413,32 @@ async def _queue_offer(
         response_text,
         offer.pdf,
         listing_url=offer.listing_url,
+        vehicle=offer.vehicle,
+        price_rub=offer.price_rub,
+        listing_price_rub=offer.listing_price_rub,
+        listing_city=offer.listing_city,
+        search_summary=search_summary,
     )
+
+
+async def _finish_without_offer(
+    store: MailStore,
+    settings: Settings,
+    claim: ClaimedMail,
+    diagnostics: OfferDiagnostics,
+    started: float,
+    reason: str | None = None,
+) -> None:
+    """Фиксирует отсутствие КП с краткой причиной для сотрудников и деталями для истории."""
+    await _notify_manual_search(settings, claim.message, diagnostics)
+    await store.finish_message(
+        claim,
+        NO_OFFER_STATUS,
+        processing_error=diagnostics.summary(reason),
+        search_summary=diagnostics.request_summary(),
+        notification_reason=reason or "Поиск завершён без подходящих вариантов.",
+    )
+    log.info("Поиск завершён: КП не подготовлено; duration_seconds=%.1f", monotonic() - started)
 
 
 async def process_message(
@@ -412,13 +496,12 @@ async def process_message(
                     raise
                 raise OfferPreparationError("Превышено время обработки заявки.") from error
             if offer is None or not offer.pdf:
-                await _notify_manual_search(processing.settings, message, diagnostics)
-                await store.finish_message(
-                    claim, NO_OFFER_STATUS, processing_error=diagnostics.summary()
-                )
-                log.info(
-                    "Поиск завершён: КП не подготовлено; duration_seconds=%.1f",
-                    monotonic() - search_started,
+                await _finish_without_offer(
+                    store,
+                    processing.settings,
+                    claim,
+                    diagnostics,
+                    search_started,
                 )
                 return
             log.info(
@@ -426,20 +509,18 @@ async def process_message(
                 monotonic() - search_started,
             )
             failure_reason = "Не удалось подготовить ответ к отправке."
-            await _queue_offer(store, mailbox, claim, offer)
+            await _queue_offer(store, mailbox, claim, offer, diagnostics.request_summary())
         except SQLAlchemyError:
             # Restart under the mailbox lock so uncertain database commits are recovered.
             raise
         except NoPreparedOffer as exc:
-            await _notify_manual_search(processing.settings, message, diagnostics)
-            await store.finish_message(
+            await _finish_without_offer(
+                store,
+                processing.settings,
                 claim,
-                NO_OFFER_STATUS,
-                processing_error=diagnostics.summary(str(exc)),
-            )
-            log.info(
-                "Поиск завершён: КП не подготовлено; duration_seconds=%.1f",
-                monotonic() - search_started,
+                diagnostics,
+                search_started,
+                str(exc),
             )
         except Exception as exc:
             log.exception("Mail processing failed")
@@ -447,6 +528,10 @@ async def process_message(
                 claim,
                 "failed_or_delivery_unknown",
                 processing_error=diagnostics.summary(str(exc))
+                if isinstance(exc, OfferPreparationError)
+                else failure_reason,
+                search_summary=diagnostics.request_summary(),
+                notification_reason=str(exc)
                 if isinstance(exc, OfferPreparationError)
                 else failure_reason,
             )
@@ -515,7 +600,9 @@ async def process_pending(
         active = {tasks.create_task(process_next()) for _ in range(concurrency)}
         while active:
             done, active = await asyncio.wait(
-                active, timeout=max(0.0, deadline - monotonic()), return_when=asyncio.FIRST_COMPLETED,
+                active,
+                timeout=max(0.0, deadline - monotonic()),
+                return_when=asyncio.FIRST_COMPLETED,
             )
             for task in done:
                 if task.result():
@@ -643,6 +730,8 @@ async def main() -> None:
                 select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
             ):
                 raise StateConflict("Для этого почтового ящика уже запущен воркер PostgreSQL")
+            reports = await container.get(TelegramReports)
+            notifications = asyncio.create_task(reports.run())
             try:
                 await store.ensure_cursor()
                 await store.recover_sending()
@@ -665,6 +754,8 @@ async def main() -> None:
                     )
                     await asyncio.sleep(delay)
             finally:
+                notifications.cancel()
+                await asyncio.gather(notifications, return_exceptions=True)
                 if lock_session.is_active:
                     await lock_session.execute(
                         select(func.pg_advisory_unlock(func.hashtextextended(key, 0)))

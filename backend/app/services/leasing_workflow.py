@@ -10,10 +10,10 @@ from enum import Enum, auto
 from time import monotonic
 
 from app.core.config import Settings
-from app.documents.offer import proposal_features, render_offer
+from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.listing_data import is_out_of_stock
 from app.domain.photo_colors import photo_color_requirements
-from app.domain.request_fallbacks import restore_request_color_and_year
+from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.llm.engine_lookup import lookup_engine
@@ -29,6 +29,7 @@ from app.providers.registry import get_provider, request_providers
 from app.quotes.ports import Cache
 from app.services.equipment_reference_cache import save_equipment_reference
 from app.services.leasing_selection import (
+    NEW_CAR_MAX_MILEAGE_KM,
     LeasingCandidate,
     apply_mileage_default,
     final_price,
@@ -49,9 +50,9 @@ from app.services.marketplace_search import (
 )
 from app.services.offer_cards import (
     EXCLUDED_SELLER_REASON,
-    MAX_DETAIL_CANDIDATES,
     OUT_OF_STOCK_REASON,
     _analysis_batches,
+    _detail_batches,
     _eligible_candidates,
     _excluded_location,
     _ExcludedDetail,
@@ -74,12 +75,18 @@ from app.services.result_cache import AnalysisCache, read_result, result_key, sa
 from app.services.trim_review import TrimCatalog, TrimReview
 
 log = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True)
 class PreparedOffer:
-    """Готовый документ и ссылка на выбранное объявление."""
+    """Готовый документ с источником и данными об автомобиле и цене для отчёта."""
 
     pdf: bytes
     listing_url: str | None
+    vehicle: str | None = field(default=None, compare=False)
+    price_rub: Decimal | None = field(default=None, compare=False)
+    listing_price_rub: Decimal | None = field(default=None, compare=False)
+    listing_city: str | None = field(default=None, compare=False)
 
 
 class NoPreparedOffer(OfferPreparationError):
@@ -104,7 +111,7 @@ async def _request_parameters(
     """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
     original = text.as_text() if isinstance(text, EmailSearchRequest) else text
     key = result_key(
-        "mail-parameters-v3",
+        "mail-parameters-v4",
         settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
     )
     filters = await read_result(cache, key, CarSearchFilters)
@@ -125,6 +132,7 @@ async def _extract_filters(
         filters = await _request_parameters(text, settings, cache)
     except Exception as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
+    filters = restore_listing_reference(filters, NEW_CAR_MAX_MILEAGE_KM)
     filters = apply_mileage_default(resolve_catalog_model(filters))
     filters = restore_request_color_and_year(filters, datetime.now().year)
     log.info(
@@ -337,7 +345,16 @@ async def _render_candidate(
         raise OfferPreparationError(
             "Не удалось сформировать PDF коммерческого предложения."
         ) from exc
-    return PreparedOffer(pdf=pdf, listing_url=chosen.listing.source_url or None)
+    vehicle = display_vehicle(chosen.listing)
+    name = f"{vehicle.make} {vehicle.model}"
+    return PreparedOffer(
+        pdf=pdf,
+        listing_url=chosen.listing.source_url or None,
+        vehicle=f"{name}, {vehicle.year}" if vehicle.year else name,
+        price_rub=total,
+        listing_price_rub=chosen.listing.price,
+        listing_city=chosen.listing.city,
+    )
 
 
 @dataclass(frozen=True)
@@ -719,7 +736,6 @@ async def prepare_offer(
     request = _OfferRequest(
         settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache,
     )
-    cards = request.cards
     provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None
 
@@ -727,32 +743,43 @@ async def prepare_offer(
         results: dict[str, SearchResult],
         attempt: CarSearchFilters,
     ) -> PreparedOffer | None:
-        """Сохраняет причину отсутствия КП на случай исчерпания всех вариантов."""
+        """Проверяет партии до готового КП или исчерпания текущей выдачи."""
         nonlocal failure
-        try:
-            return await _prepare_from_results(
-                request, results, attempt, trim_review if attempt.trim_level == "maximum" else None,
-            )
-        except NoPreparedOffer as error:
-            failure = error
-            return None
-
-    detail_limit = asyncio.Semaphore(3)
-    batches: dict[str, list[CarListing]] = {}
-    attempted_details: set[tuple[str, str]] = set()
-
-    async def fetch_cards(
-        name: str,
-        result: SearchResult,
-        selected_keys: frozenset[tuple[str, str]],
-    ) -> None:
-        """Загружает только карточки, выбранные по общей цене всех площадок."""
-        batches[name] = await cards.fetch(
-            name, result, attempt, diagnostics, excluded_sellers, detail_limit, selected_keys,
+        cards = request.cards
+        ranked = _prioritize_details(
+            results,
+            attempt,
+            diagnostics,
+            excluded_sellers,
+            vat=vat,
+            markup=markup,
+            excluded_keys=frozenset(cards.attempted),
         )
+        for index, batch in enumerate(_detail_batches(ranked, filters.search_request)):
+            log.info(
+                "Leasing detail batch: eligible=%s batch=%s selected=%s total_selected=%s",
+                len(ranked),
+                index + 1,
+                len(batch),
+                len(cards.attempted) + len(batch),
+            )
+            await report_stage(OfferStage.LOADING_LISTINGS)
+            await cards.load_batch(results, batch, diagnostics, refresh=index == 0)
+            try:
+                offer = await _prepare_from_results(
+                    request,
+                    results,
+                    attempt,
+                    trim_review if attempt.trim_level == "maximum" else None,
+                )
+            except NoPreparedOffer as error:
+                failure = error
+                continue
+            if offer:
+                return offer
+        return None
 
     for attempt in offer_search_attempts(filters):
-        batches.clear()
         results = await _search_marketplaces(
             names,
             attempt,
@@ -760,36 +787,12 @@ async def prepare_offer(
             diagnostics=diagnostics,
             provider_factory=provider_factory,
         )
-        selected = _prioritize_details(
-            results,
-            attempt,
-            diagnostics,
-            excluded_sellers,
-            limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
-            excluded_keys=frozenset(attempted_details),
-        )
-        selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
-        log.info(
-            "Leasing detail shortlist: found=%s selected=%s total_selected=%s limit=%s",
-            sum(len(listings) for _, listings in results.values()),
-            len(selected_keys),
-            len(attempted_details) + len(selected_keys),
-            MAX_DETAIL_CANDIDATES,
-        )
-        attempted_details.update(selected_keys)
-        await report_stage(OfferStage.LOADING_LISTINGS)
-        await asyncio.gather(
-            *(fetch_cards(name, result, selected_keys) for name, result in results.items())
-        )
-        cards.merge(results, batches)
         if offer := await try_results(results, attempt):
             return offer
         if "codex" not in results or not photo_color_requirements(attempt).interior.requested:
             continue
         provider, _ = results["codex"]
         if not isinstance(provider, SupplementalSearchProvider):
-            continue
-        if len(attempted_details) >= MAX_DETAIL_CANDIDATES:
             continue
         await report_stage(OfferStage.SEARCHING)
         try:
@@ -799,23 +802,12 @@ async def prepare_offer(
             continue
         if new_listings:
             supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
-            selected = _prioritize_details(
-                supplemental,
-                attempt,
-                diagnostics,
-                excluded_sellers,
-                limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
-                excluded_keys=frozenset(attempted_details),
-            )
-            selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
-            attempted_details.update(selected_keys)
-            await report_stage(OfferStage.LOADING_LISTINGS)
-            await fetch_cards("codex", (provider, new_listings), selected_keys)
-            cards.merge({"codex": (provider, new_listings)}, batches)
-        if new_listings and (
-            offer := await try_results({"codex": (provider, new_listings)}, attempt)
-        ):
-            return offer
+            if offer := await try_results(supplemental, attempt):
+                return offer
+    if request.cards.load_failed and not request.cards.details:
+        raise OfferPreparationError(
+            "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
+        )
     if failure:
         raise failure
     return None

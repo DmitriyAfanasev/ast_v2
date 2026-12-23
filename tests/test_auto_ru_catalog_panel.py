@@ -78,7 +78,10 @@ def test_auto_ru_access_challenge_detection(title: str, url: str, expected: bool
 @pytest.mark.parametrize(("present", "needs_click"), [(True, False), (True, True), (False, False)])
 async def test_all_options_control_extracts_trim_catalog(present: bool, needs_click: bool) -> None:
     """Проверяет чтение опций, закрытие клавишей Esc и резервный клик по кнопке."""
-    control = SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
+    control = SimpleNamespace(
+        wait_for=AsyncMock(side_effect=None if present else PlaywrightTimeoutError("timeout")),
+        click=AsyncMock(),
+    )
     options = SimpleNamespace(
         first=SimpleNamespace(wait_for=AsyncMock()),
         all_text_contents=AsyncMock(return_value=["Подогрев сидений", "Климат-контроль"]),
@@ -95,7 +98,8 @@ async def test_all_options_control_extracts_trim_catalog(present: bool, needs_cl
         keyboard=SimpleNamespace(press=AsyncMock()),
         locator=lambda selector: panel,
         get_by_role=lambda *args, **kwargs: SimpleNamespace(
-            count=AsyncMock(return_value=int(present)), first=control
+            # Кнопки ещё нет при открытии страницы, она может появиться позже.
+            count=AsyncMock(return_value=0), first=control,
         ),
     )
     result = await open_equipment_options(page)

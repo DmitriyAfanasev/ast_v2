@@ -43,7 +43,8 @@ async def test_timeout_and_cancel_stop_descendant(tmp_path: Path, cancel: bool) 
             while True:
                 try:
                     state = stat.read_text().split(") ", 1)[1]
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
+                    # Процесс может исчезнуть как до открытия stat, так и во время чтения.
                     break
                 if state.startswith("Z"):
                     break

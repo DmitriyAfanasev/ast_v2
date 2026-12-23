@@ -33,11 +33,11 @@ def equipment_reference_key(listing: CarListing) -> str | None:
         str(listing.power_hp) if listing.power_hp is not None else None,
         listing.fuel_type,
     )
-    return result_key("equipment-reference-v1", json.dumps(identity, ensure_ascii=False))
+    return result_key("equipment-reference-v2", json.dumps(identity, ensure_ascii=False))
 
 
 async def save_equipment_reference(cache: Cache | None, listing: CarListing) -> None:
-    """Сохраняет на семь дней только достаточно подробную проверенную карточку."""
+    """Сохраняет на час только достаточно подробную проверенную карточку."""
     key = equipment_reference_key(listing)
     features = proposal_features(listing)
     if (

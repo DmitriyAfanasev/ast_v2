@@ -248,7 +248,7 @@ class DromTrimCatalog:
             listing.external_id,
         )
         identity = benchmark_identity(listing)
-        key = result_key("trim-benchmark-v2", identity)
+        key = result_key("trim-benchmark-v3", identity)
         result = await read_result(self.cache, key, WebTrimBenchmark)
         prompt = (
             "Выполни веб-поиск: какое оснащение можно считать максимальным или близким к нему "

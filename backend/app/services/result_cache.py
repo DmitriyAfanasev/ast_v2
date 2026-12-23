@@ -11,7 +11,7 @@ from app.domain.schemas import CarSearchFilters
 from app.quotes.ports import Cache
 
 log = logging.getLogger(__name__)
-RESULT_TTL_SECONDS = 7 * 24 * 60 * 60
+RESULT_TTL_SECONDS = 60 * 60
 
 
 def result_key(namespace: str, payload: str) -> str:
@@ -40,7 +40,7 @@ async def read_result[Model: BaseModel](
 
 
 async def save_result(cache: Cache | None, key: str, result: BaseModel) -> None:
-    """Записывает проверенный результат на семь дней."""
+    """Записывает проверенный результат на час."""
     if cache is not None:
         await cache.set(key, result.model_dump_json().encode(), RESULT_TTL_SECONDS)
 

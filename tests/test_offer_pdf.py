@@ -14,6 +14,7 @@ from app.documents.offer import (
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.model_routes import catalog_search_path
+from app.quotes.models import QuoteBranding
 from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
@@ -129,7 +130,9 @@ def test_offer_has_key_vehicle_fields_on_one_page() -> None:
     assert "Колёсная база" not in cover and "Клиренс" not in cover
 
 
-def test_offer_features_city_new_condition_and_complete_equipment() -> None:
+@pytest.mark.parametrize("branding", [QuoteBranding.AST, QuoteBranding.ANONYMOUS])
+def test_offer_shows_only_country_with_new_condition_and_equipment(branding: QuoteBranding) -> None:
+    """Проверяет, что обе версии КП скрывают город и сохраняют характеристики машины."""
     listing = CarListing(
         source="test",
         external_id="1",
@@ -151,11 +154,15 @@ def test_offer_features_city_new_condition_and_complete_equipment() -> None:
         LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(9190000),
         [sample_photo()],
+        branding=branding,
     )
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
     cover = pages[0].extract_text()
-    assert "САМАРА" in cover and "Новый" in cover and "Привод Полный" in " ".join(cover.split())
+    text = "".join(cover.split()).casefold()
+    assert "россия" in text and "местоположение" in text
+    assert "самара" not in text and "рф" not in text
+    assert "Новый" in cover and "Привод Полный" in " ".join(cover.split())
     assert "Диски R20" in cover and "Панорамная крыша" in cover
     assert "Автомобиль по данным объявления" not in " ".join(cover.split())
 
@@ -243,7 +250,7 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
     cover = pages[0].extract_text()
-    assert "РФЕКАТЕРИНБУРГ" in "".join(cover.split()) and "Город" not in cover
+    assert "екатеринбург" not in "".join(cover.split()).casefold() and "Город" not in cover
     assert "Комплектация" not in cover and "Не указана" not in cover
     assert "Фото недоступно" not in cover
     assert "Автодоводчики дверей" in cover and "Панорамная стеклянная крыша" in cover

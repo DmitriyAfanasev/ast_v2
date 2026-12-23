@@ -37,7 +37,7 @@ def equipment_reference_key(listing: CarListing) -> str | None:
 
 
 async def save_equipment_reference(cache: Cache | None, listing: CarListing) -> None:
-    """Сохраняет на семь дней только достаточно подробную проверенную карточку."""
+    """Сохраняет на час только достаточно подробную проверенную карточку."""
     key = equipment_reference_key(listing)
     features = proposal_features(listing)
     if (

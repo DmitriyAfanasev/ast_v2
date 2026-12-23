@@ -37,7 +37,8 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Повторный запуск не вызывает извлечение и восстанавливает текст из входного письма."""
+    """В течение часа повторный запуск берёт параметры из кэша, а текст из письма."""
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 0)
     extract = AsyncMock(return_value=CarSearchFilters(
         brand="BMW", model="7 серии", modification="740d xDrive", search_request="private-mail-body",
         nominal_engine_volume_cm3=3000, interior_colors=["white"],
@@ -51,6 +52,7 @@ async def test_retry_uses_parameters_without_saving_mail_body(
         source="auto_ru", external_id="123456", price=1000000, currency="RUB", country="RU",
     )
     first.year_from = 2026
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 3599)
     second = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
     assert second.modification == "740d xDrive"
     assert second.year_from is None
@@ -62,6 +64,9 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     assert all(b"private-mail-body" not in path.read_bytes() for path in tmp_path.iterdir())
     await workflow._request_parameters("changed-body", settings, FileCache(tmp_path))
     assert extract.await_count == 2
+    monkeypatch.setattr("app.infra.file_cache.time", lambda: 3600)
+    await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    assert extract.await_count == 3
 
 
 async def test_extraction_failure_is_not_cached(

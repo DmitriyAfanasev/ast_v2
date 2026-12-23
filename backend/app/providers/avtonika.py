@@ -46,6 +46,7 @@ class AvtonikaAd(BaseModel):
     wheel: str | None = None
     color: str | None = None
     region: str | None = None
+    address: str | None = None
     info: str | None = None
     photos: list[str] = Field(default_factory=list)
     complect: str | None = None
@@ -54,6 +55,7 @@ class AvtonikaAd(BaseModel):
     onorder: int | None = None
     company: bool | None = None
     fio: str | None = None
+    vin: str | None = None
 
 
 class AvtonikaSearchResponse(BaseModel):
@@ -108,16 +110,16 @@ def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
     return params
 
 
-def _listing(ad: AvtonikaAd) -> CarListing:
+def _listing(ad: AvtonikaAd, *, marketplace: str | None = None) -> CarListing:
     """Создаёт карточку с исходной ссылкой и временем публикации по данным Автоники."""
     platform, url = resolve_link(re.sub(r"^http://", "https://", ad.url, flags=re.I))
-    if platform != "avito":
-        raise InvalidListing("Автоника вернула ссылку не на Авито")
+    if platform != (marketplace or "avito"):
+        raise InvalidListing("Автоника вернула ссылку на другую площадку")
     if ad.runUnit and ad.runUnit.casefold() not in {"км", "km"}:
         raise InvalidListing("Неизвестная единица пробега Автоники")
     photos = [re.sub(r"^http://", "https://", item, flags=re.I) for item in ad.photos]
     return CarListing(
-        source="avtonika",
+        source=marketplace or "avtonika",
         external_id=ad.id,
         source_url=url,
         title=" ".join(part for part in (ad.marka, ad.model, ad.modification) if part),
@@ -134,6 +136,7 @@ def _listing(ad: AvtonikaAd) -> CarListing:
         transmission=ad.transmission,
         color=ad.color,
         city=ad.region,
+        vin=ad.vin if marketplace and re.fullmatch("[A-HJ-NPR-Z0-9]{17}", ad.vin or "") else None,
         description_original=mask_contacts(ad.info or ""),
         photos=photos,
         published_at=_publication(ad.dt),
@@ -206,24 +209,33 @@ class AvtonikaProvider:
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderUnavailable("Автоника: ошибка получения данных") from exc
 
+    async def search_page(
+        self,
+        filters: CarSearchFilters,
+        domain: str,
+        offset: int,
+        limit: int,
+    ) -> AvtonikaSearchResponse:
+        """Читает страницу одной площадки, сохраняя сортировку по времени публикации."""
+        params = _search_params(filters)
+        params.update(source=domain, offset=offset, limit=limit)
+        device_id = get_settings().avtonika_device_id
+        if device_id:
+            params["deviceId"] = device_id
+        try:
+            return AvtonikaSearchResponse.model_validate(await self._get("/searchAds", params))
+        except ValidationError as exc:
+            raise ProviderUnavailable("Автоника: неожиданный формат выдачи") from exc
+
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
         """Отбирает до 20 дешёвых карточек из первых 100 свежих результатов Авито."""
         if filters.countries and "RU" not in filters.countries:
             return []
-        params = _search_params(filters)
-        device_id = get_settings().avtonika_device_id
-        if device_id:
-            params["deviceId"] = device_id
         found: list[CarListing] = []
         self._ads.clear()
         self._filters = filters
         for offset, limit in ((0, 60), (60, 40)):
-            try:
-                response = AvtonikaSearchResponse.model_validate(
-                    await self._get("/searchAds", {**params, "offset": offset, "limit": limit}),
-                )
-            except ValidationError as exc:
-                raise ProviderUnavailable("Автоника: неожиданный формат выдачи") from exc
+            response = await self.search_page(filters, "avito.ru", offset, limit)
             for ad in response.ads:
                 if filters.search_in_stock and ad.onorder != 0:
                     continue
@@ -261,6 +273,10 @@ class AvtonikaProvider:
         ad = self._ads.get(listing_id)
         if ad is None:
             raise InvalidListing("Автоника: объявление отсутствует в текущей выдаче")
+        return await self.verify_avito(ad, bool(self._filters and self._filters.search_in_stock))
+
+    async def verify_avito(self, ad: AvtonikaAd, require_stock: bool) -> CarListing:
+        """Проверяет статус Авито через Автонику и требует цену не старше десяти минут."""
         for attempt in range(3):
             try:
                 actual = AvtonikaActual.model_validate(await self._get("/adActual", {"id": ad.id}))
@@ -285,7 +301,7 @@ class AvtonikaProvider:
         ):
             raise ProviderUnavailable("Автоника: проверка актуальности устарела")
         description = actual.info or ad.info or ""
-        if self._filters and self._filters.search_in_stock:
+        if require_stock:
             _require_stock(description)
         updated = ad.model_copy(
             update={

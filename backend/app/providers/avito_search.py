@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
 from app.domain.publication import is_recent_publication, publication_sort_key
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.providers.apify_avito import ApifyAvito, ApifyCache
 from app.providers.avito import AvitoProvider
 from app.providers.base import matches
 from app.providers.city_routes import search_city_pages
@@ -21,9 +22,16 @@ class AvitoSearchProvider:
 
     name = "avito"
 
-    def __init__(self, browser: AvitoProvider | None = None) -> None:
+    def __init__(
+        self,
+        browser: AvitoProvider | None = None,
+        *,
+        apify: ApifyAvito | None = None,
+    ) -> None:
         """Принимает управляемый воркером браузер или открывает разовые сессии."""
         self._browser = browser
+        self._apify = apify
+        self.apify_cache: ApifyCache = {}
         self._urls: dict[str, str] = {}
         self._no_damage = False
 
@@ -51,13 +59,41 @@ class AvitoSearchProvider:
         else:
             candidates.sort(key=lambda listing: publication_sort_key(listing.published_at))
         selected = candidates[: filters.limit]
-        self._urls = {car.external_id: car.source_url for car in selected if car.source_url}
+        if self._apify is None:
+            self._urls.clear()
+        # У альтернативных моделей одной заявки общий провайдер загрузки карточек.
+        self._urls.update({car.external_id: car.source_url for car in selected if car.source_url})
         self._no_damage = filters.search_no_damage
         return selected
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
         """Ищет одну модификацию по всем городам заявки."""
+        if self._apify is not None:
+            cars = await self._apify.search(filters, self.apify_cache)
+            return [
+                car
+                for car in cars
+                if car.country == "RU"
+                and self._matches(car, filters)
+                and not (filters.search_no_damage and re.search(r"\bбитый\b", car.title, re.I))
+            ]
         return await search_city_pages(filters, "avito", self._search_city)
+
+    @staticmethod
+    def _matches(car: CarListing, filters: CarSearchFilters) -> bool:
+        """Перепроверяет параметры выдачи независимо от применённых площадкой фильтров."""
+        if not matches(car, filters, allow_missing=True):
+            return False
+        if (
+            filters.search_max_mileage_km is not None
+            and car.mileage_km is not None
+            and car.mileage_km > filters.search_max_mileage_km
+        ):
+            return False
+        return not filters.search_recent_days or is_recent_publication(
+            car.published_at,
+            filters.search_recent_days,
+        )
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
         """Просматривает до пяти страниц по явному признаку продолжения выдачи."""
@@ -66,20 +102,8 @@ class AvitoSearchProvider:
             for number in range(1, 6):
                 page = await browser.search_page(filters, slug, number)
                 for car in page.listings:
-                    if not matches(car, filters, allow_missing=True):
-                        continue
-                    if (
-                        filters.search_max_mileage_km is not None
-                        and car.mileage_km is not None
-                        and car.mileage_km > filters.search_max_mileage_km
-                    ):
-                        continue
-                    if filters.search_recent_days and not is_recent_publication(
-                        car.published_at,
-                        filters.search_recent_days,
-                    ):
-                        continue
-                    found.setdefault(car.external_id, car)
+                    if self._matches(car, filters):
+                        found.setdefault(car.external_id, car)
                 if not page.has_next or len(found) >= filters.limit:
                     break
         return list(found.values())

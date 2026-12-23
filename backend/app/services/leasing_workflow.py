@@ -698,6 +698,7 @@ async def prepare_offer(
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,
+    on_request: Callable[[CarSearchFilters], Awaitable[None]] | None = None,
 ) -> PreparedOffer | None:
     """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
 
@@ -714,6 +715,8 @@ async def prepare_offer(
         if result_cache is not None
         else await _extract_filters(text, settings)
     )
+    if on_request is not None:
+        await on_request(filters)
     trim_review = await _load_trim_review(trim_catalog, filters)
     names = _provider_names(settings)
     request = _OfferRequest(
@@ -740,6 +743,8 @@ async def prepare_offer(
     detail_limit = asyncio.Semaphore(3)
     batches: dict[str, list[CarListing]] = {}
     attempted_details: set[tuple[str, str]] = set()
+    search_city = filters.city
+    detail_budget = MAX_DETAIL_CANDIDATES
 
     async def fetch_cards(
         name: str,
@@ -752,6 +757,10 @@ async def prepare_offer(
         )
 
     for attempt in offer_search_attempts(filters):
+        if attempt.city != search_city:
+            search_city = attempt.city
+            detail_budget = len(attempted_details) + MAX_DETAIL_CANDIDATES
+            log.info("Поиск расширен на всю Россию")
         batches.clear()
         results = await _search_marketplaces(
             names,
@@ -765,7 +774,7 @@ async def prepare_offer(
             attempt,
             diagnostics,
             excluded_sellers,
-            limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
+            limit=detail_budget - len(attempted_details),
             excluded_keys=frozenset(attempted_details),
         )
         selected_keys = frozenset((car.source, car.external_id) for _, car in selected)
@@ -774,7 +783,7 @@ async def prepare_offer(
             sum(len(listings) for _, listings in results.values()),
             len(selected_keys),
             len(attempted_details) + len(selected_keys),
-            MAX_DETAIL_CANDIDATES,
+            detail_budget,
         )
         attempted_details.update(selected_keys)
         await report_stage(OfferStage.LOADING_LISTINGS)
@@ -789,7 +798,7 @@ async def prepare_offer(
         provider, _ = results["codex"]
         if not isinstance(provider, SupplementalSearchProvider):
             continue
-        if len(attempted_details) >= MAX_DETAIL_CANDIDATES:
+        if len(attempted_details) >= detail_budget:
             continue
         await report_stage(OfferStage.SEARCHING)
         try:
@@ -804,7 +813,7 @@ async def prepare_offer(
                 attempt,
                 diagnostics,
                 excluded_sellers,
-                limit=MAX_DETAIL_CANDIDATES - len(attempted_details),
+                limit=detail_budget - len(attempted_details),
                 excluded_keys=frozenset(attempted_details),
             )
             selected_keys = frozenset((car.source, car.external_id) for _, car in selected)

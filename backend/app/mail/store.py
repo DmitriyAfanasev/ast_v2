@@ -14,6 +14,7 @@ from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.errors import EntityNotFound, StateConflict
+from app.domain.schemas import CarSearchFilters
 from app.infra.models import (
     MailCursor,
     MailMessage,
@@ -22,6 +23,7 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
+from app.ready.capture import DemandCapture
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
 
@@ -121,6 +123,11 @@ class MailStore:
     ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
         """Возвращает условия выборки строки ящика по идентификатору письма."""
         return (model.mailbox == self.mailbox, model.message_id == message_id)
+
+    async def record_request(self, claim: ClaimedMail, filters: CarSearchFilters) -> None:
+        """Сохраняет условия до первой попытки поиска в статистике спроса."""
+        identity = self.mailbox + "\x1f" + claim.message.message_id
+        await DemandCapture(self.session, identity).mail(filters)
 
     async def ensure_cursor(self) -> None:
         """Создаёт отсутствующий курсор ящика без изменения существующего."""

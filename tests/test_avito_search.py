@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
@@ -30,6 +31,7 @@ from app.services.leasing_workflow import PreparedOffer, prepare_offer
 from app.services.offer_progress import OfferStage, ProviderProgress
 from dishka import make_async_container
 from patchright.sync_api import Page, Route
+from pydantic import SecretStr
 from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
@@ -160,14 +162,18 @@ def test_filtered_catalog_keeps_selected_model(
 
 
 @pytest.mark.usefixtures("offline_engine_catalog")
+@pytest.mark.parametrize("use_apify", [False, True])
 async def test_mail_offer_refreshes_avito_price(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    use_apify: bool,
 ) -> None:
     """Цена КП и ссылка должны происходить из перепроверенной карточки выбранной машины."""
     monkeypatch.chdir(tmp_path)
     settings = Settings(
         enabled_providers="avito",
+        avito_mail_search="apify" if use_apify else "browser",
+        apify_token=SecretStr("offline-test"),
         avito_browser_profile_path=tmp_path / "profile",
     )
     filters = CarSearchFilters(
@@ -180,11 +186,45 @@ async def test_mail_offer_refreshes_avito_price(
     cards = iter([CARD, CARD.replace("43046600", "45000000")])
     progress: list[ProviderProgress] = []
 
+    async def api(request: httpx.Request) -> httpx.Response:
+        """Проверяет границу платного поиска и отдаёт начальную цену объявления."""
+        assert use_apify
+        assert (
+            request.url.path
+            == "/v2/actors/dami_studio~avito-listings-scraper/run-sync-get-dataset-items"
+        )
+        assert request.headers["authorization"] == "Bearer offline-test"
+        assert "offline-test" not in str(request.url)
+        assert request.url.params["maxTotalChargeUsd"] == "0.04"
+        payload = json.loads(request.content)
+        assert payload["query"] == "Aston Martin DBX"
+        assert payload["region"] == ["москва"]
+        assert payload["maxPrice"] == 45000000
+        assert payload["maxItems"] == 50
+        assert "ответить клиенту" not in request.content.decode()
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "listingId": "8219686430",
+                    "title": "Aston Martin DBX 4.0 AT, 2026, 50 км",
+                    "url": URL,
+                    "location": "Москва",
+                    "price": 41000000,
+                    "currency": "RUB",
+                    "publishedAt": datetime.now(UTC).isoformat(),
+                }
+            ],
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", staticmethod(api))
+
     def fetch(url: str, **kwargs: object) -> Response:
         """Отдаёт общедоступную выдачу города и два состояния карточки."""
         if url == URL:
             html = next(cards)
         else:
+            assert not use_apify
             parts = urlsplit(url)
             assert parts.path.startswith("/moskva/avtomobili/aston_martin/dbx-ASg")
             assert parse_qs(parts.query) == {"s": ["1"]}

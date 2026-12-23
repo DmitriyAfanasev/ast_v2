@@ -162,10 +162,12 @@ class DromProvider:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         require_active: bool = False,
+        preload_details: bool = True,
     ) -> None:
         """Настраивает загрузчик и требование актуальности при чтении карточки."""
         self._transport = transport
         self._require_active = require_active
+        self._preload_details = preload_details
         self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
@@ -218,6 +220,7 @@ class DromProvider:
                             f"Drom ограничил доступ (HTTP {response.status_code})",
                             status_code=response.status_code,
                             reason=ProviderFailure.HTTP,
+                            retry_after=response.headers.get("retry-after"),
                         )
                     if response.status_code != 200:
                         if 400 <= response.status_code < 500:
@@ -336,7 +339,11 @@ class DromProvider:
 
         async def isolated_city(scoped: CarSearchFilters, slug: str | None) -> list[CarListing]:
             """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса."""
-            adapter = DromProvider(transport=self._transport, require_active=self._require_active)
+            adapter = DromProvider(
+                transport=self._transport,
+                require_active=self._require_active,
+                preload_details=self._preload_details,
+            )
             adapter._detail_limit = self._detail_limit
             adapter.search_pages = self.search_pages
             adapter.search_details = self.search_details
@@ -458,6 +465,8 @@ class DromProvider:
         indexes = e_class_search_indexes(filters)
         if indexes:
             candidates.sort(key=lambda listing: e_class_listing_index(listing) not in indexes)
+        if not self._preload_details:
+            return candidates
         # Read at most eight primary detail pages, retaining the summary on a transient failure.
         restricted = asyncio.Event()
 

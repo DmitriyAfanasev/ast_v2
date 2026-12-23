@@ -472,7 +472,10 @@ class VisibleAutoRuLoader:
                 "Auto.ru запросил проверку доступа",
                 reason=ProviderFailure.CHALLENGE,
             )
-        guard.check_http_status(status)
+        guard.check_http_status(
+            status,
+            retry_after=response.headers.get("retry-after") if response else None,
+        )
         catalog_equipment = []
         if "/cars/new/group/" in page.url or "/cars/used/sale/" in page.url:
             catalog_equipment = await open_equipment_options(page)

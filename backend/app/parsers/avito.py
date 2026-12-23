@@ -276,7 +276,7 @@ def _search_item(item: Selector) -> CarListing:
         raise InvalidListing("Ссылка Авито ведёт на другое объявление")
     title = _value(item, '[data-marker="item-title"], [itemprop="name"]')
     title = title or link.attrib.get("title", "") or _value(item, "h2, h3")
-    brand, model = _identity({}, {}, title)
+    brand, model = search_identity(title)
     price = _value(item, '[itemprop="price"]') or _value(item, '[data-marker="item-price"]')
     amount = Decimal(0)
     if re.fullmatch(r"[\d\s.,]{1,24}(?:\s*(?:₽|руб\.?|RUB))?", price, re.I):
@@ -383,6 +383,11 @@ def _name(value: JsonValue) -> str:
     if isinstance(value, dict):
         value = value.get("name")
     return value.strip() if isinstance(value, str) else ""
+
+
+def search_identity(title: str) -> tuple[str, str]:
+    """Определяет марку и модель по заголовку выдачи без подсказок из заявки."""
+    return _identity({}, {}, title)
 
 
 def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) -> tuple[str, str]:
@@ -593,6 +598,8 @@ def parse_avito_listing(
         attrs.get("Наличие", "").casefold() in {"под заказ", "на заказ", "нет в наличии", "в пути"}
     ):
         extra[LISTING_IN_STOCK_FIELD] = False
+    elif availability == "instock":
+        extra[LISTING_IN_STOCK_FIELD] = True
     date = _name(product.get("datePosted")) or _value(
         page,
         '[data-marker="item-view/item-date"], [itemprop="datePosted"]',

@@ -238,6 +238,7 @@ class AutoRuProvider:
                                 f"Auto.ru ограничил доступ (HTTP {response.status_code})",
                                 status_code=response.status_code,
                                 reason=ProviderFailure.HTTP,
+                                retry_after=response.headers.get("retry-after"),
                             )
                         if 400 <= response.status_code < 500:
                             raise ProviderRequestRejected(

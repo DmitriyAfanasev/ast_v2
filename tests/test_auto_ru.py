@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
+from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -408,6 +409,7 @@ def test_visible_new_car_search_and_detail():
       <div class="ListingItemUniversalPrice-x"><div class="ListingItemUniversalPrice__title-x">
         от 8 740 000 ₽</div><div>8 990 000 ₽ без скидок</div></div></div>'''
     detail = """<h1 class="CardHead__title">BMW X3 Long 30L xDrive IV, 2025</h1>
+      <a class="CardSellerNamePlace2__name CardSellerNamePlace2__name_type_commercial">Дилер</a>
       <div class="CardHead__infoItem CardHead__year">Новый</div>
       <div class="CardSellerNamePlace2__address"><span class="MetroListPlace__regionName">Самара</span></div>
       <div class="PriceUsedOfferNew-x">от 8 740 000 ₽ <div>8 990 000 ₽ без скидок</div></div>
@@ -438,6 +440,7 @@ def test_visible_new_car_search_and_detail():
         )
         assert car.extra["engine_volume_display"] == "2,0 л"
         if page_url:
+            assert car.extra[SELLER_NAME_FIELD] == "Дилер"
             assert car.photos == ["https://photo.auto.ru/image/test/1200x900"]
             assert car.extra["attributes"]["Продажа с НДС"] == "Возможен вычет"
             assert car.extra["catalog_specs"]["Колёсная база"] == "2975 мм"

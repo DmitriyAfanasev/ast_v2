@@ -170,6 +170,13 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
+    """Сначала ищет в городах заявки, затем повторяет подбор по России с исходных условий."""
+    yield from _regional_attempts(filters)
+    if filters.city:
+        yield from _regional_attempts(filters.model_copy(update={"city": None}))
+
+
+def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
     """Расширяет период и пробег, затем снимает пожелания до смены года выпуска."""
     maximum = filters.max_mileage_km
     if filters.vehicle_condition == "used":

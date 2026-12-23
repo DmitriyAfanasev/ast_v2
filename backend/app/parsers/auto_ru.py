@@ -354,6 +354,16 @@ def _seller_description(soup: Any) -> str:
     return mask_contacts("\n".join(line for line in lines if line))
 
 
+def _primary_seller(soup: BeautifulSoup) -> str | None:
+    """Читает имя продавца основной карточки для проверки списка исключений."""
+    return visible_seller_name(
+        soup.select_one(
+            '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
+            '[class*="CardSellerNamePlace2"] a[href^="/diler/"]',
+        ),
+    )
+
+
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
     """Разбирает видимые карточки выдачи."""
     cards: list[Any] = list(soup.select('[class*="ListingItemUniversal-"]'))
@@ -430,6 +440,8 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
                     facts_parser.description
                 )
                 car.equipment = _seller_equipment(card)
+                if seller := _primary_seller(soup):
+                    car.extra[SELLER_NAME_FIELD] = seller
                 city = card.select_one(".CardSellerNamePlace2__address .MetroListPlace__regionName")
                 if city:
                     car.city = parse_city(city.get_text(" ", strip=True))
@@ -535,12 +547,7 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     primary_city = locations.select_one(
         ".CardSellerNamePlace2__address .MetroListPlace__regionName"
     )
-    primary_seller = visible_seller_name(
-        locations.select_one(
-            '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
-            '[class*="CardSellerNamePlace2"] a[href^="/diler/"]',
-        ),
-    )
+    primary_seller = _primary_seller(locations)
     visible_prices: dict[str, int | None] = {}
     for listing_card in locations.select('[class*="ListingItemUniversal-"]'):
         link = listing_card.select_one("a.ListingItemTitle__link[href]")

@@ -34,6 +34,7 @@ from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.notifications import is_login_notification
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
+from app.providers.apify_avito import ApifyAvito
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
@@ -123,6 +124,12 @@ class MailWorkerProvider(Provider):
             await browser.aclose()
 
     @provide(scope=Scope.APP)
+    async def apify(self, settings: Settings) -> AsyncIterator[ApifyAvito]:
+        """Закрывает пул соединений Apify при завершении почтового воркера."""
+        async with httpx.AsyncClient(base_url=str(settings.apify_api_url)) as client:
+            yield ApifyAvito(settings, client)
+
+    @provide(scope=Scope.APP)
     def mailbox(self, settings: Settings) -> Mailbox:
         """Создаёт клиент почтового ящика с общими учётными данными."""
         return Mailbox.from_settings(settings)
@@ -150,6 +157,7 @@ class MailWorkerProvider(Provider):
         result_cache: Cache,
         reference_search: ReferenceSearch,
         avito: AvitoProvider,
+        apify: ApifyAvito,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
@@ -172,7 +180,11 @@ class MailWorkerProvider(Provider):
                 interpretation_client=leasing_client(settings),
             ),
             result_cache,
-            provider_factory=partial(get_provider, avito=avito),
+            provider_factory=partial(
+                get_provider,
+                avito=avito,
+                apify=apify if settings.avito_mail_search == "apify" else None,
+            ),
         )
 
 
@@ -406,6 +418,7 @@ async def process_message(
                         trim_catalog=processing.trim_catalog,
                         result_cache=processing.result_cache,
                         provider_factory=processing.provider_factory,
+                        on_request=partial(store.record_request, claim),
                     )
             except TimeoutError as error:
                 if not budget.expired():

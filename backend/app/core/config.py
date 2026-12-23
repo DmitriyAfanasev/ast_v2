@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     enabled_providers: str = "auto_ru,drom,avtonika"
     avtonika_api_url: str = "https://api.avtonika.su"
     avtonika_device_id: str = ""
+    avito_mail_search: Literal["browser", "apify"] = "browser"
+    apify_token: SecretStr = SecretStr("")
+    apify_api_url: AnyHttpUrl = AnyHttpUrl("https://api.apify.com/v2/")
+    apify_avito_max_items: int = Field(default=50, ge=1, le=100)
+    apify_avito_max_runs: int = Field(default=4, ge=1, le=20)
+    apify_avito_max_charge_usd: float = Field(default=0.04, gt=0, le=1)
     browser_headless: bool = True
     browser_executable_path: str | None = None
     browser_error_screenshot_dir: str = ""
@@ -72,6 +78,22 @@ class Settings(BaseSettings):
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 
     company_contact: str = "AST Auto · demo@example.test"
+
+    @field_validator("apify_api_url")
+    @classmethod
+    def apify_endpoint(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        """Разрешает отправку токена только по HTTPS на API Apify."""
+        if (
+            value.scheme != "https"
+            or value.host != "api.apify.com"
+            or value.port != 443
+            or value.username
+            or value.password
+            or value.query
+            or value.fragment
+        ):
+            raise ValueError("APIFY_API_URL должен вести на https://api.apify.com")
+        return value
 
     @field_validator("auth_public_url", mode="before")
     @classmethod

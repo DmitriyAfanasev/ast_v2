@@ -111,6 +111,8 @@ async def test_alternative_zeekr_models_search_separately_and_accept_both() -> N
         ("ДОНЕЦК", True),
         ("Луганск", True),
         ("г. Владикавказ", True),
+        ("Приморский край, г. Владивосток", True),
+        ("Находка, Приморский край", False),
         ("Дагестан", True),
         ("Махачкала", True),
         ("Москва", False),
@@ -753,20 +755,100 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
 
     assert result is None
-    assert calls == expected * 3
+    assert calls == expected * 6
     if "encar" in enabled:
         assert "Unsupported leasing providers in configuration: ['encar', 'mobile_de']" in caplog.text
     for name, provider in providers.items():
         queries = [call.args[0] for call in provider.search.await_args_list]
         assert all(query.countries == ["RU"] for query in queries), name
-        assert all(query.city == "Москва или Самара" for query in queries), name
+        assert [query.city for query in queries] == ["Москва или Самара"] * 3 + [None] * 3, name
         assert all(query.vehicle_condition is None for query in queries), name
         assert all(query.search_max_mileage_km == 10_000 for query in queries), name
         assert [(query.year_from, query.year_to) for query in queries] == [
             (2026, 2027),
             (2026, 2027),
             (2024, 2025),
-        ], name
+        ] * 2, name
+
+
+@pytest.mark.parametrize("location", ["local", "cached", "national"])
+async def test_offer_expands_to_russia_after_local_search(
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+) -> None:
+    """Выбирает местную машину или находит её по РФ среди прежних и новых карточек."""
+    filters = CarSearchFilters(brand="Volkswagen", model="Tavendor", city="Челябинск")
+    candidate = CarListing(
+        source="auto_ru",
+        external_id="candidate",
+        source_url="https://example.com/candidate",
+        brand="Volkswagen",
+        model="Tavendor",
+        city="Челябинск" if location == "local" else "Екатеринбург",
+        price=5_000_000,
+        year=2026,
+        currency="RUB",
+        country="RU",
+        equipment=["Подогрев сидений"],
+    )
+    excluded = candidate.model_copy(
+        update={
+            "external_id": "excluded",
+            "source_url": "https://example.com/excluded",
+            "city": "Владивосток",
+            "price": Decimal(3_000_000),
+        },
+    )
+    others = [
+        candidate.model_copy(
+            update={
+                "external_id": str(index),
+                "city": "Казань",
+                "price": Decimal(4_000_000),
+                "source_url": f"https://example.com/{index}",
+                "mileage_km": 50_000,
+            },
+        )
+        for index in range(15)
+    ]
+    cards = {car.external_id: car for car in [candidate, excluded, *others]}
+    cities: list[str | None] = []
+
+    class Marketplace:
+        """Имитирует выдачу с объявлениями из соседних городов."""
+
+        async def search(self, query: CarSearchFilters) -> list[CarListing]:
+            """Показывает подходящую машину только на одном из этапов."""
+            cities.append(query.city)
+            if query.city:
+                if location == "cached":
+                    return [candidate]
+                return others if location == "national" else [*others, candidate]
+            return [excluded, candidate] if location == "national" else [excluded]
+
+        async def get_listing(self, external_id: str) -> CarListing:
+            """Подтверждает актуальность карточки."""
+            return cards[external_id]
+
+    monkeypatch.setattr(
+        "app.services.leasing_workflow._extract_filters",
+        AsyncMock(return_value=filters),
+    )
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(return_value=ReviewedPhotos([b"cover"])),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"offer")
+    offer = await prepare_offer(
+        "Volkswagen Tavendor в Челябинске",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        Decimal(0),
+        provider_factory=lambda _: Marketplace(),
+    )
+    assert offer is not None and offer.listing_url == candidate.source_url
+    assert cities[0] == "Челябинск"
+    assert (None in cities) == (location != "local")
 
 
 async def test_offer_checks_next_model_year_candidates(

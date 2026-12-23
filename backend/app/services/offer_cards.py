@@ -10,6 +10,7 @@ from decimal import Decimal
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
+from app.domain.location import matches_city
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
@@ -78,6 +79,7 @@ _EXCLUDED_LOCATIONS = frozenset(
         "донецк",
         "луганск",
         "владикавказ",
+        "владивосток",
     }
 )
 
@@ -213,12 +215,13 @@ def _prioritize_details(
 
     def priority(
         item: tuple[Provider, CarListing],
-    ) -> tuple[bool, bool, bool, Decimal, bool, str, str]:
+    ) -> tuple[bool, bool, bool, bool, Decimal, bool, str, str]:
         """Оставляет шанс уточнить НДС даже при предварительном превышении бюджета."""
         car = item[1]
         status = listing_vat(car)
         price = final_price(LeasingCandidate(car, status, Decimal(0)), vat, markup)
         return (
+            bool(filters.city and not matches_city(car.city, filters.city)),
             filters.budget_rub is not None and price > filters.budget_rub,
             not matches_model_year(car, filters),
             filters.model_year is not None and not matches_mercedes_diesel(car, filters),
@@ -677,6 +680,9 @@ class _OfferCards:
         for key, detail in self.details.items():
             if (*key, filters.sort_by_price) in self.examined:
                 continue
+            # Площадки подмешивают другие города. Сохраняем их для поиска по России.
+            if filters.city and detail.city and not matches_city(detail.city, filters.city):
+                continue
             if is_out_of_stock(detail):
                 diagnostics.observe(detail, reason=OUT_OF_STOCK_REASON)
             elif is_excluded_seller(detail, excluded_sellers):
@@ -714,6 +720,8 @@ class _OfferCards:
             self.details[key] = await analyze_detail(listing)
             self.analyzed.add(key)
         detail = self.details[key]
+        if filters.city and not matches_city(detail.city, filters.city):
+            return detail
         if not _outside_production_year(detail, filters) and (
             filters.max_mileage_km is None
             or detail.mileage_km is None

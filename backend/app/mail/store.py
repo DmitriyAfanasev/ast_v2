@@ -130,12 +130,24 @@ class MailStore:
         recipients: tuple[str, ...] = (),
         reason: str | None = None,
         sender: str | None = None,
+        pdf_message_id: str | None = None,
     ) -> None:
         """Ставит уведомление в очередь в транзакции результата обработки."""
         if self.reports_chat:
-            parts = notification(row, recipients=recipients, reason=reason, sender=sender)
+            parts = notification(
+                row,
+                recipients=recipients,
+                reason=reason,
+                sender=sender,
+                with_pdf=pdf_message_id is not None,
+            )
             self.session.add(
-                TelegramOutbox(mailbox=self.mailbox, chat_id=self.reports_chat, parts=parts),
+                TelegramOutbox(
+                    mailbox=self.mailbox,
+                    chat_id=self.reports_chat,
+                    parts=parts,
+                    pdf_message_id=pdf_message_id,
+                ),
             )
 
     def message_filter(
@@ -722,6 +734,7 @@ class MailStore:
                 .returning(
                     MailMessage.uid,
                     MailMessage.subject,
+                    MailMessage.response_has_pdf,
                     MailMessage.offer_vehicle,
                     MailMessage.offer_price_rub,
                     MailMessage.listing_url,
@@ -742,6 +755,7 @@ class MailStore:
                         listing_city=row.listing_city,
                     ),
                     reason=manual_reason,
+                    pdf_message_id=message_id if row.response_has_pdf else None,
                 )
 
     async def sent_outgoing(
@@ -801,6 +815,7 @@ class MailStore:
                         search_summary=sent.search_summary,
                     ),
                     recipients=recipients,
+                    pdf_message_id=message_id,
                 )
             await self._schedule_read(validity, uid)
             if raw is not None:

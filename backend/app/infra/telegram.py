@@ -41,6 +41,10 @@ class TelegramUnavailable(Exception):
         self.retry_after = retry_after
 
 
+class TelegramDocumentRejected(Exception):
+    """Telegram отклонил загрузку файла, можно отправить текст отдельно."""
+
+
 class TelegramBot:
     """Отправляет сообщения без предварительного просмотра ссылок."""
 
@@ -55,9 +59,14 @@ class TelegramBot:
         text: str,
         *,
         rich: bool = False,
+        pdf: bytes | None = None,
     ) -> None:
         """Проверяет подтверждение Bot API и исключает URL с токеном из ошибки."""
         target = telegram_target(chat)
+        endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
+        destination: dict[str, str | int] = {"chat_id": target.chat_id}
+        if target.thread_id:
+            destination["message_thread_id"] = target.thread_id
         method = "sendRichMessage" if rich else "sendMessage"
         content = (
             {"rich_message": {"html": text}}
@@ -65,14 +74,20 @@ class TelegramBot:
             else {"parse_mode": "HTML", "text": text, "link_preview_options": {"is_disabled": True}}
         )
         try:
-            response = await self.client.post(
-                f"https://api.telegram.org/bot{self.token.get_secret_value()}/{method}",
-                json={
-                    "chat_id": target.chat_id,
-                    **({"message_thread_id": target.thread_id} if target.thread_id else {}),
-                    **content,
-                },
-            )
+            if pdf:
+                response = await self.client.post(
+                    f"{endpoint}/sendDocument",
+                    data={**destination, "parse_mode": "HTML", "caption": text},
+                    files={"document": ("offer.pdf", pdf, "application/pdf")},
+                    timeout=45,
+                )
+                if response.status_code in (400, 403, 413):
+                    raise TelegramDocumentRejected()
+            else:
+                response = await self.client.post(
+                    f"{endpoint}/{method}",
+                    json={**destination, **content},
+                )
             data = response.json()
         except (httpx.HTTPError, ValueError) as error:
             raise TelegramUnavailable() from error

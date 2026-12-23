@@ -1,10 +1,11 @@
 """Представление почтовых заявок для внутренней группы Telegram."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from html import escape
+from html import escape, unescape
 
 from app.domain.errors import InvalidListing
 from app.domain.urls import validate_public_url
@@ -64,12 +65,18 @@ def _vehicle_link(row: ReportRow) -> str:
     return f'<a href="{escape(safe)}">{name}</a>'
 
 
-def _pages(title: str, lines: Iterable[str]) -> list[str]:
-    """Делит сообщения по целым строкам с запасом на лимит Telegram и символы UTF-16."""
-    pages = []
+def _pages(title: str, lines: Iterable[str], with_pdf: bool) -> list[str]:
+    """Умещает подпись документа в 1024 единицы UTF-16, продолжения отправляет текстом."""
+    pages: list[str] = []
     current = title
     for line in lines:
-        if len((current + "\n" + line).encode("utf-16-le")) > 8000 and current != title:
+        candidate = current + "\n" + line
+        if with_pdf and not pages:
+            visible = unescape(re.sub(r"<[^>]*>", "", candidate))
+            overflow = len(visible.encode("utf-16-le")) > 2048
+        else:
+            overflow = len(candidate.encode("utf-16-le")) > 8000
+        if overflow and current != title:
             pages.append(current)
             current = title.split("\n")[0] + " · продолжение"
         current += "\n" + line
@@ -82,6 +89,7 @@ def notification(
     recipients: tuple[str, ...] = (),
     reason: str | None = None,
     sender: str | None = None,
+    with_pdf: bool = False,
 ) -> list[str]:
     """Различает подтверждённую отправку, пустую выдачу и сбой обработки."""
     success = row.status == "sent"
@@ -116,7 +124,7 @@ def notification(
     if success:
         lines.append("Отправлено на")
         lines.extend(f"• <code>{_short(address, 320)}</code>" for address in recipients)
-    return _pages(f"<b>{label}</b>", lines)
+    return _pages(f"<b>{label}</b>", lines, with_pdf)
 
 
 def _report_row(row: ReportRow) -> str:

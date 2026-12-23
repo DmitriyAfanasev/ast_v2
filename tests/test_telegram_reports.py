@@ -5,8 +5,11 @@ import os
 from collections.abc import AsyncIterator
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
 from unittest.mock import Mock
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import httpx
 import pytest
@@ -25,6 +28,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 NOW = datetime(2032, 1, 3, 17, tzinfo=timezone(timedelta(hours=4)))
 URL = "https://auto.ru/cars/used/sale/123/?a=1&b=2"
+PDF = b"%PDF-1.7\n\xff\x00\n%%EOF"
+
+
+def _document_caption(request: httpx.Request) -> str:
+    """Проверяет адресата, разметку и побайтовое совпадение PDF с письмом."""
+    assert request.url.path.endswith("/sendDocument")
+    header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+    message = BytesParser(policy=policy.default).parsebytes(header + request.content)
+    fields = {
+        part.get_param("name", header="content-disposition"): part for part in message.iter_parts()
+    }
+    assert fields["chat_id"].get_payload(decode=True) == b"-123"
+    assert fields["parse_mode"].get_payload(decode=True) == b"HTML"
+    document = fields["document"]
+    assert document.get_content_type() == "application/pdf"
+    assert document.get_filename() == "offer.pdf"
+    assert document.get_payload(decode=True) == PDF
+    return fields["caption"].get_payload(decode=True).decode()
 
 
 @pytest.mark.parametrize(
@@ -150,7 +171,9 @@ def test_sent_notice_includes_partial_search_failure_and_all_recipients() -> Non
         search_providers={"avito": "failed", "drom": "done"},
     )
     recipients = tuple(f"office{i}@example.org" for i in range(200))
-    pages = notification(row, recipients=recipients)
+    pages = notification(row, recipients=recipients, with_pdf=True)
+    caption = "".join(ElementTree.fromstring(f"<root>{pages[0]}</root>").itertext())
+    assert len(caption.encode("utf-16-le")) <= 2048
     text = "\n".join(pages)
     assert "4 923 001 ₽" in text and "BMW X5, 2025" in text
     assert "Подбор BMW" in text and "№" not in text
@@ -188,9 +211,7 @@ async def test_confirmed_mail_and_telegram_retry(
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Имитирует ограничение частоты при первой попытке."""
-        payload = json.loads(request.content)
-        assert payload["chat_id"] == "-123"
-        sent.append(payload["text"])
+        sent.append(_document_caption(request))
         if len(sent) == 1:
             return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 15}})
         return httpx.Response(200, json={"ok": True})
@@ -210,12 +231,12 @@ async def test_confirmed_mail_and_telegram_retry(
         claim = await store.claim_message(1)
         assert claim
         await store.set_category(claim, "request")
-        message = Mailbox(MailSettings(address, "test")).build_reply(mail, "КП", b"pdf")
+        message = Mailbox(MailSettings(address, "test")).build_reply(mail, "КП", PDF)
         await store.queue_reply(
             claim,
             message.as_bytes(),
             "КП",
-            b"pdf",
+            PDF,
             vehicle="Audi Q5",
             price_rub=Decimal(5000000),
             listing_price_rub=Decimal(4600000),
@@ -249,6 +270,55 @@ async def test_confirmed_mail_and_telegram_retry(
         assert 'a=1&amp;b=2">Audi Q5</a>' in sent[0]
         assert "Год выпуска — от 2023" in sent[0]
         assert mailbox.send_prepared.call_count == (0 if reconcile else 1)
+
+
+@pytest.mark.parametrize("reject_pdf", [False, True])
+async def test_unconfirmed_pdf_with_continuation(
+    sessions: async_sessionmaker[AsyncSession],
+    reject_pdf: bool,
+) -> None:
+    """При неизвестной доставке файл уходит один раз, отказ Telegram не скрывает текст."""
+    address = f"{uuid4()}@example.org"
+    captions: list[str] = []
+    texts: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Разделяет загрузку документа и текстовые сообщения."""
+        if request.url.path.endswith("/sendDocument"):
+            captions.append(_document_caption(request))
+            if reject_pdf:
+                return httpx.Response(403, json={"ok": False})
+        else:
+            texts.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"ok": True})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+        sessions() as session,
+    ):
+        bot = TelegramBot(client, SecretStr("fake"))
+        reports = TelegramReports(sessions, bot, address, "-123", time(17), "Europe/Samara")
+        store = MailStore(session, address, "-123")
+        await store.ensure_cursor()
+        await store.initialize_cursor(1, 0)
+        mail = IncomingMail(1, "to@example.org", "Заявка", "<1@example.org>", "Запрос")
+        await store.ingest(1, [mail])
+        claim = await store.claim_message(1)
+        assert claim
+        await store.set_category(claim, "request")
+        await store.queue_reply(claim, b"mail", "КП", PDF, vehicle="Audi Q5")
+        assert await store.claim_outgoing(mail.message_id)
+        reason = "🚗" * 510
+        await store.unknown_outgoing(mail.message_id, manual_reason=reason)
+        for offset in (0, 5, 10):
+            await reports.deliver(NOW + timedelta(seconds=offset))
+        assert len(captions) == 1
+        assert "КП создано" in captions[0] and "отправлено" not in captions[0]
+        assert "Audi Q5" in captions[0]
+        assert len(texts) == (2 if reject_pdf else 1)
+        assert reason in texts[-1]
+        if reject_pdf:
+            assert captions[0] in texts[0] and "Не удалось прикрепить PDF" in texts[0]
 
 
 async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[AsyncSession]) -> None:

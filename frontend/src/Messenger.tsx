@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import Icon from './WorkspaceIcon';
@@ -20,6 +22,18 @@ type Command = {
   site?: Site; thread?: string; text?: string; url?: string; revision?: string;
 };
 const base = '/api/messenger';
+const desktopPorts: Record<Site, string | undefined> = {
+  avito: import.meta.env.VITE_MESSENGER_AVITO_PORT,
+  auto_ru: import.meta.env.VITE_MESSENGER_AUTO_RU_PORT,
+  drom: import.meta.env.VITE_MESSENGER_DROM_PORT,
+};
+
+function showDesktop(site: Site) {
+  const port = Number(desktopPorts[site]);
+  if (!['localhost', '127.0.0.1'].includes(location.hostname)) return;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return;
+  window.open(`http://127.0.0.1:${port}/`, '_blank', 'noopener,noreferrer');
+}
 const empty: Snapshot = { sent: false, accounts: [], dialog: null, notice: '' };
 
 function SiteMark({ site }: { site: Site }) {
@@ -126,11 +140,17 @@ function Inbox({ data, busy, run, onBack }: {
 
   return <>
     <div className="msg-sites">
-      {data.accounts.map(({ site, state }) => <section key={site}>
+      {data.accounts.map(({ site, state, threads }) => <section key={site}>
         <SiteMark site={site}/>
-        <div><b>{sites[site]}</b><small className={'msg-state ' + state}>{states[state]}</small></div>
+        <div><b>{sites[site]}</b><small className={'msg-state ' + state}>
+          {state === 'ready' && !threads.length
+            ? 'Нет диалогов' : states[state]}
+        </small></div>
         <button type="button" className="history-refresh" disabled={busy}
-          aria-label={'Открыть ' + sites[site]} onClick={() => run({ action: 'open', site })}>
+          aria-label={'Открыть ' + sites[site]} onClick={() => {
+            showDesktop(site);
+            void run({ action: 'open', site });
+          }}>
           {state === 'closed' ? 'Войти' : 'К окну'}<Icon name="external"/>
         </button>
         {state !== 'closed' && <button className="text-button" type="button" title="Закрыть окно, сохранив профиль"
@@ -152,7 +172,8 @@ function Inbox({ data, busy, run, onBack }: {
     </div>
     {listing && <form className="msg-listing" onSubmit={event => {
       event.preventDefault();
-      run({ action: 'listing', site: listing, url: url.trim() });
+      showDesktop(listing);
+      void run({ action: 'listing', site: listing, url: url.trim() });
     }}>
       <select value={listing} aria-label="Площадка объявления" onChange={event => setListing(event.target.value as Site)}>
         {data.accounts.filter(a => a.state !== 'closed').map(a => <option key={a.site} value={a.site}>{sites[a.site]}</option>)}

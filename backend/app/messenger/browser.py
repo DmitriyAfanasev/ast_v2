@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from contextlib import AsyncExitStack
+import re
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -10,6 +11,7 @@ from secrets import token_urlsafe
 
 from playwright.async_api import BrowserContext, BrowserType, Frame, Page
 from playwright.async_api import Error as BrowserError
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from app.domain.errors import InvalidListing, StateConflict
 from app.messenger.protocol import Account, Command, Dialog, Message, Site, Snapshot
@@ -41,6 +43,15 @@ class View(Account):
     draft: bool
 
 
+@dataclass(frozen=True)
+class ChatTab:
+    """Связывает отдельную вкладку Авито с проверенной строкой списка."""
+
+    page: Page
+    url: str
+    identity: str
+
+
 @dataclass
 class Reply:
     """Привязывает разовое разрешение ответа к окну и прочитанной версии переписки."""
@@ -64,6 +75,7 @@ class Window:
         self.stack = AsyncExitStack()
         self.context: BrowserContext | None = None
         self.listing: Page | None = None
+        self.chat_tab: ChatTab | None = None
         self.reply: Reply | None = None
         self.salt = token_urlsafe()
         self.pending: tuple[str, str] | None = None
@@ -73,6 +85,7 @@ class Window:
         self.context = None
         self.reply = None
         self.listing = None
+        self.chat_tab = None
         await self.stack.aclose()
 
     async def open(self, chromium: BrowserType, directory: Path) -> None:
@@ -86,12 +99,15 @@ class Window:
         profile = directory / self.site.value
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(lock_browser_profile(str(profile), timeout_seconds=1))
+            proxy = self.config.proxies.get(self.site)
             context = await chromium.launch_persistent_context(
                 profile,
                 executable_path=self.config.executable or None,
                 channel=None if self.config.executable else "chrome",
                 headless=False,
                 chromium_sandbox=True,
+                proxy=proxy.options() if proxy else None,
+                env=self.config.browser_env(self.site),
                 locale="ru-RU",
                 accept_downloads=False,
                 timeout=12000,
@@ -99,10 +115,32 @@ class Window:
             stack.push_async_callback(context.close)
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(url, wait_until="commit", timeout=10000)
+            await self._open_inbox(page, url)
             self.stack = stack.pop_all()
             self.context = context
             self.salt = token_urlsafe()
             self.pending = None
+
+    async def _open_inbox(self, page: Page, url: str) -> None:
+        """Открывает меню чатов на штатной главной странице без выбора собеседника."""
+        if not is_site(self.site, page.url):
+            return
+        if self.site == Site.DROM and url == "https://auto.drom.ru/":
+            menu = page.locator('a[data-ftid="component_header_my-messages"]:visible')
+        elif self.site == Site.AUTO_RU and url == "https://auto.ru/":
+            menu = page.get_by_role(
+                "button",
+                name=re.compile(r"^(Сообщения|Чаты|Переписка)(\s*\d+)?$", re.IGNORECASE),
+            )
+        else:
+            return
+        with suppress(BrowserTimeout):
+            await menu.or_(page.locator(self.selectors["login"])).first.wait_for(
+                state="visible",
+                timeout=6500,
+            )
+            if await menu.count() == 1 and is_site(self.site, page.url):
+                await menu.click(timeout=2600)
 
     async def show_listing(self, url: str) -> None:
         """Открывает автомобиль для первого обращения, не отправляя сообщений."""
@@ -122,13 +160,25 @@ class Window:
         """Отсекает вкладки сторонних сайтов и фреймы, встроенные чужой страницей."""
         return is_site(self.site, frame.page.url) and is_site(self.site, frame.url)
 
+    def _chat_identity(self, frame: Frame) -> str:
+        """Разрешает чтение отдельной вкладки только пока её адрес совпадает со ссылкой."""
+        tab = self.chat_tab
+        if tab and frame is tab.page.main_frame and frame.url == tab.url:
+            return tab.identity
+        return ""
+
     async def _view(self, frame: Frame) -> View:
         """Считывает только видимые диалоги и активную историю без полей авторизации."""
         if not self._trusted(frame):
             raise StateConflict(CHECK_CHAT)
         data = await frame.evaluate(
             DOM,
-            {"selectors": self.selectors, "action": "sync", "url": frame.url},
+            {
+                "selectors": self.selectors,
+                "action": "sync",
+                "url": frame.url,
+                "channel": self._chat_identity(frame),
+            },
         )
         if data is None:
             raise StateConflict(CHECK_CHAT)
@@ -140,6 +190,8 @@ class Window:
             return None, None
         fallback: View | None = None
         for page in reversed(self.context.pages):
+            if self.chat_tab and page is self.chat_tab.page:
+                continue
             for frame in page.frames:
                 if not self._trusted(frame):
                     continue
@@ -162,6 +214,37 @@ class Window:
                     return frame, row.id, view
         raise StateConflict(CHECK_CHAT)
 
+    async def _dialog(self, frame: Frame, identity: str, view: View) -> tuple[Frame, View]:
+        """Сверяет активный чат с актуальной строкой списка перед ответом или чтением."""
+        tab = self.chat_tab
+        if tab and tab.identity == identity:
+            if tab.page.is_closed() or tab.page.url != tab.url:
+                return frame, view
+            frame = tab.page.main_frame
+            view = await self._view(frame)
+        return frame, view
+
+    async def _open_channel(self, url: str, identity: str) -> Frame:
+        """Сохраняет список Авито в первой вкладке при открытии проверенной ссылки."""
+        if (
+            self.site != Site.AVITO
+            or not self.context
+            or not re.fullmatch(r"https://www\.avito\.ru/profile/messenger/channel/[\w.~-]+/?", url)
+        ):
+            raise StateConflict(CHECK_CHAT)
+        tab = self.chat_tab
+        if tab and not tab.page.is_closed() and tab.page.url == tab.url:
+            if tab.url == url and tab.identity == identity:
+                await tab.page.bring_to_front()
+                return tab.page.main_frame
+            if (await self._view(tab.page.main_frame)).draft:
+                raise StateConflict("Сначала проверьте черновик в открытом диалоге Авито.")
+            await tab.page.close()
+        page = await self.context.new_page()
+        self.chat_tab = ChatTab(page, url, identity)
+        await page.goto(url, wait_until="commit", timeout=10000)
+        return page.main_frame
+
     async def select(self, thread: str) -> None:
         """Открывает чат только по свежей строке списка, не по её позиции."""
         self.reply = None
@@ -176,8 +259,10 @@ class Window:
                 "documentId": current.document_id,
             },
         )
+        if isinstance(opened, str):
+            frame = await self._open_channel(opened, identity)
         if opened:
-            for _ in range(20):
+            for _ in range(44):
                 await asyncio.sleep(0.25)
                 try:
                     view = await self._view(frame)
@@ -193,6 +278,7 @@ class Window:
         if not reply or reply.revision != command.revision:
             raise StateConflict(CHECK_CHAT)
         frame, identity, view = await self._resolve(command.thread)
+        frame, view = await self._dialog(frame, identity, view)
         if (
             frame is not reply.frame
             or view.document_id != reply.document_id
@@ -211,6 +297,7 @@ class Window:
             "key": identity,
             "url": reply.url,
             "documentId": reply.document_id,
+            "channel": self._chat_identity(frame),
         }
         handle = await frame.evaluate_handle(DOM, {**args, "action": "prepare"})
         try:
@@ -262,6 +349,11 @@ class Window:
                 row.model_copy(update={"id": self._thread_id(row.id)}) for row in view.threads
             ],
         )
+        if thread:
+            for row in view.threads[:80]:
+                if self._thread_id(row.id) == thread:
+                    frame, view = await self._dialog(frame, row.id, view)
+                    break
         if not thread or not view.active or self._thread_id(view.active) != thread:
             self.reply = None
             return account, None

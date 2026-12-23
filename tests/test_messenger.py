@@ -1,7 +1,9 @@
 """Проверки разделения доступа и доставки команд центра переписки."""
 
 import asyncio
+import os
 from collections.abc import Callable
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
@@ -15,10 +17,43 @@ from app.domain.errors import AccessDenied, InvalidListing, StateConflict
 from app.messenger import bridge as bridge_module
 from app.messenger.__main__ import server_origin
 from app.messenger.protocol import Command, Site, Snapshot
-from app.messenger.sites import listing_url
+from app.messenger.sites import BrowserSettings, listing_url
 from fastapi import status
 
 ROOT = "/api/messenger"
+
+
+async def test_messenger_through_local_nginx() -> None:
+    """Обнаруживает цикл добавления и удаления слеша между Nginx и API."""
+    port = os.getenv("TEST_MESSENGER_WEB_PORT")
+    if not port:
+        pytest.skip("Для проверки Nginx требуется локальный TEST_MESSENGER_WEB_PORT")
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{int(port)}",
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        response = await client.get(ROOT)
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.headers["content-type"].startswith("application/json")
+
+
+def test_isolated_browsers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Реквизиты одного прокси не должны попасть в окружение остальных браузеров."""
+    monkeypatch.setenv(
+        "MESSENGER_PROXIES",
+        '{"auto_ru":{"server":"http://127.0.0.1:8123","username":"test","password":"private"}}',
+    )
+    monkeypatch.setenv("MESSENGER_DISPLAYS", '{"auto_ru":":2","avito":":1"}')
+    monkeypatch.chdir(tmp_path)
+    settings = BrowserSettings()
+    assert settings.proxies[Site.AUTO_RU].options()["password"] == "private"
+    assert Site.AVITO not in settings.proxies
+    assert "private" not in repr(settings)
+    for site, display in ((Site.AUTO_RU, ":2"), (Site.AVITO, ":1")):
+        env = settings.browser_env(site)
+        assert env and env["DISPLAY"] == display
+        assert "MESSENGER_PROXIES" not in env
 
 
 class Accounts:

@@ -53,8 +53,14 @@ class DesktopProvider(Provider):
     async def client(self, config: BrowserSettings) -> AsyncIterator[httpx.AsyncClient]:
         """Создаёт клиент кабинета и закрывает HTTP-подключение при выходе."""
         origin = server_origin(config.server)
+        transport = (
+            httpx.AsyncHTTPTransport(uds=str(config.server_socket))
+            if config.server_socket
+            else None
+        )
         async with httpx.AsyncClient(
             base_url=origin + "/api/messenger/agent/",
+            transport=transport,
             timeout=22,
             trust_env=False,
         ) as client:

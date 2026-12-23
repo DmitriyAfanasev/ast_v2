@@ -1,15 +1,34 @@
 """Настройки запуска и локаторы публичного интерфейса трёх площадок."""
 
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict
+from playwright.async_api import ProxySettings
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.errors import InvalidListing
 from app.domain.urls import validate_public_url
 from app.messenger.protocol import Site
 from app.parsers import auto_ru, avito, drom
+
+
+class BrowserProxy(BaseModel):
+    """Определяет HTTP-прокси одного браузера, исключая пароль из журналов."""
+
+    model_config = ConfigDict(extra="forbid")
+    server: str = Field(pattern=r"^https?://[^@/\s]+$")
+    username: str = ""
+    password: SecretStr = SecretStr("")
+
+    def options(self) -> ProxySettings:
+        """Передаёт авторизацию только явно выбранному прокси Playwright."""
+        options: ProxySettings = {"server": self.server}
+        if self.username:
+            options["username"] = self.username
+            options["password"] = self.password.get_secret_value()
+        return options
 
 
 class BrowserSettings(BaseSettings):
@@ -23,6 +42,20 @@ class BrowserSettings(BaseSettings):
     auto_ru_url: str = "https://auto.ru/"
     drom_url: str = "https://auto.drom.ru/"
     selectors: dict[Site, dict[str, str]] = {}
+    proxies: dict[Site, BrowserProxy] = {}
+    displays: dict[Site, str] = {}
+    server_socket: Path | None = None
+
+    def browser_env(self, site: Site) -> dict[str, str | float | bool] | None:
+        """Выбирает экран площадки и исключает параметры прокси из окружения Chromium."""
+        if site not in self.displays and not self.proxies:
+            return None
+        env: dict[str, str | float | bool] = {
+            k: v for k, v in os.environ.items() if k.upper() != "MESSENGER_PROXIES"
+        }
+        if site in self.displays:
+            env["DISPLAY"] = self.displays[site]
+        return env
 
     def start_url(self, site: Site) -> str:
         """Проверяет домен стартовой страницы до открытия профиля."""
@@ -104,9 +137,14 @@ def locators(site: Site, settings: BrowserSettings) -> Selectors:
                 subject='[data-marker="channels/item-title"]',
                 preview='[data-marker="channels/last-message"]',
                 message='[data-marker="message"]',
+                body='[data-marker="messageText"], [data-marker="message/text"]',
                 editor=Selectors(row=common).editor
-                + ', textarea[data-marker="message-input"], [data-marker="message-input"] textarea',
-                send=Selectors(row=common).send + ', [data-marker="send-button"]',
+                + ', textarea[data-marker="message-input"], [data-marker="message-input"] textarea'
+                + ', form[data-marker="reply"] textarea[data-marker="reply/input"]',
+                send=Selectors(row=common).send
+                + ', [data-marker="send-button"]'
+                + ', form[data-marker="reply"] [data-marker="reply/send"]'
+                + ', form[data-marker="reply"] [data-marker="reply/sendMessage"]',
             )
         case Site.AUTO_RU:
             defaults = Selectors(
@@ -115,5 +153,6 @@ def locators(site: Site, settings: BrowserSettings) -> Selectors:
         case Site.DROM:
             defaults = Selectors(
                 row=common + ', [data-ftid="chat-item"], a[href*="/dialog/"], a[href*="/chat/"]',
+                empty=Selectors(row=common).empty + ", .emptyPersonal.emptyMessages",
             )
     return Selectors.model_validate({**defaults.model_dump(), **settings.selectors.get(site, {})})

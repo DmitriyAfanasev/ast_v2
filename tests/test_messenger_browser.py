@@ -139,6 +139,93 @@ async def test_profiles_and_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             await inbox.close()
 
 
+async def test_avito_channel_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет список при переходе в отдельный чат и блокирует подмену адресата."""
+    listing = """
+    <a href="/profile/messenger/channel/example-42">
+      <div data-marker="channels/channel">
+        <span data-marker="channels/user-title">Продавец</span>
+      </div>
+    </a>
+    """
+    channel = """
+    <div data-marker="messagesHistory">
+      <div data-marker="message"><span data-marker="messageText">В наличии</span></div>
+    </div>
+    <form data-marker="reply" onsubmit="return false">
+      <textarea data-marker="reply/input" oninput="toggle()"></textarea>
+      <span data-marker="reply/startVoiceRecord" role="button">Голос</span>
+      <span data-marker="reply/send" hidden role="button" onclick="reply()">Отправить</span>
+    </form>
+    <script>
+      const editor = document.querySelector('textarea');
+      function toggle() {
+        document.querySelector('[data-marker="reply/startVoiceRecord"]').hidden = !!editor.value;
+        document.querySelector('[data-marker="reply/send"]').hidden = !editor.value;
+      }
+      function reply() {
+        const node = document.createElement('div');
+        node.dataset.marker = 'message';
+        node.innerText = editor.value;
+        document.querySelector('[data-marker="messagesHistory"]').append(node);
+        editor.value = '';
+        toggle();
+      }
+    </script>
+    """
+
+    async def route_page(route: Route) -> None:
+        """Подставляет список и отдельную страницу без сетевых обращений."""
+        path = urlsplit(route.request.url).path
+        await route.fulfill(
+            content_type="text/html; charset=utf-8",
+            body=channel if "/channel/" in path else listing,
+        )
+
+    async with async_playwright() as pw:
+        launch = pw.chromium.launch_persistent_context
+
+        async def offline(profile: Path, **options: Any) -> BrowserContext:
+            """Открывает временный профиль только на синтетических страницах."""
+            options.update(headless=True, service_workers="block")
+            context = await launch(profile, **options)
+            await context.route("**/*", route_page)
+            return context
+
+        monkeypatch.setattr(pw.chromium, "launch_persistent_context", offline)
+        config = BrowserSettings.model_construct(executable=EXECUTABLE or "")
+        inbox = DesktopInbox(config, pw.chromium, tmp_path)
+        site = Site.AVITO
+        try:
+            await inbox.execute(Command(action="open", site=site))
+            context = inbox.windows[site].context
+            assert context
+            await context.pages[0].get_by_text("Продавец").wait_for(timeout=4000)
+            view = await inbox.execute(Command(action="sync"))
+            thread = next(a for a in view.accounts if a.site == site).threads[0].id
+            select = Command(action="read", site=site, thread=thread)
+            current = await inbox.execute(select)
+            assert current.dialog and current.dialog.revision
+            assert current.dialog.messages[0].text == "В наличии"
+            assert next(a for a in current.accounts if a.site == site).threads[0].id == thread
+            command = Command(
+                action="send",
+                site=site,
+                thread=thread,
+                revision=current.dialog.revision,
+                text="Цена с НДС?",
+            )
+            delivered = await inbox.execute(command)
+            assert delivered.sent and delivered.dialog and delivered.dialog.revision
+            stale = command.model_copy(update={"revision": delivered.dialog.revision})
+            await context.pages[-1].goto("https://www.avito.ru/profile/messenger/channel/other")
+            result = await inbox.execute(stale)
+            assert not result.sent and not result.dialog
+            await expect(context.pages[-1].locator("textarea")).to_have_value("")
+        finally:
+            await inbox.close()
+
+
 @pytest.mark.parametrize("width", [375, 1440])
 async def test_workspace(width: int) -> None:
     """Проверяет доступ к чату на телефоне и десктопе и отправку именно в выбранный диалог."""

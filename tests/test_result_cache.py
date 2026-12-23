@@ -13,7 +13,7 @@ from app.infra.file_cache import FileCache
 from app.llm.engine_lookup import lookup_engine
 from app.services import leasing_workflow as workflow
 from app.services.photo_review import review_images
-from app.services.result_cache import AnalysisCache, read_result
+from app.services.result_cache import AnalysisCache, read_result, result_key
 
 
 async def test_file_cache_survives_new_instance_and_expires(
@@ -67,6 +67,25 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 3600)
     await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
     assert extract.await_count == 3
+
+
+async def test_weekly_cache_is_ignored_after_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Повторная обработка письма игнорирует ещё действующую запись недельного кэша."""
+    settings = Settings(_env_file=None)
+    cache = FileCache(tmp_path)
+    old_key = result_key(
+        "mail-parameters-v3",
+        f"{settings.codex_text_model}:{settings.codex_text_reasoning_effort}:request",
+    )
+    await cache.set(old_key, b'{"brand":"BMW","model":"X3"}', 7 * 24 * 60 * 60)
+    extract = AsyncMock(return_value=CarSearchFilters(brand="BMW", model="X5"))
+    monkeypatch.setattr(workflow, "extract_request", extract)
+
+    result = await workflow._request_parameters("request", settings, cache)
+    assert result.model == "X5"
 
 
 async def test_extraction_failure_is_not_cached(

@@ -172,7 +172,7 @@ async def analyze_listing(
     schema = ListingAnalysis.model_json_schema()
     analysis = None
     if cache is not None:
-        key = cache.key("listing-v1", [messages, schema])
+        key = cache.key("listing-v2", [messages, schema])
         analysis = await read_result(cache.storage, key, ListingAnalysis)
     if analysis is None:
         response = await client.complete_structured(messages, schema)

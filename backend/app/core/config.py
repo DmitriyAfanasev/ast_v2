@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     enabled_providers: str = "auto_ru,drom,avtonika"
+    leasing_search_mode: Literal["default", "browser_agent"] = "default"
     avtonika_api_url: str = "https://api.avtonika.su"
     avtonika_device_id: str = ""
     browser_headless: bool = True

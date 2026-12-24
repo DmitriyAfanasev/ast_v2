@@ -117,6 +117,8 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
 
 def _provider_names(settings: Settings) -> list[str]:
     """Определяет включённые площадки в порядке отправки запросов."""
+    if settings.leasing_search_mode == "browser_agent":
+        return ["codex", "avtonika"]
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     unsupported = list(
         dict.fromkeys(

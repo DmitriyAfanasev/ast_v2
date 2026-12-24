@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import signal
+import sys
 import tempfile
 from pathlib import Path
 from typing import BinaryIO, Protocol
@@ -17,7 +18,10 @@ def _codex_environment() -> dict[str, str]:
     """Возвращает только переменные, нужные для запуска и авторизации CLI."""
     return {
         key: os.environ[key]
-        for key in ("PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR")
+        for key in (
+            "PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR", "SYSTEMROOT", "USERPROFILE",
+            "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC",
+        )
         if key in os.environ
     }
 
@@ -152,7 +156,10 @@ class CodexClient:
             await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
         except (TimeoutError, asyncio.CancelledError):
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                if sys.platform == "win32":
+                    process.kill()
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await process.wait()

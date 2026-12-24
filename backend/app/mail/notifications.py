@@ -24,3 +24,8 @@ def is_tender_digest(sender: str, subject: str) -> bool:
             re.I,
         )
     )
+
+
+def is_service_message(sender: str, subject: str, automated: bool) -> bool:
+    """Исключает автоматические письма, коды входа и дайджесты из ручного подбора."""
+    return automated or is_login_notification(sender, subject) or is_tender_digest(sender, subject)

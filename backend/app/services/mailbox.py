@@ -247,6 +247,18 @@ def _fetch_groups(client: imaplib.IMAP4_SSL, uids: list[int]) -> Iterator[list[i
         yield batch
 
 
+def _fetch_messages(
+    client: imaplib.IMAP4_SSL,
+    uids: list[int],
+    validity: int,
+) -> dict[int, IncomingMail]:
+    """Запрашивает одну группу писем без отметки прочтения."""
+    status, parts = client.uid("fetch", ",".join(map(str, uids)), "(UID INTERNALDATE BODY.PEEK[])")
+    if status != "OK":
+        raise ImapReadError("IMAP fetch failed")
+    return _parse_fetch(parts, validity)
+
+
 class Mailbox:
     """Выполняет операции IMAP и SMTP для одного ящика."""
 
@@ -271,10 +283,9 @@ class Mailbox:
             )
         )
 
-    def read_after(self, last_uid: int, *, limit: int = 50) -> tuple[int, list[IncomingMail]]:
-        """Читает новые письма, не меняя ящик; вызывающий сохраняет UIDVALIDITY и прогресс."""
-        if last_uid < 0 or not 1 <= limit <= 500:
-            raise ValueError("Invalid cursor or limit")
+    @contextmanager
+    def _inbox(self) -> Iterator[tuple[imaplib.IMAP4_SSL, int]]:
+        """Открывает входящие только для чтения и определяет поколение ящика."""
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -286,20 +297,32 @@ class Mailbox:
             status, validity = client.response("UIDVALIDITY")
             if status != "UIDVALIDITY" or not validity or not validity[0]:
                 raise ImapReadError("Missing IMAP UIDVALIDITY")
+            yield client, int(validity[0])
+
+    def read_existing(self, validity: int, uids: list[int]) -> list[IncomingMail]:
+        """Читает сохранившиеся письма по UID, запрещая подмену поколения ящика."""
+        with self._inbox() as (client, generation):
+            if generation != validity:
+                raise ImapReadError("IMAP UIDVALIDITY changed")
+            messages: list[IncomingMail] = []
+            for group in _fetch_groups(client, uids):
+                received = _fetch_messages(client, group, generation)
+                messages.extend(received[uid] for uid in group if uid in received)
+            return messages
+
+    def read_after(self, last_uid: int, *, limit: int = 50) -> tuple[int, list[IncomingMail]]:
+        """Читает новые письма, не меняя ящик; вызывающий сохраняет UIDVALIDITY и прогресс."""
+        if last_uid < 0 or not 1 <= limit <= 500:
+            raise ValueError("Invalid cursor or limit")
+        with self._inbox() as (client, generation):
             status, result = client.uid("search", None, f"UID {last_uid + 1}:*")  # type: ignore[arg-type]
             if status != "OK":
                 raise ImapReadError("IMAP search failed")
             uids = sorted(int(uid) for uid in (result[0] or b"").split() if int(uid) > last_uid)
-            generation = int(validity[0])
             messages: list[IncomingMail] = []
             for group in _fetch_groups(client, uids[:limit]):
                 try:
-                    status, parts = client.uid(
-                        "fetch", ",".join(map(str, group)), "(UID INTERNALDATE BODY.PEEK[])",
-                    )
-                    if status != "OK":
-                        raise ImapReadError("IMAP fetch failed")
-                    received = _parse_fetch(parts, generation)
+                    received = _fetch_messages(client, group, generation)
                     for uid in group:
                         if uid not in received:
                             raise ImapReadError("IMAP message missing")

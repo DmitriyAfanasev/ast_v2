@@ -51,6 +51,10 @@ COLORS = {
     "beige": ("beige", "бежевый", "베이지", "베이지색"),
     "yellow": ("yellow", "gelb", "желтый", "жёлтый", "노란색", "황색"),
     "orange": ("orange", "оранжевый", "주황색"),
+    "purple": ("purple", "violet", "фиолетовый"),
+    "pink": ("pink", "розовый"),
+    "gold": ("gold", "golden", "золотой", "золотистый"),
+    "turquoise": ("turquoise", "бирюзовый"),
 }
 FUELS = {
     "diesel": ("diesel", "дизель", "дизельный", "경유", "디젤"),

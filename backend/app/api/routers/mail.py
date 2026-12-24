@@ -30,7 +30,7 @@ async def classify_request(
     decisions: FromDishka[MailDecisions],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailDecisionResponse:
-    """Сохраняет ручное решение только для ещё не классифицированного письма."""
+    """Принимает решение по неопределённому письму или возвращает пропущенное в очередь."""
     try:
         await decisions.decide(body.message_id, body.category)
     except EntityNotFound as exc:

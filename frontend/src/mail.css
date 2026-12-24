@@ -115,6 +115,7 @@
 .mail-retry:hover:not(:disabled) { background: #fff8f6; }
 .mail-review { grid-column: 1 / -1; margin: 0; }
 .status-search-complete, .mail-review { background: #edf3fa; color: #344f6c; }
+.mail-entry .status-ignored { background: #f0f2f5; color: #525d6b; }
 .mail-review .mail-retry { border-color: #a6bad2; color: #344f6c; }
 .mail-review .mail-retry:hover:not(:disabled) { background: #f6f9fd; }
 .mail-review-reason { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; max-height: 24rem; overflow: auto; }

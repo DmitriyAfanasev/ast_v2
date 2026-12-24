@@ -5,8 +5,8 @@ import os
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
-from urllib.parse import urlsplit
+from unittest.mock import AsyncMock, MagicMock, Mock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -24,7 +24,7 @@ from app.mail.history import history
 from app.mail.models import MailDecision, MailRetryResult
 from app.mail.ports import MailDecisions
 from app.mail.store import MailStore
-from app.services.mailbox import IncomingMail, Mailbox
+from app.services.mailbox import ImapReadError, IncomingMail, Mailbox, MailSettings
 from fastapi import status
 from playwright.async_api import Route, async_playwright, expect
 from sqlalchemy import delete
@@ -70,19 +70,23 @@ async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], Non
 
 @pytest.mark.skipif(not DB, reason="Нужен отдельный PostgreSQL с миграциями")
 async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет гонку решений, поиск без повторной классификации и скрытие прочих писем."""
+    """Проверяет гонку решений, поиск без классификации и пересмотр ручного отказа."""
     assert DB is not None
     engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     address = f"manual-{uuid4()}@example.org"
     messages = [
         IncomingMail(uid, "test@example.org", "Fwd: FW: Поиск", str(uid), "> Найдите Zeekr X")
-        for uid in (1, 2)
+        for uid in (1, 2, 3)
     ]
     classifier = AsyncMock()
-    classifier.complete.return_value = '{"kind":"uncertain"}'
+    classifier.complete.side_effect = [
+        '{"kind":"uncertain"}',
+        '{"kind":"uncertain"}',
+        '{"kind":"other"}',
+    ]
     processing = worker.MailProcessing(
-        Settings(_env_file=None),
+        Settings.model_construct(),
         worker.MailPricing(leasing_markup_rub=Decimal(0)),
         classifier,
     )
@@ -114,15 +118,21 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
                 await store.decide("1", MailDecision.OTHER)
             await store.decide("2", MailDecision.OTHER)
             with pytest.raises(StateConflict):
-                await store.decide("2", MailDecision.REQUEST)
+                await store.decide("2", MailDecision.OTHER)
             async with session.begin():
                 page = await history(session, address, None, "UTC", 20, None)
                 assert (page["total"], page["requests"], page["needs_attention"]) == (1, 1, 0)
                 assert page["items"][0]["status"] == "pending_processing"
                 assert page["items"][0]["processing_error"] is None
-                hidden = await session.get(MailMessage, (address, "2"))
-                assert hidden and hidden.status == "ignored_other" and hidden.request_text is None
-            assert [row["uid"] for row in await store.pending_flags(7)] == [2]
+                other = await history(
+                    session, address, None, "UTC", 20, None, status_filter="ignored_other",
+                )
+                assert other["total"] == 2 and other["requests"] == 0
+                assert {item["uid"]: item["request_text"] for item in other["items"]} == {
+                    2: messages[1].text,
+                    3: messages[2].text,
+                }
+            assert {row["uid"] for row in await store.pending_flags(7)} == {2, 3}
             first = await store.claim_message(7)
             assert first is not None and first.message.uid == 1
             await store.recover_processing(7)
@@ -137,6 +147,15 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
             assert search.await_count == 2
             assert await store.claim_message(7) is None
             assert not await store.due_outgoing()
+            await store.decide("2", MailDecision.REQUEST)
+            corrected = await store.claim_message(7)
+            assert corrected and corrected.confirmed_request and corrected.message.uid == 2
+            await store.decide("3", MailDecision.REQUEST)
+            missed = await store.claim_message(7)
+            assert missed and missed.message.uid == 3
+            await worker.process_message(store, mailbox, missed, processing)
+            classifier.complete.assert_not_awaited()
+            assert search.await_count == 3
     finally:
         async with engine.begin() as conn:
             for model in (MailPendingReadFlag, MailMessage, MailCursor):
@@ -189,6 +208,83 @@ async def test_retry_after_classification_failure() -> None:
         await engine.dispose()
 
 
+@pytest.mark.skipif(not DB, reason="Нужен отдельный PostgreSQL с миграциями")
+async def test_recover_and_queue_missed_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Восстанавливает заявку из IMAP без подмены UID и запускает поиск только по решению."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    address = f"missed-{uuid4()}@example.org"
+    client = MagicMock()
+    client.select.return_value = ("OK", [])
+    client.response.return_value = ("UIDVALIDITY", [b"6"])
+    connection = MagicMock()
+    connection.__enter__.return_value = client
+    monkeypatch.setattr("app.services.mailbox.imaplib.IMAP4_SSL", lambda *a, **k: connection)
+    mailbox = Mailbox(MailSettings(address, "test"))
+    body = "Спрос\r\nVolkswagen Teramont Pro 2026 новый стоимость до 7200тр с ндс"
+    parts = []
+    for uid, sender, subject in [
+        (1, "buyer@example.org", "Fwd: Предлагаем стать поставщиком"),
+        (2, "no-reply@example.org", "Код входа"),
+        (3, "other@example.org", "Другое письмо"),
+    ]:
+        raw = (
+            f"From: {sender}\r\nMessage-ID: <{uid}@example.org>\r\nSubject: {subject}\r\n"
+            "References: <original@example.org>\r\nCc: copy@example.org\r\n"
+            f"Content-Type: text/plain; charset=utf-8\r\n\r\n{body}"
+        ).encode()
+        parts.append((f"1 (UID {uid} BODY[]".encode(), raw))
+    client.uid.side_effect = [
+        ("OK", [f"1 (UID {uid} RFC822.SIZE 500)".encode() for uid in range(1, 5)]),
+        ("OK", parts),
+    ]
+    try:
+        async with sessions() as session, sessions() as another:
+            store = MailStore(session, address)
+            await store.ensure_cursor()
+            await store.initialize_cursor(7, 4)
+            async with session.begin():
+                for uid in range(1, 5):
+                    session.add(
+                        MailMessage(
+                            mailbox=address, uid=uid, validity=7, status="ignored_other",
+                            category="other", message_id=f"<{uid if uid != 3 else 9}@example.org>",
+                        ),
+                    )
+            with pytest.raises(ImapReadError):
+                await worker.restore_history(store, mailbox, 7)
+            client.response.return_value = ("UIDVALIDITY", [b"7"])
+            await worker.restore_history(store, mailbox, 7)
+            assert await store.cursor() == (7, 4)
+            assert await store.claim_message(7) is None
+            assert not await store.pending_flags(7)
+            async with session.begin():
+                page = await history(session, address, None, "UTC", 20, None, status_filter="all")
+                assert (page["total"], page["requests"], page["needs_attention"]) == (1, 0, 0)
+                item = page["items"][0]
+                assert item["uid"] == 1 and item["status"] == "ignored_other"
+                assert item["request_text"] == body
+            with pytest.raises(StateConflict):
+                await store.decide("<2@example.org>", MailDecision.REQUEST)
+            results = await asyncio.gather(
+                store.decide(item["message_id"], MailDecision.REQUEST),
+                MailStore(another, address).decide(item["message_id"], MailDecision.REQUEST),
+                return_exceptions=True,
+            )
+            assert results.count(None) == 1 and any(isinstance(r, StateConflict) for r in results)
+            claim = await store.claim_message(7)
+            assert claim and claim.confirmed_request and claim.message.text == body
+            assert claim.message.references == "<original@example.org>"
+            assert "copy@example.org" in claim.message.participants
+            assert await store.claim_message(7) is None
+    finally:
+        async with engine.begin() as conn:
+            for model in (MailMessage, MailCursor):
+                await conn.execute(delete(model).where(model.mailbox == address))
+        await engine.dispose()
+
+
 @pytest.mark.parametrize("category", ["request", "other", None])
 async def test_manual_choice_in_browser(category: str | None) -> None:
     """Проверяет ручной выбор на узком экране с имитацией API и без доступа к почте."""
@@ -223,20 +319,25 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
                 },
             )
         elif url.path == "/api/mail/requests/retry" and route.request.method == "POST":
-            decisions.append(route.request.post_data_json)
+            decisions.append(route.request.post_data_json or {})
             item.update(status="pending_processing", processing_error=None, processing_stage=None)
             await route.fulfill(status=status.HTTP_202_ACCEPTED, json={"status": "queued"})
         elif url.path == "/api/mail/requests/classify" and route.request.method == "POST":
-            decisions.append(route.request.post_data_json)
+            decisions.append(route.request.post_data_json or {})
+            selected = decisions[-1]["category"]
             item.update(
-                category=category,
-                status="pending_processing" if category == "request" else "ignored_other",
+                category=selected,
+                status="pending_processing" if selected == "request" else "ignored_other",
+                processing_error=None,
             )
             await route.fulfill(json={"status": item["status"]})
         elif url.path == "/api/mail/requests":
+            selected_status = parse_qs(url.query).get("status", [""])[0]
+            visible = selected_status in ("all", item["status"])
             await route.fulfill(
                 json={
-                    "items": [] if item["category"] == "other" else [item],
+                    "items": [item] if visible else [],
+                    "total": int(visible),
                     "next_cursor": None,
                     "requests": int(item["category"] == "request"),
                     "sent": 0,
@@ -272,7 +373,21 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
                 assert not decisions
                 page.once("dialog", lambda dialog: dialog.accept())
                 await button.click()
+                await expect(page.locator(".status-badge")).to_have_text("Не заявка")
+                await page.get_by_label("Статус письма").select_option("ignored_other")
+                await page.get_by_text("Пересылка", exact=True).click()
+                await expect(page.get_by_role("button", name="Другое")).to_have_count(0)
+                await page.get_by_role("button", name="Это заявка — в очередь").click()
+                notice = page.get_by_text("Заявка поставлена в очередь на поиск.")
+                await expect(notice).to_be_visible()
                 await expect(page.get_by_text("За этот период записей нет")).to_be_visible()
+                await page.get_by_label("Статус письма").select_option("all")
+                await expect(page.get_by_text("Ожидает обработки")).to_be_visible()
+                assert decisions == [
+                    {"message_id": "id", "category": "other"},
+                    {"message_id": "id", "category": "request"},
+                ]
+                return
             else:
                 await page.get_by_role("button", name="Это заявка — в очередь").click()
                 await expect(page.get_by_text("Ожидает обработки")).to_be_visible()

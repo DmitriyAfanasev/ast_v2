@@ -44,11 +44,11 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: uv sync --frozen
-      - run: uv run ruff check backend/app tests
+      - run: uv run ruff check backend scripts tests
       - run: uv run mypy
       - run: uv run alembic upgrade head
       - run: npm ci --prefix frontend && npm run build --prefix frontend
-      # Воркер создаёт подключение при импорте. Тест задаёт свою очередь до импорта.
+      # Сценарий восстановления очереди очищает таблицы заявок и тестовый поток Redis.
       - run: uv run pytest -q -rs tests/test_quote_integration.py
       - name: Run application and browser tests
         run: |

@@ -18,6 +18,10 @@ COLOR_NAMES = {
     "silver": "серебристый",
     "yellow": "жёлтый",
     "orange": "оранжевый",
+    "purple": "фиолетовый",
+    "pink": "розовый",
+    "gold": "золотой",
+    "turquoise": "бирюзовый",
 }
 
 _STEMS = {
@@ -33,6 +37,10 @@ _STEMS = {
     "бежев": "beige",
     "желт": "yellow",
     "оранжев": "orange",
+    "фиолетов": "purple",
+    "розов": "pink",
+    "золот": "gold",
+    "бирюзов": "turquoise",
 }
 _COLOR = re.compile(
     r"\b("
@@ -50,6 +58,57 @@ _ACCESSORY = re.compile(
 )
 _NEGATION = re.compile(r"\b(?:не|кроме|исключая|без)\b")
 
+FINISH_NAMES = {
+    "matte": "матовое",
+    "satin": "сатиновое",
+    "gloss": "глянцевое",
+    "metallic": "металлик",
+    "pearl": "перламутр",
+}
+_FINISH = re.compile(
+    r"\b(?:(?P<matte>матов\w*|мат|matt?e?)|(?P<satin>сатин\w*|satin)"
+    r"|(?P<gloss>глянц\w*|глянец|glossy?)|(?P<metallic>металл?ик|metallic)"
+    r"|(?P<pearl>перламутр\w*|жемчужн\w*|pearl(?:escent)?))\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class PaintFinish:
+    """Различает блеск поверхности и эффект краски, которые могут сочетаться."""
+
+    sheen: str | None = None
+    effect: str | None = None
+
+    def matches(self, observed: "PaintFinish") -> bool:
+        """Проверяет только запрошенные признаки, требуя подтверждения каждого."""
+        return (not self.sheen or self.sheen == observed.sheen) and (
+            not self.effect or self.effect == observed.effect
+        )
+
+    def description(self) -> str:
+        """Возвращает понятное оператору описание покрытия."""
+        return ", ".join(FINISH_NAMES[key] for key in (self.sheen, self.effect) if key)
+
+
+def _paint_option(value: str) -> tuple[str, PaintFinish]:
+    """Отделяет покрытие от базового цвета независимо от порядка слов."""
+    tags = {match.lastgroup for match in _FINISH.finditer(value)}
+    if not tags:
+        return value, PaintFinish()
+    base = _FINISH.sub(" ", value).strip(" -–—()")
+    colors = _named_colors(base)
+    if len(colors) != 1 or _NEGATION.search(value):
+        return value, PaintFinish()
+    sheen = next((key for key in ("matte", "satin", "gloss") if key in tags), None)
+    effect = next((key for key in ("metallic", "pearl") if key in tags), None)
+    return colors[0], PaintFinish(sheen, effect)
+
+
+def base_body_colors(value: str | None) -> list[str]:
+    """Оставляет площадкам только базовые цвета без требований к покрытию."""
+    return list(dict.fromkeys(_paint_option(part)[0] for part in color_alternatives(value)))
+
 
 @dataclass(frozen=True)
 class ColorRule:
@@ -57,6 +116,11 @@ class ColorRule:
 
     allowed: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
+    coatings: tuple[tuple[str, PaintFinish], ...] = ()
+
+    def finishes(self, color: str | None) -> tuple[PaintFinish, ...]:
+        """Возвращает допустимые покрытия конкретного цвета из альтернатив заявки."""
+        return tuple(finish for base, finish in self.coatings if base == color)
 
     @property
     def requested(self) -> bool:
@@ -103,10 +167,13 @@ def _seat_colors(values: list[str]) -> tuple[str, ...]:
 
 def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirements:
     """Собирает условия проверки, не сужая выдачу площадок по необязательным цветам."""
+    values = tuple(color_alternatives(filters.color)) or _canonical(filters.preferred_body_colors)
+    options = tuple(_paint_option(value) for value in values)
     return PhotoColorRequirements(
         body=ColorRule(
-            tuple(color_alternatives(filters.color)) or _canonical(filters.preferred_body_colors),
+            tuple(dict.fromkeys(base for base, _ in options)),
             _canonical(filters.excluded_body_colors),
+            options if any(finish != PaintFinish() for _, finish in options) else (),
         ),
         interior=ColorRule(
             _seat_colors(filters.interior_colors),
@@ -145,6 +212,24 @@ def _interior_from_text(text: str) -> list[str]:
     return []
 
 
+def _restore_paint(value: str, text: str) -> str:
+    """Возвращает пропущенное при извлечении покрытие рядом с цветом кузова."""
+    if value not in COLORS:
+        return value
+    for fragment in re.split(r"[\n;.!?,]", text):
+        if _NEGATION.search(fragment) or _ACCESSORY.search(fragment):
+            continue
+        for match in _FINISH.finditer(fragment):
+            before = re.search(r"\w+[\s-]+$", fragment[: match.start()])
+            after = re.match(r"[\s-]+\w+", fragment[match.end() :])
+            for word in (before, after):
+                if word and _named_colors(word[0]) == [value]:
+                    if _INTERIOR.search(fragment) and len(_named_colors(fragment)) == 1:
+                        continue
+                    return f"{value} {match.lastgroup}"
+    return value
+
+
 def complete_color_request(filters: CarSearchFilters) -> None:
     """Дополняет разбор письма по паре «кузов на салоне» и пожеланиям старого формата."""
     text = filters.search_request.casefold().replace("ё", "е")
@@ -161,11 +246,25 @@ def complete_color_request(filters: CarSearchFilters) -> None:
                 if body not in filters.preferred_body_colors:
                     filters.preferred_body_colors = [body]
                 filters.color = None
-            elif body not in color_alternatives(filters.color):
+            elif body not in base_body_colors(filters.color):
                 filters.color = body
             if _STEMS[seat[1]] not in _canonical(filters.interior_colors):
                 filters.interior_colors = [_STEMS[seat[1]]]
-            return
+            break
+    else:
+        _complete_preferences(filters, text)
+    if _FINISH.search(text):
+        if filters.color:
+            filters.color = " или ".join(
+                _restore_paint(color, text) for color in color_alternatives(filters.color)
+            )
+        filters.preferred_body_colors = [
+            _restore_paint(color, text) for color in filters.preferred_body_colors
+        ]
+
+
+def _complete_preferences(filters: CarSearchFilters, text: str) -> None:
+    """Восстанавливает пожелания к цветам из свободного текста заявки."""
     preferences = filters.preferences.casefold().replace("ё", "е")
     if not filters.interior_colors and not filters.excluded_interior_colors:
         filters.interior_colors = _interior_from_text(text) or _interior_from_text(preferences)

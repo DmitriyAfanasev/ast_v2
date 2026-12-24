@@ -11,8 +11,9 @@ from app.domain.fuel import allows_petrol_hybrids
 from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
 from app.domain.model_alternatives import model_alternatives
+from app.domain.photo_colors import base_body_colors
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import color_alternatives, lexus_search_variant
+from app.domain.taxonomy import lexus_search_variant
 from app.providers.base import (
     Provider,
     ProviderAccessRestricted,
@@ -87,7 +88,7 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         year_from=filters.year_from,
         year_to=filters.year_to,
         model_year=filters.model_year,
-        search_colors=color_alternatives(filters.color),
+        search_colors=base_body_colors(filters.color),
         search_max_mileage_km=filters.max_mileage_km,
         engine_volume_cm3=filters.engine_volume_cm3,
         nominal_engine_volume_cm3=filters.nominal_engine_volume_cm3,
@@ -280,7 +281,7 @@ async def _search_marketplaces(
     """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
     search_filters = _marketplace_filters(filters)
     if diagnostics is not None:
-        diagnostics.record_search(search_filters)
+        diagnostics.record_search(search_filters.model_copy(update={"color": filters.color}))
     log.info(
         "Leasing marketplace filters: recent_days=%s no_damage=%s in_stock=%s; "
         "listings filtered by the marketplace are not individually visible",

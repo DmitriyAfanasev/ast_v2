@@ -6,7 +6,12 @@ from dataclasses import dataclass, field
 from app.domain.errors import InvalidListing
 from app.domain.fuel import fuel_alternatives
 from app.domain.mercedes import e_class_search_indexes
-from app.domain.photo_colors import COLOR_NAMES, PhotoColorRequirements, photo_color_requirements
+from app.domain.photo_colors import (
+    COLOR_NAMES,
+    PaintFinish,
+    PhotoColorRequirements,
+    photo_color_requirements,
+)
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import catalog_model_year
@@ -101,6 +106,7 @@ def describe_photo_color_rejection(
     colors: PhotoColorRequirements,
     body: str | None,
     interior: str | None,
+    finish: PaintFinish = PaintFinish(),
 ) -> str | None:
     """Различает несовпадение, прямой запрет и отсутствие подтверждения по снимкам."""
     for part, rule, observed in (
@@ -122,6 +128,11 @@ def describe_photo_color_rejection(
         return f"По фотографиям цвет {part} — {actual}, в заявке — {wanted}."
     if not colors.body.accepts(body):
         return "По фотографиям не удалось подтвердить цвет кузова."
+    finishes = colors.body.finishes(body)
+    if finishes and not any(item.matches(finish) for item in finishes):
+        wanted = " или ".join(item.description() for item in finishes)
+        actual = finish.description() or "не подтверждено"
+        return f"По фотографиям покрытие кузова — {actual}, в заявке — {wanted}."
     if not colors.interior.accepts(interior):
         return "По фотографиям не удалось подтвердить цвет салона."
     return None
@@ -199,6 +210,9 @@ class OfferDiagnostics:
             colors = " или ".join(COLOR_NAMES.get(color, color) for color in filters.search_colors)
             lines.append(f"• Цвет кузова — {colors}")
         requested = photo_color_requirements(filters)
+        for color, finish in requested.body.coatings:
+            if label := finish.description():
+                lines.append(f"• Покрытие кузова ({COLOR_NAMES.get(color, color)}) — {label}")
         for label, rule in (("кузова", requested.body), ("салона", requested.interior)):
             if rule.allowed and (label == "салона" or not filters.search_colors):
                 names = " или ".join(COLOR_NAMES.get(color, color) for color in rule.allowed)

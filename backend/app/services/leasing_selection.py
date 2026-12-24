@@ -15,12 +15,12 @@ from app.domain.mercedes import (
     s_class_long_confirmed,
 )
 from app.domain.model_alternatives import model_alternatives
+from app.domain.photo_colors import base_body_colors
 from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import (
     COLORS,
     Restyling,
-    color_alternatives,
     lexus_search_variant,
     matches_model_name,
     matches_transmission,
@@ -537,7 +537,7 @@ def _specification_rejections(listing: CarListing, filters: CarSearchFilters) ->
         yield "power_hp"
     if (
         filters.color
-        and listing.color not in color_alternatives(filters.color)
+        and not set(base_body_colors(listing.color)).intersection(base_body_colors(filters.color))
         and (listing.color is not None or not listing.photos)
     ):
         yield "color"

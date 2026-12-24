@@ -37,6 +37,7 @@ from app.services.photo_rules import (
     select_cover,
     select_photo_indexes,
     verified_body_color,
+    verified_finish,
     verified_seat_color,
 )
 from app.services.result_cache import RESULT_TTL_SECONDS, AnalysisCache
@@ -635,14 +636,22 @@ async def prepare_reviewed_photos(
     while True:
         paint = verified_body_color(reviews) if colors.body.requested else None
         seats = verified_seat_color(reviews) if colors.interior.requested else None
+        finishes = colors.body.finishes(paint)
+        finish = verified_finish(reviews, paint)
+        missing_finish = bool(finishes) and not any(item.matches(finish) for item in finishes)
         mismatch = (paint is not None and not colors.body.accepts(paint)) or (
             seats is not None and not colors.interior.accepts(seats)
         )
         missing_color = (colors.body.requested and paint is None) or (
             colors.interior.requested and seats is None
         )
-        if mismatch or (missing_color and offset >= limit):
-            return ReviewedPhotos([], verified_body_color=paint, verified_interior_color=seats)
+        if mismatch or ((missing_color or missing_finish) and offset >= limit):
+            return ReviewedPhotos(
+                [],
+                verified_body_color=paint,
+                verified_interior_color=seats,
+                finish=finish,
+            )
         safe_indexes, enough_photos = _gallery_candidates(reviews, processed)
         # Если цвет ещё может измениться по итогам галереи, не тратим ретушь заранее.
         early_cover = (
@@ -651,7 +660,8 @@ async def prepare_reviewed_photos(
         )
         if early_cover is not None and early_cover in processed:
             early_cover = None
-        if offset < limit and (not enough_photos or missing_color) and early_cover is None:
+        need_more = not enough_photos or missing_color or missing_finish
+        if offset < limit and need_more and early_cover is None:
             started = monotonic()
             batch = await _load_photo_batch(urls[offset : min(offset + 6, limit)], seen)
             downloaded = monotonic()

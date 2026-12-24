@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
-from app.domain.photo_colors import photo_color_requirements
+from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
@@ -113,7 +113,7 @@ async def _request_parameters(
     """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
     original = text.current().as_text() if isinstance(text, EmailSearchRequest) else text
     key = result_key(
-        "mail-parameters-v7",
+        "mail-parameters-v8",
         settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
     )
     filters = await read_result(cache, key, CarSearchFilters)
@@ -307,13 +307,17 @@ async def _render_candidate(
             if isinstance(selected_photos, ReviewedPhotos)
             else None
         )
-        reason = describe_photo_color_rejection(colors, body, interior)
+        finish = (
+            selected_photos.finish if isinstance(selected_photos, ReviewedPhotos) else PaintFinish()
+        )
+        reason = describe_photo_color_rejection(colors, body, interior, finish)
         log.info(
-            "Leasing photo colors source=%s id=%s body=%s interior=%s accepted=%s",
+            "Leasing photo colors source=%s id=%s body=%s interior=%s finish=%s accepted=%s",
             chosen.listing.source,
             chosen.listing.external_id,
             body,
             interior,
+            finish,
             reason is None,
         )
         if reason:

@@ -3,7 +3,8 @@
 import logging
 from collections.abc import Iterable
 
-from app.services.photo_rules import PhotoReview, consensus_color, select_cover
+from app.domain.photo_colors import PaintFinish
+from app.services.photo_rules import PhotoReview, consensus_color, select_cover, verified_finish
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +18,7 @@ class ReviewedPhotos(list[bytes | None]):
         *,
         body_color: str | None = None,
         verified_body_color: str | None = None,
+        finish: PaintFinish = PaintFinish(),
         interior_color: str | None = None,
         verified_interior_color: str | None = None,
         diagnostics: dict[str, int] | None = None,
@@ -25,6 +27,7 @@ class ReviewedPhotos(list[bytes | None]):
         super().__init__(images)
         self.body_color = body_color
         self.verified_body_color = verified_body_color
+        self.finish = finish
         self.interior_color = interior_color
         self.verified_interior_color = verified_interior_color
         self.diagnostics = diagnostics or {}
@@ -103,6 +106,7 @@ def _review_result(
         selected_images,
         body_color=paint or consensus_color(r.body_color for r in reviews if r.vehicle_photo),
         verified_body_color=paint,
+        finish=verified_finish(reviews, paint),
         interior_color=seats
         or consensus_color(r.interior_color for r in reviews if r.vehicle_photo),
         verified_interior_color=seats,

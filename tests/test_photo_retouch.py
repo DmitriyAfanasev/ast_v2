@@ -161,13 +161,15 @@ async def test_photo_with_large_dealer_sign_is_excluded_when_retouch_fails(
         "accepted",
     ),
     [
-        (True, False, True, False, False, True, True),
-        (True, False, True, True, False, True, True),
-        (False, False, False, False, False, True, False),
-        (True, True, False, False, False, True, False),
-        (True, False, True, False, True, True, True),
-        (True, False, True, False, False, False, True),
-        (True, True, False, False, False, False, False),
+        (True, False, True, False, None, True, True),
+        (True, False, True, True, None, True, True),
+        (False, False, False, False, None, True, False),
+        (True, True, False, False, None, True, False),
+        (True, False, True, False, "sign", True, True),
+        (True, False, True, False, "edge_plate", True, True),
+        (True, True, False, False, "edge_plate", True, False),
+        (True, False, True, False, None, False, True),
+        (True, True, False, False, None, False, False),
     ],
 )
 async def test_agent_retouch_requires_vehicle_and_branding_checks(
@@ -176,7 +178,7 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
     remaining_brand: bool,
     has_safe_regions: bool,
     local_residual: bool,
-    agent_residual: bool,
+    agent_residual: str | None,
     initial_cover: bool,
     accepted: bool,
 ) -> None:
@@ -204,19 +206,24 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
                     with Image.open(BytesIO(images[1])) as blended:
                         assert blended.getpixel((10, 10)) == pytest.approx((254, 0, 0), abs=3)
                         assert blended.getpixel((50, 50)) == pytest.approx((0, 128, 1), abs=3)
+                        if agent_residual == "edge_plate":
+                            assert max(rgb_pixel(blended, (3, 54))) < 45
                 return json.dumps({"vehicle_unchanged": same_vehicle, "same_framing": True})
             final = images[0] != original
             if final and self.calls:
                 self.edited_checks += 1
-            small_residue = agent_residual and final and self.edited_checks == 1
+            small_residue = bool(agent_residual) and final and self.edited_checks == 1
             unremoved = remaining_brand or small_residue or (local_residual and not self.calls)
             regions = (
                 [[[400, 400], [600, 400], [600, 600], [400, 600]]]
                 if has_safe_regions and not final
                 else []
             )
-            if small_residue:
+            plates = []
+            if small_residue and agent_residual == "sign":
                 regions = [[[650, 200], [680, 200], [680, 260], [650, 260]]]
+            if small_residue and agent_residual == "edge_plate":
+                plates = [[[0, 510], [70, 510], [70, 570], [0, 570]]]
             return json.dumps(
                 {
                     "photos": [
@@ -225,7 +232,7 @@ async def test_agent_retouch_requires_vehicle_and_branding_checks(
                             "cover": final or initial_cover,
                             "cover_certain": final or initial_cover,
                             "uncertain": False,
-                            "regions": [],
+                            "regions": plates,
                             "text_unsafe": not final and not local_residual,
                             "dealer_brand_visible": unremoved if final else True,
                             "text_regions": regions,

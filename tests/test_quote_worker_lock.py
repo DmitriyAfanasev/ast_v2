@@ -23,7 +23,6 @@ async def test_busy_quote_does_not_consume_a_slot_or_ack(monkeypatch):
         container=scope,
         processor=AsyncMock(),
         files=AsyncMock(),
-        queue=AsyncMock(),
         redis=AsyncMock(),
     )
     monkeypatch.setattr(quote_worker.state, "worker", worker)

@@ -196,6 +196,3 @@ def normalize_listing(
             extra[key] = data.pop(key)
     data["extra"] = extra
     return CarListing.model_validate(data)
-
-
-normalize = normalize_listing

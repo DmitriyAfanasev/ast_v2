@@ -26,8 +26,23 @@ from app.services.offer_cards import (
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
 from app.services.provider_filter_rules import provider_filters
+from pydantic import ValidationError
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
+
+
+@pytest.mark.parametrize(
+    ("bounds", "field"),
+    [
+        ({"year_min": 2025, "year_max": 2024}, "year"),
+        ({"year_from": 2025, "year_to": 2024}, "year"),
+        ({"price_min": 200, "price_max": 100}, "price"),
+    ],
+)
+def test_search_rejects_reversed_ranges(bounds: dict[str, int], field: str) -> None:
+    """Запрещает обратные диапазоны, включая прежние имена полей сохранённого запроса."""
+    with pytest.raises(ValidationError, match=f"{field}_min must not exceed {field}_max"):
+        CarSearchFilters.model_validate(bounds)
 
 
 def test_provider_search_rules_keep_marketplace_specific_filters() -> None:

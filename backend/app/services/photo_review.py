@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -19,7 +18,7 @@ from pydantic import TypeAdapter
 
 from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
-from app.domain.photo_colors import ColorRule, PhotoColorRequirements
+from app.domain.photo_colors import PhotoColorRequirements
 from app.services.cover_cache import CoverCache
 from app.services.photo.gallery import (
     ReviewedPhotos,
@@ -31,7 +30,6 @@ from app.services.photo.image_ops import mask_photo, normalize_editor_image
 from app.services.photo_rules import (
     PhotoReview,
     covered_by_existing_mask,
-    parse_photo_color,
     parse_review_response,
     review_messages,
     select_cover,
@@ -607,18 +605,9 @@ async def prepare_reviewed_photos(
     *,
     cache: AnalysisCache | None = None,
     prioritize_cover: bool = False,
-    excluded_interior_colors: Iterable[str] = (),
     colors: PhotoColorRequirements = PhotoColorRequirements(),
 ) -> ReviewedPhotos:
     """Проверяет цвета до ретуши и отбирает до шести ракурсов для КП."""
-    excluded = tuple(
-        color for value in excluded_interior_colors if (color := parse_photo_color(value))
-    )
-    if excluded:
-        colors = PhotoColorRequirements(
-            colors.body,
-            ColorRule(colors.interior.allowed, colors.interior.excluded + excluded),
-        )
     images: list[bytes] = []
     seen: set[bytes] = set()
     reviews: list[PhotoReview] = []

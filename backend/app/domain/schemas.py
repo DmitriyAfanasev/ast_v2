@@ -130,7 +130,6 @@ class CarSearchFilters(Schema):
         return {**values, "model": family, "restyling": stated}
 
     brand: str | None = Field(default=None, validation_alias=AliasChoices("brand", "make"))
-    make = property(lambda self: self.brand)
     model: str | None = None
     generation_code: Literal["XV70", "XV80"] | None = Field(default=None, exclude=True)
     trim_level: Literal["maximum"] | None = Field(default=None, exclude=True)
@@ -142,11 +141,9 @@ class CarSearchFilters(Schema):
     year_from: int | None = Field(
         default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_from", "year_min")
     )
-    year_min = property(lambda self: self.year_from)
     year_to: int | None = Field(
         default=None, ge=1886, le=2100, validation_alias=AliasChoices("year_to", "year_max")
     )
-    year_max = property(lambda self: self.year_to)
     model_year: int | None = Field(default=None, ge=1886, le=2100, exclude=True)
     price_min: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     price_max: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -154,7 +151,6 @@ class CarSearchFilters(Schema):
     max_mileage_km: int | None = Field(
         default=None, ge=0, validation_alias=AliasChoices("max_mileage_km", "mileage_max")
     )
-    mileage_max = property(lambda self: self.max_mileage_km)
     budget_rub: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
     engine_volume_cm3: int | None = Field(default=None, gt=0)
     nominal_engine_volume_cm3: int | None = Field(default=None, gt=0, exclude=True)
@@ -182,7 +178,6 @@ class CarSearchFilters(Schema):
     preferred_body_colors: list[str] = Field(default_factory=list, exclude=True)
     excluded_body_colors: list[str] = Field(default_factory=list, exclude=True)
     fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
-    fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None
     drive: str | None = Field(default=None, max_length=100)
     body_type: str | None = Field(default=None, max_length=100)
@@ -203,8 +198,10 @@ class CarSearchFilters(Schema):
     @model_validator(mode="after")
     def validate_ordered_ranges(self) -> Self:
         """Проверяет порядок нижних и верхних границ."""
-        for name in ("year", "price"):
-            lo, hi = getattr(self, name + "_min"), getattr(self, name + "_max")
+        for name, lo, hi in (
+            ("year", self.year_from, self.year_to),
+            ("price", self.price_min, self.price_max),
+        ):
             if lo is not None and hi is not None and lo > hi:
                 raise InvalidInput(f"{name}_min must not exceed {name}_max")
         return self
@@ -218,10 +215,8 @@ class CarListing(Schema):
     source_url: str | None = Field(
         default=None, validation_alias=AliasChoices("source_url", "url", "original_url")
     )
-    url = property(lambda self: self.source_url)
     title: str = Field(default="", max_length=1000)
     brand: str = Field(min_length=1, max_length=100, validation_alias=AliasChoices("brand", "make"))
-    make = property(lambda self: self.brand)
     model: str = Field(min_length=1, max_length=100)
     year: int | None = Field(default=None, ge=1886, le=2100)
     mileage_km: int | None = Field(default=None, ge=0)
@@ -230,12 +225,10 @@ class CarListing(Schema):
     country: str = Field(pattern=r"^[A-Z]{2}$")
     city: str | None = Field(default=None, max_length=200)
     fuel_type: str | None = Field(default=None, validation_alias=AliasChoices("fuel_type", "fuel"))
-    fuel = property(lambda self: self.fuel_type)
     transmission: str | None = None
     engine_volume_cm3: int | None = Field(
         default=None, gt=0, validation_alias=AliasChoices("engine_volume_cm3", "engine_cc")
     )
-    engine_cc = property(lambda self: self.engine_volume_cm3)
     power_hp: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     color: str | None = None
     vin: str | None = Field(default=None, max_length=32)
@@ -243,7 +236,6 @@ class CarListing(Schema):
     description_original: str = Field(
         default="", validation_alias=AliasChoices("description_original", "description")
     )
-    description = property(lambda self: self.description_original)
     description_ru: str | None = None
     photos: list[str] = Field(default_factory=list)
     equipment: list[str] = Field(default_factory=list)
@@ -277,11 +269,6 @@ class CarListing(Schema):
     def validate_photo_urls(cls, values: list[str]) -> list[str]:
         """Оставляет уникальные допустимые ссылки на фото."""
         return [validate_public_url(v) for v in values]
-
-    @property
-    def is_demo(self) -> bool:
-        """Сообщает, является ли карточка демонстрационной."""
-        return self.demonstration
 
 
 class PriceLine(Schema):

@@ -59,42 +59,6 @@ def _excluded_location(listing: CarListing) -> bool:
     return is_excluded_location(listing.city)
 
 
-def prioritize_search_results(
-    listings: list[CarListing],
-    filters: CarSearchFilters,
-) -> list[CarListing]:
-    """Ставит полные совпадения первыми, сохраняя неполные карточки для проверки."""
-    modification = (
-        CarSearchFilters(modification=filters.modification) if filters.modification else None
-    )
-    use_color = use_default_color_priority(filters)
-
-    def group(listing: CarListing) -> tuple[bool, bool, bool]:
-        """Группирует по полноте совпадения, модельному году и модификации."""
-        return (
-            score_listing(listing, filters) is None,
-            not matches_model_year(listing, filters),
-            modification is not None and score_listing(listing, modification) is None,
-        )
-
-    minima: dict[tuple[bool, bool, bool], Decimal] = {}
-    groups = [(group(car), car) for car in listings]
-    for key, listing in groups:
-        if listing.price > 0:
-            minima[key] = min(minima.get(key, listing.price), listing.price)
-
-    def rank(
-        item: tuple[tuple[bool, bool, bool], CarListing],
-    ) -> tuple[bool, bool, bool, bool, int, Decimal]:
-        """Ранжирует карточку по полноте, цвету и цене."""
-        key, listing = item
-        price = listing.price if listing.price > 0 else Decimal("Infinity")
-        within = use_color and price <= minima.get(key, Decimal(0)) + POPULAR_COLOR_PREMIUM_RUB
-        return (*key, not within if use_color else False, color_priority(listing, within), price)
-
-    return [car for _, car in sorted(groups, key=rank)]
-
-
 def _outside_production_year(listing: CarListing, filters: CarSearchFilters) -> bool:
     """Отсекает известный год вне диапазона, оставляя неполные карточки для уточнения."""
     return listing.year is not None and (

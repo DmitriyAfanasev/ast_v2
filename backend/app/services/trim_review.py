@@ -49,7 +49,7 @@ class TrimCatalog(Protocol):
 
 
 @runtime_checkable
-class RequestCatalog(Protocol):
+class RequestCatalog(TrimCatalog, Protocol):
     """Изолирует временные страницы разных писем."""
 
     def for_request(self) -> TrimCatalog:
@@ -66,7 +66,7 @@ class CatalogDetails:
 
 
 @runtime_checkable
-class CombinedTrimCatalog(Protocol):
+class CombinedTrimCatalog(TrimCatalog, Protocol):
     """Загружает общие страницы один раз для обоих вариантов сверки."""
 
     async def details(self, named: list[TrimScope], unnamed: list[TrimScope]) -> CatalogDetails:
@@ -84,7 +84,7 @@ class TrimBenchmark:
 
 
 @runtime_checkable
-class PreliminaryTrimCatalog(Protocol):
+class PreliminaryTrimCatalog(TrimCatalog, Protocol):
     """Находит ориентир без обязательного знания рынка конкретного экземпляра."""
 
     async def benchmark(self, listing: CarListing) -> TrimBenchmark | None:

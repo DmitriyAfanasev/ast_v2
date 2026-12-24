@@ -66,7 +66,7 @@ class QuoteService:
                 quote_id, attempt, str(exc), exc.temporary and attempt < self.max_attempts
             )
             return
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("Ошибка обработки заявки")
             await self.quotes.fail(quote_id, attempt, "Внутренняя ошибка обработки заявки", False)
             return

@@ -3,14 +3,6 @@
 from enum import StrEnum
 
 
-class UserRole(StrEnum):
-    """Перечисляет роли пользователей."""
-
-    MANAGER = "manager"
-    SUPERVISOR = "supervisor"
-    ADMIN = "admin"
-
-
 class CalculationMode(StrEnum):
     """Задаёт детализацию расчёта стоимости."""
 

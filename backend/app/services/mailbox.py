@@ -413,17 +413,6 @@ class Mailbox:
             except Exception:
                 pass
 
-    def send_reply(
-        self,
-        original: IncomingMail,
-        text: str,
-        pdf: bytes | None = None,
-    ) -> EmailMessage:
-        """Собирает и отправляет ответ, возвращая отправленное письмо."""
-        message = self.build_reply(original, text, pdf)
-        self.send_prepared(message)
-        return message
-
     @staticmethod
     def _sent_candidates(client: imaplib.IMAP4_SSL, criteria: str) -> list[bytes]:
         """Получает UID кандидатов или всей папки при отказе поиска по заголовкам."""

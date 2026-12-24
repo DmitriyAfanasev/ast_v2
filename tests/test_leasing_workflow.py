@@ -11,15 +11,14 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import VatStatus
 from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
-from app.services.offer_cards import (
-    prioritize_search_results,
-)
+from app.services.offer_cards import _analysis_batches
 from app.services.photo_review import ReviewedPhotos
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
 
 
 def test_complete_match_after_first_thirty_is_prioritized_without_dropping_unknowns() -> None:
+    """Полное совпадение идёт первым, а неполные карточки остаются для проверки."""
     filters = CarSearchFilters(brand="Ford", model="Ranger", color="black", power_hp=250)
     base = dict(
         source="auto_ru", brand="Ford", model="Ranger", price=1, currency="RUB", country="RU"
@@ -29,16 +28,22 @@ def test_complete_match_after_first_thirty_is_prioritized_without_dropping_unkno
     ]
     listings.append(CarListing(external_id="partial", color=None, power_hp=250, **base))
     listings.append(CarListing(external_id="match", color="black", power_hp=250, **base))
-    ranked = prioritize_search_results(listings, filters)
+    batches = _analysis_batches(listings, filters, Decimal(0), Decimal(0))
+    ranked = [listing for batch, _ in batches for listing in batch]
     assert ranked[0].external_id == "match"
-    assert [item.external_id for item in ranked[1:]] == [item.external_id for item in listings[:-1]]
+    assert Counter(item.external_id for item in ranked) == Counter(
+        item.external_id for item in listings
+    )
 
 
 def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None:
+    """При прочих равных подтверждённая модификация имеет приоритет перед ценой."""
     filters = CarSearchFilters(
-        brand="Lexus", model="RX300", modification="Black Edition", color="black"
+        brand="Lexus", model="RX300", modification="Black Edition", color="black",
     )
-    base = dict(source="drom", brand="Lexus", model="RX300", currency="RUB", country="RU")
+    base = dict(
+        source="drom", brand="Lexus", model="RX300", currency="RUB", country="RU", color="black",
+    )
     listings = [
         CarListing(external_id="cheap", price=100, **base),
         CarListing(
@@ -48,7 +53,8 @@ def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None
             **base,
         ),
     ]
-    assert prioritize_search_results(listings, filters)[0].external_id == "trim"
+    first_batch, _ = next(_analysis_batches(listings, filters, Decimal(0), Decimal(0)))
+    assert first_batch[0].external_id == "trim"
 
 
 @pytest.mark.asyncio
@@ -125,11 +131,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
     async def run():
         return await prepare_offer(
             "Audi A8",
-            Settings(
-                llm_api_key="test",
-                llm_base_url="https://api.openai.com/v1",
-                enabled_providers="auto_ru",
-            ),
+            Settings(enabled_providers="auto_ru"),
             Decimal("0.22"),
             Decimal(200000),
         )

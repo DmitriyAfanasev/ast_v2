@@ -66,7 +66,7 @@ STEERING_GROUPS = {
 
 def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> tuple[str, str]:
     """Возвращает базовый адрес выдачи и адрес страницы марки."""
-    brand = (filters.make or "").casefold()
+    brand = (filters.brand or "").casefold()
     brand_slug = catalog_brand_slug(filters.brand, "auto_ru") or brand.replace("-", "_")
     if filters.catalog_engine:
         brand_slug = brand_slug.replace(" ", "_")

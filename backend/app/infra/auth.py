@@ -67,11 +67,6 @@ class AuthStore:
             await self.session.execute(insert(UserRole).values(user_id=user_id, role_name="user"))
             return {"id": user_id, "email": normalize_email(email)}
 
-    async def authenticate(self, email: str, password: str) -> AccountIdentity | None:
-        """Проверяет пароль и обновляет счётчик попыток по времени БД."""
-        async with self.session.begin():
-            return await self._authenticate(email, password)
-
     async def sign_in(
         self,
         email: str,
@@ -114,11 +109,6 @@ class AuthStore:
         if attempts:
             await self.session.delete(attempts)
         return {"id": user.id, "email": user.email}
-
-    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
-        """Создаёт сессию и аннулирует старую сессию в одной транзакции."""
-        async with self.session.begin():
-            return await issue_session(self.session, user_id, old_session)
 
     async def get_user(self, session: str) -> SessionUser | None:
         """Загружает активного пользователя и его отсортированные роли и разрешения."""

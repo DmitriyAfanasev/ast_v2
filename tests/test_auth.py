@@ -33,24 +33,6 @@ class MemoryAuth:
         self.sessions: dict[str, SessionUser] = {}
         self.counter = 0
 
-    async def authenticate(self, email: str, password: str) -> AccountIdentity | None:
-        """Проверяет учётные данные тестового пользователя."""
-        return (
-            self.user
-            if email.lower().strip() == self.user["email"] and password == "correct-password"
-            else None
-        )
-
-    async def create_session(self, user_id: UUID, old_session: str | None = None) -> str:
-        """Создаёт тестовую сессию и удаляет предыдущую при наличии."""
-        assert user_id == self.user["id"]
-        if old_session:
-            self.sessions.pop(old_session, None)
-        self.counter += 1
-        session = f"session-{self.counter}"
-        self.sessions[session] = {**self.user, "roles": ["user"], "permissions": []}
-        return session
-
     async def get_user(self, session: str) -> SessionUser | None:
         """Возвращает профиль тестовой сессии."""
         return self.sessions.get(session)
@@ -62,11 +44,14 @@ class MemoryAuth:
         old_session: str | None,
     ) -> SignedInAccount | None:
         """Возвращает сессию для правильного логина и пароля."""
-        user = await self.authenticate(email, password)
-        if user is None:
+        if email.lower().strip() != self.user["email"] or password != "correct-password":
             return None
-        token = await self.create_session(user["id"], old_session)
-        return SignedInAccount(user, token)
+        if old_session:
+            self.sessions.pop(old_session, None)
+        self.counter += 1
+        token = f"session-{self.counter}"
+        self.sessions[token] = {**self.user, "roles": ["user"], "permissions": []}
+        return SignedInAccount(self.user, token)
 
     async def delete_session(self, session: str) -> None:
         """Удаляет тестовую сессию, если она существует."""

@@ -95,13 +95,11 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         allow_missing=allow_missing,
     ):
         return False
-    for field in (
-        "make",
-        "model",
-        "color",
+    for field, wanted, actual in (
+        ("brand", filters.brand, listing.brand),
+        ("model", filters.model, listing.model),
+        ("color", filters.color, listing.color),
     ):
-        wanted = getattr(filters, field)
-        actual = getattr(listing, field)
         if actual is None and allow_missing:
             continue
         if field == "model" and wanted and actual:
@@ -158,16 +156,16 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
     # A price range cannot compare currencies without an explicit conversion.
     if (filters.price_min is not None or filters.price_max is not None) and not filters.currency:
         raise InvalidProviderFilters("currency is required with price filters")
-    for actual, lower, upper in (
-        (listing.year, filters.year_min, filters.year_max),
+    for value, lower, upper in (
+        (listing.year, filters.year_from, filters.year_to),
         (listing.price, filters.price_min, filters.price_max),
-        (listing.mileage_km, None, filters.mileage_max),
+        (listing.mileage_km, None, filters.max_mileage_km),
     ):
-        if actual is None and allow_missing:
+        if value is None and allow_missing:
             continue
-        if lower is not None and (actual is None or actual < lower):
+        if lower is not None and (value is None or value < lower):
             return False
-        if upper is not None and (actual is None or actual > upper):
+        if upper is not None and (value is None or value > upper):
             return False
     if filters.budget_rub is not None:
         if (

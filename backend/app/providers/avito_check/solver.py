@@ -257,14 +257,6 @@ class AvitoCheck:
                 continue
         return False
 
-    def check_puzzle_visible(self, page: Page) -> bool:
-        """Проверяет, открыт ли пазл проверки."""
-        for frame in page.frames:
-            puzzle = frame.locator(".geetest_box").first
-            if puzzle.count() and puzzle.is_visible():
-                return True
-        return False
-
     def read_puzzle_background(self, page: Page) -> str | None:
         """Возвращает CSS-фон текущего пазла, если он отображается."""
         for frame in page.frames:
@@ -397,7 +389,7 @@ class AvitoCheck:
             log.debug("Контур пазла Авито (%s, %s): %s пикселей", low, high, edge_count)
             if edge_count < 10:
                 continue
-            match = self._best_template_match(edges, template, x, y, width, height)
+            match = self._best_template_match(edges, template, x, y, width)
             if match is not None:
                 best, second, best_x = match
                 candidates.append((best, second, best_x))
@@ -407,7 +399,7 @@ class AvitoCheck:
         gray_template = gray[y : y + height, x : x + width]
         gray_std = float(np.std(gray_template))
         if gray_std >= 5:
-            match = self._best_template_match(gray, gray_template, x, y, width, height)
+            match = self._best_template_match(gray, gray_template, x, y, width)
             if match is not None:
                 candidates.append(match)
 
@@ -431,7 +423,6 @@ class AvitoCheck:
         x: int,
         y: int,
         width: int,
-        height: int,
     ) -> tuple[float, float, int] | None:
         """Возвращает лучшую позицию шаблона пазла в пределах горизонтальной полосы."""
         scores = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)

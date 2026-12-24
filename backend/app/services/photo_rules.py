@@ -41,13 +41,12 @@ class PhotoReview:
 def region_bounds(region: Region) -> tuple[int, int, int, int]:
     """Возвращает прямоугольник, ограничивающий область или полигон."""
     if isinstance(region[0], int):
-        return region  # type: ignore[return-value]
-    points = region  # type: ignore[assignment]
+        return region
     return (
-        min(p[0] for p in points),
-        min(p[1] for p in points),
-        max(p[0] for p in points),
-        max(p[1] for p in points),
+        min(p[0] for p in region),
+        min(p[1] for p in region),
+        max(p[0] for p in region),
+        max(p[1] for p in region),
     )
 
 

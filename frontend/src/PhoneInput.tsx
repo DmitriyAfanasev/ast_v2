@@ -4,7 +4,7 @@ function digitsOf(value: string) {
   return value.replace(/[^0-9]/g, '');
 }
 
-export function formatPhone(value: string) {
+function formatPhone(value: string) {
   if (!/^\+?[0-9 .()\-\u00a0\u202f]*$/.test(value)) return value;
   const digits = digitsOf(value);
   if (!digits) return value.startsWith('+') ? '+' : '';

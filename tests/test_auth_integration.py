@@ -122,7 +122,7 @@ async def test_pending_registration_expires_and_confirms_once() -> None:
                 email, old_token, create=True, daily_limit=used + 1
             )
             assert user is not None
-            assert await auth.authenticate(email, password) is None
+            assert await auth.sign_in(email, password, None) is None
             assert (
                 await registration.issue_link(email, new_token, create=False, daily_limit=used + 1)
                 is None
@@ -144,14 +144,17 @@ async def test_pending_registration_expires_and_confirms_once() -> None:
             )
             assert await registration.confirm_email(old_token, password, None) is None
             previous_user = await auth.create_user(f"{uuid4()}@example.com", password)
-            old_session = await auth.create_session(previous_user["id"])
+            previous_login = await auth.sign_in(previous_user["email"], password, None)
+            assert previous_login is not None
+            old_session = previous_login.token
             attempts = await asyncio.gather(confirm(old_session), confirm(old_session))
             new_sessions = [token for token in attempts if token is not None]
             assert len(new_sessions) == 1
             assert await auth.get_user(old_session) is None
             signed_in = await auth.get_user(new_sessions[0])
             assert signed_in is not None and signed_in["id"] == user["id"]
-            assert await auth.authenticate(email, password) == user
+            login = await auth.sign_in(email, password, None)
+            assert login is not None and login.user == user
     finally:
         await engine.dispose()
 
@@ -181,9 +184,10 @@ async def test_auth_storage_and_quote_ownership() -> None:
         assert await auth.get_profile(user["id"]) == profile
         with pytest.raises(AccountAlreadyExists):
             await auth.create_user(email, "another-password")
-        assert await auth.authenticate(email, "wrong") is None
-        assert (await auth.authenticate(email.upper(), "correct-password"))["id"] == user["id"]
-        token = await auth.create_session(user["id"])
+        assert await auth.sign_in(email, "wrong", None) is None
+        login = await auth.sign_in(email.upper(), "correct-password", None)
+        assert login is not None and login.user == user
+        token = login.token
         assert (await auth.get_user(token))["id"] == user["id"]
         assert (await auth.get_user(token))["permissions"] == []
         await auth.set_role(email, "admin", True)
@@ -206,14 +210,16 @@ async def test_auth_storage_and_quote_ownership() -> None:
         assert (await repo.retry(quote.id)).contacts == contacts
         assert await repo.owned_by(quote.id, user["id"])
         assert not await repo.owned_by(quote.id, uuid4())
-        rotated = await auth.create_session(user["id"], token)
+        new_login = await auth.sign_in(email, "correct-password", token)
+        assert new_login is not None
+        rotated = new_login.token
         assert await auth.get_user(token) is None
         assert await auth.get_user(rotated)
         await auth.delete_session(rotated)
         assert await auth.get_user(rotated) is None
         for _ in range(5):
-            assert await auth.authenticate(email, "wrong") is None
-        assert await auth.authenticate(email, "correct-password") is None
+            assert await auth.sign_in(email, "wrong", None) is None
+        assert await auth.sign_in(email, "correct-password", None) is None
     finally:
         await session.close()
         await engine.dispose()
@@ -314,7 +320,7 @@ async def test_attempt_cleanup_during_sign_in(monkeypatch: pytest.MonkeyPatch) -
                 {"email": email},
             )
         async with async_sessionmaker(engine)() as session, asyncio.TaskGroup() as work:
-            attempt = work.create_task(AuthStore(session).authenticate(email, "wrong"))
+            attempt = work.create_task(AuthStore(session).sign_in(email, "wrong", None))
             try:
                 async with asyncio.timeout(4):
                     await checking.wait()

@@ -320,13 +320,8 @@ def _cayenne_coupe_match(listing: CarListing, requested: str) -> bool:
     )
 
 
-def matches_required_evidence(
-    listing: CarListing,
-    filters: CarSearchFilters,
-    *,
-    photo_interior_color: str | None = None,
-) -> str | None:
-    """Проверяет цвет по объявлению или согласованным снимкам при отсутствии данных."""
+def matches_required_evidence(listing: CarListing, filters: CarSearchFilters) -> str | None:
+    """Проверяет ограничения по цвету салона по данным объявления до проверки фотографий."""
     if filters.excluded_interior_colors:
         attributes = listing.extra.get("attributes")
         stated_colors = re.findall(
@@ -354,8 +349,6 @@ def matches_required_evidence(
         excluded = {
             normalize_taxonomy("color", value) for value in filters.excluded_interior_colors
         }
-        if not known and photo_interior_color is not None and photo_interior_color in COLORS:
-            known.add(photo_interior_color)
         if not known:
             return "interior_color_unconfirmed"
         if known & excluded:

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +14,6 @@ class Settings(BaseSettings):
     """Настройки поиска, обработки почты и подготовки предложений."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-    api_key: str = ""
 
     enabled_providers: str = "auto_ru,drom,avtonika"
     avtonika_api_url: str = "https://api.avtonika.su"
@@ -36,13 +35,7 @@ class Settings(BaseSettings):
     avito_wayland: bool = False
     avito_check_attempts: int = Field(default=3, ge=1, le=5)
     avito_session_idle_seconds: int = Field(default=300, ge=0, le=3600)
-    mobile_api_username: str = ""
-    mobile_api_password: str = ""
-    mobile_enabled: bool = Field(
-        default=False, validation_alias=AliasChoices("MOBILE_API_ENABLED", "MOBILE_ENABLED")
-    )
     storage_path: str = "/data/documents"
-    templates_path: str = "templates"
 
     codex_executable: str = "codex"
     codex_text_model: str = "gpt-5.6-luna"
@@ -74,8 +67,6 @@ class Settings(BaseSettings):
     telegram_report_timezone: str = "Europe/Samara"
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
-
-    company_contact: str = "AST Auto · demo@example.test"
 
     @field_validator("telegram_report_time")
     @classmethod

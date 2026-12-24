@@ -4,6 +4,8 @@ from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
+from app.domain.photo_colors import photo_color_requirements
+from app.domain.schemas import CarSearchFilters
 from app.services.photo_review import (
     prepare_reviewed_photos,
     review_images,
@@ -14,6 +16,28 @@ from app.services.photo_rules import (
     verified_seat_color,
 )
 from PIL import Image
+
+
+class SuitablePhotosReviewer:
+    """Считает все переданные снимки подходящими для обложки."""
+
+    async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
+        """Возвращает уверенную оценку без надписей и областей для ретуши."""
+        return json.dumps(
+            {
+                "photos": [
+                    {
+                        "index": i,
+                        "cover": True,
+                        "text_overlay": "none",
+                        "cover_certain": True,
+                        "uncertain": False,
+                        "regions": [],
+                    }
+                    for i in range(len(images))
+                ]
+            },
+        )
 
 
 def test_seat_color_requires_agreeing_interior_views() -> None:
@@ -54,8 +78,9 @@ async def test_excluded_seat_color_skips_photo_retouch(monkeypatch: pytest.Monke
         AsyncMock(return_value=[review, replace(review, view="rear_seats")]),
     )
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
+    filters = CarSearchFilters(excluded_interior_colors=["red"])
     result = await prepare_reviewed_photos(
-        ["front", "rear"], AsyncMock(), excluded_interior_colors=["red"]
+        ["front", "rear"], AsyncMock(), colors=photo_color_requirements(filters),
     )
     assert result == [] and result.verified_interior_color == "red"
     retouch.assert_not_called()
@@ -120,25 +145,7 @@ async def test_first_listing_image_has_priority_when_suitable(
         "app.services.photo_review.proposal_photo", lambda urls, *_: photos[int(urls[0])]
     )
 
-    class Reviewer:
-        async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps(
-                {
-                    "photos": [
-                        {
-                            "index": i,
-                            "cover": True,
-                            "text_overlay": "none",
-                            "cover_certain": True,
-                            "uncertain": False,
-                            "regions": [],
-                        }
-                        for i in range(len(images))
-                    ]
-                }
-            )
-
-    assert await prepare_reviewed_photos(["0", "1"], Reviewer()) == photos
+    assert await prepare_reviewed_photos(["0", "1"], SuitablePhotosReviewer()) == photos
 
 
 @pytest.mark.asyncio
@@ -269,26 +276,8 @@ async def test_stops_downloading_after_finding_cover_and_five_gallery_photos(
         requested.append(urls[0])
         return photos[int(urls[0]) % len(photos)]
 
-    class Reviewer:
-        async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-            return json.dumps(
-                {
-                    "photos": [
-                        {
-                            "index": i,
-                            "cover": True,
-                            "text_overlay": "none",
-                            "cover_certain": True,
-                            "uncertain": False,
-                            "regions": [],
-                        }
-                        for i in range(len(images))
-                    ]
-                }
-            )
-
     monkeypatch.setattr("app.services.photo_review.proposal_photo", download)
-    result = await prepare_reviewed_photos([str(i) for i in range(16)], Reviewer())
+    result = await prepare_reviewed_photos([str(i) for i in range(16)], SuitablePhotosReviewer())
     assert sorted(requested, key=int) == [str(i) for i in range(6)]
     assert result == photos
 

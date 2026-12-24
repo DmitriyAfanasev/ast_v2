@@ -5,14 +5,6 @@ class ApplicationError(Exception):
     """Ожидаемый отказ, который можно безопасно показать вызывающей стороне."""
 
 
-class AuthenticationFailed(ApplicationError):
-    """Учётные данные сервиса отсутствуют или недействительны."""
-
-
-class AccessDenied(ApplicationError):
-    """Действующее лицо не имеет права на эту операцию."""
-
-
 class EntityNotFound(ApplicationError):
     """Запрошенная сущность не существует в доступной области."""
 
@@ -47,11 +39,3 @@ class UnsupportedPricingScenario(InvalidInput):
 
 class InvalidDocument(InvalidInput):
     """Предложение или ключ его хранения нарушает инварианты документа."""
-
-
-class InvalidModelResponse(InvalidInput):
-    """Языковая модель вернула непригодный ответ."""
-
-
-class QueueUnavailable(ApplicationError):
-    """Публикация не удалась; затронутые задания источника можно повторить."""

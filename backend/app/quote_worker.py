@@ -122,7 +122,7 @@ async def publish_outbox_forever(container: AsyncContainer, queue: StreamQueue) 
                 await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("Ошибка отправки outbox; повтор через 5 секунд")
             await asyncio.sleep(5)
 
@@ -185,7 +185,6 @@ class QuoteWorker:
     container: AsyncContainer
     processor: ListingProcessor
     files: Files
-    queue: StreamQueue
     redis: Redis
     group: str = consumer_group
     limit: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(concurrency))
@@ -273,7 +272,6 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
                         ),
                     ),
                     files=files,
-                    queue=queue,
                     redis=redis,
                 )
                 state.worker = worker

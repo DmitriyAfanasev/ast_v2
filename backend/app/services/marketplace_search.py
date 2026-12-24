@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 import httpx
 
@@ -275,7 +275,6 @@ async def _search_marketplaces(
     *,
     diagnostics: OfferDiagnostics | None = None,
     provider_factory: ProviderFactory | None = None,
-    on_result: Callable[[str, SearchResult], Awaitable[None]] | None = None,
 ) -> dict[str, SearchResult]:
     """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
     search_filters = _marketplace_filters(filters)
@@ -314,13 +313,6 @@ async def _search_marketplaces(
                     else ProviderSearchStatus.DONE
                 )
                 await report_progress(OfferStage.SEARCHING, states.copy())
-                if (
-                    on_result and ProviderSearchStatus.SEARCHING not in states.values()
-                    and ProviderSearchStatus.DONE in states.values()
-                ):
-                    await report_progress(OfferStage.LOADING_LISTINGS, None)
-        if on_result is not None and not isinstance(result, Exception):
-            await on_result(name, result)
         return result
 
     search_tasks = [asyncio.create_task(search_with_progress(name)) for name in names]

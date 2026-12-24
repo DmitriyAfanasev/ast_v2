@@ -530,7 +530,7 @@ def _cover_html(
     model_length = len(str(data["MODEL_MAIN"]))
     # WeasyPrint handles the original flex layout differently from a browser.
     # Keep the text in the dark area and render the tags without overlapping.
-    html = html.replace(
+    return html.replace(
         "</style>",
         ".hx{width:48mm}.chips{display:block}"
         f".hx .model{{font-size:{45 if model_length <= 4 else 30 if model_length <= 9 else 23}pt}}"
@@ -555,7 +555,6 @@ def _cover_html(
         + "</style>",
         1,
     )
-    return html
 
 
 def _contact_styles(parts: list[ContactPart]) -> str:

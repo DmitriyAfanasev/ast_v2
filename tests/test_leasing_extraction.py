@@ -2,10 +2,51 @@ import json
 
 import pytest
 from app.domain.fuel import allows_petrol_hybrids
+from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing
 from app.llm.leasing import MailKind, classify_mail, extract_request
 from app.providers.model_identity import resolve_catalog_model
 from app.services.leasing_selection import apply_mileage_default, listing_rejections
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "expected"),
+    [
+        (
+            "RE: Fwd: Zeekr 8X",
+            "Только 70 кВтч\n-----Original Message-----\nFrom: sales@example.org\nТолько Hyper",
+            "Только 70 кВтч",
+        ),
+        (
+            "Re: Zeekr 8X",
+            "Только Hyper\nОт: Менеджер\nОтправлено: вчера\nТема: Zeekr 8X\nТолько 70 кВтч",
+            "Только Hyper",
+        ),
+        (
+            "Re: BMW X5",
+            "Спасибо, не нужно\nOn Monday, sales wrote:\n> Найдите BMW X5",
+            "Спасибо, не нужно",
+        ),
+        ("Re: Fwd: BMW X5", "> Найдите BMW X5", ""),
+        ("Fwd: BMW X5", "Для информации\n> Найдите BMW X5", "Для информации"),
+        ("Fwd: BMW X5", "> Нужна белая\n>> Только чёрная", "Нужна белая"),
+    ],
+)
+def test_current_note_takes_priority(subject: str, body: str, expected: str) -> None:
+    """Ответы и новые указания в пересылке не наследуют запрос из цитаты."""
+    assert EmailSearchRequest(subject, body).current() == EmailSearchRequest(subject, expected)
+
+
+def test_forward_without_comment_keeps_innermost_request_and_its_subject() -> None:
+    """Пропускает подпись и пустые обёртки, сохраняя актуальный запрос из Mail.ru."""
+    request = EmailSearchRequest(
+        "Fwd: FW: Заявка",
+        "Отправлено из мобильной Почты Mail\n-------- Пересылаемое сообщение --------\n"
+        "От: Коллега <a@example.org>\nКому: b@example.org\nТема: FW: Заявка\n"
+        "> ---------- Forwarded message ---------\n> From: client@example.org\n"
+        "> Subject: Zeekr 8X\n>\n> Ищу Shadow в Москве\n>> Только Hyper",
+    )
+    assert request.current() == EmailSearchRequest("Zeekr 8X", "Ищу Shadow в Москве")
 
 
 @pytest.mark.parametrize(

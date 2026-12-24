@@ -30,6 +30,7 @@ from app.infra.models import (
 from app.mail import worker
 from app.mail.history import history
 from app.mail.models import MailRetryResult
+from app.mail.notifications import is_tender_digest
 from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
 from app.providers.base import ProviderRequestRejected
 from app.providers.codex_search import CodexSearchProvider
@@ -254,13 +255,13 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     [
         ("noreply@hh.ru", "Код подтверждения"),
         ("No-Reply@example.org", "Your verification code: 123456"),
+        ("mailer@kom-tender.ru", "Комтендер - 331 новый тендер"),
+        ("mailer@kom-tender.ru", "Комтендер - 234 новых тендера"),
+        ("mailer@kom-tender.ru", "Комтендер - 296 новых тендеров"),
     ],
 )
-async def test_login_code_skips_classifier_and_reply(
-    sender: str,
-    subject: str,
-) -> None:
-    """Пропускает код входа без служебных заголовков и доступной модели."""
+async def test_notification_skips_classifier_and_reply(sender: str, subject: str) -> None:
+    """Пропускает коды входа и дайджесты без служебных заголовков и доступной модели."""
     claim = ClaimedMail(replace(incoming(1, sender=sender), subject=subject), VALIDITY, uuid4())
     store = Mock(spec=MailStore)
     classifier = AsyncMock()
@@ -276,6 +277,12 @@ async def test_login_code_skips_classifier_and_reply(
     store.set_category.assert_awaited_once_with(claim, "other")
     store.finish_message.assert_awaited_once_with(claim, "ignored_other", processing_error=None)
     store.queue_reply.assert_not_awaited()
+
+
+def test_tender_request_is_not_a_digest() -> None:
+    """Сохраняет для классификации обращения по тендеру и пересылки от клиента."""
+    assert not is_tender_digest("client@example.org", "Комтендер - 234 новых тендера")
+    assert not is_tender_digest("mailer@kom-tender.ru", "Комтендер — прошу найти BMW X5")
 
 
 @pytest.mark.asyncio
@@ -380,6 +387,51 @@ async def test_mail_search_uses_subject_and_body(
     assert filters.vat_required
     assert filters.preferences == "Новый или небольшой пробег"
     assert filters.search_request == prompt
+
+
+@pytest.mark.usefixtures("offline_engine_catalog")
+async def test_latest_vehicle_replaces_quoted_offer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Длинная история не блокирует классификацию и не добавляет прежние условия в поиск."""
+    question = "Есть ли Zeekr 8X Shadow в Москве, новый или БУ с небольшим пробегом?"
+    message = replace(
+        incoming(12),
+        subject="RE: RE: RE: Fwd: RE: Zeekr 9x, 8x",
+        text=(
+            f"{question}\r\n\r\nFrom: Manager <manager@example.org>\r\nSent: Monday\r\n"
+            "Subject: Re: Zeekr 9x, 8x\r\nНаправляем предварительное предложение во вложении.\r\n"
+            "Только Хайпер, только 70 кВтч, с НДС, чёрный, от 500 л.с.\r\n" + "цитата " * 5000
+        ),
+    )
+    classifier = AsyncMock()
+    classifier.complete.return_value = '{"kind":"request"}'
+    extractor = AsyncMock()
+    extractor.complete.return_value = (
+        '{"brand":"Zeekr","model":"8X","trim":"Shadow","city":"Москва"}'
+    )
+    provider = Mock(search=AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.leasing_client",
+        lambda _, *, web_search=False: extractor,
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    processing = worker.MailProcessing(
+        Settings(_env_file=None, enabled_providers="auto_ru"),
+        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        classifier,
+    )
+    await worker.process_message(
+        Mock(spec=MailStore),
+        Mock(spec=Mailbox),
+        ClaimedMail(message, VALIDITY, uuid4()),
+        processing,
+    )
+
+    assert json.loads(classifier.complete.await_args.args[0][-1]["content"])["body"] == question
+    filters: CarSearchFilters = provider.search.await_args_list[0].args[0]
+    assert (filters.model, filters.trim, filters.city) == ("8X", "Shadow", "Москва")
+    assert not filters.vat_required and filters.color is None and filters.power_hp is None
+    assert filters.search_request == extractor.complete.await_args.args[0][-1]["content"]
+    assert filters.search_request.endswith(question)
 
 
 async def test_classifier_deadlines_allow_manual_decision() -> None:

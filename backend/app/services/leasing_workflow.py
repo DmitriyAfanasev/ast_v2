@@ -109,9 +109,9 @@ async def _request_parameters(
     cache: Cache | None,
 ) -> CarSearchFilters:
     """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
-    original = text.as_text() if isinstance(text, EmailSearchRequest) else text
+    original = text.current().as_text() if isinstance(text, EmailSearchRequest) else text
     key = result_key(
-        "mail-parameters-v4",
+        "mail-parameters-v5",
         settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
     )
     filters = await read_result(cache, key, CarSearchFilters)

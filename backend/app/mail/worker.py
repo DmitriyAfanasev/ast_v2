@@ -34,7 +34,7 @@ from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
-from app.mail.notifications import is_login_notification
+from app.mail.notifications import is_login_notification, is_tender_digest
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -372,7 +372,11 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
             claim, "invalid_message", processing_error="Не удалось прочитать письмо."
         )
         return False
-    if message.automated or is_login_notification(message.sender, message.subject):
+    if (
+        message.automated
+        or is_login_notification(message.sender, message.subject)
+        or is_tender_digest(message.sender, message.subject)
+    ):
         kind = MailKind.OTHER
     elif claim.confirmed_request:
         kind = MailKind.REQUEST

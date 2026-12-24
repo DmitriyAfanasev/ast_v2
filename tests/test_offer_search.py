@@ -264,12 +264,23 @@ def test_bmw_x7_ranks_by_offer_price_without_discarding_unknown_vat() -> None:
     assert [car.price for _, car in selected] == [15_290_000, 13_350_000, 14_000_000]
 
 
-@pytest.mark.parametrize("included", [True, False])
+@pytest.mark.parametrize(
+    ("included", "address"),
+    [
+        (True, "Москва"),
+        (False, "Москва"),
+        (True, "Республика Дагестан, Махачкала, ул. Максима Горького, 20"),
+        (True, "Респ. Дагестан, с. Гуниб"),
+        (True, ""),
+        (True, None),
+    ],
+)
 async def test_bmw_x1_checks_reference_before_cheaper_listings(
     monkeypatch: pytest.MonkeyPatch,
     included: bool,
+    address: str | None,
 ) -> None:
-    """Сначала проверяет пример из письма, при превышении бюджета ищет дальше."""
+    """Пример из письма уступает следующему варианту при отказе по бюджету или адресу."""
     url = "https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_8533912964"
     text = f"BMW X1 до 5.8 млн с НДС ({url}?utm_campaign=native)"
     filters = CarSearchFilters(
@@ -287,6 +298,7 @@ async def test_bmw_x1_checks_reference_before_cheaper_listings(
         source="avtonika",
         external_id="internal",
         source_url=url,
+        city="Москва",
         brand="BMW",
         model="X1",
         year=2024,
@@ -310,6 +322,21 @@ async def test_bmw_x1_checks_reference_before_cheaper_listings(
         update={"description_original": "Цена с НДС" if included else ""},
     )
     provider.get_listing.side_effect = {"internal": detail, "other": other}.__getitem__
+
+    async def read_avito(link: str) -> CarListing:
+        """Возвращает расположение с оригинальной площадки независимо от данных агрегатора."""
+        actual = address if link == url else "Самара"
+        if actual is None:
+            raise ProviderUnavailable("Нет доступа к карточке")
+        return reference.model_copy(
+            update={
+                "source": "avito",
+                "source_url": link,
+                "external_id": link.rsplit("_", 1)[1],
+                "extra": {"avito_listing_address": actual},
+            },
+        )
+
     monkeypatch.setattr(
         "app.services.leasing_workflow._extract_filters", AsyncMock(return_value=filters),
     )
@@ -327,10 +354,13 @@ async def test_bmw_x1_checks_reference_before_cheaper_listings(
         Decimal("0.22"),
         Decimal(200_000),
         provider_factory=lambda name: provider,
+        read_avito=read_avito,
     )
     assert provider.get_listing.await_args_list[0].args == ("internal",)
-    assert offer == PreparedOffer(b"pdf", url if included else other.source_url)
-    if included:
+    reference_allowed = included and address == "Москва"
+    assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
+    assert offer.listing_city == ("Москва" if reference_allowed else "Самара")
+    if reference_allowed:
         assert all(call.args == ("internal",) for call in provider.get_listing.await_args_list)
 
 

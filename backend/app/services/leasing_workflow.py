@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum, auto
@@ -11,6 +11,7 @@ from time import monotonic
 
 from app.core.config import Settings
 from app.documents.offer import display_vehicle, proposal_features, render_offer
+from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
 from app.domain.photo_colors import photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
@@ -69,6 +70,7 @@ from app.services.offer_diagnostics import (
     describe_interior_rejection,
     describe_photo_color_rejection,
 )
+from app.services.offer_location import ReadAvitoListing, confirm_offer_location
 from app.services.offer_progress import OfferStage, ReportProgress
 from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
 from app.services.result_cache import AnalysisCache, read_result, result_key, save_request
@@ -368,6 +370,7 @@ class _OfferRequest:
     diagnostics: OfferDiagnostics
     excluded_sellers: frozenset[str]
     result_cache: Cache | None
+    read_avito: ReadAvitoListing | None = None
     cards: _OfferCards = field(default_factory=_OfferCards)
 
     def price(self, candidate: LeasingCandidate) -> Decimal:
@@ -517,6 +520,7 @@ async def _select_offer(
     had_confirmed_candidate = False
     needs_color_check = photo_color_requirements(filters).requested
     missing_equipment = False
+    location_failure: str | None = None
     detail_limit = asyncio.Semaphore(1)
     while candidates:
         confirmed = [
@@ -540,6 +544,18 @@ async def _select_offer(
                 candidates.remove(chosen)
                 continue
             had_confirmed_candidate |= bool(confirmed) and not needs_color_check
+        if not _has_proposal_equipment(chosen, diagnostics):
+            missing_equipment = True
+            had_confirmed_candidate |= bool(confirmed)
+            candidates.remove(chosen)
+            continue
+        try:
+            verified = await confirm_offer_location(chosen.listing, filters.city, request.read_avito)
+        except ListingExcluded as exc:
+            location_failure = str(exc)
+            diagnostics.observe(chosen.listing, reason=location_failure)
+            candidates.remove(chosen)
+            continue
         log.info(
             "Leasing selected source=%s id=%s score=%s final_price=%s",
             chosen.listing.source,
@@ -547,16 +563,11 @@ async def _select_offer(
             chosen.score,
             request.price(chosen),
         )
-        if not _has_proposal_equipment(chosen, diagnostics):
-            missing_equipment = True
-            had_confirmed_candidate |= bool(confirmed)
-            candidates.remove(chosen)
-            continue
         backup = _backup_candidate(
             request, filters, candidates, confirmed, chosen, remaining_price,
         )
         offer = await _render_candidate(
-            chosen,
+            replace(chosen, listing=verified),
             request.price(chosen),
             filters,
             backup,
@@ -573,6 +584,8 @@ async def _select_offer(
     if had_confirmed_candidate:
         if missing_equipment:
             raise NoPreparedOffer("Не удалось получить оснащение подходящих автомобилей.")
+        if location_failure:
+            raise NoPreparedOffer(location_failure)
         raise NoPreparedOffer("Не найдено подходящее объявление с проверенным основным фото.")
     return None
 
@@ -715,6 +728,7 @@ async def prepare_offer(
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,
+    read_avito: ReadAvitoListing | None = None,
 ) -> PreparedOffer | None:
     """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
 
@@ -734,7 +748,7 @@ async def prepare_offer(
     trim_review = await _load_trim_review(trim_catalog, filters)
     names = _provider_names(settings)
     request = _OfferRequest(
-        settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache,
+        settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache, read_avito,
     )
     provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None

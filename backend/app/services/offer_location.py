@@ -1,0 +1,49 @@
+"""Подтверждение расположения автомобиля по оригинальной карточке перед подготовкой КП."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+from app.domain.errors import InvalidListing, ListingExcluded
+from app.domain.location import AVITO_ADDRESS_FIELD, is_excluded_location, matches_city
+from app.domain.schemas import CarListing
+from app.parsers.location import parse_city
+from app.providers.base import ProviderUnavailable
+from app.services.offer_cards import _listing_key
+
+type ReadAvitoListing = Callable[[str], Awaitable[CarListing]]
+
+_UNCONFIRMED = "Не удалось подтвердить адрес автомобиля в карточке Авито."
+_ADDRESS_PLACEHOLDERS = {"адрес скрыт", "адрес не указан", "показать на карте", "россия"}
+
+
+async def confirm_offer_location(
+    listing: CarListing,
+    requested_city: str | None,
+    read_avito: ReadAvitoListing | None,
+) -> CarListing:
+    """Сверяет адрес Авито даже при поиске по РФ, отклоняет неподтверждённые варианты."""
+    key = _listing_key(listing.source_url)
+    if listing.source not in {"avito", "avtonika"} and (not key or key[0] != "avito"):
+        return listing
+    if not listing.source_url or not key or key[0] != "avito":
+        raise ListingExcluded(_UNCONFIRMED)
+    original = listing
+    if listing.source != "avito":
+        if read_avito is None:
+            raise ListingExcluded(_UNCONFIRMED)
+        try:
+            async with asyncio.timeout(90):
+                original = await read_avito(listing.source_url)
+        except (InvalidListing, ProviderUnavailable, TimeoutError) as exc:
+            raise ListingExcluded(_UNCONFIRMED) from exc
+    if original.source != "avito" or original.external_id != key[1]:
+        raise ListingExcluded(_UNCONFIRMED)
+    address = original.extra.get(AVITO_ADDRESS_FIELD)
+    city = parse_city(address)
+    if not isinstance(address, str) or not city or city.casefold() in _ADDRESS_PLACEHOLDERS:
+        raise ListingExcluded(_UNCONFIRMED)
+    if is_excluded_location(address) or is_excluded_location(city):
+        raise ListingExcluded("Местоположение в карточке Авито исключено из подбора.")
+    if requested_city and not matches_city(city, requested_city):
+        raise ListingExcluded("Город в карточке Авито не соответствует заявке.")
+    return listing.model_copy(update={"city": city})

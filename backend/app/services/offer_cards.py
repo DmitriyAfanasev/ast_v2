@@ -10,7 +10,7 @@ from decimal import Decimal
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
-from app.domain.location import matches_city
+from app.domain.location import is_excluded_location, matches_city
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
@@ -53,43 +53,10 @@ EXCLUDED_SELLER_REASON = "Организация продавца исключе
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
 MAX_DETAIL_CANDIDATES = 15
 
-_EXCLUDED_LOCATIONS = frozenset(
-    {
-        "чечня",
-        "чеченская республика",
-        "чеченская респ",
-        "грозный",
-        "аргун",
-        "гудермес",
-        "шали",
-        "урус-мартан",
-        "курчалой",
-        "дагестан",
-        "республика дагестан",
-        "махачкала",
-        "дербент",
-        "каспийск",
-        "хасавюрт",
-        "буйнакск",
-        "кизляр",
-        "избербаш",
-        "дагестанские огни",
-        "кизилюрт",
-        "южно-сухокумск",
-        "донецк",
-        "луганск",
-        "владикавказ",
-        "владивосток",
-    }
-)
-
 
 def _excluded_location(listing: CarListing) -> bool:
-    """Проверяет явно указанное местоположение объявления по списку исключений."""
-    if not listing.city:
-        return False
-    parts = (part.strip().casefold().replace("ё", "е") for part in listing.city.split(","))
-    return any(re.sub(r"^(?:г\.?\s+|город\s+)", "", part) in _EXCLUDED_LOCATIONS for part in parts)
+    """Проверяет местоположение объявления по общему списку исключений."""
+    return is_excluded_location(listing.city)
 
 
 def prioritize_search_results(

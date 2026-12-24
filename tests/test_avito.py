@@ -34,6 +34,7 @@ from app.providers.base import (
 from app.providers.browser_profile import lock_browser_profile
 from app.providers.codex_search import CodexSearchProvider
 from app.quotes.links import resolve_link
+from app.services.offer_location import confirm_offer_location
 from patchright.sync_api import Page, Route
 from PIL import Image
 from pydantic import SecretStr, ValidationError
@@ -134,6 +135,7 @@ def test_address_takes_precedence_over_subway_and_gallery_caption() -> None:
     html = CARD.replace("</h1>", "<span>Новый</span></h1>").replace(
         "</body>",
         """
+        <meta itemprop="addressLocality" content="Москва">
         <div id="item-view-address"><div><h2>Расположение</h2>
           <div><div><span>Московская область, г. Химки, ул. Кирова, 10</span>
           <div><span>Ховрино</span> 10 мин.</div></div></div>
@@ -143,6 +145,14 @@ def test_address_takes_precedence_over_subway_and_gallery_caption() -> None:
     car = parse_avito_listing(Selector(html), page_url=URL)
     assert car.city == "Химки"
     assert car.extra["vehicle_condition"] == "new"
+
+
+@pytest.mark.parametrize("requested_city", ["Москва", None])
+async def test_gallery_city_cannot_confirm_offer_address(requested_city: str | None) -> None:
+    """Запрещает КП по подписи фото без блока расположения даже при подборе по России."""
+    car = parse_avito_listing(Selector(CARD), page_url=URL)
+    with pytest.raises(ListingExcluded, match="подтвердить адрес"):
+        await confirm_offer_location(car, requested_city, None)
 
 
 def test_slide_urls_are_validated_and_deduplicated() -> None:

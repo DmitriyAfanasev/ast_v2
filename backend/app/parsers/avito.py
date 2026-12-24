@@ -13,6 +13,7 @@ from scrapling import Selector
 from app.domain.errors import InvalidListing
 from app.domain.generation_catalog import model_generations
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
+from app.domain.location import AVITO_ADDRESS_FIELD
 from app.domain.publication import parse_publication_date
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
@@ -443,16 +444,12 @@ def _price(page: Selector, offer: dict[str, JsonValue]) -> tuple[Decimal, str]:
         return Decimal(0), "RUB"
 
 
-def _city(page: Selector) -> str | None:
-    """Читает адрес карточки отдельно от станций метро и пунктов доставки."""
+def _listing_address(page: Selector) -> str:
+    """Читает строку расположения машины отдельно от метро, доставки и подписей фото."""
     address = page.xpath(
         '//*[@id="item-view-address"]//h2/following-sibling::*[1]//text()[normalize-space()]',
     ).get()
-    return (
-        parse_city(_value(page, '[itemprop="addressLocality"]'))
-        or parse_city(address)
-        or parse_city(_value(page, '[data-marker="delivery/location"]'))
-    )
+    return " ".join((address or "").split())
 
 
 def _image_url(raw: str) -> str | None:
@@ -599,7 +596,14 @@ def parse_avito_listing(
     )
     caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
     caption = " ".join(caption.split())
-    city = _city(page)
+    address = _listing_address(page)
+    if address:
+        extra[AVITO_ADDRESS_FIELD] = address
+    city = (
+        parse_city(address)
+        or parse_city(_value(page, '[itemprop="addressLocality"]'))
+        or parse_city(_value(page, '[data-marker="delivery/location"]'))
+    )
     vehicle_title = title.removesuffix(" Новый")
     if vehicle_title and vehicle_title in caption:
         if caption.startswith("Новый "):

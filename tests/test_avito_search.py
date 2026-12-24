@@ -177,7 +177,11 @@ async def test_mail_offer_refreshes_avito_price(
         price_max=Decimal(45000000),
         currency="RUB",
     )
-    cards = iter([CARD, CARD.replace("43046600", "45000000")])
+    refreshed = CARD.replace("43046600", "45000000").replace(
+        "</body>",
+        '<div id="item-view-address"><h2>Расположение</h2><div>Москва</div></div></body>',
+    )
+    cards = iter([CARD, refreshed])
     progress: list[ProviderProgress] = []
 
     def fetch(url: str, **kwargs: object) -> Response:

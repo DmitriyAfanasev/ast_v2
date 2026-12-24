@@ -52,6 +52,7 @@ from app.services.mailbox import (
 )
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
 from app.services.offer_diagnostics import OfferDiagnostics
+from app.services.offer_location import ReadAvitoListing
 from app.services.offer_progress import OfferStage, ProviderProgress
 from app.services.reference_search import ReferenceSearch
 from app.services.trim_review import TrimCatalog
@@ -105,6 +106,7 @@ class MailProcessing:
     trim_catalog: TrimCatalog | None = None
     result_cache: Cache | None = None
     provider_factory: ProviderFactory | None = None
+    read_avito: ReadAvitoListing | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -193,6 +195,7 @@ class MailWorkerProvider(Provider):
             ),
             result_cache,
             provider_factory=partial(get_provider, avito=avito),
+            read_avito=avito.get_listing_by_url,
         )
 
 
@@ -494,6 +497,7 @@ async def process_message(
                         trim_catalog=processing.trim_catalog,
                         result_cache=processing.result_cache,
                         provider_factory=processing.provider_factory,
+                        read_avito=processing.read_avito,
                     )
             except TimeoutError as error:
                 if not budget.expired():

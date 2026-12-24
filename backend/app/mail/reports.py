@@ -163,10 +163,12 @@ def _report_pages(title: str, rows: list[ReportRow]) -> list[str]:
 
 
 def daily_report(rows: list[ReportRow], now: datetime) -> list[str]:
-    """Показывает итоги с полуночи и отдельно обращения после предыдущего отчёта."""
+    """Исключает отменённые заявки из итогов за сегодня и после вчерашней сводки."""
     previous: list[ReportRow] = []
     today: list[ReportRow] = []
     for row in rows:
+        if row.status == "cancelled":
+            continue
         assert row.received_at is not None
         received = row.received_at.astimezone(now.tzinfo)
         target = today if received.date() == now.date() else previous

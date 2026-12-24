@@ -131,7 +131,15 @@ def test_report_keeps_search_conditions_out_of_vehicle_names() -> None:
             received_at=NOW,
         ),
     ]
+    rows.extend(
+        [
+            ReportRow(4, "Отмена сегодня", "cancelled", received_at=NOW),
+            ReportRow(5, "Отмена вчера", "cancelled", received_at=NOW - timedelta(days=1)),
+        ],
+    )
     (report,) = daily_report(rows, NOW)
+    assert "Заявок <b>3</b>" in report
+    assert "Отмена" not in report
     assert "Год выпуска" not in report
     toyota, audi, mercedes = report.split("<tr><td>")[1:]
     assert "Toyota Land Cruiser 300" in toyota and "<td>Нет вариантов</td>" in toyota

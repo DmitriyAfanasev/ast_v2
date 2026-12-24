@@ -333,7 +333,9 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
             await route.fulfill(json={"status": item["status"]})
         elif url.path == "/api/mail/requests":
             selected_status = parse_qs(url.query).get("status", [""])[0]
-            visible = selected_status in ("all", item["status"])
+            visible = selected_status in ("all", item["status"]) or (
+                not selected_status and item["category"] != "other"
+            )
             await route.fulfill(
                 json={
                     "items": [item] if visible else [],
@@ -357,6 +359,8 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
             page = await browser.new_page(viewport={"width": 320, "height": 720})
             await page.route("**/*", respond)
             await page.goto("https://ast.test/mail")
+            status_filter = page.get_by_label("Статус письма")
+            await expect(status_filter.locator("option:checked")).to_have_text("Заявки и проверка")
             await page.get_by_text("Пересылка", exact=True).click()
             await expect(page.get_by_text("> Ищу Zeekr X")).to_be_visible()
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -373,15 +377,17 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
                 assert not decisions
                 page.once("dialog", lambda dialog: dialog.accept())
                 await button.click()
+                await expect(page.get_by_text("За этот период записей нет")).to_be_visible()
+                await status_filter.select_option("all")
                 await expect(page.locator(".status-badge")).to_have_text("Не заявка")
-                await page.get_by_label("Статус письма").select_option("ignored_other")
+                await status_filter.select_option("ignored_other")
                 await page.get_by_text("Пересылка", exact=True).click()
                 await expect(page.get_by_role("button", name="Другое")).to_have_count(0)
                 await page.get_by_role("button", name="Это заявка — в очередь").click()
                 notice = page.get_by_text("Заявка поставлена в очередь на поиск.")
                 await expect(notice).to_be_visible()
                 await expect(page.get_by_text("За этот период записей нет")).to_be_visible()
-                await page.get_by_label("Статус письма").select_option("all")
+                await status_filter.select_option("all")
                 await expect(page.get_by_text("Ожидает обработки")).to_be_visible()
                 assert decisions == [
                     {"message_id": "id", "category": "other"},

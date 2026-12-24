@@ -120,7 +120,7 @@ function reviewReason(reason: string) {
 }
 
 export default function MailWorkspace() {
-  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: 'all'}));
+  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: ''}));
   const {day, dayTo} = filters;
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<MailPage | null>(null);
@@ -217,7 +217,8 @@ export default function MailWorkspace() {
       if (decision && filters.status !== 'all') {
         setActionNotice(action === 'request' ? 'Заявка поставлена в очередь на поиск.' : 'Письмо отмечено как «Не заявка».');
       }
-      if (decision && filters.status !== 'all' && page?.items.length === 1 && pageCursors.length > 1) {
+      const leavesView = decision && filters.status !== 'all' && (filters.status !== '' || action === 'other');
+      if (leavesView && page?.items.length === 1 && pageCursors.length > 1) {
         await loadPage(pageCursors.slice(0, -1));
       } else if (action === 'cancel' || decision) await loadPage(pageCursors);
       else setRevision(value => value + 1);

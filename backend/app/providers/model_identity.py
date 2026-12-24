@@ -24,6 +24,23 @@ def _catalog_names() -> dict[str, dict[str, str]]:
 _NAMES = _catalog_names()
 
 
+def separate_model_trim(filters: CarSearchFilters) -> None:
+    """Разделяет «модель / комплектация» в распознанной заявке, сохраняя явные поля."""
+    brand, combined = filters.brand, filters.model
+    if not brand or not combined or combined.count("/") != 1:
+        return
+    model, suffix = (part.strip() for part in combined.split("/"))
+    if not model or not any(char.isalpha() for char in suffix) or len(suffix) > 100:
+        return
+    names = _NAMES.get(brand, {})
+    # Косая черта бывает частью заводского имени или разделяет две допустимые модели.
+    if any(model_comparison_key(brand, part) in names for part in (combined, suffix)):
+        return
+    filters.model = model
+    if not filters.trim and suffix.casefold() != (filters.modification or "").casefold():
+        filters.trim = suffix
+
+
 def catalog_models() -> Iterator[tuple[str, str]]:
     """Перечисляет пары марки и модели без повторов из-за разного написания."""
     for brand, names in _NAMES.items():

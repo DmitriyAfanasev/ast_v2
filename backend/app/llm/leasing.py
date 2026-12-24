@@ -12,6 +12,7 @@ from app.domain.schemas import CarSearchFilters
 from app.domain.taxonomy import normalize_taxonomy
 from app.domain.vehicle_request import normalize_vehicle_request
 from app.llm.codex_cli import CodexClient, CompletionClient
+from app.providers.model_identity import separate_model_trim
 
 _MAX_MAIL_BODY_LENGTH = 30000
 _MAX_MAIL_SUBJECT_LENGTH = 1000
@@ -109,7 +110,10 @@ _REQUEST_INSTRUCTION = (
     "preferences, vat_required, interior_colors, preferred_body_colors, "
     "excluded_body_colors, excluded_interior_colors, restyling. "
     "Set vat_required for an explicit requirement for VAT included in price. "
-    "Use color only for required exterior paint. For photo matching, return "
+    "Use color only for required exterior paint. Keep the requested finish with each base "
+    "color, e.g. 'серый матовый' as 'matte grey', 'белый перламутр' as 'pearl white'. "
+    "Preserve matte, satin, gloss, metallic or pearl in preferred_body_colors too. "
+    "Never infer paint finish from wheels or interior. For photo matching, return "
     "interior_colors (requested seat colors, including preferences), "
     "preferred_body_colors (optional paint), excluded_body_colors and "
     "excluded_interior_colors as separate arrays of English color names. "
@@ -137,7 +141,9 @@ _REQUEST_INSTRUCTION = (
     "'E 300' or 'E 350'. If both are acceptable, use 'E 300 или E 350'. "
     "Put a trim/package name such as "
     "'Базовая', 'Ultra' or 'M Sport' in trim, never in modification. "
-    "For Zeekr 8X Shadow use model 8X and trim Shadow. "
+    "For any brand, split 'model / trim' into separate fields, e.g. '8X / Yao Ying' "
+    "means model '8X' and trim 'Yao Ying'. Keep '8X Shadow' as model '8X' and trim 'Shadow'. "
+    "If the slash separates two acceptable models, use ' или ' between them in model. "
     "For максимальная, топовая or полный фарш leave trim empty unless "
     "a specific trim is also named. Never guess its name. "
     "Omit unknown values. Convert thousands of km to km. "
@@ -262,17 +268,6 @@ def _parse_request(result: str, text: str) -> CarSearchFilters:
     )
     if power:
         value["power_hp"] = int(power[1])
-    # LLMs sometimes include the BMW engine badge in the model despite the instruction.
-    if str(value.get("brand", "")).casefold() in {"bmw", "бмв"}:
-        model = value.get("model")
-        match = (
-            re.fullmatch(r"(X[1-7])\s+(\d{2}[a-z])", model, re.I)
-            if isinstance(model, str)
-            else None
-        )
-        if match:
-            value["model"] = match[1]
-            value.setdefault("modification", match[2])
     preferences = value.get("preferences")
     if isinstance(preferences, list) and all(isinstance(item, str) for item in preferences):
         value["preferences"] = "; ".join(item.strip() for item in preferences if item.strip())
@@ -295,6 +290,12 @@ def _parse_request(result: str, text: str) -> CarSearchFilters:
     if not filters.brand or not filters.model:
         raise ValueError("Brand and model are required")
     filters.search_request = text
+    separate_model_trim(filters)
+    # Индекс двигателя может остаться в модели после отделения комплектации.
+    if filters.brand == "BMW" and filters.model:
+        if match := re.fullmatch(r"(X[1-7])\s+(\d{2}[a-z])", filters.model, re.I):
+            filters.model = match[1]
+            filters.modification = filters.modification or match[2]
     normalize_vehicle_request(filters)
     complete_color_request(filters)
     return normalize_e_class_request(filters, text)

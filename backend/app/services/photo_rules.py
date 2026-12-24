@@ -230,8 +230,8 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
                 "reflections, colored lighting, shadows, trim details and floor mats. Use "
                 "null when the relevant surface is absent or the color is ambiguous. "
                 "On original exterior views assess body_finish separately from body_color. "
-                "Use matte for broad diffuse highlights without sharp reflected objects, "
-                "satin for a distinct soft sheen with blurred reflections, gloss for sharp "
+                "Use only matte, gloss or null. Matte includes satin and semi-matte paint "
+                "with broad diffuse highlights or blurred reflections. Use gloss for sharp "
                 "mirror-like reflections. Compare painted panels with glass, ignore trim, "
                 "wheels, roof glass and lighting artifacts. For body_effect use metallic for "
                 "visible flakes or pearl for iridescent paint. Use null for each uncertain "
@@ -339,6 +339,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
                 continue
             valid.append(region)
         sheen = entry.get("body_finish")
+        known_sheen = ("matte", "satin", "semi-matte", "semi_matte", "semimatte", "gloss")
         effect = entry.get("body_effect")
         result[idx] = PhotoReview(
             entry["cover"],
@@ -357,7 +358,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
             vehicle_photo=vehicle_photo,
             body_color=parse_photo_color(entry.get("body_color")),
             finish=PaintFinish(
-                sheen if sheen in ("matte", "satin", "gloss") else None,
+                sheen if sheen in known_sheen else None,
                 effect if effect in ("metallic", "pearl") else None,
             ),
             interior_color=parse_photo_color(entry.get("interior_color")),

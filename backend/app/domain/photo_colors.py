@@ -60,13 +60,12 @@ _NEGATION = re.compile(r"\b(?:не|кроме|исключая|без)\b")
 
 FINISH_NAMES = {
     "matte": "матовое",
-    "satin": "сатиновое",
     "gloss": "глянцевое",
     "metallic": "металлик",
     "pearl": "перламутр",
 }
 _FINISH = re.compile(
-    r"\b(?:(?P<matte>матов\w*|мат|matt?e?)|(?P<satin>сатин\w*|satin)"
+    r"\b(?:(?P<matte>(?:полу[ -]?)?матов\w*|мат|сатин\w*|satin|(?:semi[ -]?)?matt?e?)"
     r"|(?P<gloss>глянц\w*|глянец|glossy?)|(?P<metallic>металл?ик|metallic)"
     r"|(?P<pearl>перламутр\w*|жемчужн\w*|pearl(?:escent)?))\b",
     re.I,
@@ -79,6 +78,11 @@ class PaintFinish:
 
     sheen: str | None = None
     effect: str | None = None
+
+    def __post_init__(self) -> None:
+        """Объединяет сатин и полуматовый финиш с матовым до сверки разных снимков."""
+        if self.sheen in ("satin", "semi-matte", "semi_matte", "semimatte"):
+            object.__setattr__(self, "sheen", "matte")
 
     def matches(self, observed: "PaintFinish") -> bool:
         """Проверяет только запрошенные признаки, требуя подтверждения каждого."""
@@ -107,7 +111,7 @@ def _paint_option(value: str) -> tuple[str, PaintFinish]:
     colors = _named_colors(base)
     if len(colors) != 1 or _NEGATION.search(value):
         return value, PaintFinish()
-    sheen = next((key for key in ("matte", "satin", "gloss") if key in tags), None)
+    sheen = next((key for key in ("matte", "gloss") if key in tags), None)
     effect = next((key for key in ("metallic", "pearl") if key in tags), None)
     return colors[0], PaintFinish(sheen, effect)
 

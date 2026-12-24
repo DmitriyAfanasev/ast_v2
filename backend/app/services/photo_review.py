@@ -28,6 +28,7 @@ from app.services.photo.gallery import (
     _review_result,
 )
 from app.services.photo.image_ops import mask_photo, normalize_editor_image
+from app.services.photo.sample import sample_indexes
 from app.services.photo_rules import (
     PhotoReview,
     covered_by_existing_mask,
@@ -601,6 +602,57 @@ async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
     return batch
 
 
+@dataclass
+class _ColorSample:
+    """Хранит проверенные оригиналы и оставшиеся снимки той же галереи."""
+
+    images: list[bytes]
+    reviews: list[PhotoReview]
+    remaining: list[bytes]
+
+
+async def _check_colors(
+    urls: list[str],
+    client: ImageReviewer,
+    colors: PhotoColorRequirements,
+    cache: AnalysisCache | None,
+) -> _ColorSample | ReviewedPhotos:
+    """Проверяет выбранные ракурсы до подготовки КП, при отказе возвращает причину."""
+    gallery = await _load_photo_batch(urls[:30], set())
+    indexes = await sample_indexes(gallery, client.run, cache)
+    if indexes is None:
+        # При недоступной классификации сохраняем последовательный разбор партиями.
+        selected, remaining = [], gallery
+    else:
+        selected = [gallery[i] for i in indexes]
+        remaining = [image for i, image in enumerate(gallery) if i not in indexes]
+    reviews = await review_in_batches(selected, client, cache=cache) if selected else []
+    while True:
+        paint = verified_body_color(reviews) if colors.body.requested else None
+        seats = verified_seat_color(reviews) if colors.interior.requested else None
+        finishes = colors.body.finishes(paint)
+        finish = verified_finish(reviews, paint)
+        missing_finish = bool(finishes) and not any(item.matches(finish) for item in finishes)
+        if colors.body.accepts(paint) and colors.interior.accepts(seats) and not missing_finish:
+            return _ColorSample(selected, reviews, remaining)
+        if (
+            indexes is not None
+            or not remaining
+            or (paint is not None and not colors.body.accepts(paint))
+            or (seats is not None and not colors.interior.accepts(seats))
+            or (missing_finish and all(item.conflicts(finish) for item in finishes))
+        ):
+            return ReviewedPhotos(
+                [],
+                verified_body_color=paint,
+                verified_interior_color=seats,
+                finish=finish,
+            )
+        batch, remaining = remaining[:6], remaining[6:]
+        selected.extend(batch)
+        reviews.extend(await review_in_batches(batch, client, cache=cache))
+
+
 async def prepare_reviewed_photos(
     urls: list[str],
     client: ImageReviewer,
@@ -620,9 +672,17 @@ async def prepare_reviewed_photos(
             colors.body,
             ColorRule(colors.interior.allowed, colors.interior.excluded + excluded),
         )
-    images: list[bytes] = []
+    sample = _ColorSample([], [], [])
+    if colors.requested:
+        checked = await _check_colors(urls, client, colors, cache)
+        if isinstance(checked, ReviewedPhotos):
+            return checked
+        sample = checked
+    images, reviews = sample.images, sample.reviews
+    paint = verified_body_color(reviews) if colors.body.requested else None
+    seats = verified_seat_color(reviews) if colors.interior.requested else None
+    finish = verified_finish(reviews, paint)
     seen: set[bytes] = set()
-    reviews: list[PhotoReview] = []
     processed: dict[int, bytes | None] = {}
     watermark_backups: dict[int, bytes] = {}
     final_reviews: dict[int, PhotoReview] = {}
@@ -631,40 +691,23 @@ async def prepare_reviewed_photos(
         cover_cache=cover_cache,
         cache=cache,
     )
-    limit = min(len(urls), 30)
+    limit = len(sample.remaining) if colors.requested else min(len(urls), 30)
     offset = 0
     while True:
-        paint = verified_body_color(reviews) if colors.body.requested else None
-        seats = verified_seat_color(reviews) if colors.interior.requested else None
-        finishes = colors.body.finishes(paint)
-        finish = verified_finish(reviews, paint)
-        missing_finish = bool(finishes) and not any(item.matches(finish) for item in finishes)
-        mismatch = (paint is not None and not colors.body.accepts(paint)) or (
-            seats is not None and not colors.interior.accepts(seats)
-        )
-        missing_color = (colors.body.requested and paint is None) or (
-            colors.interior.requested and seats is None
-        )
-        wrong_finish = missing_finish and all(item.conflicts(finish) for item in finishes)
-        if mismatch or wrong_finish or ((missing_color or missing_finish) and offset >= limit):
-            return ReviewedPhotos(
-                [],
-                verified_body_color=paint,
-                verified_interior_color=seats,
-                finish=finish,
-            )
         safe_indexes, enough_photos = _gallery_candidates(reviews, processed)
-        # Если цвет ещё может измениться по итогам галереи, не тратим ретушь заранее.
         early_cover = (
             select_cover(safe_indexes, reviews)
             if prioritize_cover and not colors.requested and not fallback.cover_ready else None
         )
         if early_cover is not None and early_cover in processed:
             early_cover = None
-        need_more = not enough_photos or missing_color or missing_finish
-        if offset < limit and need_more and early_cover is None:
+        if offset < limit and not enough_photos and early_cover is None:
             started = monotonic()
-            batch = await _load_photo_batch(urls[offset : min(offset + 6, limit)], seen)
+            batch = (
+                sample.remaining[offset : offset + 6]
+                if colors.requested
+                else await _load_photo_batch(urls[offset : min(offset + 6, limit)], seen)
+            )
             downloaded = monotonic()
             offset += 6
             if batch:
@@ -708,4 +751,4 @@ async def prepare_reviewed_photos(
         if cover is not None:
             chosen = [cover, *(i for i in chosen[1:] if i != cover)]
     _fill_gallery(chosen, processed, watermark_backups)
-    return _review_result(len(urls), reviews, chosen, processed, paint, seats)
+    return _review_result(len(urls), reviews, chosen, processed, paint, seats, finish)

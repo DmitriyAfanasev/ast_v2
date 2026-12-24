@@ -4,7 +4,7 @@ import logging
 from collections.abc import Iterable
 
 from app.domain.photo_colors import PaintFinish
-from app.services.photo_rules import PhotoReview, consensus_color, select_cover, verified_finish
+from app.services.photo_rules import PhotoReview, consensus_color, select_cover
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ def _review_result(
     processed: dict[int, bytes | None],
     paint: str | None,
     seats: str | None,
+    finish: PaintFinish,
 ) -> ReviewedPhotos:
     """Собирает снимки, подтверждённые цвета и результаты проверки галереи."""
     log.info(
@@ -106,7 +107,7 @@ def _review_result(
         selected_images,
         body_color=paint or consensus_color(r.body_color for r in reviews if r.vehicle_photo),
         verified_body_color=paint,
-        finish=verified_finish(reviews, paint),
+        finish=finish,
         interior_color=seats
         or consensus_color(r.interior_color for r in reviews if r.vehicle_photo),
         verified_interior_color=seats,

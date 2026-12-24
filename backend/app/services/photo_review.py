@@ -611,6 +611,19 @@ class _ColorSample:
     remaining: list[bytes]
 
 
+def _catalog_seats(colors: PhotoColorRequirements, reviews: list[PhotoReview]) -> str | None:
+    """Запрещает замену данными опций даже при одном снимке с другим цветом обивки."""
+    if any(
+        review.vehicle_photo
+        and not review.review_failed
+        and review.interior_color
+        and review.interior_color != colors.catalog_interior
+        for review in reviews
+    ):
+        return None
+    return colors.catalog_interior
+
+
 async def _check_colors(
     urls: list[str],
     client: ImageReviewer,
@@ -633,7 +646,8 @@ async def _check_colors(
         finishes = colors.body.finishes(paint)
         finish = verified_finish(reviews, paint)
         missing_finish = bool(finishes) and not any(item.matches(finish) for item in finishes)
-        if colors.body.accepts(paint) and colors.interior.accepts(seats) and not missing_finish:
+        interior = seats or _catalog_seats(colors, reviews)
+        if colors.body.accepts(paint) and colors.interior.accepts(interior) and not missing_finish:
             return _ColorSample(selected, reviews, remaining)
         if (
             indexes is not None
@@ -751,4 +765,7 @@ async def prepare_reviewed_photos(
         if cover is not None:
             chosen = [cover, *(i for i in chosen[1:] if i != cover)]
     _fill_gallery(chosen, processed, watermark_backups)
-    return _review_result(len(urls), reviews, chosen, processed, paint, seats, finish)
+    result = _review_result(len(urls), reviews, chosen, processed, paint, seats, finish)
+    if not seats and colors.catalog_interior:
+        result.catalog_interior_color = _catalog_seats(colors, reviews)
+    return result

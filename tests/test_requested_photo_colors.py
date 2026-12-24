@@ -208,8 +208,21 @@ def test_preferred_body_colors_need_photo_confirmation() -> None:
     assert colors.interior.accepts(None)
 
 
-@pytest.mark.parametrize("seats_visible", [True, False])
-async def test_matte_sample(monkeypatch: pytest.MonkeyPatch, seats_visible: bool) -> None:
+@pytest.mark.parametrize(
+    ("seat_color", "dark_option", "accepted"),
+    [
+        ("black", False, True),
+        (None, False, False),
+        (None, True, True),
+        ("brown", True, False),
+    ],
+)
+async def test_matte_sample(
+    monkeypatch: pytest.MonkeyPatch,
+    seat_color: str | None,
+    dark_option: bool,
+    accepted: bool,
+) -> None:
     """Проверяет сатин и салон в конце галереи до подготовки КП по заявке с матовым кузовом."""
     images = []
     for i in range(9):
@@ -221,15 +234,21 @@ async def test_matte_sample(monkeypatch: pytest.MonkeyPatch, seats_visible: bool
         finish=PaintFinish("satin"),
     )
     side = replace(front, view="exterior", cover=False, finish=PaintFinish("matte"))
-    seat = replace(front, view="rear_seats", cover=False, body_color=None, interior_color="black")
+    seat = replace(
+        front,
+        view="rear_seats",
+        cover=False,
+        body_color=None,
+        interior_color=seat_color,
+    )
     client = AsyncMock()
     client.run.return_value = json.dumps(
-        {"exterior": [0, 1, 2], "seats": [7, 8] if seats_visible else []},
+        {"exterior": [0, 1, 2], "seats": [7, 8] if seat_color else []},
     )
     sample = [front, side, side]
-    if seats_visible:
-        sample.extend([seat, replace(seat, view="dashboard")])
-    review = AsyncMock(side_effect=[sample, [replace(side, view="door")] * 4])
+    if seat_color:
+        sample.extend([seat, replace(seat, view="dashboard", interior_color="black")])
+    review = AsyncMock(side_effect=[sample, [replace(side, view="door")] * (9 - len(sample))])
     retouch = AsyncMock(return_value=ProcessedPhotos(dict(enumerate(images)), {}, {}))
     monkeypatch.setattr(
         "app.services.photo_review._load_photo_batch",
@@ -238,17 +257,37 @@ async def test_matte_sample(monkeypatch: pytest.MonkeyPatch, seats_visible: bool
     monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
     filters = CarSearchFilters(color="серый матовый", interior_colors=["black"])
+    car = CarListing(
+        source="auto_ru",
+        external_id="1134080536-826619fc",
+        brand="Zeekr",
+        model="8X",
+        price=Decimal(11_450_000),
+        currency="RUB",
+        country="RU",
+        extra={"catalog_equipment": ["Темный салон"] if dark_option else []},
+    )
+    requirements = photo_color_requirements(filters)
     result = await prepare_reviewed_photos(
         [str(i) for i in range(9)],
         client,
-        colors=photo_color_requirements(filters),
+        colors=requirements.for_listing(car),
     )
     assert result.finish == PaintFinish("matte")
-    if seats_visible:
+    if accepted and seat_color:
         assert result and result.verified_interior_color == "black"
         assert review.await_args_list[0].args[0][:5] == images[:3] + images[7:]
+    elif accepted:
+        assert result and result.catalog_interior_color == "black"
+        assert result.verified_interior_color is None
+        car.description_original = "Салон: коричневый"
+        assert requirements.for_listing(car).catalog_interior is None
+        car.description_original = ""
+        car.extra["attributes"] = {"Цвет салона": "бежевый"}
+        assert requirements.for_listing(car).catalog_interior is None
     else:
         assert not result and result.verified_interior_color is None
+        assert result.catalog_interior_color is None
         retouch.assert_not_awaited()
 
 

@@ -30,6 +30,7 @@ class ReviewedPhotos(list[bytes | None]):
         self.finish = finish
         self.interior_color = interior_color
         self.verified_interior_color = verified_interior_color
+        self.catalog_interior_color: str | None = None
         self.diagnostics = diagnostics or {}
 
 

@@ -231,12 +231,13 @@ class _PhotoQueue:
         start = monotonic()
         try:
             urls = list(listing.photos)
+            colors = self.colors.for_listing(listing)
             if self.cache:
                 return await prepare_reviewed_photos(
-                    urls, self.client, colors=self.colors, cache=self.cache, prioritize_cover=True,
+                    urls, self.client, colors=colors, cache=self.cache, prioritize_cover=True,
                 )
             if self.colors.requested:
-                return await prepare_reviewed_photos(urls, self.client, colors=self.colors)
+                return await prepare_reviewed_photos(urls, self.client, colors=colors)
             return await prepare_reviewed_photos(urls, self.client)
         finally:
             log.info(
@@ -310,6 +311,14 @@ async def _render_candidate(
         finish = (
             selected_photos.finish if isinstance(selected_photos, ReviewedPhotos) else PaintFinish()
         )
+        if isinstance(selected_photos, ReviewedPhotos) and selected_photos.catalog_interior_color:
+            interior = colors.for_listing(chosen.listing).catalog_interior
+            log.info(
+                "Цвет салона по опциям source=%s id=%s interior=%s",
+                chosen.listing.source,
+                chosen.listing.external_id,
+                interior,
+            )
         reason = describe_photo_color_rejection(colors, body, interior, finish)
         log.info(
             "Leasing photo colors source=%s id=%s body=%s interior=%s finish=%s accepted=%s",

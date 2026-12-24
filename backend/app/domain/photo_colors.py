@@ -1,9 +1,9 @@
 """Пожелания к цвету кузова и обивки для проверки по фотографиям."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import COLORS, color_alternatives, normalize_taxonomy
 
 COLOR_NAMES = {
@@ -153,6 +153,13 @@ class PhotoColorRequirements:
 
     body: ColorRule = ColorRule()
     interior: ColorRule = ColorRule()
+    catalog_interior: str | None = None
+
+    def for_listing(self, listing: CarListing) -> "PhotoColorRequirements":
+        """Допускает тёмный салон как чёрный только для конкретной непротиворечивой карточки."""
+        requested = "black" in self.interior.allowed and self.interior.accepts("black")
+        color = "black" if requested and _dark_interior(listing) else None
+        return replace(self, catalog_interior=color)
 
     @property
     def requested(self) -> bool:
@@ -202,6 +209,36 @@ def _named_colors(fragment: str) -> list[str]:
         if color and color in COLORS:
             result.append(color)
     return list(dict.fromkeys(result))
+
+
+def _dark_interior(listing: CarListing) -> bool:
+    """Сверяет опцию «Тёмный салон» с цветом обивки в карточке и тексте продавца."""
+    catalog = listing.extra.get("catalog_equipment")
+    options = list(listing.equipment)
+    if isinstance(catalog, list):
+        options.extend(item for item in catalog if isinstance(item, str))
+    labels = {" ".join(item.lower().replace("ё", "е").split()) for item in options}
+    if "темный салон" not in labels:
+        return False
+    attributes = listing.extra.get("attributes")
+    if isinstance(attributes, dict):
+        for key in ("Цвет салона", "Цвет обивки", "Цвет интерьера"):
+            value = attributes.get(key)
+            if isinstance(value, str) and value.strip():
+                color = value.lower().replace("ё", "е").strip()
+                if color not in {"темный", "темная", "dark"} and _named_colors(color) != ["black"]:
+                    return False
+    text = listing.description_original.lower().replace("ё", "е")
+    for part in [*labels, *re.split(r"[\n;.!?,]", text)]:
+        if not _INTERIOR.search(part):
+            continue
+        if re.search(r"\b(?:светл\w*|не\s+(?:черн|темн)\w*)\s+салон\b", part):
+            return False
+        if re.search(r"\b(?:салон|обивка|интерьер)\s*[:—-]?\s*не\s+черн", part):
+            return False
+        if set(_named_colors(part)) - {"black"}:
+            return False
+    return True
 
 
 def _interior_from_text(text: str) -> list[str]:

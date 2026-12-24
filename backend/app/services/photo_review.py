@@ -645,7 +645,8 @@ async def prepare_reviewed_photos(
         missing_color = (colors.body.requested and paint is None) or (
             colors.interior.requested and seats is None
         )
-        if mismatch or ((missing_color or missing_finish) and offset >= limit):
+        wrong_finish = missing_finish and all(item.conflicts(finish) for item in finishes)
+        if mismatch or wrong_finish or ((missing_color or missing_finish) and offset >= limit):
             return ReviewedPhotos(
                 [],
                 verified_body_color=paint,

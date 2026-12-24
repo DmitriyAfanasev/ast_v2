@@ -86,6 +86,13 @@ class PaintFinish:
             not self.effect or self.effect == observed.effect
         )
 
+    def conflicts(self, observed: "PaintFinish") -> bool:
+        """Отличает подтверждённое несовпадение от нехватки ракурсов."""
+        return any(
+            wanted is not None and actual is not None and wanted != actual
+            for wanted, actual in ((self.sheen, observed.sheen), (self.effect, observed.effect))
+        )
+
     def description(self) -> str:
         """Возвращает понятное оператору описание покрытия."""
         return ", ".join(FINISH_NAMES[key] for key in (self.sheen, self.effect) if key)

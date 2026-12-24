@@ -9,9 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from app.core.config import Settings
 from app.domain.photo_colors import (
-    ColorRule,
     PaintFinish,
-    PhotoColorRequirements,
     photo_color_requirements,
 )
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -205,10 +203,12 @@ def test_preferred_body_colors_need_photo_confirmation() -> None:
     assert colors.interior.accepts(None)
 
 
+@pytest.mark.parametrize("finish_mismatch", [False, True])
 async def test_gallery_continues_until_both_colors_can_be_checked(
     monkeypatch: pytest.MonkeyPatch,
+    finish_mismatch: bool,
 ) -> None:
-    """После шести пригодных кадров догружает обивку и исключает бежевую до ретуши."""
+    """Догружает обивку только пока подтверждённое покрытие не исключило машину."""
     front = PhotoReview(
         cover=True,
         cover_certain=True,
@@ -218,6 +218,7 @@ async def test_gallery_continues_until_both_colors_can_be_checked(
         view_certain=True,
         body_color="black",
         categorized=True,
+        finish=PaintFinish("gloss"),
     )
     seats = replace(front, cover=False, view="rear_seats", body_color=None, interior_color="beige")
     first = [
@@ -234,15 +235,25 @@ async def test_gallery_continues_until_both_colors_can_be_checked(
     monkeypatch.setattr("app.services.photo_review.remove_drom_watermark", lambda url, image: image)
     monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
-    colors = PhotoColorRequirements(ColorRule(("black",)), ColorRule(("white",)))
+    colors = photo_color_requirements(
+        CarSearchFilters(
+            color="чёрный матовый" if finish_mismatch else "black",
+            interior_colors=["white"],
+        ),
+    )
     images = await prepare_reviewed_photos(
         [str(i) for i in range(7)],
         AsyncMock(),
         colors=colors,
     )
     assert not images
-    assert (images.verified_body_color, images.verified_interior_color) == ("black", "beige")
-    assert review.await_count == 2
+    assert images.verified_body_color == "black"
+    if finish_mismatch:
+        assert images.finish == PaintFinish("gloss")
+        assert images.verified_interior_color is None
+    else:
+        assert images.verified_interior_color == "beige"
+    assert review.await_count == (1 if finish_mismatch else 2)
     retouch.assert_not_awaited()
 
 

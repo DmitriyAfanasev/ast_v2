@@ -25,6 +25,10 @@ from app.services.photo_rules import PhotoReview, verified_body_color
         ("желательно чёрный на бежевом", "", ("black",), ("beige",)),
         ("белый салон", "белый салон", (), ("white",)),
         ("салон белый или бежевый", "", (), ("white", "beige")),
+        ("Cayenne Coupe рестайлинг светлый салон, по возможности светлый цвет", "", (), ("white", "beige")),
+        ("салон светлый", "", (), ("white", "beige")),
+        ("светлый салон только белый", "", (), ("white",)),
+        ("не нужен светлый салон", "", (), ()),
         ("желательно синего или серого цвета", "синего или серого цвета", ("blue", "grey"), ()),
         ("желательно дешевле", "желательно дешевле", (), ()),
         ("чёрные диски", "чёрные диски", (), ()),
@@ -49,6 +53,18 @@ async def test_color_request_from_email(
     assert colors.requested == bool(body or interior)
     if "желательно" in text:
         assert filters.color is None
+
+
+@pytest.mark.parametrize("light", ["light", "светлый"])
+def test_light_interior_from_saved_request(light: str) -> None:
+    """Принимает только белую или бежевую обивку с учётом явных исключений."""
+    filters = CarSearchFilters(interior_colors=[light])
+    rule = photo_color_requirements(filters).interior
+    assert rule.accepts("white") and rule.accepts("beige")
+    assert not any(rule.accepts(color) for color in ("black", "grey", None))
+    filters.excluded_interior_colors = ["beige"]
+    restricted = photo_color_requirements(filters).interior
+    assert restricted.accepts("white") and not restricted.accepts("beige")
 
 
 def test_body_color_needs_consistent_exterior_photos() -> None:

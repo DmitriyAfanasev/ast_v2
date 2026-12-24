@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 import pytest
 from app.domain.fuel import allows_petrol_hybrids
@@ -8,7 +9,11 @@ from app.llm.leasing import MailKind, classify_mail, extract_request
 from app.providers.base import matches
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import catalog_search_path
-from app.services.leasing_selection import apply_mileage_default, listing_rejections
+from app.services.leasing_selection import (
+    apply_mileage_default,
+    listing_rejections,
+    offer_search_attempts,
+)
 
 
 @pytest.mark.parametrize(
@@ -77,13 +82,13 @@ async def test_extracts_escalade_v_power_and_explicit_horsepower(badge: str) -> 
     assert filters.max_mileage_km == 1000
     car = CarListing(
         source="avtonika", external_id="1", brand="Cadillac", model="Escalade-V",
-        title="Cadillac Escalade-V", year=2026, mileage_km=20, power_hp=691,
-        price=26990000, currency="RUB", country="RU",
+        title="Cadillac Escalade-V", year=2026, mileage_km=20, power_hp=Decimal(691),
+        price=Decimal(26_990_000), currency="RUB", country="RU",
     )
     assert not list(listing_rejections(car, filters))
-    car.power_hp = 690
+    car.power_hp = Decimal(690)
     assert not list(listing_rejections(car, filters))
-    car.power_hp = 689
+    car.power_hp = Decimal(689)
     assert list(listing_rejections(car, filters)) == ["power_hp"]
 
 
@@ -93,6 +98,70 @@ class Client:
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         return json.dumps(self.value)
+
+
+@pytest.mark.parametrize(
+    ("brand", "combined", "model", "trim", "path"),
+    [
+        ("Zeekr", "8X / Yao Ying", "8X", "Yao Ying", "zeekr/8x"),
+        ("BMW", "X5/M Sport", "X5", "M Sport", "bmw/x5"),
+        (
+            "Chery",
+            "Tiggo 7 Pro Max / Ultimate",
+            "Tiggo 7 Pro Max",
+            "Ultimate",
+            "chery/tiggo_7_pro_max",
+        ),
+    ],
+)
+async def test_combined_model_and_trim_match_listing_on_retry(
+    brand: str,
+    combined: str,
+    model: str,
+    trim: str,
+    path: str,
+) -> None:
+    """Поиск сохраняет маршрут модели и снимает только требование комплектации при повторе."""
+    filters = await extract_request(
+        f"Поиск {brand} {combined} новый",
+        Client({"brand": brand, "model": combined, "year_from": 2026}),
+    )
+    assert (filters.model, filters.trim) == (model, trim)
+    assert catalog_search_path(filters, "auto_ru") == path
+    car = CarListing(
+        source="auto_ru",
+        external_id="1",
+        brand=brand,
+        model=model,
+        year=2026,
+        mileage_km=1,
+        price=Decimal(11_450_000),
+        currency="RUB",
+        country="RU",
+        extra={"equipment_display": trim},
+    )
+    assert matches(car, filters) and not list(listing_rejections(car, filters))
+    car.extra = {"equipment_display": "Standard"}
+    assert list(listing_rejections(car, filters)) == ["trim"]
+    relaxed = next(f for f in offer_search_attempts(filters) if f.year_from == 2026 and not f.trim)
+    assert relaxed.model == model and not list(listing_rejections(car, relaxed))
+
+
+@pytest.mark.parametrize(
+    ("brand", "model", "expected"),
+    [
+        ("BMW", "X5 / X6", "X5 / X6"),
+        ("Rolls-Royce", "20/25", "20/25"),
+        ("Toyota", "Camry 75/85", "Camry"),
+    ],
+)
+async def test_slash_in_model_is_not_always_a_trim(brand: str, model: str, expected: str) -> None:
+    """Не принимает альтернативную модель, часть названия или индекс кузова за комплектацию."""
+    filters = await extract_request(
+        f"Ищу {brand} {model}",
+        Client({"brand": brand, "model": model}),
+    )
+    assert filters.model == expected and filters.trim is None
 
 
 @pytest.mark.parametrize(
@@ -122,7 +191,7 @@ async def test_lm_350_matches_confirmed_hybrid(model: str, modification: str | N
         title="Lexus LM 2.5 CVT, 2026, 10 км",
         color="black",
         year=2026,
-        price=17_400_000,
+        price=Decimal(17_400_000),
         currency="RUB",
         country="RU",
         extra={"attributes": {"Модификация": "LM 350h 2.5 4WD CVT (250 л.с.)"}},
@@ -279,12 +348,18 @@ async def test_extract_preserves_mileage() -> None:
     assert result.max_mileage_km == 15_000
 
 
-@pytest.mark.asyncio
-async def test_extract_separates_bmw_model_and_modification() -> None:
+@pytest.mark.parametrize(
+    ("model", "trim"),
+    [("X6 40d", None), ("X6 40d / M Sport", "M Sport")],
+)
+async def test_extract_separates_bmw_model_and_modification(model: str, trim: str | None) -> None:
+    """Сохраняет индекс двигателя при отделении комплектации от названия модели."""
     result = await extract_request(
-        "BMW X6 40d", Client({"brand": "BMW", "model": "X6 40d", "power_hp": 352})
+        f"BMW {model}",
+        Client({"brand": "BMW", "model": model, "power_hp": 352}),
     )
     assert (result.model, result.modification, result.power_hp) == ("X6", "40d", 352)
+    assert result.trim == trim
 
 
 @pytest.mark.asyncio

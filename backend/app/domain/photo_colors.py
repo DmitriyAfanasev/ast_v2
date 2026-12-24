@@ -40,6 +40,11 @@ _COLOR = re.compile(
     + r")(?:ый|ий|ой|ая|яя|ое|ее|ую|юю|ом|ем|ого|его|ым|им|ые|ие|ых|их)\b",
 )
 _INTERIOR = re.compile(r"\b(?:салон|обивк|интерьер|сиден)\w*\b")
+_LIGHT_SEAT_COLORS = ("white", "beige")
+_LIGHT_INTERIOR = re.compile(
+    r"\bсветл(?:ый|ого|ым|ом|ая|ой|ую|ые|ых|ыми)\s+(?:салон|обивк|интерьер|сиден)\w*\b"
+    r"|\b(?:салон|обивка|интерьер|сиденья)\s*[:—-]?\s+светл(?:ый|ая|ые)\b",
+)
 _ACCESSORY = re.compile(
     r"\b(?:диск\w*|суппорт\w*|строчк\w*|потол\w*|декор\w*|молдинг\w*|крыш[аиуей]|edition)\b",
 )
@@ -85,6 +90,17 @@ def _canonical(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(color for value in values for color in color_alternatives(value)))
 
 
+def _seat_colors(values: list[str]) -> tuple[str, ...]:
+    """Раскрывает пожелание к светлой обивке, в том числе в сохранённых фильтрах."""
+    colors: list[str] = []
+    for color in _canonical(values):
+        if color in {"light", "светлый", "светлая", "светлые"}:
+            colors.extend(_LIGHT_SEAT_COLORS)
+        else:
+            colors.append(color)
+    return tuple(dict.fromkeys(colors))
+
+
 def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirements:
     """Собирает условия проверки, не сужая выдачу площадок по необязательным цветам."""
     return PhotoColorRequirements(
@@ -93,8 +109,8 @@ def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirement
             _canonical(filters.excluded_body_colors),
         ),
         interior=ColorRule(
-            _canonical(filters.interior_colors),
-            _canonical(filters.excluded_interior_colors),
+            _seat_colors(filters.interior_colors),
+            _seat_colors(filters.excluded_interior_colors),
         ),
     )
 
@@ -122,6 +138,8 @@ def _interior_from_text(text: str) -> list[str]:
         if re.search(r"\b(?:кузов|внешн|снаружи)\w*\b", fragment):
             continue
         colors = _named_colors(fragment)
+        if not colors and _LIGHT_INTERIOR.search(fragment):
+            return list(_LIGHT_SEAT_COLORS)
         if len(colors) == 1 or re.search(r"\b(?:или|либо)\b", fragment):
             return colors
     return []

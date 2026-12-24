@@ -5,6 +5,7 @@ import json
 import os
 import smtplib
 from collections import deque
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -18,7 +19,7 @@ from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
-from app.domain.errors import InvalidInput
+from app.domain.errors import InvalidInput, StateConflict
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.models import (
     MailCursor,
@@ -31,7 +32,7 @@ from app.mail import worker
 from app.mail.history import history
 from app.mail.models import MailRetryResult
 from app.mail.notifications import is_tender_digest
-from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
+from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore, OutgoingMail
 from app.providers.base import ProviderRequestRejected
 from app.providers.codex_search import CodexSearchProvider
 from app.services.leasing_workflow import PreparedOffer
@@ -731,6 +732,50 @@ def test_imap_batch_preserves_uid_order_and_stops_before_gap(
     assert generation == 7
     expected = [11] if missing else [11, 13, 15]
     assert [(item.uid, item.text) for item in messages] == [(uid, str(uid)) for uid in expected]
+
+
+async def test_imap_outage_prepares_saved_request_but_defers_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Готовит КП при тайм-ауте и отправляет его только после сверки исходного ящика."""
+    claim = ClaimedMail(incoming(11), VALIDITY, uuid4(), confirmed_request=True)
+    store = Mock(spec=MailStore)
+    store.cursor.return_value = (VALIDITY, 11)
+    store.claim_message.side_effect = [claim, None, None]
+    store.pending_flags.return_value = []
+    store.pending_copies.return_value = []
+    mailbox = Mock(spec=Mailbox)
+    mailbox.read_after.side_effect = [TimeoutError(), (VALIDITY + 1, []), (VALIDITY, [])]
+    mailbox.build_reply = Mailbox(MailSettings("office@example.org", "test")).build_reply
+    processing = worker.MailProcessing(
+        Settings(_env_file=None), worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+    )
+    monkeypatch.setattr(
+        worker, "prepare_offer", AsyncMock(return_value=PreparedOffer(b"PDF", None)),
+    )
+
+    @asynccontextmanager
+    async def open_store() -> AsyncIterator[MailStore]:
+        """Выдаёт очередь с одним уже принятым письмом."""
+        yield store
+
+    store.due_outgoing.side_effect = [[{"message_id": claim.message.message_id}], []]
+    delay = await worker.poll_with_retry_delay(
+        store, mailbox, processing, 0, 60, open_store, 1,
+    )
+    assert delay == (1, 30)
+    assert store.queue_reply.await_args.args[3] == b"PDF"
+    store.due_outgoing.assert_not_awaited()
+    store.ingest.assert_not_awaited()
+    with pytest.raises(StateConflict, match="UIDVALIDITY"):
+        await worker.poll(store, mailbox, processing, open_store, 1)
+    mailbox.send_prepared.assert_not_called()
+    store.claim_outgoing.return_value = OutgoingMail(
+        claim.message.message_id, 11, VALIDITY, store.queue_reply.await_args.args[1], 0, False, False,
+    )
+    await worker.poll(store, mailbox, processing, open_store, 1)
+    mailbox.send_prepared.assert_called_once()
+    store.queue_reply.assert_awaited_once()
 
 
 async def test_imap_failure_during_search_keeps_active_claim(

@@ -113,6 +113,7 @@ _REQUEST_INSTRUCTION = (
     "interior_colors (requested seat colors, including preferences), "
     "preferred_body_colors (optional paint), excluded_body_colors and "
     "excluded_interior_colors as separate arrays of English color names. "
+    "For 'светлый салон' include white and beige seats unless explicitly restricted. "
     "Include every acceptable alternative. 'чёрный на белом' means black "
     "paint and white seats. Do not infer colors from trim names, wheels, "
     "dashboard, stitching, dealer names or unrelated words. Omit unrestricted colors. "

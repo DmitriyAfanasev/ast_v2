@@ -569,8 +569,13 @@ async def process_pending(
     processing: MailProcessing,
     open_store: StoreScope,
     concurrency: int,
+    *,
+    inbox_error: ImapReadError | OSError | imaplib.IMAP4.error | None = None,
 ) -> None:
-    """Обрабатывает письма параллельно с отдельным хранилищем на задание."""
+    """Готовит ответы из БД, откладывая доставку до успешной сверки поколения ящика.
+
+    После завершения заданий передаёт неустранённый сбой IMAP в цикл повторов.
+    """
 
     async def process_next() -> bool:
         """Захватывает одно письмо в собственной сессии."""
@@ -593,6 +598,10 @@ async def process_pending(
             await ready.wait()
             ready.clear()
             final_pass = finished
+            if inbox_error is not None:
+                if final_pass:
+                    return
+                continue
             await send_queued_replies(store, mailbox)
             if maintenance.is_set():
                 maintenance.clear()
@@ -617,19 +626,23 @@ async def process_pending(
                     ready.set()
                     active.add(tasks.create_task(process_next()))
             if active and monotonic() >= deadline:
-                maintenance.set()
-                ready.set()
                 async with open_store() as inbox:
                     try:
                         await _receive_pending(inbox, mailbox, validity)
-                    except (ImapReadError, OSError, imaplib.IMAP4.error):
+                    except (ImapReadError, OSError, imaplib.IMAP4.error) as error:
+                        inbox_error = error
                         log.warning("Сбой IMAP во время подбора, повторим при следующем опросе")
                     else:
+                        inbox_error = None
+                        maintenance.set()
+                        ready.set()
                         for _ in range(concurrency - len(active)):
                             active.add(tasks.create_task(process_next()))
                 deadline = monotonic() + interval
         finished = True
         ready.set()
+    if inbox_error is not None:
+        raise inbox_error
 
 
 async def _receive_pending(
@@ -667,10 +680,18 @@ async def poll(
     if cursor is None:
         raise StateConflict("Курсор почтового ящика повреждён")
     validity = expected_validity
-    await _receive_pending(store, mailbox, validity, cursor)
-    await send_queued_replies(store, mailbox)
-    await _archive_pending(store, mailbox)
-    await process_pending(store, mailbox, validity, processing, open_store, concurrency)
+    inbox_error = None
+    try:
+        await _receive_pending(store, mailbox, validity, cursor)
+    except (ImapReadError, OSError, imaplib.IMAP4.abort) as error:
+        inbox_error = error
+        log.warning("IMAP недоступен, обрабатываем сохранённые заявки без отправки ответов")
+    else:
+        await send_queued_replies(store, mailbox)
+        await _archive_pending(store, mailbox)
+    await process_pending(
+        store, mailbox, validity, processing, open_store, concurrency, inbox_error=inbox_error,
+    )
     await _mark_pending(store, mailbox, validity)
 
 

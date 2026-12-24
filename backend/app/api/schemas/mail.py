@@ -29,7 +29,7 @@ class MailDecisionRequest(BaseModel):
 
 
 class MailDecisionResponse(BaseModel):
-    """Подтверждает постановку в очередь или исключение из истории."""
+    """Подтверждает постановку в очередь или присвоение статуса «Не заявка»."""
 
     status: Literal["pending_processing", "ignored_other"]
 

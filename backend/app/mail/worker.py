@@ -34,7 +34,7 @@ from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
-from app.mail.notifications import is_login_notification, is_tender_digest
+from app.mail.notifications import is_service_message
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -375,11 +375,7 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
             claim, "invalid_message", processing_error="Не удалось прочитать письмо."
         )
         return False
-    if (
-        message.automated
-        or is_login_notification(message.sender, message.subject)
-        or is_tender_digest(message.sender, message.subject)
-    ):
+    if is_service_message(message.sender, message.subject, message.automated):
         kind = MailKind.OTHER
     elif claim.confirmed_request:
         kind = MailKind.REQUEST
@@ -737,6 +733,26 @@ async def poll_with_retry_delay(
     return 0, interval
 
 
+async def restore_history(store: MailStore, mailbox: Mailbox, validity: int) -> None:
+    """Восстанавливает прежние пропуски без повторного запуска классификации и поиска."""
+    before: int | None = None
+    while uids := await store.missing_uids(validity, before):
+        messages = await asyncio.to_thread(mailbox.read_existing, validity, uids)
+        await store.restore_ignored(validity, messages)
+        before = uids[-1]
+
+
+async def _restore_on_start(open_store: StoreScope, mailbox: Mailbox, validity: int) -> None:
+    """Изолирует восстановление истории от приёма новых заявок и отправки ответов."""
+    try:
+        async with open_store() as store:
+            await restore_history(store, mailbox, validity)
+    except (ImapReadError, OSError, imaplib.IMAP4.error) as error:
+        log.warning("Восстановление истории прервано до перезапуска: %s", type(error).__name__)
+    except Exception:
+        log.exception("Не удалось восстановить историю писем, приём новых заявок продолжится")
+
+
 async def main() -> None:
     """Держит блокировку ящика и запускает опрос с отдельной сессией на каждое задание."""
     container = make_async_container(ApplicationProvider(), MailWorkerProvider())
@@ -760,13 +776,16 @@ async def main() -> None:
             ):
                 raise StateConflict("Для этого почтового ящика уже запущен воркер PostgreSQL")
             reports = await container.get(TelegramReports)
-            notifications = asyncio.create_task(reports.run())
+            background = [asyncio.create_task(reports.run())]
             try:
                 await store.ensure_cursor()
                 await store.recover_sending()
                 validity, _ = await store.cursor()
                 if validity is not None:
                     await store.recover_processing(validity)
+                    background.append(
+                        asyncio.create_task(_restore_on_start(open_store, mailbox, validity)),
+                    )
                 failures = 0
                 while True:
                     # Detect a lost session before doing any mailbox work: the
@@ -783,8 +802,9 @@ async def main() -> None:
                     )
                     await asyncio.sleep(delay)
             finally:
-                notifications.cancel()
-                await asyncio.gather(notifications, return_exceptions=True)
+                for task in background:
+                    task.cancel()
+                await asyncio.gather(*background, return_exceptions=True)
                 if lock_session.is_active:
                     await lock_session.execute(
                         select(func.pg_advisory_unlock(func.hashtextextended(key, 0)))

@@ -120,7 +120,7 @@ function reviewReason(reason: string) {
 }
 
 export default function MailWorkspace() {
-  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: ''}));
+  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: 'all'}));
   const {day, dayTo} = filters;
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<MailPage | null>(null);
@@ -132,11 +132,13 @@ export default function MailWorkspace() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
   const historyRequest = useRef<AbortController | null>(null);
 
   function changeFilters(changes: Partial<HistoryFilters>) {
     historyRequest.current?.abort();
     setActionError('');
+    setActionNotice('');
     setFilters(current => ({...current, ...changes}));
   }
   function handleError(value: unknown) {
@@ -200,10 +202,11 @@ export default function MailWorkspace() {
     const signal = historyRequest.current?.signal;
     if (!signal || signal.aborted) return;
     if (action === 'cancel' && !window.confirm('Отменить поиск? Письмо останется в истории. Ответ клиенту не отправится.')) return;
-    if (action === 'other' && !window.confirm('Отметить как «Другое»? Сервис удалит текст из истории заявок и отметит письмо прочитанным в почте. Ответ не отправится.')) return;
+    if (action === 'other' && !window.confirm('Отметить как «Не заявка»? Письмо останется в истории и будет отмечено прочитанным. Ответ не отправится.')) return;
     const decision = action === 'request' || action === 'other';
     setBusyMessageId(item.message_id);
     setActionError('');
+    setActionNotice('');
     try {
       await request<{ status: string }>(`/api/mail/requests/${decision ? 'classify' : action}`, {
         method: 'POST',
@@ -211,7 +214,10 @@ export default function MailWorkspace() {
         body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined }),
       });
       if (signal.aborted) return;
-      if (action === 'other' && page?.items.length === 1 && pageCursors.length > 1) {
+      if (decision && filters.status !== 'all') {
+        setActionNotice(action === 'request' ? 'Заявка поставлена в очередь на поиск.' : 'Письмо отмечено как «Не заявка».');
+      }
+      if (decision && filters.status !== 'all' && page?.items.length === 1 && pageCursors.length > 1) {
         await loadPage(pageCursors.slice(0, -1));
       } else if (action === 'cancel' || decision) await loadPage(pageCursors);
       else setRevision(value => value + 1);
@@ -231,7 +237,7 @@ export default function MailWorkspace() {
 
   return <main className="workspace"><div className="container workspace-inner">
     <div className="workspace-heading">
-      <h1>Почтовые заявки</h1>
+      <h1>Почта</h1>
       <section className="mail-toolbar" aria-label="Фильтры истории">
         <div className="mail-period">
           <button aria-pressed={!dayTo && day === initialDate()} onClick={() => changeFilters({day: initialDate(), dayTo: ''})}>Сегодня</button>
@@ -248,8 +254,11 @@ export default function MailWorkspace() {
             if (!value || value >= day) changeFilters({dayTo: value});
           }}/></>}
         </div>
-        <select aria-label="Статус заявки" value={filters.status} onChange={event => changeFilters({status: event.target.value})}>
-          <option value="">Все статусы</option>
+        <select aria-label="Статус письма" value={filters.status} onChange={event => changeFilters({status: event.target.value})}>
+          <option value="all">Все письма</option>
+          <option value="">Заявки и проверка</option>
+          <option value="ignored_other">Не заявка</option>
+          <option value="classification_uncertain">Тип не определён</option>
           <option value="sent">Ответ отправлен</option>
           <option value="processing_error">Ошибка обработки</option>
           <option value="pending_processing">В очереди</option>
@@ -277,7 +286,7 @@ export default function MailWorkspace() {
     <section className="mail-history" aria-labelledby="mail-history-title">
       <div className="history-heading">
         <div>
-          <h2 id="mail-history-title">История обращений</h2>
+          <h2 id="mail-history-title">История писем{page && ` · ${page.total}`}</h2>
           <p>{day ? 'Часовой пояс' : 'Все записи, включая письма без даты'} · {timeZone}</p>
         </div>
         <button className="history-refresh" disabled={controlsDisabled} onClick={() => setRevision(value => value + 1)}>
@@ -286,14 +295,17 @@ export default function MailWorkspace() {
       </div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
       {actionError && <div className="workspace-notice workspace-notice-error" role="alert">{actionError}</div>}
+      {actionNotice && <div className="workspace-notice" role="status">{actionNotice}</div>}
       {pollError && <div className="workspace-notice" role="status">Не удалось обновить статусы. Попробуем ещё раз автоматически.</div>}
       <div className="history-card" aria-busy={loading || navigating}>
         {loading ? <div className="history-empty"><h3>Загружаем историю</h3></div> : page?.items.length ? <div className="mail-list">{page.items.map(item => {
           const status = statusFor(item);
           const reason = attentionReason(item);
-          const undecided = status === 'classification_uncertain' && item.category === 'uncertain'
-            && !item.outgoing_state && !item.sent_at && !item.response_has_pdf && !item.response_text;
-          const canQueue = Boolean(item.request_text?.trim() && item.sender);
+          const undecided = status === 'classification_uncertain' && item.category === 'uncertain';
+          const ignored = status === 'ignored_other' && item.category === 'other';
+          const canDecide = (undecided || ignored) && !item.outgoing_state && !item.sent_at
+            && !item.response_has_pdf && item.response_text == null;
+          const canQueue = Boolean(item.request_text?.trim() && item.sender?.trim());
           const noOffer = status === 'no_offer';
           const cancelled = status === 'cancelled';
           const canCancel = (status === 'pending_processing' || status === 'processing') && !item.outgoing_state;
@@ -301,6 +313,7 @@ export default function MailWorkspace() {
             : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
             : statuses[status] ?? status;
           const statusClass = status === 'sent' ? 'ready'
+            : ignored ? 'ignored'
             : noOffer ? 'search-complete'
             : ['failed_or_delivery_unknown', 'invalid_message', 'classification_uncertain'].includes(status) ? 'failed'
             : status === 'processing' || status === 'sending' ? 'processing' : 'queued';
@@ -340,13 +353,13 @@ export default function MailWorkspace() {
               <div className="mail-entry-content">
                 {noOffer && review}
                 <div>
-                  {!noOffer && !undecided && review}
+                  {!noOffer && !canDecide && review}
                   {providers && <p className="mail-provider-result">{providers}</p>}
                   <h3>Текст обращения</h3>
                   <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>
                 </div>
-                {undecided ? <div className="mail-decision" aria-busy={busyMessageId === item.message_id}>
-                  <h3>Как обработать письмо?</h3>
+                {canDecide ? <div className="mail-decision" aria-busy={busyMessageId === item.message_id}>
+                  <h3>{ignored ? 'Изменить статус на «Заявка»?' : 'Как обработать письмо?'}</h3>
                   <p>{canQueue
                     ? 'Заявка попадёт в очередь на поиск. Если получится подготовить КП, сервис отправит его автоматически.'
                     : 'Для поиска нужны текст письма и адрес отправителя.'}</p>
@@ -354,9 +367,9 @@ export default function MailWorkspace() {
                     <button disabled={controlsDisabled || !canQueue} onClick={() => void runAction(item, 'request')}>
                       <Icon name="check"/>Это заявка — в очередь
                     </button>
-                    <button disabled={controlsDisabled} onClick={() => void runAction(item, 'other')}>Другое</button>
+                    {undecided && <button disabled={controlsDisabled} onClick={() => void runAction(item, 'other')}>Другое</button>}
                   </div>
-                  <p role="status">{busyMessageId === item.message_id ? 'Сохраняем выбор…' : '«Другое» уберёт письмо из истории без ответа.'}</p>
+                  <p role="status">{busyMessageId === item.message_id ? 'Сохраняем выбор…' : undecided ? '«Другое» оставит письмо в истории без ответа.' : 'Поиск по этому письму ещё не запускался.'}</p>
                 </div> : <div>
                   <h3>{noOffer || cancelled ? 'Ответ клиенту' : status === 'sent' ? 'Отправленный ответ' : 'Подготовленный ответ'}</h3>
                   <p className="mail-message">{noOffer || cancelled ? 'Ответ не отправлялся.' : item.response_text || (status === 'sent' ? 'Текст ответа для этой записи не сохранён.' : 'Ответ пока не сохранён.')}</p>

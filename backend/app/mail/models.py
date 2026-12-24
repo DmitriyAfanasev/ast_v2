@@ -5,6 +5,9 @@ from enum import StrEnum
 from typing import Literal, TypedDict
 
 MailHistoryStatus = Literal[
+    "all",
+    "ignored_other",
+    "classification_uncertain",
     "pending_processing",
     "processing",
     "queued",
@@ -18,7 +21,7 @@ RESEND_UNCONFIRMED = "После повторной отправки ответ 
 
 
 class MailDecision(StrEnum):
-    """Определяет допустимый ручной выбор для письма с неясным назначением."""
+    """Определяет ручной выбор типа обращения до запуска поиска."""
 
     REQUEST = "request"
     OTHER = "other"

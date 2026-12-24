@@ -182,13 +182,22 @@ async def history(
     )
     criteria: list[ColumnElement[bool]] = [
         m.mailbox == mailbox,
-        m.category.is_distinct_from("other"),
         m.incoming_automated.is_not(True),
         login_notification.is_not(True),
     ]
+    if status_filter in ("all", "ignored_other"):
+        # У служебных и ещё не восстановленных писем нет доступного содержимого.
+        criteria.append(
+            or_(
+                m.category.is_distinct_from("other"),
+                and_(m.status == "ignored_other", m.sender.is_not(None)),
+            ),
+        )
+    else:
+        criteria.append(m.category.is_distinct_from("other"))
     if start is not None:
         criteria.extend((m.received_at >= start, m.received_at < end))
-    if status_filter is not None:
+    if status_filter is not None and status_filter != "all":
         outgoing = aliased(MailPendingOutgoing)
         overridden = (
             select(outgoing.message_id)

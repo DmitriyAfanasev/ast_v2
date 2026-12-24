@@ -24,6 +24,7 @@ from app.infra.models import (
     TelegramOutbox,
 )
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
+from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -51,17 +52,26 @@ def pending_request() -> dict[str, object]:
     }
 
 
-def ignored_fields() -> dict[str, object]:
-    """Очищает личные данные писем, не требующих ответа."""
+def incoming_fields(message: IncomingMail) -> dict[str, object]:
+    """Сохраняет текст и адресатов для последующей обработки письма."""
     return {
-        "sender": None,
-        "subject": None,
-        "request_text": None,
-        "incoming_participants": None,
-        "incoming_references": None,
-        "incoming_automated": None,
-        "incoming_parse_error": None,
+        "sender": message.sender,
+        "subject": message.subject,
+        "request_text": message.text,
+        "incoming_participants": list(message.participants),
+        "incoming_references": message.references,
+        "incoming_automated": message.automated,
+        "incoming_parse_error": message.parse_error,
     }
+
+
+def ignored_fields(message: IncomingMail) -> dict[str, object]:
+    """Оставляет обычные письма для проверки, очищает содержимое служебных."""
+    fields = incoming_fields(message)
+    if is_service_message(message.sender, message.subject, message.automated):
+        fields = dict.fromkeys(fields)
+        fields["incoming_automated"] = message.automated
+    return fields
 
 
 def search_end() -> ColumnElement[datetime | None]:
@@ -194,13 +204,7 @@ class MailStore:
                     "uid": message.uid,
                     "validity": validity,
                     "status": "pending_processing",
-                    "sender": message.sender,
-                    "subject": message.subject,
-                    "request_text": message.text,
-                    "incoming_references": message.references,
-                    "incoming_participants": list(message.participants),
-                    "incoming_automated": message.automated,
-                    "incoming_parse_error": message.parse_error,
+                    **incoming_fields(message),
                     "received_at": message.received_at or datetime.now(UTC),
                     "received_at_source": "imap" if message.received_at else "observed",
                 }
@@ -219,6 +223,42 @@ class MailStore:
             )
             if cursor is None:
                 raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
+
+    def _missing_content(self, validity: int) -> ColumnElement[bool]:
+        """Находит старые записи, очищенные до появления ручного пересмотра."""
+        return and_(
+            MailMessage.mailbox == self.mailbox,
+            MailMessage.validity == validity,
+            MailMessage.status == "ignored_other",
+            MailMessage.category == "other",
+            MailMessage.sender.is_(None),
+            MailMessage.incoming_automated.is_(None),
+        )
+
+    async def missing_uids(self, validity: int, before: int | None) -> list[int]:
+        """Читает до 20 UID для восстановления, начиная с последних писем."""
+        query = select(MailMessage.uid).where(self._missing_content(validity))
+        if before is not None:
+            query = query.where(MailMessage.uid < before)
+        async with self.session.begin():
+            uids = await self.session.scalars(query.order_by(MailMessage.uid.desc()).limit(20))
+            return list(uids)
+
+    async def restore_ignored(self, validity: int, messages: Sequence[IncomingMail]) -> None:
+        """Восстанавливает совпавшие UID и Message-ID без изменения очереди и курсора."""
+        async with self.session.begin():
+            for message in messages:
+                if message.parse_error or message.sender.strip().casefold() == self.mailbox:
+                    continue
+                await self.session.execute(
+                    update(MailMessage)
+                    .where(
+                        self._missing_content(validity),
+                        MailMessage.uid == message.uid,
+                        MailMessage.message_id == message.message_id,
+                    )
+                    .values(**ignored_fields(message), updated_at=func.now()),
+                )
 
     async def recover_processing(self, validity: int) -> None:
         """Возвращает прерванные заявки в очередь или помечает требующими проверки."""
@@ -315,18 +355,29 @@ class MailStore:
         )
 
     async def decide(self, message_id: str, category: MailDecision) -> None:
-        """Применяет только первое решение по неопределённому письму текущего ящика."""
+        """Атомарно подтверждает тип письма или возвращает пропущенное в очередь один раз."""
         target = self.message_filter(MailMessage, message_id)
         async with self.session.begin():
             cursor = await self.session.get(MailCursor, self.mailbox)
             if cursor is None or cursor.validity is None:
                 raise StateConflict("Почтовый ящик ещё не готов к обработке.")
+            eligible = and_(
+                MailMessage.status == "classification_uncertain",
+                MailMessage.category == "uncertain",
+            )
+            if category == MailDecision.REQUEST:
+                eligible = or_(
+                    eligible,
+                    and_(MailMessage.status == "ignored_other", MailMessage.category == "other"),
+                )
             change = update(MailMessage).where(
                 *target,
                 MailMessage.validity == cursor.validity,
-                MailMessage.status == "classification_uncertain",
-                MailMessage.category == "uncertain",
+                eligible,
+                MailMessage.incoming_automated.is_not(True),
+                MailMessage.incoming_parse_error.is_not(True),
                 MailMessage.sent_at.is_(None),
+                MailMessage.response_has_pdf.is_not(True),
                 MailMessage.response_pdf.is_(None),
                 MailMessage.response_text.is_(None),
                 ~self.has_outgoing(),
@@ -334,7 +385,7 @@ class MailStore:
             if category == MailDecision.REQUEST:
                 change = change.where(
                     MailMessage.request_text.regexp_match(r"\S"),
-                    MailMessage.sender.is_not(None),
+                    MailMessage.sender.regexp_match(r"\S"),
                 ).values(category="request", **pending_request())
             else:
                 change = change.values(
@@ -343,14 +394,13 @@ class MailStore:
                     processing_error=None,
                     processing_stage=None,
                     updated_at=func.now(),
-                    **ignored_fields(),
                 )
             uid = await self.session.scalar(change.returning(MailMessage.uid))
             if uid is None:
                 existing = await self.session.scalar(select(MailMessage.status).where(*target))
                 if existing is None:
                     raise EntityNotFound("Письмо не найдено.")
-                if existing != "classification_uncertain":
+                if existing not in ("classification_uncertain", "ignored_other"):
                     raise StateConflict("Тип письма уже определён.")
                 raise StateConflict("Проверьте ящик, отправителя, текст письма и наличие ответа.")
             if category == MailDecision.OTHER:
@@ -497,7 +547,9 @@ class MailStore:
                 **finish_timing(),
             }
             if status == "ignored_other":
-                values.update(ignored_fields())
+                values.update(ignored_fields(claim.message))
+            elif status == "classification_uncertain":
+                values["incoming_references"] = claim.message.references
             result = await self.session.execute(
                 self.processing_update(claim)
                 .values(**values)

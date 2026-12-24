@@ -247,6 +247,13 @@ def catalog_listing_model(listing: CarListing) -> str:
     slug = model_comparison_key(brand, name)
     model = _SLUGS.get((listing.source, brand, slug), name)
     base = model_comparison_key(brand, model)
+    if brand == "Lexus" and base == "lm":
+        attrs = listing.extra.get("attributes")
+        modification = attrs.get("Модификация") if isinstance(attrs, dict) else None
+        if isinstance(modification, str) and (
+            badge := re.match(r"^(?:Lexus\s+)?LM[\s-]*(\d{3}h?)(?![\w+])", modification, re.I)
+        ):
+            return f"LM{badge[1].lower()}"
     if (
         brand == "Voyah"
         and base == "free"

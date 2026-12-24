@@ -5,7 +5,9 @@ from app.domain.fuel import allows_petrol_hybrids
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing
 from app.llm.leasing import MailKind, classify_mail, extract_request
+from app.providers.base import matches
 from app.providers.model_identity import resolve_catalog_model
+from app.providers.model_routes import catalog_search_path
 from app.services.leasing_selection import apply_mileage_default, listing_rejections
 
 
@@ -91,6 +93,59 @@ class Client:
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         return json.dumps(self.value)
+
+
+@pytest.mark.parametrize(
+    ("model", "modification"),
+    [("LM", "350"), ("LM 350", None), ("LM", "LM 350")],
+)
+async def test_lm_350_matches_confirmed_hybrid(model: str, modification: str | None) -> None:
+    """Пропускает подтверждённую LM 350h на обоих этапах, сохраняя ограничения заявки."""
+    filters = await extract_request(
+        "Ищу Lexus LM 350, 26 год, чёрный с белым салоном",
+        Client({
+            "brand": "Lexus",
+            "model": model,
+            "modification": modification,
+            "year_from": 2026,
+            "color": "чёрный",
+            "interior_colors": ["white"],
+        }),
+    )
+    assert catalog_search_path(filters, "drom") == "lexus/lm350h"
+    assert filters.color == "black" and filters.interior_colors == ["white"]
+    car = CarListing(
+        source="avito",
+        external_id="8456304193",
+        brand="Lexus",
+        model="LM",
+        title="Lexus LM 2.5 CVT, 2026, 10 км",
+        color="black",
+        year=2026,
+        price=17_400_000,
+        currency="RUB",
+        country="RU",
+        extra={"attributes": {"Модификация": "LM 350h 2.5 4WD CVT (250 л.с.)"}},
+    )
+    assert matches(car, filters) and not list(listing_rejections(car, filters))
+    for badge in ("LM 500h", "LM 300h", ""):
+        car.extra = {"attributes": {"Модификация": badge}}
+        assert not matches(car, filters) and "model" in listing_rejections(car, filters)
+    car.title = "Lexus LM 350h II"
+    assert matches(car, filters) and not list(listing_rejections(car, filters))
+
+
+@pytest.mark.parametrize(
+    ("model", "year", "note"),
+    [("LM", 2023, ""), ("LM", 2026, "без гибридов"), ("RX", 2026, "")],
+)
+async def test_keep_explicit_lexus_badge(model: str, year: int, note: str) -> None:
+    """Сохраняет индекс 350 для других серий, старых выпусков и запрета гибридов."""
+    filters = await extract_request(
+        f"Lexus {model} 350, {year} {note}",
+        Client({"brand": "Lexus", "model": model, "modification": "350", "year_from": year}),
+    )
+    assert filters.modification == "350"
 
 
 @pytest.mark.parametrize(

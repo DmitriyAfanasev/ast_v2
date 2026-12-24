@@ -130,20 +130,31 @@ def test_visible_vehicle_facts() -> None:
     assert "seller@example.org" not in car.description_original
 
 
-def test_address_takes_precedence_over_subway_and_gallery_caption() -> None:
+@pytest.mark.parametrize(
+    ("address", "city"),
+    [
+        ("Московская область, г. Химки, ул. Кирова, 10", "Химки"),
+        (
+            "Ленинградская обл., Всеволожский р-н, Заневское городское поселение, "
+            "Кудрово, пр-т Строителей, 25",
+            "Кудрово",
+        ),
+    ],
+)
+def test_address_takes_precedence_over_subway_and_gallery_caption(address: str, city: str) -> None:
     """Город берётся из адреса, даже если заголовок дополнен значком состояния."""
     html = CARD.replace("</h1>", "<span>Новый</span></h1>").replace(
         "</body>",
-        """
+        f"""
         <meta itemprop="addressLocality" content="Москва">
         <div id="item-view-address"><div><h2>Расположение</h2>
-          <div><div><span>Московская область, г. Химки, ул. Кирова, 10</span>
+          <div><div><span>{address}</span>
           <div><span>Ховрино</span> 10 мин.</div></div></div>
         </div></div></body>
         """,
     )
     car = parse_avito_listing(Selector(html), page_url=URL)
-    assert car.city == "Химки"
+    assert car.city == city
     assert car.extra["vehicle_condition"] == "new"
 
 

@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock
 import pytest
 from app.documents.offer import proposal_features
 from app.domain.errors import InvalidListing
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import ProviderUnavailable
+from app.services.leasing_selection import listing_rejections
 from app.services.offer_cards import _OfferCards
 from app.services.offer_diagnostics import OfferDiagnostics
 
@@ -138,6 +139,40 @@ async def test_old_check_cannot_confirm_availability() -> None:
     cars = await provider.search(CarSearchFilters(search_in_stock=True))
     with pytest.raises(ProviderUnavailable):
         await provider.get_listing(cars[0].external_id)
+
+
+async def test_missing_lm_badge_is_verified_on_avito() -> None:
+    """Восстанавливает модификацию из оригинала, когда в выдаче есть только семейство."""
+    url = "https://www.avito.ru/kudrovo/avtomobili/lexus_lm_2.5_cvt_2026_10_km_8456304193"
+    original = CarListing(
+        source="avito",
+        external_id="8456304193",
+        source_url=url,
+        brand="Lexus",
+        model="LM",
+        title="Lexus LM 2.5 CVT, 2026",
+        price=17_400_000,
+        currency="RUB",
+        country="RU",
+        extra={"attributes": {"Модификация": "LM 350h 2.5 4WD CVT (250 л.с.)"}},
+    )
+    provider = AvtonikaProvider(AsyncMock(return_value=original))
+    summary = ad("a", 17_400_000, marka="Lexus", model="LM", url=url, modification=None)
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 1, "ads": [summary]},
+            {
+                "status": "alive",
+                "price": 17_400_000,
+                "info": "Автомобиль в наличии",
+                "checkedAt": datetime.now(UTC).isoformat(),
+            },
+        ],
+    )
+    filters = CarSearchFilters(brand="Lexus", model="LM", modification="350h", year_from=2026)
+    cars = await provider.search(filters)
+    detail = await provider.get_listing(cars[0].external_id)
+    assert not list(listing_rejections(detail, filters))
 
 
 async def test_candidates_respect_power_before_sorting() -> None:

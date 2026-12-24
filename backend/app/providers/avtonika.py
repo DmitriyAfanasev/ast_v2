@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -213,8 +214,9 @@ class AvtonikaProvider:
 
     name = "avtonika"
 
-    def __init__(self) -> None:
-        """Создаёт независимый индекс результатов для одной заявки."""
+    def __init__(self, read_avito: Callable[[str], Awaitable[CarListing]] | None = None) -> None:
+        """Принимает загрузчик оригинала для неполных карточек агрегатора."""
+        self._read_avito = read_avito
         self._ads: dict[str, AvtonikaAd] = {}
         self._filters: CarSearchFilters | None = None
 
@@ -278,6 +280,32 @@ class AvtonikaProvider:
         log.info("Автоника: найдено подходящих карточек=%s, отобрано=%s", len(found), len(selected))
         return selected
 
+    async def _complete_lm_modification(self, ad: AvtonikaAd) -> AvtonikaAd:
+        """Дополняет пропущенный индекс Lexus LM только из характеристик того же объявления."""
+        if (
+            self._read_avito is None
+            or not self._filters
+            or self._filters.brand != "Lexus"
+            or self._filters.modification != "350h"
+            or ad.marka.casefold() != "lexus"
+            or ad.model.casefold() != "lm"
+            or (ad.modification or "").strip()
+        ):
+            return ad
+        url = _listing(ad).source_url
+        if not url:
+            return ad
+        original = await self._read_avito(url)
+        if original.source != "avito" or original.external_id != url.rsplit("_", 1)[-1]:
+            raise ListingExcluded("Авито вернуло другое объявление.")
+        attrs = original.extra.get("attributes")
+        modification = attrs.get("Модификация") if isinstance(attrs, dict) else None
+        if not isinstance(modification, str) or not modification.strip():
+            return ad
+        updated = ad.model_copy(update={"modification": modification})
+        self._ads[ad.id] = updated
+        return updated
+
     async def get_listing(self, listing_id: str) -> CarListing:
         """Проверяет, что объявление активно и автомобиль явно указан в наличии."""
         ad = self._ads.get(listing_id)
@@ -309,6 +337,7 @@ class AvtonikaProvider:
         description = actual.info or ad.info or ""
         if self._filters and self._filters.search_in_stock:
             _require_stock(description)
+        ad = await self._complete_lm_modification(ad)
         updated = ad.model_copy(
             update={
                 "price": actual.price,

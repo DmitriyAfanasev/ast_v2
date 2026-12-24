@@ -6,7 +6,7 @@ from decimal import Decimal
 from pydantic import HttpUrl
 
 from app.domain.catalog_engine import CatalogModelYear
-from app.domain.fuel import requires_hybrid
+from app.domain.fuel import excludes_hybrids, requires_hybrid
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
 
@@ -148,6 +148,27 @@ def _maximum_requested(text: str) -> bool:
     return False
 
 
+def _normalize_lexus_lm(filters: CarSearchFilters) -> None:
+    """Раскрывает сокращение LM 350 для заявок от 2024 года до обращения к каталогу."""
+    if filters.brand != "Lexus" or not filters.model:
+        return
+    year = filters.year_from or filters.model_year
+    if not year or year < 2024 or excludes_hybrids(filters):
+        return
+    if filters.fuel_type not in (None, "hybrid", "petrol"):
+        return
+    volume = filters.nominal_engine_volume_cm3 or filters.engine_volume_cm3
+    if volume and not 2450 <= volume < 2550:
+        return
+    model = model_comparison_key("Lexus", filters.model)
+    badge = model_comparison_key("Lexus", filters.modification or "")
+    if (model == "lm" and badge in {"350", "lm350", "lm350h"}) or (
+        model in {"lm350", "lm350h"} and badge in {"", "350", "350h"}
+    ):
+        filters.model = "LM"
+        filters.modification = "350h"
+
+
 def normalize_vehicle_request(filters: CarSearchFilters) -> None:
     """Исправляет неоднозначные поля модели по явным указаниям клиента."""
     text = filters.search_request
@@ -155,6 +176,7 @@ def normalize_vehicle_request(filters: CarSearchFilters) -> None:
     _normalize_displacement(filters, text)
     if requires_hybrid(text):
         filters.fuel_type = "hybrid"
+    _normalize_lexus_lm(filters)
     filters.trim_level = "maximum" if _maximum_requested(text) else None
     if filters.trim:
         name = re.sub(r"\bкомплектаци\w*\b", "", filters.trim, flags=re.I).strip(" —-:")

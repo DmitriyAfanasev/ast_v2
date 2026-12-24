@@ -21,11 +21,12 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
     name = PROVIDER_ALIASES.get(name, name)
     if name == "avito":
         return AvitoSearchProvider(avito)
+    if name == "avtonika":
+        return AvtonikaProvider(avito.get_listing_by_url if avito else None)
     providers: dict[str, type[Provider]] = {
         "auto_ru": AutoRuProvider,
         "drom": DromProvider,
         "codex": CodexSearchProvider,
-        "avtonika": AvtonikaProvider,
     }
     try:
         return providers[name]()

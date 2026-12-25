@@ -27,7 +27,7 @@ from app.mail.store import MailStore
 from app.services.mailbox import ImapReadError, IncomingMail, Mailbox, MailSettings
 from fastapi import status
 from playwright.async_api import Route, async_playwright, expect
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB = os.getenv("TEST_MAIL_DATABASE_URL")
@@ -66,6 +66,53 @@ async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], Non
         assert (await client.post(URL, json=body)).status_code == status.HTTP_409_CONFLICT
         decisions.decide.side_effect = EntityNotFound("Нет письма")
         assert (await client.post(URL, json=body)).status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.mark.skipif(not DB, reason="Нужен отдельный PostgreSQL с миграциями")
+async def test_non_request_remains_unread_even_with_old_pending_flags() -> None:
+    """Не отмечает не-заявки и старые отложенные флаги, сохраняя прочтение отправленной КП."""
+    assert DB is not None
+    engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
+    address = f"read-flags-{uuid4()}@example.org"
+    mailbox = Mock(spec=Mailbox)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            store = MailStore(session, address)
+            await store.ensure_cursor()
+            await store.initialize_cursor(7, 0)
+            messages = [
+                IncomingMail(uid, "client@example.org", "Тема", str(uid), "Текст")
+                for uid in (1, 2, 3)
+            ]
+            await store.ingest(7, messages)
+            automatic = await store.claim_message(7)
+            assert automatic
+            await store.set_category(automatic, "other")
+            await store.finish_message(automatic, "ignored_other")
+            manual = await store.claim_message(7)
+            assert manual
+            await store.set_category(manual, "uncertain")
+            await store.finish_message(manual, "classification_uncertain")
+            await store.decide(manual.message.message_id, MailDecision.OTHER)
+            assert not await store.pending_flags(7)
+            async with session.begin():
+                await session.execute(
+                    update(MailMessage)
+                    .where(MailMessage.mailbox == address, MailMessage.uid == 3)
+                    .values(status="sent", category="request"),
+                )
+                session.add_all([
+                    MailPendingReadFlag(mailbox=address, validity=7, uid=uid)
+                    for uid in (1, 2, 3)
+                ])
+            await worker._mark_pending(store, mailbox, 7)
+            mailbox.mark_read.assert_called_once_with(3, 7)
+            assert not await store.pending_flags(7)
+    finally:
+        async with engine.begin() as conn:
+            for model in (MailPendingReadFlag, MailMessage, MailCursor):
+                await conn.execute(delete(model).where(model.mailbox == address))
+        await engine.dispose()
 
 
 @pytest.mark.skipif(not DB, reason="Нужен отдельный PostgreSQL с миграциями")
@@ -132,7 +179,7 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
                     2: messages[1].text,
                     3: messages[2].text,
                 }
-            assert {row["uid"] for row in await store.pending_flags(7)} == {2, 3}
+            assert not await store.pending_flags(7)
             first = await store.claim_message(7)
             assert first is not None and first.message.uid == 1
             await store.recover_processing(7)

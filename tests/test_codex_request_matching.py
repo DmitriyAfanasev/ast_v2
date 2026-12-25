@@ -107,7 +107,7 @@ def test_drom_coupe_generation_refers_to_cayenne_iii() -> None:
             VatStatus.UNKNOWN,
         ),
         ("Цена с НДС и без НДС.", VatStatus.UNKNOWN),
-        ("Продажа от юридического лица с полным НДС 22%", VatStatus.INCLUDED),
+        ("Продажа от юридического лица с полным НДС 22%", VatStatus.UNKNOWN),
         ("Porsche Cayenne | В том числе НДС по ставке 22%", VatStatus.INCLUDED),
         (
             "Porsche Cayenne | В том числе НДС по ставке 22%\n"
@@ -133,7 +133,7 @@ def test_accepts_documented_interior_without_an_extracted_attribute() -> None:
     """Читает цвет салона из описания и отличает его от цвета кузова и оснащения."""
     car = listing(
         description_original=(
-            "Продажа от юридического лица с полным НДС 22%\n"
+            "Цена с НДС\n"
             "Цвет кузова: чёрный\nСалон: Светло-серый Crayon\nКрасные тормозные суппорты."
         ),
         extra={"attributes": {"Продажа с НДС": "Возможен вычет"}},

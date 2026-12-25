@@ -13,6 +13,8 @@ from app.services.photo_review import (
 )
 from app.services.photo_rules import (
     PhotoReview,
+    parse_review_response,
+    select_photo_indexes,
     verified_seat_color,
 )
 from PIL import Image
@@ -38,6 +40,23 @@ class SuitablePhotosReviewer:
                 ]
             },
         )
+
+
+def test_open_trunk_is_not_cover_and_second_exterior_is_kept() -> None:
+    """Открытый багажник не попадает на обложку, внешний вид остаётся в галерее."""
+    photos = [
+        {"index": 0, "cover": True, "cover_certain": True, "uncertain": False,
+         "regions": [], "view": "front", "view_certain": True, "body_closed": False},
+        {"index": 1, "cover": True, "cover_certain": True, "uncertain": False,
+         "regions": [], "view": "front", "view_certain": True, "body_closed": True},
+        {"index": 2, "cover": False, "cover_certain": True, "uncertain": False,
+         "regions": [], "view": "exterior", "view_certain": True, "body_closed": True},
+        {"index": 3, "cover": False, "cover_certain": True, "uncertain": False,
+         "regions": [], "view": "dashboard", "view_certain": True, "body_closed": None},
+    ]
+    reviews = parse_review_response(json.dumps({"photos": photos}), len(photos))
+    chosen = select_photo_indexes(list(range(len(photos))), reviews)
+    assert chosen[:2] == [1, 2]
 
 
 def test_seat_color_requires_agreeing_interior_views() -> None:

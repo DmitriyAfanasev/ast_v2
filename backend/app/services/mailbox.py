@@ -160,7 +160,10 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
         raise ValueError("Message must have one sender and a Message-ID")
-    references = " ".join(str(header) for header in message.get_all("References", []))[:4000]
+    references = " ".join(
+        str(header) for name in ("References", "In-Reply-To")
+        for header in message.get_all(name, [])
+    )[:4000]
     headers = (addresses[0][1], message["Message-ID"], message.get("Subject", ""), references)
     if any("\x00" in str(value) for value in headers):
         raise ValueError("Message headers contain a null character")

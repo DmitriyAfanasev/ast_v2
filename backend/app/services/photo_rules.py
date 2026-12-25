@@ -38,6 +38,7 @@ class PhotoReview:
     dealer_brand_visible: bool | None = None
     vehicle_photo: bool = True
     finish: PaintFinish = PaintFinish()
+    body_closed: bool | None = None
 
 
 def region_bounds(region: Region) -> tuple[int, int, int, int]:
@@ -164,7 +165,8 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
                 '"view":"other","view_certain":true,"view_quality":3,"uncertain":false,'
                 '"regions":[],"text_regions":[],"text_unsafe":false,"drom_watermark_only":false,'
                 '"dealer_brand_visible":false,'
-                '"body_color":null,"interior_color":null,"body_finish":null,"body_effect":null}]}. '
+                '"body_color":null,"interior_color":null,"body_finish":null,"body_effect":null,'
+                '"body_closed":null}]}. '
                 "Return one object per image with zero-based index. "
                 "Set vehicle_photo true only for an actual listing photograph of the vehicle, "
                 "its interior or a detail such as a wheel. Set it false if unsure, or for video "
@@ -173,8 +175,13 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
                 "even if cars are visible or the text could be removed. For rejected images "
                 "use cover false, view other, no regions and null colors. A normal vehicle "
                 "photo with a showroom sign, plate or watermark still qualifies for retouching. "
-                "cover is true only for the whole uncropped car "
-                "seen diagonally from the front with its front and side visible. "
+                "For every exterior image set body_closed false if a trunk, tailgate, hood "
+                "or any vehicle door is open; true if all visible body openings are closed; "
+                "null if uncertain or not an exterior image. An open trunk is not the front "
+                "of a car. cover is true only for a clear, whole uncropped car seen diagonally "
+                "from the front with front and side visible and body_closed true. "
+                "Prefer the first such image in the listing; visible plates and dealer plates "
+                "are removable and do not disqualify an otherwise suitable cover. "
                 "view must be exactly one of: front (whole car diagonally from front), "
                 "exterior (almost the entire car from any exterior angle), "
                 "dashboard (front cabin with dashboard and steering wheel), rear_seats "
@@ -182,7 +189,10 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
                 "other. Pick the most informative category, never guess. "
                 "view_certain and cover_certain express confidence in that classification. "
                 "Classify the angle independently of removable signs, logos and plates. "
-                "view_quality is an integer 1 to 5: use 5 for a clear, wide, unobstructed "
+                "Never classify a rear view or a car with its trunk open as front. "
+                "view_quality is an integer 1 to 5: for exterior shots use 5 for a clear "
+                "full car with doors, hood and trunk closed, and 1 for an open trunk, "
+                "cropped car or obstructed body. For interiors use 5 for a clear, wide, unobstructed "
                 "view showing the whole dashboard and steering wheel; use 1 to 3 when "
                 "the dashboard is only partly visible or viewed from outside. "
                 "Scan the entire frame for plates, including parked cars behind the subject. "
@@ -216,6 +226,8 @@ def review_messages(image_count: int, *, already_masked: bool = False) -> list[d
                 "Set dealer_brand_visible true whenever any dealership name or logo is visible, "
                 "including decorative letters, reflected signs and partially obscured wordmarks "
                 "such as AVILON. Keep this true even if you cannot produce a safe mask. "
+                "Branding confined to a plate or its frame belongs only in regions and does "
+                "not by itself make dealer_brand_visible true or text_unsafe true. "
                 "Set text_unsafe true if target text cannot be isolated reliably or if "
                 "removing it would damage vehicle details, e.g. a large overlay across a "
                 "headlight or emblem. Set drom_watermark_only true if the only target "
@@ -281,6 +293,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
         "body_finish",
         "body_effect",
         "interior_color",
+        "body_closed",
     }
     for entry in entries:
         if (
@@ -303,6 +316,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
         text_unsafe = entry.get("text_unsafe")
         drom_watermark_only = entry.get("drom_watermark_only", False)
         dealer_brand_visible = entry.get("dealer_brand_visible")
+        body_closed = entry.get("body_closed")
         if (
             type(idx) is not int
             or idx < 0
@@ -322,6 +336,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
             or ("text_unsafe" in entry and type(text_unsafe) is not bool)
             or type(drom_watermark_only) is not bool
             or ("dealer_brand_visible" in entry and type(dealer_brand_visible) is not bool)
+            or (body_closed is not None and type(body_closed) is not bool)
             or not isinstance(text_regions, list)
             or len(text_regions) > 100
             or not isinstance(regions, list)
@@ -361,6 +376,7 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
                 effect if effect in ("metallic", "pearl") else None,
             ),
             interior_color=parse_photo_color(entry.get("interior_color")),
+            body_closed=body_closed,
         )
     return [result[i] for i in range(image_count)]
 
@@ -386,11 +402,15 @@ def select_cover(
 ) -> int | None:
     """Выбирает достоверную обложку среди проверенных фотографий."""
     for i in indexes:
-        if reviews[i].cover and reviews[i].cover_certain:
+        if reviews[i].cover and reviews[i].cover_certain and reviews[i].body_closed is not False:
             return i
     for view in ("front", "exterior"):
         for i in indexes:
-            if reviews[i].view == view and reviews[i].view_certain:
+            if (
+                reviews[i].view == view
+                and reviews[i].view_certain
+                and reviews[i].body_closed is not False
+            ):
                 return i
     return None
 
@@ -403,10 +423,25 @@ def select_photo_indexes(safe_indexes: list[int], reviews: list[PhotoReview]) ->
             (
                 i
                 for i in safe_indexes
-                if i != cover and reviews[i].view == "front" and reviews[i].view_certain
+                if i != cover
+                and reviews[i].view == "front"
+                and reviews[i].view_certain
+                and reviews[i].body_closed is not False
             ),
             None,
         )
+        if front is None:
+            front = next(
+                (
+                    i
+                    for i in safe_indexes
+                    if i != cover
+                    and reviews[i].view == "exterior"
+                    and reviews[i].view_certain
+                    and reviews[i].body_closed is not False
+                ),
+                None,
+            )
         chosen: list[int | None] = [cover, front]
         for view in ("dashboard", "rear_seats", "door"):
             candidates = [

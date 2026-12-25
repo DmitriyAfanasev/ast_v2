@@ -3,6 +3,7 @@
 from app.infra.models.base import Base
 from app.infra.models.login_attempt import LoginAttempt
 from app.infra.models.mail_cursor import MailCursor
+from app.infra.models.mail_feedback import MailFeedback
 from app.infra.models.mail_message import MailMessage
 from app.infra.models.mail_pending_outgoing import MailPendingOutgoing
 from app.infra.models.mail_pending_read_flag import MailPendingReadFlag
@@ -26,6 +27,7 @@ __all__ = [
     "Base",
     "LoginAttempt",
     "MailCursor",
+    "MailFeedback",
     "MailMessage",
     "MailPendingOutgoing",
     "MailPendingReadFlag",

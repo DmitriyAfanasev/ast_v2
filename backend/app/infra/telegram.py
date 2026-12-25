@@ -60,13 +60,17 @@ class TelegramBot:
         *,
         rich: bool = False,
         pdf: bytes | None = None,
-    ) -> None:
-        """Проверяет подтверждение Bot API и исключает URL с токеном из ошибки."""
+        reply_to: int | None = None,
+    ) -> int | None:
+        """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
         target = telegram_target(chat)
         endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
-        destination: dict[str, str | int] = {"chat_id": target.chat_id}
+        destination: dict[str, str | int | bool] = {"chat_id": target.chat_id}
         if target.thread_id:
             destination["message_thread_id"] = target.thread_id
+        if reply_to is not None:
+            destination["reply_to_message_id"] = reply_to
+            destination["allow_sending_without_reply"] = True
         method = "sendRichMessage" if rich else "sendMessage"
         content = (
             {"rich_message": {"html": text}}
@@ -94,7 +98,9 @@ class TelegramBot:
         if not isinstance(data, dict):
             raise TelegramUnavailable()
         if response.is_success and data.get("ok") is True:
-            return
+            result = data.get("result")
+            message_id = result.get("message_id") if isinstance(result, dict) else None
+            return message_id if type(message_id) is int else None
         params = data.get("parameters")
         wait = params.get("retry_after") if isinstance(params, dict) else None
         raise TelegramUnavailable(max(4, wait) if isinstance(wait, int) else 60)

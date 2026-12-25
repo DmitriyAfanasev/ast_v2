@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.infra.models import MailMessage, TelegramOutbox
+from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
 from app.infra.telegram import TelegramBot, TelegramDocumentRejected, TelegramUnavailable
 from app.mail.reports import ReportRow, daily_report
 
@@ -102,7 +102,7 @@ class TelegramReports:
             )
             log.info("Сводка Telegram за %s поставлена в очередь, заявок %s", day, len(rows))
 
-    async def _send_part(self, session: AsyncSession, entry: TelegramOutbox) -> None:
+    async def _send_part(self, session: AsyncSession, entry: TelegramOutbox) -> int | None:
         """Прикладывает сохранённое КП только к первой части уведомления своего ящика."""
         assert entry.parts
         text = entry.parts[0]
@@ -115,14 +115,26 @@ class TelegramReports:
             )
             if pdf:
                 try:
-                    await self.bot.send(self.chat, text, pdf=pdf)
-                    return
+                    return await self.bot.send(self.chat, text, pdf=pdf)
                 except TelegramDocumentRejected:
                     log.warning("Telegram отклонил PDF уведомления %s", entry.id)
             else:
                 log.warning("Нет PDF в истории для уведомления %s", entry.id)
             text += "\nНе удалось прикрепить PDF."
-        await self.bot.send(self.chat, text, rich=entry.report_day is not None)
+        reply_to = None
+        if entry.reply_to_request_id:
+            reply_to = await session.scalar(
+                select(MailFeedback.telegram_message_id).where(
+                    MailFeedback.mailbox == entry.mailbox,
+                    MailFeedback.request_id == entry.reply_to_request_id,
+                )
+            )
+        return await self.bot.send(
+            self.chat,
+            text,
+            rich=entry.report_day is not None,
+            reply_to=reply_to,
+        )
 
     async def deliver(self, now: datetime) -> int:
         """Отправляет одну часть и возвращает паузу до следующей попытки в секундах."""
@@ -142,8 +154,22 @@ class TelegramReports:
             )
             if entry is None or not entry.parts:
                 return 5
+            if entry.reply_to_request_id:
+                parent = await session.scalar(
+                    select(q.id)
+                    .where(
+                        q.mailbox == entry.mailbox,
+                        q.chat_id == entry.chat_id,
+                        q.pdf_message_id == entry.reply_to_request_id,
+                        q.parts.is_not(None),
+                    )
+                    .limit(1)
+                )
+                if parent is not None:
+                    entry.next_attempt = now + timedelta(seconds=15)
+                    return 4
             try:
-                await self._send_part(session, entry)
+                sent_id = await self._send_part(session, entry)
             except TelegramUnavailable as error:
                 entry.next_attempt = now + timedelta(seconds=error.retry_after)
                 log.warning(
@@ -152,6 +178,15 @@ class TelegramReports:
                     error.retry_after,
                 )
                 return min(60, error.retry_after)
+            if entry.pdf_message_id and sent_id is not None:
+                await session.execute(
+                    update(MailFeedback)
+                    .where(
+                        MailFeedback.mailbox == entry.mailbox,
+                        MailFeedback.request_id == entry.pdf_message_id,
+                    )
+                    .values(telegram_message_id=sent_id)
+                )
             if len(entry.parts) > 1:
                 entry.parts = entry.parts[1:]
                 entry.pdf_message_id = None

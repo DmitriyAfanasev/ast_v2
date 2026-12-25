@@ -27,6 +27,7 @@ class TelegramOutbox(Base):
     mailbox: Mapped[str] = mapped_column(Text)
     chat_id: Mapped[str] = mapped_column(Text)
     pdf_message_id: Mapped[str | None] = mapped_column(Text)
+    reply_to_request_id: Mapped[str | None] = mapped_column(Text)
     report_day: Mapped[date | None]
     parts: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     next_attempt: Mapped[datetime] = mapped_column(

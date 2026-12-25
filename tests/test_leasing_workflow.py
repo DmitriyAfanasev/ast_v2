@@ -691,7 +691,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
                 return offers[key].model_copy(update={"price": Decimal(price)})
             if change == "vat" and key == "5":
                 return offers[key].model_copy(
-                    update={"extra": {"attributes": {"Продажа с НДС": "Да"}}},
+                    update={"description_original": "Цена с НДС"},
                 )
         seen.add(key)
         return offers[key]
@@ -797,8 +797,10 @@ async def test_refresh_does_not_restore_missing_evidence(
     removed: str,
 ) -> None:
     """Старые сведения не подтверждают НДС, оснащение или обложку."""
-    fortuner.extra["attributes"] = {"Продажа с НДС": "Да"}
-    fresh = fortuner.model_copy(update={"extra": {}} if removed == "vat" else {removed: []})
+    fortuner.description_original = "Цена с НДС"
+    fresh = fortuner.model_copy(
+        update={"description_original": ""} if removed == "vat" else {removed: []},
+    )
     provider = AsyncMock()
     provider.search.return_value = [fortuner]
     provider.get_listing.side_effect = [fortuner, fresh]

@@ -56,7 +56,8 @@ _PRICE = r"(?:цена|цены|стоимость)"
 _INCLUDED_PRICE = re.compile(
     rf"\b{_PRICE}\s+(?:указан[аыо]?\s+)?с\s+(?:полным\s+)?ндс\b"
     rf"|\b{_PRICE}\s+(?:включает|включен|с\s+учетом)\s+(?:полного\s+)?ндс\b"
-    r"|\bндс\s+включен\s+в\s+(?:цену|стоимость)\b",
+    r"|\bндс(?:\s+\d+(?:[,.]\d+)?\s*%)?\s+(?:уже\s+)?включен\s+в\s+"
+    r"(?:указанную\s+)?(?:цену|стоимость|сумму)\b",
     re.IGNORECASE,
 )
 _EXCLUDED_PRICE = re.compile(
@@ -78,11 +79,19 @@ _CONDITIONAL_LISTED_PRICE = re.compile(
     re.IGNORECASE,
 )
 _SALE_WITH_VAT = re.compile(
-    r"^[^\w\n]*продажа(?:[ \t]+от[ \t]+юридического[ \t]+лица)?[ \t]+с[ \t]+"
-    r"(?:полным[ \t]+)?ндс(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$"
-    r"|(?:^[^\w\n]*|\|[ \t]*)в[ \t]+том[ \t]+числе[ \t]+ндс"
+    r"(?:^[^\w\n]*|\|[ \t]*)в[ \t]+том[ \t]+числе[ \t]+ндс"
     r"(?:[ \t]+по[ \t]+ставке)?(?:[ \t]+\d+(?:[,.]\d+)?[ \t]*%)?[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
+)
+_VAT_AMOUNT = re.compile(
+    rf"\b{_PRICE}\s*[:–—-]?\s*(\d{{1,3}}(?:[ \u00a0\u202f]\d{{3}})+|\d{{6,}})"
+    r"\s*(?:₽|руб(?:\.|лей|ля)?)?\s*[—–-]?\s*с\s+(?:полным\s+)?ндс\b"
+    rf"|\b{_PRICE}\s+с\s+(?:полным\s+)?ндс\s*[:–—-]?\s*"
+    r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{6,})"
+    r"|\bндс(?:\s+\d+(?:[,.]\d+)?\s*%)?\s+(?:уже\s+)?включен\s+в\s+"
+    r"(?:указанную\s+)?(?:цену|стоимость|сумму)\s*[:–—-]?\s*"
+    r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{6,})",
+    re.IGNORECASE,
 )
 
 
@@ -103,9 +112,13 @@ def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[Va
             end = min((pos for pos in ends if pos >= 0), default=len(text))
             clause = text[start:end]
             if pattern is _SALE_WITH_VAT:
-                # В самой фразе указано, кто продаёт машину, а не кому доступна цена.
                 clause = f"{text[start : match.start()]} {text[match.end() : end]}"
-            if _QUALIFIED_VAT.search(clause):
+            preceding = text[max(0, start - 60) : start]
+            if _QUALIFIED_VAT.search(clause) or re.search(
+                r"\b(?:возможно|вероятно|предположительно)\s*,\s*$",
+                preceding,
+                re.IGNORECASE,
+            ):
                 return VatStatus.UNKNOWN, ""
             found.append((status, match))
     if not found or len({status for status, _ in found}) != 1:
@@ -247,8 +260,14 @@ def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
 
 
 def listing_vat(listing: CarListing) -> VatStatus:
-    """Берёт явную формулировку цены или непротиворечивую метку площадки о НДС."""
+    """Подтверждает НДС только по явной формулировке о цене этого автомобиля."""
     text = f"{listing.title}\n{listing.description_original}"
+    normalized = text.translate(_VAT_LETTERS)
+    for match in _VAT_AMOUNT.finditer(normalized):
+        value = next(group for group in match.groups() if group is not None)
+        amount = Decimal(re.sub(r"\s", "", value))
+        if amount != listing.price:
+            return VatStatus.UNKNOWN
     attributes = listing.extra.get("attributes")
     label_excluded = False
     label_included = False
@@ -258,7 +277,9 @@ def listing_vat(listing: CarListing) -> VatStatus:
         label_included = bool(re.search(r"\bпродажа\s+с\s+ндс\b", labels))
     if label_included and label_excluded:
         return VatStatus.UNKNOWN
-    price_status, _ = explicit_price_vat(text, has_sale_badge=label_included)
+    price_status, _ = explicit_price_vat(
+        _VAT_AMOUNT.sub("Цена с НДС", normalized), has_sale_badge=label_included,
+    )
     if price_status == VatStatus.INCLUDED:
         return VatStatus.UNKNOWN if label_excluded else price_status
     if price_status == VatStatus.EXCLUDED:
@@ -266,8 +287,6 @@ def listing_vat(listing: CarListing) -> VatStatus:
     # A qualifying or conflicting statement must not be overridden by a badge.
     if re.search(r"\bндс\b", text.translate(_VAT_LETTERS), re.IGNORECASE):
         return VatStatus.UNKNOWN
-    if label_included:
-        return VatStatus.INCLUDED
     if label_excluded:
         return VatStatus.EXCLUDED
     return VatStatus.UNKNOWN

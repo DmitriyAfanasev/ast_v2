@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from html import escape
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,14 +16,17 @@ from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.errors import EntityNotFound, StateConflict
+from app.domain.mail_thread import EmailSearchRequest
 from app.infra.models import (
     MailCursor,
+    MailFeedback,
     MailMessage,
     MailPendingOutgoing,
     MailPendingReadFlag,
     MailPendingSentCopy,
     TelegramOutbox,
 )
+from app.mail.feedback import feedback_due_at
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
@@ -63,6 +67,18 @@ def incoming_fields(message: IncomingMail) -> dict[str, object]:
         "incoming_automated": message.automated,
         "incoming_parse_error": message.parse_error,
     }
+
+
+def feedback_notification(message: IncomingMail) -> list[str]:
+    """Готовит безопасные для Telegram части ответа без цитат предыдущих писем."""
+    body = EmailSearchRequest(message.subject, message.text).current().body
+    header = (
+        "Получили обратную связь по обращению.\n"
+        f"Тема: {escape(message.subject[:100])}\n"
+        f"От: {escape(message.sender[:100])}\n\n"
+    )
+    chunks = [escape(body[index:index + 400]) for index in range(0, len(body), 400)]
+    return [header + chunks[0], *chunks[1:]] if chunks else [header]
 
 
 def ignored_fields(message: IncomingMail) -> dict[str, object]:
@@ -197,13 +213,15 @@ class MailStore:
         if not messages:
             return
         async with self.session.begin():
+            feedback_ids = await self._receive_feedback(messages)
             incoming = [
                 {
                     "mailbox": self.mailbox,
                     "message_id": message.message_id,
                     "uid": message.uid,
                     "validity": validity,
-                    "status": "pending_processing",
+                    "status": "ignored_other" if message.message_id in feedback_ids else "pending_processing",
+                    "category": "other" if message.message_id in feedback_ids else None,
                     **incoming_fields(message),
                     "received_at": message.received_at or datetime.now(UTC),
                     "received_at_source": "imap" if message.received_at else "observed",
@@ -223,6 +241,39 @@ class MailStore:
             )
             if cursor is None:
                 raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
+
+    async def _receive_feedback(self, messages: Sequence[IncomingMail]) -> set[str]:
+        """Связывает ответы с цепочкой КП и ставит уведомления в текущей транзакции."""
+        handled: set[str] = set()
+        for message in messages:
+            if message.sender.strip().casefold() == self.mailbox or is_service_message(
+                message.sender, message.subject, message.automated,
+            ):
+                continue
+            references = message.references.split()
+            if not references:
+                continue
+            entries = (await self.session.scalars(
+                select(MailFeedback).where(
+                    MailFeedback.mailbox == self.mailbox,
+                    or_(MailFeedback.offer_id.in_(references), MailFeedback.followup_id.in_(references)),
+                ).with_for_update(),
+            )).all()
+            for entry in entries:
+                if entry.followup_id and entry.followup_id in references:
+                    handled.add(message.message_id)
+                    if entry.response_id is None:
+                        entry.response_id = message.message_id
+                        if self.reports_chat:
+                            self.session.add(TelegramOutbox(
+                                mailbox=self.mailbox,
+                                chat_id=self.reports_chat,
+                                parts=feedback_notification(message),
+                                reply_to_request_id=entry.request_id,
+                            ))
+                elif entry.state == "pending":
+                    entry.state = "cancelled"
+        return handled
 
     def _missing_content(self, validity: int) -> ColumnElement[bool]:
         """Находит старые записи, очищенные до появления ручного пересмотра."""
@@ -403,8 +454,13 @@ class MailStore:
                 if existing not in ("classification_uncertain", "ignored_other"):
                     raise StateConflict("Тип письма уже определён.")
                 raise StateConflict("Проверьте ящик, отправителя, текст письма и наличие ответа.")
-            if category == MailDecision.OTHER:
-                await self._schedule_read(cursor.validity, uid)
+            await self.session.execute(
+                delete(MailPendingReadFlag).where(
+                    MailPendingReadFlag.mailbox == self.mailbox,
+                    MailPendingReadFlag.validity == cursor.validity,
+                    MailPendingReadFlag.uid == uid,
+                ),
+            )
 
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
@@ -533,7 +589,7 @@ class MailStore:
         search_summary: str = "",
         notification_reason: str | None = None,
     ) -> None:
-        """Завершает обработку письма и при необходимости ставит флаг прочтения."""
+        """Завершает обработку письма, сохраняя статус и уведомление при необходимости."""
         async with self.session.begin():
             values: dict[str, object] = {
                 "status": status,
@@ -558,9 +614,7 @@ class MailStore:
             updated = result.one_or_none()
             if updated is None:
                 return
-            if status == "ignored_other":
-                await self._schedule_read(claim.validity, claim.message.uid)
-            elif status in (NO_OFFER_STATUS, "failed_or_delivery_unknown"):
+            if status in (NO_OFFER_STATUS, "failed_or_delivery_unknown"):
                 message = claim.message
                 self._notify(
                     ReportRow(
@@ -853,6 +907,16 @@ class MailStore:
                 ),
             )
             if (sent := result.one_or_none()) and sent.response_has_pdf:
+                now = datetime.now(UTC)
+                await self.session.execute(
+                    insert(MailFeedback).values(
+                        mailbox=self.mailbox,
+                        request_id=message_id,
+                        offer_id=outgoing_id,
+                        due_at=feedback_due_at(now),
+                        state="pending",
+                    ).on_conflict_do_nothing(),
+                )
                 self._notify(
                     ReportRow(
                         uid,
@@ -904,8 +968,21 @@ class MailStore:
                 )
 
     async def pending_flags(self, validity: int) -> Sequence[RowMapping]:
-        """Возвращает UID писем, ожидающих установки флага прочтения."""
+        """Исключает старые флаги не-заявок и возвращает ожидающие прочтения UID."""
         async with self.session.begin():
+            ignored = select(MailMessage.uid).where(
+                MailMessage.mailbox == MailPendingReadFlag.mailbox,
+                MailMessage.validity == MailPendingReadFlag.validity,
+                MailMessage.uid == MailPendingReadFlag.uid,
+                MailMessage.status == "ignored_other",
+            ).exists()
+            await self.session.execute(
+                delete(MailPendingReadFlag).where(
+                    MailPendingReadFlag.mailbox == self.mailbox,
+                    MailPendingReadFlag.validity == validity,
+                    ignored,
+                ),
+            )
             return (
                 (
                     await self.session.execute(

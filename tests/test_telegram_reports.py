@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 from app.infra.database import create_engine
-from app.infra.models import MailMessage, MailPendingOutgoing
+from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
 from app.infra.telegram import TelegramBot
 from app.mail.models import RESEND_UNCONFIRMED
 from app.mail.reports import ReportRow, daily_report, notification
@@ -190,6 +190,22 @@ def test_sent_notice_includes_partial_search_failure_and_all_recipients() -> Non
     assert len(pages) > 1 and all(len(page) <= 4096 for page in pages)
 
 
+def test_notification_separates_request_search_and_offer() -> None:
+    """Разделяет параметры заявки и предложение вместо одной сплошной строки."""
+    row = ReportRow(
+        1,
+        "Подбор автомобиля",
+        "sent",
+        vehicle="BMW X5",
+        search_summary="Поиск по запросу «BMW X5» • Год выпуска — от 2023 • Цвет — чёрный",
+    )
+    (text,) = notification(row, recipients=("client@example.org",))
+    assert "<b>Обращение</b>\nПодбор автомобиля" in text
+    assert "<b>Параметры поиска</b>\nПоиск по запросу «BMW X5»\n• Год" in text
+    assert "\n\n<b>Предложение</b>\n" in text
+    assert "\n\n<b>Отправлено на</b>\n" in text
+
+
 @pytest.fixture
 async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Изолирует заявки и очередь каждого теста во внешней транзакции PostgreSQL."""
@@ -327,6 +343,53 @@ async def test_unconfirmed_pdf_with_continuation(
         assert reason in texts[-1]
         if reject_pdf:
             assert captions[0] in texts[0] and "Не удалось прикрепить PDF" in texts[0]
+
+
+async def test_feedback_replies_to_sent_offer(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """Уведомление об ответе ссылается на ранее отправленный документ с КП."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Подтверждает документ и обычное сообщение с разными ID."""
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 100 + len(requests)}})
+
+    address = f"{uuid4()}@example.org"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client, sessions() as session:
+        reports = TelegramReports(sessions, TelegramBot(client, SecretStr("fake")), address, "-123", time(17), "Europe/Samara")
+        store = MailStore(session, address, "-123")
+        await store.ensure_cursor()
+        await store.initialize_cursor(1, 0)
+        mail = IncomingMail(1, "to@example.org", "Заявка", "<1@example.org>", "Запрос")
+        await store.ingest(1, [mail])
+        claim = await store.claim_message(1)
+        assert claim
+        await store.queue_reply(claim, b"mail", "КП", PDF)
+        assert await store.claim_outgoing(mail.message_id)
+        await store.sent_outgoing(mail.message_id, 1, 1, "<offer@example.org>", None)
+        async with session.begin():
+            await session.execute(update(MailFeedback).where(
+                MailFeedback.mailbox == address,
+            ).values(followup_id="<followup@example.org>", state="sent"))
+        await store.ingest(1, [IncomingMail(
+            2, "to@example.org", "Re: Заявка", "<response@example.org>", "Спасибо",
+            references="<followup@example.org>",
+        )])
+        async with session.begin():
+            await session.execute(update(TelegramOutbox).where(
+                TelegramOutbox.mailbox == address,
+                TelegramOutbox.pdf_message_id == mail.message_id,
+            ).values(next_attempt=NOW + timedelta(seconds=30)))
+        await reports.deliver(NOW)
+        assert not requests
+        await reports.deliver(NOW + timedelta(seconds=31))
+        await reports.deliver(NOW + timedelta(seconds=31))
+        await reports.deliver(NOW + timedelta(seconds=47))
+        assert len(requests) == 2
+        assert requests[0].url.path.endswith("/sendDocument")
+        payload = json.loads(requests[1].content)
+        assert payload["reply_to_message_id"] == 101
+        assert "Спасибо" in payload["text"]
 
 
 async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[AsyncSession]) -> None:

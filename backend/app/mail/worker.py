@@ -33,6 +33,7 @@ from app.infra.file_cache import managed_cache
 from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
+from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
@@ -587,6 +588,7 @@ async def process_pending(
     ready = asyncio.Event()
     finished = False
     maintenance = asyncio.Event()
+    feedback_ready = asyncio.Event()
 
     async def send_ready() -> None:
         """Последовательно отправляет ответы через выделенную сессию, пока идёт поиск."""
@@ -598,6 +600,9 @@ async def process_pending(
                 if final_pass:
                     return
                 continue
+            if feedback_ready.is_set():
+                feedback_ready.clear()
+                await send_feedback(store.session, mailbox, store.mailbox)
             await send_queued_replies(store, mailbox)
             if maintenance.is_set():
                 maintenance.clear()
@@ -624,12 +629,14 @@ async def process_pending(
             if active and monotonic() >= deadline:
                 async with open_store() as inbox:
                     try:
-                        await _receive_pending(inbox, mailbox, validity)
+                        inbox_drained = await _receive_pending(inbox, mailbox, validity)
                     except (ImapReadError, OSError, imaplib.IMAP4.error) as error:
                         inbox_error = error
                         log.warning("Сбой IMAP во время подбора, повторим при следующем опросе")
                     else:
                         inbox_error = None
+                        if inbox_drained:
+                            feedback_ready.set()
                         maintenance.set()
                         ready.set()
                         for _ in range(concurrency - len(active)):
@@ -646,7 +653,7 @@ async def _receive_pending(
     mailbox: Mailbox,
     expected_validity: int,
     cursor: int | None = None,
-) -> None:
+) -> bool:
     """Принимает письма во время длительного поиска, проверяя поколение ящика до записи."""
     if cursor is None:
         validity, cursor = await store.cursor()
@@ -657,6 +664,7 @@ async def _receive_pending(
         raise StateConflict("IMAP UIDVALIDITY changed; operator must reconcile mailbox state")
     await store.ingest(current, messages)
     log.info("Mail check: cursor UID %s, new messages %s", cursor, len(messages))
+    return len(messages) < 50
 
 
 async def poll(
@@ -678,11 +686,13 @@ async def poll(
     validity = expected_validity
     inbox_error = None
     try:
-        await _receive_pending(store, mailbox, validity, cursor)
+        inbox_drained = await _receive_pending(store, mailbox, validity, cursor)
     except (ImapReadError, OSError, imaplib.IMAP4.abort) as error:
         inbox_error = error
         log.warning("IMAP недоступен, обрабатываем сохранённые заявки без отправки ответов")
     else:
+        if inbox_drained:
+            await send_feedback(store.session, mailbox, store.mailbox)
         await send_queued_replies(store, mailbox)
         await _archive_pending(store, mailbox)
     await process_pending(
@@ -780,6 +790,7 @@ async def main() -> None:
             try:
                 await store.ensure_cursor()
                 await store.recover_sending()
+                await recover_feedback(store.session, store.mailbox)
                 validity, _ = await store.cursor()
                 if validity is not None:
                     await store.recover_processing(validity)

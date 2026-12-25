@@ -103,26 +103,30 @@ def notification(
             reason = None
     else:
         label = "Ошибка обработки заявки"
-    lines = [_short(row.subject) or "Без темы"]
+    lines = ["", f"<b>Обращение</b>\n{_short(row.subject) or 'Без темы'}"]
     if sender:
         lines.append(f"От кого · {_short(sender, 254)}")
-    if row.search_summary:
-        lines.append(_short(row.search_summary, 400))
     if row.vehicle or row.price_rub is not None or row.listing_url:
         lines.extend(
             [
+                "",
+                "<b>Предложение</b>",
                 f"🚗 <b>{_vehicle_link(row)}</b> · {_short(row.listing_city) or '—'}",
                 f"Цена в объявлении · {_price(row.listing_price_rub)}",
                 f"Цена в КП · <b>{_price(row.price_rub)}</b>",
             ],
         )
+    if row.search_summary:
+        summary = re.split(r"\s*•\s*", row.search_summary.strip())
+        lines.extend(["", "<b>Параметры поиска</b>", _short(summary[0], 200)])
+        lines.extend(f"• {_short(item, 200)}" for item in summary[1:] if item.strip())
     if reason:
-        lines.append(_short(reason, 550))
+        lines.extend(["", f"<b>Результат</b>\n{_short(reason, 550)}"])
     failed = [name for name, state in (row.search_providers or {}).items() if state == "failed"]
     if failed:
         lines.append("Сбой поиска · " + _short(", ".join(failed)))
     if success:
-        lines.append("Отправлено на")
+        lines.extend(["", "<b>Отправлено на</b>"])
         lines.extend(f"• <code>{_short(address, 320)}</code>" for address in recipients)
     return _pages(f"<b>{label}</b>", lines, with_pdf)
 

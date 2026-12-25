@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
-from app.infra.models import MailMessage, MailPendingOutgoing
+from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
+from app.mail.feedback import send_feedback
 from app.mail.store import MailStore
 from app.mail.worker import send_queued_replies
 from app.services.mailbox import (
@@ -19,7 +20,7 @@ from app.services.mailbox import (
     PartialDeliveryError,
     RetryableSendError,
 )
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 ORIGINAL = "<request@example.org>"
@@ -122,6 +123,52 @@ async def make_due(store: MailStore) -> None:
             .where(MailPendingOutgoing.mailbox == store.mailbox)
             .values(next_attempt=func.now()),
         )
+
+
+async def test_feedback_lifecycle(queued: MailStore) -> None:
+    """После отправки КП напоминание и ответ сохраняются один раз и уведомляют чат."""
+    queued.reports_chat = "feedback-chat"
+    assert await queued.claim_outgoing(ORIGINAL)
+    await queued.sent_outgoing(ORIGINAL, 1, VALIDITY, REPLY, None)
+    async with queued.session.begin():
+        await queued.session.execute(
+            update(MailFeedback).where(MailFeedback.mailbox == queued.mailbox).values(
+                due_at=func.now(),
+            ),
+        )
+    mailbox = Mailbox(MailSettings(queued.mailbox, "test"))
+    mailbox.send_prepared = Mock()  # type: ignore[method-assign]
+    await send_feedback(queued.session, mailbox, queued.mailbox)
+    async with queued.session.begin():
+        feedback = await queued.session.get(MailFeedback, (queued.mailbox, ORIGINAL))
+        assert feedback and feedback.state == "sent" and feedback.followup_id
+        followup_id = feedback.followup_id
+    response = IncomingMail(
+        2, "to@example.org", "Re: КП", "<feedback@example.org>", "Подходит & спасибо",
+        references=followup_id,
+    )
+    await queued.ingest(VALIDITY, [response])
+    await queued.ingest(VALIDITY, [response])
+    async with queued.session.begin():
+        feedback = await queued.session.get(MailFeedback, (queued.mailbox, ORIGINAL))
+        assert feedback and feedback.response_id == response.message_id
+        notices = (await queued.session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.mailbox == queued.mailbox),
+        )).all()
+        assert sum("Подходит &amp; спасибо" in (part or "") for n in notices for part in n.parts or []) == 1
+
+
+async def test_answer_to_offer_cancels_feedback(queued: MailStore) -> None:
+    """Ответ на КП до напоминания отменяет его до отправки."""
+    assert await queued.claim_outgoing(ORIGINAL)
+    await queued.sent_outgoing(ORIGINAL, 1, VALIDITY, REPLY, None)
+    await queued.ingest(VALIDITY, [IncomingMail(
+        2, "to@example.org", "Re: КП", "<answer@example.org>", "Спасибо",
+        references=REPLY,
+    )])
+    async with queued.session.begin():
+        feedback = await queued.session.get(MailFeedback, (queued.mailbox, ORIGINAL))
+        assert feedback and feedback.state == "cancelled"
 
 
 async def test_restart_and_imap_failure_do_not_duplicate_sent_reply(queued: MailStore) -> None:

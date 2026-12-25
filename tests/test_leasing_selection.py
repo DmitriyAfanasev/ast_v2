@@ -95,6 +95,19 @@ def test_price_and_unknown_vat() -> None:
     [
         ("Цeна укaзанa c НДС 22%", VatStatus.INCLUDED, "Цeна укaзанa c НДС"),
         ("Цeна укaзанa бeз HДC", VatStatus.EXCLUDED, "Цeна укaзанa бeз HДC"),
+        (
+            "НДС 22% включен в стоимость автомобиля",
+            VatStatus.INCLUDED,
+            "НДС 22% включен в стоимость",
+        ),
+        ("Полный НДС уже включён в цену", VatStatus.INCLUDED, "НДС уже включён в цену"),
+        (
+            "НДС уже включен в указанную сумму",
+            VatStatus.INCLUDED,
+            "НДС уже включен в указанную сумму",
+        ),
+        ("Возможна продажа с НДС", VatStatus.UNKNOWN, ""),
+        ("Возможно, НДС включен в стоимость", VatStatus.UNKNOWN, ""),
         ("Вoзможна цeна c НДС", VatStatus.UNKNOWN, ""),
         ("Цена с НДС. Цeна бeз HДC по запросу", VatStatus.UNKNOWN, ""),
     ],
@@ -105,19 +118,53 @@ def test_vat_with_mixed_alphabets(text: str, expected: VatStatus, quote: str) ->
 
 
 def test_vat_label_in_listing_attributes() -> None:
+    """Одна метка продажи с НДС не подтверждает включение налога в цену."""
     listing = candidate(1, 8_990_000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"extra": {"attributes": {"Продажа с НДС": "Возможен вычет"}}}
     )
-    assert listing_vat(listing) == VatStatus.INCLUDED
+    assert listing_vat(listing) == VatStatus.UNKNOWN
     assert final_price(
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
         Decimal(200_000),
-    ) == Decimal(9_190_000)
+    ) == Decimal(11_211_800)
     assert (
         listing_vat(listing.model_copy(update={"description_original": "без НДС"}))
         == VatStatus.UNKNOWN
     )
+    assert listing_vat(
+        listing.model_copy(update={"description_original": "Доступна продажа с НДС"}),
+    ) == VatStatus.UNKNOWN
+
+
+def test_camry_badge_alone_adds_vat_to_price_and_markup() -> None:
+    """Для метки без подтверждения НДС добавляет налог по согласованному правилу."""
+    listing = candidate(1, 3_999_900, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={"extra": {"attributes": {"Продажа с НДС": "Возможен вычет"}}},
+    )
+    result = final_price(
+        LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
+        Decimal("0.22"),
+        Decimal(200_000),
+    )
+    assert result == Decimal("5123878.00")
+
+
+def test_vat_amount_conflicting_with_listing_price_is_unknown() -> None:
+    """Не относит отдельную цену с НДС к другой сумме в шапке объявления."""
+    listing = candidate(1, 12_600_000, 0, VatStatus.UNKNOWN).listing.model_copy(
+        update={
+                "description_original": "Цена: 15 372 000 ₽ с НДС.",
+            "extra": {"attributes": {"Продажа с НДС": "Возможен вычет"}},
+        },
+    )
+    assert listing_vat(listing) == VatStatus.UNKNOWN
+    updated = listing.model_copy(update={"price": Decimal(15_372_000)})
+    assert listing_vat(updated) == VatStatus.INCLUDED
+    updated = listing.model_copy(update={
+        "description_original": "Полный НДС включён в цену 15 372 000 рублей.",
+    })
+    assert listing_vat(updated) == VatStatus.UNKNOWN
 
 
 def test_price_explicitly_excludes_vat_with_accounting_wording() -> None:

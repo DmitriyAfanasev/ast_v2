@@ -3,15 +3,22 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
+from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select, update
+import httpx
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
-from app.infra.telegram import TelegramBot, TelegramDocumentRejected, TelegramUnavailable
+from app.infra.telegram import (
+    TelegramBot,
+    TelegramDocumentRejected,
+    TelegramUnavailable,
+    telegram_target,
+)
 from app.mail.reports import ReportRow, daily_report
 
 log = logging.getLogger(__name__)
@@ -115,7 +122,7 @@ class TelegramReports:
             )
             if pdf:
                 try:
-                    return await self.bot.send(self.chat, text, pdf=pdf)
+                    return await self.bot.send(self.chat, text, pdf=pdf, claim_button=True)
                 except TelegramDocumentRejected:
                     log.warning("Telegram отклонил PDF уведомления %s", entry.id)
             else:
@@ -134,6 +141,7 @@ class TelegramReports:
             text,
             rich=entry.report_day is not None,
             reply_to=reply_to,
+            claim_button=entry.pdf_message_id is not None,
         )
 
     async def deliver(self, now: datetime) -> int:
@@ -196,6 +204,155 @@ class TelegramReports:
                 await session.delete(entry)
             log.info("Отправлено сообщение Telegram %s", entry.id)
             return 4
+
+    async def handle_claim(self, callback: dict[str, object]) -> None:
+        """Атомарно закрепляет заявку и сообщает результат нажатия в Telegram."""
+        message = callback.get("message")
+        user = callback.get("from")
+        callback_id = callback.get("id")
+        if (
+            not isinstance(message, dict)
+            or not isinstance(user, dict)
+            or not isinstance(callback_id, str)
+        ):
+            return
+        chat = message.get("chat")
+        if not isinstance(chat, dict):
+            return
+        target = telegram_target(self.chat)
+        chat_id = chat.get("id")
+        username = chat.get("username")
+        if str(chat_id) != target.chat_id and (
+            not isinstance(username, str) or "@" + username.casefold() != target.chat_id.casefold()
+        ):
+            return
+        if target.thread_id is not None and message.get("message_thread_id") != target.thread_id:
+            return
+        message_id, user_id = message.get("message_id"), user.get("id")
+        if type(message_id) is not int or type(user_id) is not int or user.get("is_bot") is True:
+            return
+        name_parts = [user.get("first_name"), user.get("last_name")]
+        name = " ".join(part for part in name_parts if isinstance(part, str)).strip()[:200]
+        username = user.get("username")
+        if isinstance(username, str) and username:
+            name = f"{name} (@{username})".strip()
+        name = name or f"ID {user_id}"
+        async with self.sessions.begin() as session:
+            feedback = await session.scalar(
+                select(MailFeedback)
+                .where(
+                    MailFeedback.mailbox == self.mailbox,
+                    MailFeedback.telegram_message_id == message_id,
+                )
+                .with_for_update()
+            )
+            if feedback is None:
+                result = "Заявка не найдена."
+            elif feedback.assignee_telegram_id is None:
+                feedback.assignee_telegram_id = user_id
+                feedback.assignee_name = name
+                feedback.assigned_at = datetime.now(UTC)
+                result = "Заявка закреплена за вами."
+            elif feedback.assignee_telegram_id == user_id:
+                result = "Вы уже взяли эту заявку в работу."
+            else:
+                result = f"Заявка уже в работе: {feedback.assignee_name}."
+            owner = feedback.assignee_name if feedback else None
+            assigned_at = feedback.assigned_at if feedback else None
+        if owner and assigned_at:
+            zone: tzinfo
+            try:
+                zone = ZoneInfo(self.timezone)
+            except (ValueError, ZoneInfoNotFoundError):
+                zone = UTC
+            owner = f"{owner[:34]} · {assigned_at.astimezone(zone):%d.%m.%Y %H:%M}"
+        endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"
+        await self.bot.client.post(
+            f"{endpoint}/answerCallbackQuery",
+            json={
+                "callback_query_id": callback_id,
+                "text": result,
+                "show_alert": True,
+            },
+        )
+        if owner:
+            await self.bot.client.post(
+                f"{endpoint}/editMessageReplyMarkup",
+                json={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reply_markup": {
+                        "inline_keyboard": [
+                            [
+                                {
+                                    "text": f"В работе: {owner}"[:64],
+                                    "callback_data": "claim",
+                                }
+                            ]
+                        ]
+                    },
+                },
+            )
+
+    async def poll_claims(self) -> None:
+        """Принимает нажатия одним процессом на токен, пока доступна блокировка БД."""
+        if not self.chat:
+            return
+        endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"
+        async with self.sessions() as lock_session:
+            key = (
+                "ast-telegram-updates:"
+                + sha256(self.bot.token.get_secret_value().encode()).hexdigest()
+            )
+            while True:
+                locked = False
+                try:
+                    locked = (
+                        await lock_session.scalar(
+                            select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
+                        )
+                    ) is True
+                    if not locked:
+                        await asyncio.sleep(15)
+                        continue
+                    offset = 0
+                    while True:
+                        await lock_session.execute(select(1))
+                        response = await self.bot.client.post(
+                            f"{endpoint}/getUpdates",
+                            json={
+                                "offset": offset,
+                                "timeout": 20,
+                                "allowed_updates": ["callback_query"],
+                            },
+                            timeout=30,
+                        )
+                        response.raise_for_status()
+                        payload = response.json()
+                        if not isinstance(payload, dict) or payload.get("ok") is not True:
+                            raise TelegramUnavailable()
+                        for item in payload.get("result", []):
+                            if not isinstance(item, dict) or type(item.get("update_id")) is not int:
+                                continue
+                            callback = item.get("callback_query")
+                            if isinstance(callback, dict) and callback.get("data") == "claim":
+                                await self.handle_claim(callback)
+                            offset = item["update_id"] + 1
+                except asyncio.CancelledError:
+                    raise
+                except httpx.HTTPError:
+                    log.warning("Не удалось получить или подтвердить действие Telegram")
+                    await asyncio.sleep(15)
+                except Exception:
+                    log.exception("Сбой при обработке действий Telegram")
+                    await asyncio.sleep(15)
+                finally:
+                    await lock_session.rollback()
+                    if locked:
+                        await lock_session.execute(
+                            select(func.pg_advisory_unlock(func.hashtextextended(key, 0)))
+                        )
+                        await lock_session.commit()
 
     async def run(self) -> None:
         """Обрабатывает уведомления независимо от долгого поиска и сбоев почтового ящика."""

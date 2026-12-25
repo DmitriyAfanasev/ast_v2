@@ -484,3 +484,72 @@ async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[Asyn
         await reports.deliver(tomorrow + timedelta(seconds=5))
         assert "Вчера после сводки" in messages[3]
         assert "BMW X2" in messages[3] and "BMW X4" not in messages[3]
+
+
+async def test_offer_claim_button_is_sent_with_pdf() -> None:
+    """При отправке КП кнопка закрепления входит в сообщение с PDF."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Проверяет разметку кнопки в multipart-запросе."""
+        header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+        message = BytesParser(policy=policy.default).parsebytes(header + request.content)
+        fields = {
+            part.get_param("name", header="content-disposition"): part
+            for part in message.iter_parts()
+        }
+        markup = json.loads(fields["reply_markup"].get_payload(decode=True))
+        assert markup["inline_keyboard"][0][0]["callback_data"] == "claim"
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        await TelegramBot(client, SecretStr("fake")).send("-123", "КП", pdf=PDF, claim_button=True)
+
+
+async def test_claim_keeps_first_employee(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Первый сотрудник остаётся ответственным при повторном и чужом нажатиях."""
+    address = f"{uuid4()}@example.org"
+    async with sessions.begin() as session:
+        session.add(
+            MailFeedback(
+                mailbox=address,
+                request_id="request",
+                offer_id="offer",
+                due_at=NOW,
+                state="pending",
+                telegram_message_id=42,
+            )
+        )
+    answers: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Сохраняет ответы на нажатия кнопки."""
+        if request.url.path.endswith("/answerCallbackQuery"):
+            answers.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        reports = TelegramReports(
+            sessions,
+            TelegramBot(client, SecretStr("fake")),
+            address,
+            "-123",
+            time(17),
+            "Europe/Samara",
+        )
+        for user_id in (1, 1, 2):
+            await reports.handle_claim(
+                {
+                    "id": str(user_id),
+                    "from": {"id": user_id, "first_name": f"Сотрудник {user_id}"},
+                    "message": {"message_id": 42, "chat": {"id": -123}},
+                }
+            )
+    async with sessions() as session:
+        feedback = await session.get(MailFeedback, (address, "request"))
+        assert feedback is not None
+        assert feedback.assignee_telegram_id == 1
+    assert "закреплена" in answers[0]
+    assert "уже взяли" in answers[1]
+    assert "Сотрудник 1" in answers[2]

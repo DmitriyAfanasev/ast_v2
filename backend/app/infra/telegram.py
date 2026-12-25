@@ -1,5 +1,6 @@
 """Доставка сообщений внутренней группы через Telegram Bot API."""
 
+import json
 import re
 from dataclasses import dataclass
 
@@ -61,6 +62,7 @@ class TelegramBot:
         rich: bool = False,
         pdf: bytes | None = None,
         reply_to: int | None = None,
+        claim_button: bool = False,
     ) -> int | None:
         """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
         target = telegram_target(chat)
@@ -71,6 +73,7 @@ class TelegramBot:
         if reply_to is not None:
             destination["reply_to_message_id"] = reply_to
             destination["allow_sending_without_reply"] = True
+        keyboard = {"inline_keyboard": [[{"text": "Взять в работу", "callback_data": "claim"}]]}
         method = "sendRichMessage" if rich else "sendMessage"
         content = (
             {"rich_message": {"html": text}}
@@ -81,7 +84,12 @@ class TelegramBot:
             if pdf:
                 response = await self.client.post(
                     f"{endpoint}/sendDocument",
-                    data={**destination, "parse_mode": "HTML", "caption": text},
+                    data={
+                        **destination,
+                        "parse_mode": "HTML",
+                        "caption": text,
+                        **({"reply_markup": json.dumps(keyboard)} if claim_button else {}),
+                    },
                     files={"document": ("offer.pdf", pdf, "application/pdf")},
                     timeout=45,
                 )
@@ -90,7 +98,11 @@ class TelegramBot:
             else:
                 response = await self.client.post(
                     f"{endpoint}/{method}",
-                    json={**destination, **content},
+                    json={
+                        **destination,
+                        **content,
+                        **({"reply_markup": keyboard} if claim_button else {}),
+                    },
                 )
             data = response.json()
         except (httpx.HTTPError, ValueError) as error:

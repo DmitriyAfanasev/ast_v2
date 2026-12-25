@@ -786,7 +786,10 @@ async def main() -> None:
             ):
                 raise StateConflict("Для этого почтового ящика уже запущен воркер PostgreSQL")
             reports = await container.get(TelegramReports)
-            background = [asyncio.create_task(reports.run())]
+            background = [
+                asyncio.create_task(reports.run()),
+                asyncio.create_task(reports.poll_claims()),
+            ]
             try:
                 await store.ensure_cursor()
                 await store.recover_sending()

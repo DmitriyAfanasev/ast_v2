@@ -1,0 +1,147 @@
+.landing-header {
+  position: absolute;
+  inset: 0 0 auto;
+  color: white;
+  background: linear-gradient(#07111ed9, #07111e88);
+  border-color: #ffffff30;
+}
+
+.landing-header nav { gap: clamp(20px, 3vw, 46px); font-size: 14px; font-weight: 700; }
+.landing-header nav a:hover { color: #ffad79; }
+.landing-header .button.light {
+  color: white;
+  background: #10192666;
+  border-color: #ffffff80;
+  border-radius: 10px;
+  padding: 11px 20px;
+}
+.landing-header .logo { font-size: 21px; letter-spacing: -.04em; }
+.landing { background: #f5f7fa; color: #132031; }
+.landing :focus-visible, .landing-header :focus-visible { outline: 3px solid #ff8947; outline-offset: 4px; }
+.landing h2 { font-size: clamp(30px, 3.2vw, 42px); letter-spacing: -.045em; text-wrap: balance; }
+.landing .button { border-radius: 11px; font-weight: 800; min-height: 52px; padding-inline: 22px; }
+.landing .button.dark:hover { background: #30455f; }
+.landing .small { font-size: 13px; }
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-transform: uppercase;
+  letter-spacing: .13em;
+  font-size: 12px;
+  font-weight: 800;
+  color: #ae4314;
+  margin-bottom: 14px;
+}
+.eyebrow::before { content: ''; width: 30px; height: 2px; background: #ff8038; }
+.hero {
+  background:
+    linear-gradient(90deg, #081321fb, #081321de 30%, #08132136 65%, transparent),
+    linear-gradient(0deg, #06101e88, transparent 40%),
+    url('/auto-business-hero.png') center 53% / cover;
+  color: white;
+  padding: clamp(150px, 12vw, 205px) 0 clamp(80px, 8vw, 150px);
+}
+.hero .eyebrow { color: #ffe2cc; margin-bottom: 23px; }
+.hero h1 {
+  margin: 0 0 24px;
+  font-size: clamp(62px, 6vw, 88px);
+  letter-spacing: -.055em;
+  line-height: 1.04;
+  font-weight: 800;
+}
+.hero h1 span { color: #ff813a; }
+.hero-description { max-width: 430px; font-size: 18px; color: #e2e8ef; margin-bottom: 34px; }
+.hero-actions { display: flex; gap: 12px; }
+.hero .orange { background: #ff843e; color: #101927; }
+.hero .orange:hover { background: #ffa166; }
+.hero .outline { border-color: #ffffff66; background: #10192680; }
+.hero .outline:hover { background: #28384a; }
+.features { padding: clamp(46px, 5vw, 80px) 0; }
+.feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 32px; }
+.feature-grid article, .demo-card {
+  background: white;
+  border: 1px solid #e1e6ed;
+  border-radius: 18px;
+  padding: clamp(20px, 2.2vw, 32px);
+  box-shadow: 0 6px 24px #17263c06;
+}
+.feature-symbol {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #758398;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 24px;
+}
+.feature-symbol svg { color: #ba4512; background: #fff0e6; border-radius: 14px; padding: 11px; width: 48px; height: 48px; }
+.feature-grid h3 { font-size: 21px; letter-spacing: -.03em; }
+.feature-grid p, .audience p, .step-content p, .demo-intro { color: #526170; }
+.feature-grid p { margin: 0; font-size: 15px; }
+
+.demo { background: white; border-block: 1px solid #dce2e9; padding: 58px 0 54px; }
+.section-heading { display: flex; justify-content: space-between; align-items: end; }
+.muted { color: #657080; }
+.role-tabs { display: flex; gap: 8px; margin: 10px 0 16px; }
+.role-tabs button { border: 1px solid #dce2e9; background: #f5f7fa; border-radius: 10px; padding: 9px 16px; font-size: 13px; box-shadow: 0 2px 3px #00000012; }
+.role-tabs button.active { background: #182232; color: white; border-color: #182232; }
+.demo-intro { max-width: 720px; }
+.step-tabs { display: grid; grid-template-columns: repeat(4,1fr); border-bottom: 1px solid #dce2e9; margin-top: 32px; }
+.step-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: #657080; padding: 18px 4px; font-size: 14px; }
+.step-tabs button[aria-selected=true] { border-color: #b84417; color: #b84417; }
+.step-content { display: grid; grid-template-columns: 1fr 1.1fr; gap: 45px; padding: 32px 0; min-height: 295px; }
+.step-content h3 { font-size: 24px; }
+.step-content .eyebrow { color: #b84417; }
+.step-content .small { margin-top: 20px; }
+.listing { border-top: 1px solid #dce2e9; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 0; }
+.listing small { display: block; color: #657080; font-size: 12px; margin-top: 4px; }
+.listing-foot { border-block: 1px solid #dce2e9; padding: 12px 0; margin: 0!important; }
+.demo-bottom { border-top: 1px solid #dce2e9; padding-top: 24px; display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+.demo-card p { font-size: 14px; }
+.calculator label { display: block; margin: 10px 0; font-size: 14px; }
+.calculator input,.calculator select { margin-top: 8px; }
+.audience { padding: 60px 0; }
+.audience-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 60px; }
+.audience-grid>div+div h3:not(:first-child) { margin-top: 30px; }
+.demo-card { background: #f5f7fa; }
+.step-tabs button, .role-tabs button { font-weight: 700; }
+.step-tabs button:hover, .role-tabs button:not(.active):hover { background: #fff4ed; }
+.listing strong { white-space: nowrap; }
+.landing .calculator :is(input, select) { border-radius: 9px; }
+
+@media (max-width: 900px) {
+  .hero { background-position: 40% center; }
+  .hero-description { max-width: 365px; }
+  .feature-grid { gap: 12px; }
+  .step-content, .audience-grid { gap: 24px; }
+}
+@media (max-width: 760px) {
+  .landing-header { height: 66px; }
+  .landing-header .logo { font-size: 17px; }
+  .landing-header nav a:not(.button) { display: none; }
+  .landing-header .button.light { padding: 9px 13px; }
+  .hero {
+    padding: 110px 0 54vw;
+    background:
+      linear-gradient(#0b1624 0%, #0b1624 29%, transparent 58%) bottom / 100% 78vw no-repeat,
+      #0b1624 url('/auto-business-hero.png') right bottom / auto 78vw no-repeat;
+  }
+  .hero h1 { font-size: clamp(43px, 12vw, 64px); }
+  .hero .eyebrow { font-size: 10px; margin-bottom: 18px; }
+  .hero-description { font-size: 16px; max-width: 440px; margin-bottom: 24px; }
+  .hero-actions { flex-wrap: wrap; }
+  .hero-actions .button { flex: 1 1 195px; padding-inline: 10px; }
+  .feature-grid, .audience-grid, .step-content { grid-template-columns: 1fr; }
+  .feature-symbol { margin-bottom: 14px; }
+  .section-heading { display: block; }
+  .step-content { min-height: 0; }
+  .step-tabs { grid-template-columns: 1fr 1fr; margin-top: 16px; }
+  .step-tabs button { padding: 12px 4px; }
+  .demo-bottom { flex-direction: column; align-items: stretch; gap: 16px; }
+  .listing { font-size: 14px; flex-wrap: wrap; }
+  .role-tabs button { padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto; }
+}

@@ -46,12 +46,17 @@ function Header({ user, isAuth, onLogout }: HeaderProps) {
     );
   }
   return (
-    <header>
+    <header className={path === '/' ? 'landing-header' : undefined}>
       <div className="container header">
         <a className="logo" href="/">Автоподбор<span>.ИИ</span></a>
         <nav aria-label="Навигация">
+          {path === '/' && <>
+            <a href="#features">Возможности</a>
+            <a href="#demo">Как это работает</a>
+            <a href="#access">Регистрация</a>
+          </>}
           {isAuth ? <a className="button light" href="/">На главную</a>
-            : <a className="button light" href="/auth">Войти　→</a>}
+            : <a className="button light" href="/auth">Войти <Icon name="arrow"/></a>}
         </nav>
       </div>
     </header>

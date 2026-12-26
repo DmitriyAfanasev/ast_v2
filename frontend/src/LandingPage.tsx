@@ -1,23 +1,25 @@
 import Demo from './Demo';
+import Icon from './WorkspaceIcon';
 import './entry.css';
+import './landing.css';
 
 const features = [
   {
-    icon: '⌕',
-    title: 'Видеть рынок',
-    description: 'Сравнивайте найденные цены и источники. Начинайте с машин в России; объявления и подтверждённое наличие показаны отдельно.',
+    icon: 'search',
+    title: 'Поиск по рынку',
+    description: 'Вставьте ссылку или опишите автомобиль. Сравните цены в объявлениях и проверьте наличие у продавца.',
   },
   {
-    icon: '▦',
-    title: 'Не терять маржу',
-    description: 'Учитывайте затраты и услуги подбора до отправки цены клиенту. НДС 16–22% — сразу в итоговом расчёте.',
+    icon: 'price',
+    title: 'Расчёт с НДС',
+    description: 'Учтите расходы, стоимость подбора и ставку НДС. Проверьте итоговую цену перед отправкой клиенту.',
   },
   {
-    icon: '♧',
-    title: 'Доводить до предложения',
-    description: 'Подготовьте КП в JPEG с прозрачной структурой стоимости — для следующего разговора с клиентом.',
+    icon: 'document',
+    title: 'Готовое предложение',
+    description: 'Скачайте КП в формате JPEG с логотипом компании или без него и отправьте клиенту в мессенджере.',
   },
-];
+] as const;
 
 const benefits = [
   '25 запросов на КП в день',
@@ -29,15 +31,13 @@ function Hero() {
   return (
     <section className="hero">
       <div className="container hero-content">
-        <p>ДЛЯ ЛИЗИНГА И АВТОБИЗНЕСА</p>
-        <h1>Автоподбор ИИ</h1>
-        <h2>От запроса клиента —<br/> к предложению с НДС.</h2>
-        <p className="hero-description">Найдите автомобиль, сравните цены, проверьте наличие и подготовьте КП. Меньше разрозненных объявлений — больше внимания сделке.</p>
+        <p className="eyebrow">Для лизинга и автобизнеса</p>
+        <h1>Подбор авто<br/>для бизнеса<span>.</span></h1>
+        <p className="hero-description">Сравните цены на автомобили, рассчитайте стоимость с НДС и подготовьте коммерческое предложение для клиента.</p>
         <div className="hero-actions">
-          <a className="button orange" href="#access">Получить доступ　→</a>
-          <a className="button outline" href="#demo">▷　Посмотреть пример</a>
+          <a className="button orange" href="#access">Получить доступ <Icon name="arrow"/></a>
+          <a className="button outline" href="#demo"><Icon name="play"/>Посмотреть пример</a>
         </div>
-        <p className="small">Регистрация на сайте · Без собственных ключей ИИ</p>
       </div>
     </section>
   );
@@ -45,14 +45,14 @@ function Hero() {
 
 function Features() {
   return (
-    <section className="features">
+    <section className="features" id="features">
       <div className="container">
-        <p className="eyebrow">ВАША РАБОТА — СДЕЛКА, А НЕ СБОР ВКЛАДОК</p>
-        <h2>Дайте клиенту аргументированное предложение,<br/> а не просто ссылку.</h2>
+        <p className="eyebrow">Возможности</p>
+        <h2>От запроса до предложения</h2>
         <div className="feature-grid">
-          {features.map(({ icon, title, description }) => (
+          {features.map(({ icon, title, description }, index) => (
             <article key={title}>
-              <span className="icon">{icon}</span>
+              <div className="feature-symbol" aria-hidden="true"><Icon name={icon}/>0{index + 1}</div>
               <h3>{title}</h3>
               <p>{description}</p>
             </article>
@@ -95,7 +95,7 @@ function Access() {
       <div className="container access-panel">
         <div>
           <h2 id="access-title">Создайте первое КП</h2>
-          <p>Зарегистрируйтесь, чтобы подобрать автомобиль и&nbsp;подготовить предложение с&nbsp;НДС.</p>
+          <p>Зарегистрируйтесь, чтобы подобрать автомобиль и&nbsp;подготовить предложение с&nbsp;НДС. Собственные ключи ИИ не нужны.</p>
         </div>
         <div className="access-actions">
           <a className="entry-primary" href="/auth?mode=register">
@@ -110,7 +110,7 @@ function Access() {
 
 export default function LandingPage() {
   return (
-    <main>
+    <main className="landing">
       <Hero/>
       <Features/>
       <Demo/>

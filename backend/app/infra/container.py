@@ -10,7 +10,7 @@ from app.accounts.management import ManagedAccounts
 from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
 from app.accounts.registration import Registration
-from app.core.config import Settings, get_settings
+from app.core.config import OfferPricing, Settings, get_settings
 from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
 from app.infra.database import create_engine
@@ -124,6 +124,11 @@ class ApplicationProvider(Provider):
     def settings(self) -> Settings:
         """Возвращает общие настройки приложения."""
         return get_settings()
+
+    @provide(scope=Scope.APP)
+    def offer_pricing(self) -> OfferPricing:
+        """Загружает единые правила расчёта почтовых и веб-предложений."""
+        return OfferPricing()
 
     @provide(scope=Scope.APP)
     def files(self) -> LocalFiles:

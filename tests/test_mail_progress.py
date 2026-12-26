@@ -8,6 +8,7 @@ import httpx
 import pytest
 from app.api.schemas.mail import MailHistoryItem, MailHistoryResponse
 from app.core.config import Settings
+from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.models import MailCursor, MailMessage
 from app.mail.history import history
@@ -120,7 +121,7 @@ async def test_parallel_provider_search_reports_each_completion(
             "Текст",
             Settings(enabled_providers="auto_ru,drom"),
             Decimal(0),
-            Decimal(200_000),
+            Markup(Decimal(200_000), Decimal(0)),
             report_progress=report,
             provider_factory=providers.__getitem__,
         ),

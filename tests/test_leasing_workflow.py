@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.core.config import Settings
+from app.domain.markup import Markup
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -13,6 +14,9 @@ from app.services.leasing_selection import VatStatus
 from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
 from app.services.offer_cards import _analysis_batches
 from app.services.photo_review import ReviewedPhotos
+
+FIXED_MARKUP = Markup(Decimal(200_000), Decimal(0))
+NO_MARKUP = Markup(Decimal(0), Decimal(0))
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
 
@@ -28,7 +32,7 @@ def test_complete_match_after_first_thirty_is_prioritized_without_dropping_unkno
     ]
     listings.append(CarListing(external_id="partial", color=None, power_hp=250, **base))
     listings.append(CarListing(external_id="match", color="black", power_hp=250, **base))
-    batches = _analysis_batches(listings, filters, Decimal(0), Decimal(0))
+    batches = _analysis_batches(listings, filters, Decimal(0), NO_MARKUP)
     ranked = [listing for batch, _ in batches for listing in batch]
     assert ranked[0].external_id == "match"
     assert Counter(item.external_id for item in ranked) == Counter(
@@ -53,7 +57,7 @@ def test_cheaper_incomplete_summary_is_checked_for_requested_trim() -> None:
             **base,
         ),
     ]
-    first_batch, _ = next(_analysis_batches(listings, filters, Decimal(0), Decimal(0)))
+    first_batch, _ = next(_analysis_batches(listings, filters, Decimal(0), NO_MARKUP))
     assert first_batch[0].external_id == "cheap"
 
 
@@ -133,7 +137,7 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
             "Audi A8",
             Settings(enabled_providers="auto_ru"),
             Decimal("0.22"),
-            Decimal(200000),
+            FIXED_MARKUP,
         )
 
     if missing_cheapest == "all":
@@ -218,7 +222,7 @@ async def test_shortlist_uses_five_cheapest_across_sources_and_ignores_recency(
         lambda candidate, total, images: candidate.listing.source.encode(),
     )
     offer = await prepare_offer(
-        "текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), Decimal(0)
+        "текст", Settings(enabled_providers="auto_ru,drom"), Decimal("0.22"), NO_MARKUP
     )
     assert offer is not None and offer.pdf == b"auto_ru"
     assert len(analyzed) <= 11
@@ -297,7 +301,7 @@ async def test_new_car_mileage_limit(
         "текст",
         Settings(enabled_providers="auto_ru"),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
     )
     queries = [call.args[0] for call in provider.search.await_args_list]
     limit = min(10_000, requested) if requested is not None else 1_000
@@ -427,7 +431,7 @@ async def test_offer_expands_search_before_changing_year(
         "Чёрная Toyota Fortuner Luxury 2026 на белом",
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        NO_MARKUP,
     )
     expected = {"initial": exact, "month": exact, "previous": earlier[1]}
     if match == "none":
@@ -505,7 +509,7 @@ async def test_default_mileage_filters_and_refresh_selected_listing(monkeypatch)
         lambda candidate, *args: ",".join(candidate.listing.equipment).encode(),
     )
     offer = await prepare_offer(
-        "text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0)
+        "text", Settings(enabled_providers="auto_ru"), Decimal(0), NO_MARKUP
     )
     assert offer is not None and offer.pdf.decode() == "Климат-контроль"
     filters = calls[0][1]
@@ -576,7 +580,7 @@ async def test_unspecified_year_prefers_cheaper_white_previous_year(
     )
     monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
     offer = await prepare_offer(
-        "Ищу белый лисян 7", Settings(enabled_providers="drom"), Decimal(0), Decimal(0),
+        "Ищу белый лисян 7", Settings(enabled_providers="drom"), Decimal(0), NO_MARKUP,
     )
     expected = "current-white" if current_white else "white"
     assert offer is not None and offer.listing_url == f"https://example.com/{expected}"
@@ -645,15 +649,15 @@ async def test_listing_detail_retries_transient_failure(
     monkeypatch.setattr("app.services.leasing_workflow.asyncio.sleep", no_wait)
     if success:
         offer = await prepare_offer(
-            "text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0)
+            "text", Settings(enabled_providers="drom"), Decimal(0), NO_MARKUP
         )
         assert offer is not None
     elif failure_call == 1:
         with pytest.raises(RuntimeError, match="не удалось загрузить их карточки"):
-            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
+            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), NO_MARKUP)
     else:
         with pytest.raises(RuntimeError):
-            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), Decimal(0))
+            await prepare_offer("text", Settings(enabled_providers="drom"), Decimal(0), NO_MARKUP)
     assert len(calls) == (1 if error == "restricted" and failure_call == 1 else expected_calls)
 
 
@@ -719,7 +723,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         lambda car, total, photos: str(total).encode(),
     )
     offer = await prepare_offer(
-        "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
+        "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), NO_MARKUP,
         provider_factory=lambda name: provider,
     )
     assert offer and offer.listing_url == f"https://example.com/{winner}"
@@ -787,7 +791,7 @@ async def test_all_prices_arrive_before_details_and_drom_refreshes_once(
     )
     async with asyncio.timeout(3):
         offer = await prepare_offer(
-            "Fortuner", Settings(enabled_providers="auto_ru,drom"), Decimal(0), Decimal(0),
+            "Fortuner", Settings(enabled_providers="auto_ru,drom"), Decimal(0), NO_MARKUP,
             provider_factory={"auto_ru": auto, "drom": drom}.__getitem__,
         )
     assert offer and offer.listing_url == lower.source_url
@@ -830,7 +834,7 @@ async def test_refresh_does_not_restore_missing_evidence(
         lambda car, total, photos: str(total).encode(),
     )
     operation = prepare_offer(
-        "Fortuner", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
+        "Fortuner", Settings(enabled_providers="auto_ru"), Decimal("0.22"), NO_MARKUP,
         provider_factory=lambda name: provider,
     )
     if removed == "vat":
@@ -879,7 +883,7 @@ async def test_updated_drom_card_reopens_previously_rejected_listing(
         lambda car, total, photos: f"{total} {car.listing.equipment[0]}".encode(),
     )
     offer = await prepare_offer(
-        "Fortuner Luxury", Settings(enabled_providers="drom"), Decimal("0.22"), Decimal(0),
+        "Fortuner Luxury", Settings(enabled_providers="drom"), Decimal("0.22"), NO_MARKUP,
         provider_factory=lambda name: provider,
     )
     assert offer and offer.listing_url == fresh.source_url

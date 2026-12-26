@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
+from app.domain.markup import Markup
 from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -377,7 +378,7 @@ class _OfferRequest:
 
     settings: Settings
     vat: Decimal
-    markup: Decimal
+    markup: Markup
     report_stage: ReportStage
     diagnostics: OfferDiagnostics
     excluded_sellers: frozenset[str]
@@ -713,7 +714,7 @@ async def prepare_offer(
     text: str | EmailSearchRequest,
     settings: Settings,
     vat: Decimal,
-    markup: Decimal,
+    markup: Markup,
     *,
     report_progress: ReportProgress | None = None,
     diagnostics: OfferDiagnostics | None = None,

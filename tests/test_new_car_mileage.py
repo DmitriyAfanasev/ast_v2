@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from app.core.config import Settings
+from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
@@ -149,7 +150,7 @@ async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.Mon
         "Toyota Fortuner 2026",
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        Markup(Decimal(0), Decimal(0)),
     )
 
     assert offer is None
@@ -205,7 +206,10 @@ async def test_workflow_marks_new_only_for_known_low_mileage(
     )
     monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
     offer = await prepare_offer(
-        "Новая Audi A8", Settings(enabled_providers="auto_ru"), Decimal(".22"), Decimal(0)
+        "Новая Audi A8",
+        Settings(enabled_providers="auto_ru"),
+        Decimal(".22"),
+        Markup(Decimal(0), Decimal(0)),
     )
 
     assert offer is not None and offer.pdf == b"pdf"

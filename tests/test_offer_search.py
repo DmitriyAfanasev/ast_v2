@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from app.core.config import Settings
 from app.core.logging import JsonFormatter, log_context
+from app.domain.markup import Markup
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.mail.worker import poll_with_retry_delay
@@ -27,6 +28,9 @@ from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.photo_review import ReviewedPhotos
 from app.services.provider_filter_rules import provider_filters
 from pydantic import ValidationError
+
+FIXED_MARKUP = Markup(Decimal(200_000), Decimal(0))
+NO_MARKUP = Markup(Decimal(0), Decimal(0))
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
 
@@ -168,9 +172,8 @@ def test_excluded_location_before_loading_and_analysis() -> None:
     ) == [
         (None, allowed),
     ]
-    assert next(_analysis_batches([listing, allowed], CarSearchFilters(), Decimal(0), Decimal(0)))[0] == [
-        allowed,
-    ]
+    batches = _analysis_batches([listing, allowed], CarSearchFilters(), Decimal(0), NO_MARKUP)
+    assert next(batches)[0] == [allowed]
 
 
 def test_detail_shortlist_uses_cheapest_across_marketplaces() -> None:
@@ -239,7 +242,7 @@ async def test_offer_loads_unique_batches_across_search_attempts(
         "Zeekr 8X",
         Settings(enabled_providers="auto_ru,drom"),
         Decimal(0),
-        Decimal(0),
+        NO_MARKUP,
         provider_factory=providers.__getitem__,
     )
     assert offer is None
@@ -274,7 +277,7 @@ def test_bmw_x7_ranks_by_offer_price_without_discarding_unknown_vat() -> None:
         CarSearchFilters(brand="BMW", model="X7", budget_rub=17_000_000),
         OfferDiagnostics(),
         vat=Decimal("0.22"),
-        markup=Decimal(200_000),
+        markup=FIXED_MARKUP,
     )
     assert [car.price for _, car in selected] == [15_290_000, 13_350_000, 14_000_000]
 
@@ -369,7 +372,7 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         text,
         Settings(enabled_providers="avtonika"),
         Decimal("0.22"),
-        Decimal(200_000),
+        FIXED_MARKUP,
         provider_factory=lambda name: provider,
         read_avito=read_avito,
     )
@@ -492,7 +495,7 @@ async def test_offer_skips_excluded_seller(
         "Заявка на BMW X3",
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        NO_MARKUP,
         excluded_sellers=frozenset({"тест авто"}),
         diagnostics=diagnostics,
     )
@@ -566,7 +569,7 @@ def test_city_rejections_show_actual_city_or_missing_city() -> None:
         [listing, missing_city, matching],
         CarSearchFilters(city="Москва или СПб"),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
         diagnostics,
     )
     assert [candidate.listing.external_id for candidate in candidates] == ["3"]
@@ -680,7 +683,7 @@ async def test_offer_checks_next_batch_and_verifies_interior(
         "Заявка на Porsche",
         Settings(enabled_providers="codex"),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
         diagnostics=diagnostics,
     )
     if selected is not None:
@@ -714,7 +717,7 @@ async def test_provider_search_failure_has_safe_reason(monkeypatch, failure, rea
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: Provider())
     with pytest.raises(OfferPreparationError, match=rf"Auto.ru.*{reason}") as error:
-        await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0))
+        await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), NO_MARKUP)
     assert "internal detail" not in str(error.value)
 
 
@@ -785,7 +788,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
                 "Audi A8",
                 Settings(enabled_providers="auto_ru"),
                 Decimal("0.22"),
-                Decimal(50),
+                Markup(Decimal(50), Decimal(0)),
             )
     assert "id=wrong-color" in caplog.text
     assert "rejected: ['color']" in caplog.text
@@ -835,7 +838,7 @@ async def test_leasing_search_uses_only_configured_russian_providers(
         "Porsche Panamera, 2026–2027, Москва или Самара",
         Settings(enabled_providers=enabled),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
     )
 
     assert result is None
@@ -926,7 +929,7 @@ async def test_offer_expands_to_russia_after_local_search(
         "Volkswagen Tavendor в Челябинске",
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        NO_MARKUP,
         provider_factory=lambda _: Marketplace(),
     )
     assert offer is not None and offer.listing_url == candidate.source_url
@@ -1001,7 +1004,7 @@ async def test_offer_checks_next_model_year_candidates(
         "Audi Q7, 2027 модельный год, 3,0 л",
         Settings(enabled_providers="auto_ru"),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
         diagnostics=diagnostics,
     )
     assert result is not None and result.listing_url == candidate.source_url
@@ -1098,12 +1101,12 @@ async def test_model_year_compares_recent_drom_listing_with_auto_ru(
         "Audi Q7, 2027 модельный год, 3,0 л",
         Settings(enabled_providers="auto_ru,drom"),
         Decimal("0.22"),
-        Decimal("200000"),
+        Markup(),
         diagnostics=diagnostics,
     )
     assert result is not None
     assert render.await_args.args[0].listing.external_id == old.external_id
-    assert render.await_args.args[1] == Decimal("21581800.00")
+    assert render.await_args.args[1] == Decimal("21977934.00")
     assert "№ 173923307, 17 000 000 ₽ — Объявление опубликовано раньше" in diagnostics.summary()
 
 
@@ -1127,7 +1130,7 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
         "текст",
         Settings(enabled_providers="auto_ru"),
         Decimal("0.22"),
-        Decimal(0),
+        NO_MARKUP,
         diagnostics=diagnostics,
     )
     assert result is None
@@ -1207,7 +1210,7 @@ async def test_logs_detail_failures_and_photo_rejection_with_listing_context(mon
     with caplog.at_level(logging.INFO, logger="app.services"):
         with pytest.raises(RuntimeError, match="проверенным основным фото"):
             await prepare_offer(
-                "text", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0)
+                "text", Settings(enabled_providers="auto_ru"), Decimal("0.22"), NO_MARKUP
             )
     assert (
         "id=bad-detail url=https://example.com/1 rejected: detail unavailable error=TimeoutError"
@@ -1275,7 +1278,7 @@ async def test_model_year_in_description_after_first_batch(monkeypatch: pytest.M
         "G 450d 2027 модельный год",
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        NO_MARKUP,
         provider_factory=lambda name: provider,
     )
     assert offer == PreparedOffer(b"pdf", winner.source_url)

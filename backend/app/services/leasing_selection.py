@@ -9,6 +9,7 @@ from enum import StrEnum
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
 from app.domain.location import matches_city
+from app.domain.markup import Markup
 from app.domain.mercedes import (
     e_class_listing_index,
     e_class_search_indexes,
@@ -658,11 +659,11 @@ def preference_score(listing: CarListing, filters: CarSearchFilters) -> Decimal:
     return score
 
 
-def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal) -> Decimal:
+def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Markup) -> Decimal:
     """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену."""
-    if vat_rate < 0 or markup < 0 or not vat_rate.is_finite() or not markup.is_finite():
-        raise ValueError("VAT rate and markup must be finite and non-negative")
-    price = candidate.listing.price + markup
+    if not vat_rate.is_finite() or vat_rate < 0:
+        raise ValueError("Ставка НДС должна быть конечной и неотрицательной")
+    price = candidate.listing.price + markup.amount(candidate.listing.price)
     if candidate.vat != VatStatus.INCLUDED:
         price *= 1 + vat_rate
     return price.quantize(Decimal("0.01"))
@@ -672,7 +673,7 @@ def select_candidate(
     candidates: list[LeasingCandidate],
     *,
     vat_rate: Decimal,
-    markup: Decimal,
+    markup: Markup,
 ) -> LeasingCandidate | None:
     """Выбирает минимальную цену КП, при равенстве учитывает оценку совпадения."""
     eligible = [

@@ -21,7 +21,7 @@ from redis.exceptions import RedisError, ResponseError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import RuntimeSettings, Settings
+from app.core.config import OfferPricing, RuntimeSettings, Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput
 from app.infra.container import ApplicationProvider
@@ -264,6 +264,7 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
                 worker = QuoteWorker(
                     container=container,
                     processor=DirectListingProcessor(
+                        pricing=await container.get(OfferPricing),
                         avito=await container.get(AvitoProvider),
                         cover_cache=CoverCache(cache, legacy=RedisCache(redis)),
                         analysis_cache=cache,

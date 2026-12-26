@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from app.core.config import Settings
+from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import TrimRank, TrimScope
 from app.domain.trim_equipment import TrimEquipment
@@ -231,7 +232,7 @@ async def test_unconfirmed_maximum_is_offered_only_as_an_alternative(
         REQUEST,
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        Markup(Decimal(0), Decimal(0)),
         diagnostics=diagnostics,
     )
     assert result and result.pdf == b"pdf"
@@ -269,7 +270,7 @@ async def test_other_generation_does_not_consume_description_analysis(
         REQUEST,
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        Markup(Decimal(0), Decimal(0)),
         diagnostics=diagnostics,
     )
     assert result is None and "индекс поколения" in diagnostics.summary()
@@ -292,7 +293,7 @@ async def test_confirmed_trim_in_next_batch(monkeypatch: pytest.MonkeyPatch) -> 
         REQUEST,
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
-        Decimal(0),
+        Markup(Decimal(0), Decimal(0)),
     )
     assert result and result.pdf == b"pdf"
     assert render.await_args and render.await_args.args[0].listing.external_id == "5"

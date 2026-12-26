@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
+from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.container import ApplicationProvider
 from app.llm.leasing import EmailSearchRequest
@@ -223,14 +224,14 @@ async def test_mail_offer_refreshes_avito_price(
     monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
     monkeypatch.setattr("app.infra.container.get_settings", lambda: settings)
     monkeypatch.setenv("QUOTE_DATABASE_URL", "postgresql://localhost/test")
-    monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
+    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "0")
     async with make_async_container(ApplicationProvider(), MailWorkerProvider()) as scope:
         processing = await scope.get(MailProcessing)
         offer = await prepare_offer(
             EmailSearchRequest("Aston Martin DBX", "Москва, 2026, ответить клиенту"),
             processing.settings,
             Decimal(0),
-            Decimal(0),
+            Markup(Decimal(0), Decimal(0)),
             provider_factory=processing.provider_factory,
             report_progress=report,
         )

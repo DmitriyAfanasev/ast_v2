@@ -13,6 +13,7 @@ from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.location import is_excluded_location, matches_city
+from app.domain.markup import Markup
 from app.domain.publication import RECENT_DAYS, is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
@@ -80,7 +81,7 @@ def _prioritize_details(
     excluded_sellers: frozenset[str] = frozenset(),
     *,
     vat: Decimal = Decimal(0),
-    markup: Decimal = Decimal(0),
+    markup: Markup = Markup(),
     excluded_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
     """Сортирует подходящую выдачу по модельному году и оценке цены КП."""
@@ -152,7 +153,7 @@ def _prioritize_details(
 
 def _detail_batches(
     ranked: list[tuple[Provider, CarListing]],
-    markup: Decimal,
+    markup: Markup,
 ) -> Iterator[tuple[list[tuple[Provider, CarListing]], Decimal | None]]:
     """Даёт партии и нижнюю границу цены оставшихся машин при включённом НДС."""
     if not ranked:
@@ -161,7 +162,7 @@ def _detail_batches(
     for start in range(0, len(ranked), MAX_DETAIL_CANDIDATES):
         end = start + MAX_DETAIL_CANDIDATES
         lowest = min((car.price for _, car in ranked[end:]), default=None)
-        yield ranked[start:end], None if lowest is None else lowest + markup
+        yield ranked[start:end], None if lowest is None else lowest + markup.amount(lowest)
 
 
 @dataclass(frozen=True)
@@ -244,7 +245,7 @@ def _analysis_batches(
     details: Sequence[CarListing | None],
     filters: CarSearchFilters,
     vat: Decimal,
-    markup: Decimal,
+    markup: Markup,
 ) -> Iterator[tuple[list[CarListing], Decimal | None]]:
     """Выдаёт пятёрки источников и минимальную цену ещё не разобранных карточек."""
     unique = {
@@ -322,7 +323,7 @@ def _eligible_candidates(
     details: Sequence[CarListing],
     filters: CarSearchFilters,
     vat: Decimal,
-    markup: Decimal,
+    markup: Markup,
     diagnostics: OfferDiagnostics,
 ) -> list[LeasingCandidate]:
     """Проверяет соответствие параметрам и бюджету, учитывает причины отклонений."""

@@ -4,7 +4,6 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -116,7 +115,7 @@ async def test_cancel_interrupts_search_and_worker_continues(
     )
     processing = worker.MailProcessing(
         Settings(),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         AsyncMock(),
     )
     async with asyncio.timeout(3):

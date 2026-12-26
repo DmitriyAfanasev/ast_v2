@@ -39,7 +39,8 @@ async def test_avito_quote_pdf(
     dishka_overrides({UserQuotes: repo, Files: files})
     settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path / "profile")
     monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
-    monkeypatch.setenv("LEASING_MARKUP_RUB", "200000")
+    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "300000")
+    monkeypatch.setenv("LEASING_MARKUP_RATE", "0.03")
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
     monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
     monkeypatch.setattr("app.infra.listings.photo_client", Mock())
@@ -101,7 +102,7 @@ async def test_avito_quote_pdf(
         pages = PdfReader(BytesIO(pdf.content)).pages
         assert len(pages) == 1
         cover = "".join(pages[0].extract_text().split())
-        assert "DBX" in cover and ("42000000" if manual else "43246600") in cover
+        assert "DBX" in cover and ("42000000" if manual else "44337998") in cover
         assert "Россия" in cover and "МОСКВА" not in cover.upper()
         assert "МАШИНОСТРОЕНИЯ" not in cover.upper() and "ДУБРОВКА" not in cover.upper()
         assert "Пневмоподвеска" in cover and "Обогревруля" in cover

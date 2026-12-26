@@ -3,13 +3,12 @@
 import asyncio
 import ipaddress
 import logging
-import os
 import socket
 from decimal import Decimal
 
 import httpx
 
-from app.core.config import get_settings
+from app.core.config import OfferPricing, get_settings
 from app.documents.offer import proposal_features, render_offer
 from app.domain.errors import InvalidListing
 from app.domain.quote_contacts import QuoteContacts
@@ -123,12 +122,14 @@ class DirectListingProcessor:
     def __init__(
         self,
         *,
+        pricing: OfferPricing | None = None,
         avito: AvitoProvider | None = None,
         cover_cache: CoverCache | None = None,
         reference_cache: Cache | None = None,
         analysis_cache: Cache | None = None,
     ) -> None:
         """Принимает адаптер Авито и кеши обложек и проверенного оснащения."""
+        self._pricing = pricing
         self._avito = avito
         self.cover_cache = cover_cache
         self.reference_cache = reference_cache
@@ -310,11 +311,8 @@ class DirectListingProcessor:
         candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
         price = manual_price_rub
         if price is None:
-            price = final_price(
-                candidate,
-                Decimal(os.getenv("LEASING_VAT_RATE", "0.22")),
-                Decimal(os.getenv("LEASING_MARKUP_RUB", "0")),
-            )
+            pricing = self._pricing or OfferPricing()
+            price = final_price(candidate, pricing.leasing_vat_rate, pricing.markup)
         photos = await prepare_reviewed_photos(
             listing.photos,
             photo_client(get_settings()),

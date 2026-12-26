@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app.core.config import Settings
+from app.domain.markup import Markup
 from app.domain.photo_colors import (
     PaintFinish,
     photo_color_requirements,
@@ -411,7 +412,7 @@ async def test_only_photo_confirmed_car_reaches_pdf(
         "Mercedes-Benz чёрный на белом",
         Settings(enabled_providers="drom"),
         Decimal(0),
-        Decimal(0),
+        Markup(Decimal(0), Decimal(0)),
         diagnostics=diagnostics,
     )
     assert offer is not None and offer.listing_url == cars[-1].source_url

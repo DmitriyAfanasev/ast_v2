@@ -5,6 +5,7 @@ from io import BytesIO
 import pytest
 from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
+from app.domain.markup import Markup
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment
@@ -13,6 +14,8 @@ from app.services.leasing_selection import LeasingCandidate, VatStatus
 from app.services.leasing_workflow import prepare_offer
 from PIL import Image
 from pypdf import PdfReader
+
+NO_MARKUP = Markup(Decimal(0), Decimal(0))
 
 
 def listing(**updates):
@@ -181,7 +184,7 @@ async def test_offer_is_not_created_without_actual_equipment(monkeypatch):
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
     with pytest.raises(RuntimeError, match="Не удалось получить оснащение"):
-        await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), Decimal(0))
+        await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), NO_MARKUP)
 
 
 def test_manual_equipment_is_not_duplicated_across_pdf_pages():

@@ -3,7 +3,6 @@
 import asyncio
 import os
 from collections.abc import Callable
-from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -134,7 +133,7 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
     processing = worker.MailProcessing(
         Settings.model_construct(),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
     search = AsyncMock(return_value=None)

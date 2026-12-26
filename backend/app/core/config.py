@@ -1,6 +1,7 @@
 """Типизированные параметры приложения и инфраструктуры."""
 
 from datetime import time
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -8,6 +9,23 @@ from urllib.parse import quote
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.domain.markup import Markup
+
+
+class OfferPricing(BaseSettings):
+    """Читает параметры автоматического расчёта КП для почты и заявок по ссылке."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    leasing_vat_rate: Decimal = Field(default=Decimal("0.22"), ge=0, allow_inf_nan=False)
+    leasing_markup_min_rub: Decimal = Field(default=Markup.minimum, ge=0, allow_inf_nan=False)
+    leasing_markup_rate: Decimal = Field(default=Markup.rate, ge=0, allow_inf_nan=False)
+
+    @property
+    def markup(self) -> Markup:
+        """Возвращает правило наценки для всех этапов одного расчёта."""
+        return Markup(self.leasing_markup_min_rub, self.leasing_markup_rate)
 
 
 class Settings(BaseSettings):

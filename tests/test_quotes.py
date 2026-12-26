@@ -525,7 +525,8 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch.setattr("app.infra.listings.leasing_client", lambda settings: None)
     monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
-    monkeypatch.setenv("LEASING_MARKUP_RUB", "0")
+    monkeypatch.setenv("LEASING_MARKUP_RATE", "0")
+    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "0")
     monkeypatch.setattr(
         DirectListingProcessor,
         "_supplement_equipment",
@@ -786,7 +787,8 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     monkeypatch.setattr("app.infra.listings.leasing_client", lambda settings: None)
     monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
     monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
-    monkeypatch.setenv("LEASING_MARKUP_RUB", "100000")
+    monkeypatch.setenv("LEASING_MARKUP_RATE", "0")
+    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "100000")
     assert (
         await DirectListingProcessor().prepare(
             "https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html",

@@ -6,7 +6,6 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -18,13 +17,11 @@ from time import monotonic
 
 import httpx
 from dishka import Provider, Scope, make_async_container, provide
-from pydantic import Field
-from pydantic_settings import BaseSettings
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import OfferPricing, Settings
 from app.core.logging import configure_logging, log_context
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.seller_exclusions import SellerExclusions, seller_key
@@ -89,19 +86,12 @@ async def _notify_manual_search(
         log.warning("Telegram manual-search notification failed for UID %s", message.uid)
 
 
-class MailPricing(BaseSettings):
-    """Тарифы почтового процесса, включая обязательную наценку в рублях."""
-
-    leasing_vat_rate: Decimal = Field(default=Decimal("0.22"), ge=0, allow_inf_nan=False)
-    leasing_markup_rub: Decimal = Field(ge=0, allow_inf_nan=False)
-
-
 @dataclass(frozen=True)
 class MailProcessing:
     """Общие для обработки писем параметры и клиент классификации."""
 
     settings: Settings
-    pricing: MailPricing
+    pricing: OfferPricing
     classifier: CompletionClient
     seller_exclusions: SellerExclusions | None = None
     trim_catalog: TrimCatalog | None = None
@@ -169,6 +159,7 @@ class MailWorkerProvider(Provider):
     def processing(
         self,
         settings: Settings,
+        pricing: OfferPricing,
         seller_exclusions: SellerExclusions,
         result_cache: Cache,
         reference_search: ReferenceSearch,
@@ -177,7 +168,7 @@ class MailWorkerProvider(Provider):
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
             settings,
-            MailPricing.model_validate({}),
+            pricing,
             leasing_client(settings),
             seller_exclusions,
             DromTrimCatalog(
@@ -487,7 +478,7 @@ async def process_message(
                         EmailSearchRequest(subject=message.subject, body=message.text),
                         processing.settings,
                         processing.pricing.leasing_vat_rate,
-                        processing.pricing.leasing_markup_rub,
+                        processing.pricing.markup,
                         report_progress=report_progress,
                         diagnostics=diagnostics,
                         excluded_sellers=excluded_sellers,

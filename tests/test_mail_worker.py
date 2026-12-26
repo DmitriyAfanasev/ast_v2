@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -96,7 +95,7 @@ async def test_offer_reaches_forwarders_and_signature_without_quoting_request(
     mailbox = Mailbox(MailSettings("inbox@example.org", "test"))
     processing = worker.MailProcessing(
         Settings(_env_file=None),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         AsyncMock(),
     )
     monkeypatch.setattr(worker, "classify_mail", AsyncMock(return_value=worker.MailKind.REQUEST))
@@ -242,7 +241,7 @@ async def test_workers_are_bounded_and_do_not_share_sessions(monkeypatch):
     monkeypatch.setattr(worker, "process_message", process_message)
     monkeypatch.setattr(worker, "send_queued_replies", send_queued_replies)
     processing = worker.MailProcessing(
-        Settings(_env_file=None), worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+        Settings(_env_file=None), worker.OfferPricing(), AsyncMock(),
     )
     async with asyncio.timeout(3):
         await worker.process_pending(Store(None, None), None, VALIDITY, processing, open_store, 2)
@@ -268,7 +267,7 @@ async def test_notification_skips_classifier_and_reply(sender: str, subject: str
     classifier = AsyncMock()
     processing = worker.MailProcessing(
         Settings(_env_file=None),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
 
@@ -373,7 +372,7 @@ async def test_mail_search_uses_subject_and_body(
     mailbox = Mock(spec=Mailbox)
     processing = worker.MailProcessing(
         Settings(_env_file=None, enabled_providers="auto_ru"),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
 
@@ -417,7 +416,7 @@ async def test_latest_vehicle_replaces_quoted_offer(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
     processing = worker.MailProcessing(
         Settings(_env_file=None, enabled_providers="auto_ru"),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
     await worker.process_message(
@@ -442,7 +441,7 @@ async def test_classifier_deadlines_allow_manual_decision() -> None:
     classifier.complete.side_effect = [TimeoutError(), TimeoutError()]
     processing = worker.MailProcessing(
         Settings(_env_file=None),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
     store = Mock(spec=MailStore)
@@ -490,7 +489,7 @@ async def test_mail_stores_card_check_failures_from_both_search_attempts(
     classifier.complete.return_value = '{"kind": "request"}'
     processing = worker.MailProcessing(
         Settings(_env_file=None, enabled_providers="codex"),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         classifier,
     )
     store = Mock(spec=MailStore)
@@ -529,7 +528,7 @@ async def test_mail_without_offer_is_saved_and_never_queued(
     mailbox = Mock(spec=Mailbox)
     processing = worker.MailProcessing(
         Settings(_env_file=None),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         AsyncMock(),
     )
     listing = CarListing(
@@ -751,7 +750,7 @@ async def test_imap_outage_prepares_saved_request_but_defers_delivery(
     mailbox.read_after.side_effect = [TimeoutError(), (VALIDITY + 1, []), (VALIDITY, [])]
     mailbox.build_reply = Mailbox(MailSettings("office@example.org", "test")).build_reply
     processing = worker.MailProcessing(
-        Settings(_env_file=None), worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+        Settings(_env_file=None), worker.OfferPricing(), AsyncMock(),
     )
     monkeypatch.setattr(
         worker, "prepare_offer", AsyncMock(return_value=PreparedOffer(b"PDF", None)),
@@ -827,7 +826,7 @@ async def test_imap_failure_during_search_keeps_active_claim(
     monkeypatch.setattr(worker, "mark_processed_read", mark)
     settings = Settings(_env_file=None).model_copy(update={"mail_poll_interval_seconds": 0.05})
     processing = worker.MailProcessing(
-        settings, worker.MailPricing(leasing_markup_rub=Decimal(0)), AsyncMock(),
+        settings, worker.OfferPricing(), AsyncMock(),
     )
     async with asyncio.timeout(4):
         await worker.process_pending(store, mailbox, VALIDITY, processing, open_store, 1)
@@ -843,7 +842,7 @@ async def test_search_deadline_finishes_claim_without_sending(
     claim = ClaimedMail(incoming(11), VALIDITY, uuid4(), confirmed_request=True)
     processing = worker.MailProcessing(
         Settings(_env_file=None, leasing_search_timeout_seconds=1),
-        worker.MailPricing(leasing_markup_rub=Decimal(0)),
+        worker.OfferPricing(),
         AsyncMock(),
     )
     store = Mock(spec=MailStore)

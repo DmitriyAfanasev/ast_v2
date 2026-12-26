@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import matches
 from app.services.leasing_selection import (
@@ -14,6 +15,9 @@ from app.services.leasing_selection import (
     score_listing,
     select_candidate,
 )
+
+FIXED_MARKUP = Markup(Decimal(200_000), Decimal(0))
+NO_MARKUP = Markup(Decimal(0), Decimal(0))
 
 
 def candidate(
@@ -83,10 +87,10 @@ def test_mileage_default_preserves_explicit_limit() -> None:
 def test_price_and_unknown_vat() -> None:
     included = candidate(1, 2_000_000, 1, VatStatus.INCLUDED)
     excluded = candidate(2, 2_000_000, 1, VatStatus.EXCLUDED)
-    assert final_price(included, Decimal("0.22"), Decimal(200_000)) == Decimal(2_200_000)
-    assert final_price(excluded, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
+    assert final_price(included, Decimal("0.22"), FIXED_MARKUP) == Decimal(2_200_000)
+    assert final_price(excluded, Decimal("0.22"), FIXED_MARKUP) == Decimal(2_684_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
-    assert final_price(unknown, Decimal("0.22"), Decimal(200_000)) == Decimal(2_684_000)
+    assert final_price(unknown, Decimal("0.22"), FIXED_MARKUP) == Decimal(2_684_000)
 
 
 @pytest.mark.parametrize(
@@ -125,7 +129,7 @@ def test_vat_label_in_listing_attributes() -> None:
     assert final_price(
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
-        Decimal(200_000),
+        FIXED_MARKUP,
     ) == Decimal(11_211_800)
     assert (
         listing_vat(listing.model_copy(update={"description_original": "без НДС"}))
@@ -144,7 +148,7 @@ def test_camry_badge_alone_adds_vat_to_price_and_markup() -> None:
     result = final_price(
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
-        Decimal(200_000),
+        FIXED_MARKUP,
     )
     assert result == Decimal("5123878.00")
 
@@ -176,7 +180,7 @@ def test_price_explicitly_excludes_vat_with_accounting_wording() -> None:
     assert final_price(
         LeasingCandidate(listing, listing_vat(listing), Decimal(0)),
         Decimal("0.22"),
-        Decimal(200000),
+        FIXED_MARKUP,
     ) == Decimal("18395160.00")
     assert (
         listing_vat(
@@ -194,7 +198,7 @@ def test_cheapest_among_all_matches_before_preference_score() -> None:
     values = [candidate(i, 1000 + i, 10 - i, VatStatus.INCLUDED) for i in range(5)]
     values.append(candidate(5, 1, 3, VatStatus.INCLUDED))
     values += [candidate(6, 1, 4, VatStatus.INCLUDED), candidate(7, 100_000, 20, VatStatus.UNKNOWN)]
-    result = select_candidate(values, vat_rate=Decimal("0.22"), markup=Decimal(0))
+    result = select_candidate(values, vat_rate=Decimal("0.22"), markup=NO_MARKUP)
     assert result is not None and result.listing.external_id == "6"
 
 
@@ -205,7 +209,17 @@ def test_default_colors_never_override_price_or_score(premium: int) -> None:
     red = candidate(2, 5_000_000, 1, VatStatus.INCLUDED)
     black.listing.color = "black"
     red.listing.color = "red"
-    assert select_candidate([black, red], vat_rate=Decimal(0), markup=Decimal(0)) == red
+    assert select_candidate([black, red], vat_rate=Decimal(0), markup=Markup()) == red
+
+
+@pytest.mark.parametrize(
+    ("purchase", "total"),
+    [(5_000_000, 5_300_000), (10_000_000, 10_300_000), (15_000_000, 15_450_000)],
+)
+def test_offer_markup(purchase: int, total: int) -> None:
+    """Проверяет минимум, точку перехода и процент от закупки по Т-18."""
+    item = candidate(1, purchase, 0, VatStatus.INCLUDED)
+    assert final_price(item, Decimal("0.22"), Markup()) == total
 
 
 def test_optional_blue_color_scores_normalized_listing_without_excluding_other_colors():

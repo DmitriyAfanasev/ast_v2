@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     mail_smtp_port: int = 465
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
-    mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
+    mail_processing_concurrency: int = Field(default=10, ge=1, le=10)
     mail_work_start: time = time(9)
     mail_work_end: time = time(18)
     mail_work_timezone: str = "Europe/Samara"

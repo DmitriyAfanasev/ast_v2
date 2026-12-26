@@ -48,6 +48,35 @@ x-worker-environment: &worker-environment
   HTTPS_PROXY:
   ALL_PROXY:
   NO_PROXY:
+x-mail-environment: &mail-environment
+  <<: *database-environment
+  LOG_FORMAT: ${LOG_FORMAT:-text}
+  MAIL_ADDRESS:
+  MAIL_WORK_START:
+  MAIL_WORK_END:
+  MAIL_WORK_TIMEZONE:
+  MAIL_DAYS_OFF:
+  MAIL_WORKING_DAYS:
+  TELEGRAM_BOT_TOKEN:
+  TELEGRAM_REPORTS_CHAT_ID:
+  TELEGRAM_REPORT_TIME:
+  TELEGRAM_REPORT_TIMEZONE:
+x-mail-transport: &mail-transport
+  <<: *mail-environment
+  MAIL_APP_PASSWORD:
+  MAIL_IMAP_HOST:
+  MAIL_IMAP_PORT:
+  MAIL_SMTP_HOST:
+  MAIL_SMTP_PORT:
+  MAIL_SENT_FOLDER:
+  MAIL_POLL_INTERVAL_SECONDS:
+x-mail-process: &mail-process
+  logging: *log-rotation
+  build: .
+  init: true
+  depends_on:
+    postgres: {condition: service_healthy}
+  restart: on-failure
 services:
   leasing:
     logging: *log-rotation
@@ -55,30 +84,12 @@ services:
     init: true
     shm_size: "2gb"
     mem_limit: ${LEASING_MEMORY_LIMIT:-3g}
-    command: ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24", "uv", "run", "--no-sync", "python", "-m", "app.mail.worker"]
+    command: ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24", "uv", "run", "--no-sync", "python", "-m", "app.mail.process", "search"]
     environment:
-      <<: [*database-environment, *worker-environment]
-      LOG_FORMAT: ${LOG_FORMAT:-text}
+      <<: [*mail-transport, *worker-environment]
       REFERENCE_SEARCH_ENGINE: ${REFERENCE_SEARCH_ENGINE:-bing}
-      MAIL_ADDRESS:
-      MAIL_APP_PASSWORD:
-      MAIL_IMAP_HOST:
-      MAIL_IMAP_PORT:
-      MAIL_SMTP_HOST:
-      MAIL_SMTP_PORT:
-      MAIL_SENT_FOLDER:
-      MAIL_POLL_INTERVAL_SECONDS:
       MAIL_PROCESSING_CONCURRENCY:
-      MAIL_WORK_START:
-      MAIL_WORK_END:
-      MAIL_WORK_TIMEZONE:
-      MAIL_DAYS_OFF:
-      MAIL_WORKING_DAYS:
-      TELEGRAM_BOT_TOKEN:
       TELEGRAM_MANUAL_SEARCH_CHAT_ID:
-      TELEGRAM_REPORTS_CHAT_ID:
-      TELEGRAM_REPORT_TIME:
-      TELEGRAM_REPORT_TIMEZONE:
       ENABLED_PROVIDERS:
       AVTONIKA_API_URL: ${AVTONIKA_API_URL:-https://api.avtonika.su}
       AVTONIKA_DEVICE_ID: ${AVTONIKA_DEVICE_ID:-}
@@ -92,6 +103,21 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     restart: on-failure
+
+  leasing-inbox:
+    <<: *mail-process
+    environment: *mail-transport
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "inbox"]
+
+  leasing-delivery:
+    <<: *mail-process
+    environment: *mail-transport
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "delivery"]
+
+  leasing-reports:
+    <<: *mail-process
+    environment: *mail-environment
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "reports"]
 
   postgres:
     logging: *log-rotation

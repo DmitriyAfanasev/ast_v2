@@ -302,6 +302,11 @@ class Mailbox:
                 raise ImapReadError("Missing IMAP UIDVALIDITY")
             yield client, int(validity[0])
 
+    def current_validity(self) -> int:
+        """Сверяет поколение ящика перед SMTP без загрузки писем и изменения курсора."""
+        with self._inbox() as (_, generation):
+            return generation
+
     def read_existing(self, validity: int, uids: list[int]) -> list[IncomingMail]:
         """Читает сохранившиеся письма по UID, запрещая подмену поколения ящика."""
         with self._inbox() as (client, generation):

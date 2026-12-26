@@ -551,6 +551,23 @@ async def monitor_cancellation(
                 return
 
 
+async def process_next(
+    open_store: StoreScope,
+    validity: int,
+    mailbox: Mailbox,
+    processing: MailProcessing,
+) -> bool:
+    """Захватывает одно письмо в собственной сессии."""
+    async with open_store() as message_store:
+        claim = await message_store.claim_message(validity)
+        if claim is None:
+            return False
+        async with asyncio.TaskGroup() as work:
+            task = work.create_task(process_message(message_store, mailbox, claim, processing))
+            await monitor_cancellation(task, claim, open_store)
+        return True
+
+
 async def process_pending(
     store: MailStore,
     mailbox: Mailbox,
@@ -566,17 +583,7 @@ async def process_pending(
     После завершения заданий передаёт неустранённый сбой IMAP в цикл повторов.
     """
 
-    async def process_next() -> bool:
-        """Захватывает одно письмо в собственной сессии."""
-        async with open_store() as message_store:
-            claim = await message_store.claim_message(validity)
-            if claim is None:
-                return False
-            async with asyncio.TaskGroup() as work:
-                task = work.create_task(process_message(message_store, mailbox, claim, processing))
-                await monitor_cancellation(task, claim, open_store)
-            return True
-
+    take = partial(process_next, open_store, validity, mailbox, processing)
     ready = asyncio.Event()
     finished = False
     maintenance = asyncio.Event()
@@ -607,7 +614,7 @@ async def process_pending(
     deadline = monotonic() + interval
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(send_ready())
-        active = {tasks.create_task(process_next()) for _ in range(concurrency)}
+        active = {tasks.create_task(take()) for _ in range(concurrency)}
         while active:
             done, active = await asyncio.wait(
                 active,
@@ -617,7 +624,7 @@ async def process_pending(
             for task in done:
                 if task.result():
                     ready.set()
-                    active.add(tasks.create_task(process_next()))
+                    active.add(tasks.create_task(take()))
             if active and monotonic() >= deadline:
                 async with open_store() as inbox:
                     try:
@@ -632,7 +639,7 @@ async def process_pending(
                         maintenance.set()
                         ready.set()
                         for _ in range(concurrency - len(active)):
-                            active.add(tasks.create_task(process_next()))
+                            active.add(tasks.create_task(take()))
                 deadline = monotonic() + interval
         finished = True
         ready.set()

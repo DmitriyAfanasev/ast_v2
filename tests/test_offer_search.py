@@ -840,17 +840,16 @@ async def test_leasing_search_uses_only_configured_russian_providers(
     )
 
     assert result is None
-    assert calls == expected * 6
+    assert calls == expected * 4
     if "encar" in enabled:
         assert "Unsupported leasing providers in configuration: ['encar', 'mobile_de']" in caplog.text
     for name, provider in providers.items():
         queries = [call.args[0] for call in provider.search.await_args_list]
         assert all(query.countries == ["RU"] for query in queries), name
-        assert [query.city for query in queries] == ["Москва или Самара"] * 3 + [None] * 3, name
+        assert [query.city for query in queries] == ["Москва или Самара"] * 2 + [None] * 2, name
         assert all(query.vehicle_condition is None for query in queries), name
         assert all(query.search_max_mileage_km == 10_000 for query in queries), name
         assert [(query.year_from, query.year_to) for query in queries] == [
-            (2026, 2027),
             (2026, 2027),
             (2024, 2025),
         ] * 2, name
@@ -1044,10 +1043,17 @@ async def test_model_year_compares_recent_drom_listing_with_auto_ru(
     old = drom.model_copy(
         update={
             "external_id": "173923306",
-            "published_at": now - timedelta(days=16),
+            "published_at": now - timedelta(days=21),
             "source_updated_at": now,
             "price": Decimal(17490000),
         }
+    )
+    expired = old.model_copy(
+        update={
+            "external_id": "173923307",
+            "published_at": now - timedelta(days=31),
+            "price": Decimal(17_000_000),
+        },
     )
     auto = drom.model_copy(
         update={
@@ -1063,11 +1069,11 @@ async def test_model_year_compares_recent_drom_listing_with_auto_ru(
 
         def __init__(self, source: str) -> None:
             """Запоминает объявления выбранной площадки."""
-            self.listings = [auto] if source == "auto_ru" else [old, drom]
+            self.listings = [auto] if source == "auto_ru" else [expired, old, drom]
 
         async def search(self, filters: CarSearchFilters) -> list[CarListing]:
             """Возвращает выдачу по модельному году."""
-            assert filters.search_recent_days == 14
+            assert filters.search_recent_days == 30
             return self.listings
 
         async def get_listing(self, listing_id: str) -> CarListing:
@@ -1097,9 +1103,9 @@ async def test_model_year_compares_recent_drom_listing_with_auto_ru(
         diagnostics=diagnostics,
     )
     assert result is not None
-    assert render.await_args.args[0].listing.external_id == drom.external_id
-    assert render.await_args.args[1] == Decimal("21960000.00")
-    assert "№ 173923306, 17 490 000 ₽ — Объявление опубликовано раньше" in diagnostics.summary()
+    assert render.await_args.args[0].listing.external_id == old.external_id
+    assert render.await_args.args[1] == Decimal("21581800.00")
+    assert "№ 173923307, 17 000 000 ₽ — Объявление опубликовано раньше" in diagnostics.summary()
 
 
 @pytest.mark.asyncio
@@ -1130,7 +1136,7 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
         datetime.now().year if year_from is None and year_to is None else year_from
     )
     assert seen[0].year_to == year_to
-    assert seen[0].search_recent_days == 14
+    assert seen[0].search_recent_days == 30
     assert seen[0].search_max_mileage_km == 1_000
     assert seen[0].vehicle_condition is None
     assert seen[0].city is None
@@ -1146,7 +1152,6 @@ async def test_default_year_applies_only_when_no_year_requested(monkeypatch, yea
         assert f"Год выпуска — до {year_to}" in summary
     assert "Пробег — до 1 000 км" in summary
     assert "Пробег — до 10 000 км" in summary
-    assert "Период публикации — последние 14 дн." in summary
     assert "Период публикации — последние 30 дн." in summary
     assert "Наличие — в наличии, непроданные" in summary
     assert "Состояние — не битые" in summary

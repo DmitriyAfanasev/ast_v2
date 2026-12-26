@@ -13,7 +13,7 @@ from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.location import is_excluded_location, matches_city
-from app.domain.publication import is_recent_publication
+from app.domain.publication import RECENT_DAYS, is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.vehicle_request import matches_model_year
@@ -23,7 +23,6 @@ from app.providers.registry import detail_batch
 from app.quotes.links import resolve_link
 from app.services.leasing_selection import (
     POPULAR_COLOR_PREMIUM_RUB,
-    SEARCH_RECENT_DAYS,
     LeasingCandidate,
     VatStatus,
     color_priority,
@@ -459,7 +458,7 @@ def _outside_publication_period(listing: CarListing, filters: CarSearchFilters) 
     """Проверяет известную дату публикации по периоду текущей попытки."""
     return listing.published_at is not None and not is_recent_publication(
         listing.published_at,
-        filters.search_recent_days or SEARCH_RECENT_DAYS,
+        filters.search_recent_days or RECENT_DAYS,
     )
 
 

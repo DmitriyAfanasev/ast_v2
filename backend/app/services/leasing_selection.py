@@ -157,7 +157,6 @@ class LeasingCandidate:
     score: Decimal
 
 
-SEARCH_RECENT_DAYS = 14
 INITIAL_MILEAGE_KM = 1_000
 NEW_CAR_MAX_MILEAGE_KM = 10_000
 USED_CAR_MAX_MILEAGE_KM = 10_000
@@ -190,7 +189,7 @@ def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilter
 
 
 def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
-    """Расширяет период и пробег, затем снимает пожелания до смены года выпуска."""
+    """Расширяет пробег, затем снимает пожелания до смены года выпуска."""
     maximum = filters.max_mileage_km
     if filters.vehicle_condition == "used":
         limit = maximum if maximum is not None else USED_CAR_MAX_MILEAGE_KM
@@ -198,14 +197,13 @@ def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
     else:
         limit = min(maximum, NEW_CAR_MAX_MILEAGE_KM) if maximum is not None else NEW_CAR_MAX_MILEAGE_KM
         initial = min(limit, INITIAL_MILEAGE_KM)
-    days = filters.search_recent_days or SEARCH_RECENT_DAYS
-    yield filters.model_copy(update={"max_mileage_km": initial, "search_recent_days": days})
+    yield filters.model_copy(update={"max_mileage_km": initial, "search_recent_days": RECENT_DAYS})
     if not filters.brand or not filters.model:
         return
     extended = filters.model_copy(
-        update={"max_mileage_km": limit, "search_recent_days": max(days, RECENT_DAYS)},
+        update={"max_mileage_km": limit, "search_recent_days": RECENT_DAYS},
     )
-    if initial != limit or days < RECENT_DAYS:
+    if initial != limit:
         yield extended
 
     if filters.color and filters.year_from is not None and filters.year_from > 1886:

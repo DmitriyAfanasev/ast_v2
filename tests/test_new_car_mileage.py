@@ -157,7 +157,7 @@ async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.Mon
     assert all(request.url.path.endswith("/cars/toyota/fortuner/all/") for request in requests)
     assert all(q["in_stock"] == "IN_STOCK" and q["with_discount"] == "false" for q in queries)
     assert [(q["year_from"], q["km_age_to"], q["top_days"]) for q in queries] == [
-        ("2026", "1000", "14"),
+        ("2026", "1000", "30"),
         ("2026", "10000", "30"),
         ("2024", "1000", "30"),
         ("2024", "10000", "30"),

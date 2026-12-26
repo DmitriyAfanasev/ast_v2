@@ -337,7 +337,7 @@ def fortuner() -> CarListing:
     ("match", "attempts"),
     [
         ("initial", 1),
-        ("month", 2),
+        ("month", 1),
         ("alternative", 5),
         ("photo", 5),
         ("previous", 7),

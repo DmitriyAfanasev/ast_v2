@@ -13,6 +13,7 @@ from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
 from app.domain.model_alternatives import model_alternatives
 from app.domain.photo_colors import base_body_colors
+from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant
 from app.providers.base import (
@@ -25,9 +26,6 @@ from app.providers.codex_search import CodexSearchError, codex_search_timeout
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths
 from app.providers.registry import PROVIDER_ALIASES, get_provider
-from app.services.leasing_selection import (
-    SEARCH_RECENT_DAYS,
-)
 from app.services.offer_diagnostics import (
     OfferDiagnostics,
 )
@@ -108,7 +106,7 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
         interior_colors=filters.interior_colors,
         preferred_body_colors=filters.preferred_body_colors,
         excluded_body_colors=filters.excluded_body_colors,
-        search_recent_days=filters.search_recent_days or SEARCH_RECENT_DAYS,
+        search_recent_days=filters.search_recent_days or RECENT_DAYS,
         search_no_damage=True,
         search_in_stock=True,
     )

@@ -38,7 +38,6 @@ from app.services.leasing_selection import (
     offer_search_attempts,
     score_listing,
     select_candidate,
-    use_default_color_priority,
 )
 from app.services.marketplace_search import (
     OfferPreparationError,
@@ -442,21 +441,6 @@ async def _refresh_candidate(
     return updated
 
 
-def _preferred_candidate(
-    request: _OfferRequest,
-    filters: CarSearchFilters,
-    candidates: list[LeasingCandidate],
-    confirmed: list[LeasingCandidate],
-) -> LeasingCandidate | None:
-    """Применяет одинаковое ранжирование к основной и резервной карточкам."""
-    return select_candidate(
-        candidates if filters.sort_by_price else confirmed or candidates,
-        vat_rate=request.vat,
-        markup=request.markup,
-        prefer_default_colors=use_default_color_priority(filters),
-    )
-
-
 async def _refresh_selected_candidate(
     request: _OfferRequest,
     chosen: LeasingCandidate,
@@ -501,9 +485,7 @@ def _has_proposal_equipment(chosen: LeasingCandidate, diagnostics: OfferDiagnost
 
 def _backup_candidate(
     request: _OfferRequest,
-    filters: CarSearchFilters,
     candidates: list[LeasingCandidate],
-    confirmed: list[LeasingCandidate],
     chosen: LeasingCandidate,
     remaining_price: Decimal | None,
 ) -> LeasingCandidate | None:
@@ -513,9 +495,7 @@ def _backup_candidate(
         if item is not chosen and item.listing.photos and proposal_features(item.listing)
         and (remaining_price is None or request.price(item) < remaining_price)
     ]
-    return _preferred_candidate(
-        request, filters, others, [item for item in others if item in confirmed],
-    )
+    return select_candidate(others, vat_rate=request.vat, markup=request.markup)
 
 
 async def _select_offer(
@@ -539,7 +519,7 @@ async def _select_offer(
         confirmed = [
             item for item in candidates if not matches_required_evidence(item.listing, filters)
         ]
-        chosen = _preferred_candidate(request, filters, candidates, confirmed)
+        chosen = select_candidate(candidates, vat_rate=request.vat, markup=request.markup)
         if chosen is None:
             break
         if remaining_price is not None and request.price(chosen) >= remaining_price:
@@ -577,7 +557,7 @@ async def _select_offer(
             request.price(chosen),
         )
         backup = _backup_candidate(
-            request, filters, candidates, confirmed, chosen, remaining_price,
+            request, candidates, chosen, remaining_price,
         )
         offer = await _render_candidate(
             replace(chosen, listing=verified),
@@ -782,7 +762,8 @@ async def prepare_offer(
             markup=markup,
             excluded_keys=frozenset(cards.attempted),
         )
-        for index, batch in enumerate(_detail_batches(ranked, filters.search_request)):
+        best: PreparedOffer | None = None
+        for index, (batch, lower_bound) in enumerate(_detail_batches(ranked, markup)):
             log.info(
                 "Leasing detail batch: eligible=%s batch=%s selected=%s total_selected=%s",
                 len(ranked),
@@ -802,9 +783,15 @@ async def prepare_offer(
             except NoPreparedOffer as error:
                 failure = error
                 continue
-            if offer:
+            if offer is None:
+                continue
+            if offer.price_rub is None:
                 return offer
-        return None
+            if best is None or best.price_rub is None or offer.price_rub < best.price_rub:
+                best = offer
+            if lower_bound is None or offer.price_rub <= lower_bound:
+                break
+        return best
 
     for attempt in offer_search_attempts(filters):
         results = await _search_marketplaces(

@@ -280,22 +280,24 @@ def test_bmw_x7_ranks_by_offer_price_without_discarding_unknown_vat() -> None:
 
 
 @pytest.mark.parametrize(
-    ("included", "address"),
+    ("included", "address", "other_price"),
     [
-        (True, "Москва"),
-        (False, "Москва"),
-        (True, "Республика Дагестан, Махачкала, ул. Максима Горького, 20"),
-        (True, "Респ. Дагестан, с. Гуниб"),
-        (True, ""),
-        (True, None),
+        (True, "Москва", 4_550_000),
+        (True, "Москва", 4_000_000),
+        (False, "Москва", 4_550_000),
+        (True, "Республика Дагестан, Махачкала, ул. Максима Горького, 20", 4_550_000),
+        (True, "Респ. Дагестан, с. Гуниб", 4_550_000),
+        (True, "", 4_550_000),
+        (True, None, 4_550_000),
     ],
 )
-async def test_bmw_x1_checks_reference_before_cheaper_listings(
+async def test_bmw_x1_compares_reference_with_other_listings(
     monkeypatch: pytest.MonkeyPatch,
     included: bool,
     address: str | None,
+    other_price: int,
 ) -> None:
-    """Пример из письма уступает следующему варианту при отказе по бюджету или адресу."""
+    """Пример из письма участвует в общем сравнении с учётом НДС, бюджета и адреса."""
     url = "https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_8533912964"
     text = f"BMW X1 до 5.8 млн с НДС ({url}?utm_campaign=native)"
     filters = CarSearchFilters(
@@ -328,7 +330,7 @@ async def test_bmw_x1_checks_reference_before_cheaper_listings(
         update={
             "external_id": "other",
             "source_url": url.replace("8533912964", "8533912965"),
-            "price": Decimal(4_469_000),
+            "price": Decimal(other_price),
         },
     )
     provider = AsyncMock()
@@ -371,12 +373,9 @@ async def test_bmw_x1_checks_reference_before_cheaper_listings(
         provider_factory=lambda name: provider,
         read_avito=read_avito,
     )
-    assert provider.get_listing.await_args_list[0].args == ("internal",)
-    reference_allowed = included and address == "Москва"
+    reference_allowed = included and address == "Москва" and other_price == 4_550_000
     assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
     assert offer.listing_city == ("Москва" if reference_allowed else "Самара")
-    if reference_allowed:
-        assert all(call.args == ("internal",) for call in provider.get_listing.await_args_list)
 
 
 async def test_provider_failure_logs_safe_reason_and_cause(

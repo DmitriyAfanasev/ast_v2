@@ -161,7 +161,6 @@ INITIAL_MILEAGE_KM = 1_000
 NEW_CAR_MAX_MILEAGE_KM = 10_000
 USED_CAR_MAX_MILEAGE_KM = 10_000
 PREVIOUS_PRODUCTION_YEARS = 2
-POPULAR_COLOR_PREMIUM_RUB = Decimal("20000")
 
 
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
@@ -669,51 +668,19 @@ def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Decimal)
     return price.quantize(Decimal("0.01"))
 
 
-def use_default_color_priority(filters: CarSearchFilters) -> bool:
-    """Решает, применять ли приоритет популярных цветов."""
-    if filters.color or filters.sort_by_price:
-        return False
-    words = set(re.findall(r"[\w-]{3,}", filters.preferences.casefold()))
-    russian_color = re.compile(
-        r"^(?:ч[её]рн|бел|сер(?:ый|ого|ому|ым|ом|ая|ой|ую|ые|ых)|"
-        r"серебрист|син|голуб|красн|зел[её]н|коричнев|бежев|ж[её]лт|оранжев)"
-    )
-    return not (
-        any(russian_color.match(word) for word in words)
-        or any(variant.casefold() in words for variants in COLORS.values() for variant in variants)
-    )
-
-
-def color_priority(listing: CarListing, enabled: bool) -> int:
-    """Возвращает приоритет цвета для сортировки."""
-    if not enabled:
-        return 0
-    color = normalize_taxonomy("color", listing.color)
-    return {"black": 0, "white": 1, "grey": 2}.get(color or "", 3)
-
-
 def select_candidate(
     candidates: list[LeasingCandidate],
     *,
     vat_rate: Decimal,
     markup: Decimal,
-    prefer_default_colors: bool = False,
 ) -> LeasingCandidate | None:
-    """Выбирает лучшую карточку с учётом цены и цвета."""
+    """Выбирает минимальную цену КП, при равенстве учитывает оценку совпадения."""
     eligible = [
         item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
     ]
-    if prefer_default_colors and eligible:
-        cheapest = min(final_price(item, vat_rate, markup) for item in eligible)
-        eligible = [
-            item
-            for item in eligible
-            if final_price(item, vat_rate, markup) <= cheapest + POPULAR_COLOR_PREMIUM_RUB
-        ]
     return min(
         eligible,
         key=lambda item: (
-            color_priority(item.listing, prefer_default_colors),
             final_price(item, vat_rate, markup),
             -item.score,
             item.listing.source,

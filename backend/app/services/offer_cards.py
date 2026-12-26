@@ -22,10 +22,8 @@ from app.providers.browser_profile import detail_timeout
 from app.providers.registry import detail_batch
 from app.quotes.links import resolve_link
 from app.services.leasing_selection import (
-    POPULAR_COLOR_PREMIUM_RUB,
     LeasingCandidate,
     VatStatus,
-    color_priority,
     final_price,
     listing_rejections,
     listing_vat,
@@ -33,7 +31,6 @@ from app.services.leasing_selection import (
     matches_required_evidence,
     preference_score,
     score_listing,
-    use_default_color_priority,
 )
 from app.services.marketplace_search import SearchResult
 from app.services.offer_diagnostics import (
@@ -74,15 +71,6 @@ def _listing_key(url: str | None) -> tuple[str, str] | None:
         return None
     slug = canonical.rstrip("/").rsplit("/", 1)[-1]
     return platform, slug.rsplit("_", 1)[-1] if platform == "avito" else slug
-
-
-def _reference_keys(text: str) -> set[tuple[str, str]]:
-    """Распознаёт ссылки из письма без сетевых обращений по присланным адресам."""
-    return {
-        key
-        for url in re.findall(r"""https?://[^\s<>"']+""", text, re.I)
-        if (key := _listing_key(url.rstrip(".,;:!?)]}»"))) is not None
-    }
 
 
 def _prioritize_details(
@@ -164,22 +152,16 @@ def _prioritize_details(
 
 def _detail_batches(
     ranked: list[tuple[Provider, CarListing]],
-    text: str,
-) -> Iterator[list[tuple[Provider, CarListing]]]:
-    """Проверяет примеры клиента отдельно перед остальными партиями текущей выдачи."""
-    references = _reference_keys(text)
-    examples, others = [], []
-    for item in ranked:
-        if references and _listing_key(item[1].source_url) in references:
-            examples.append(item)
-        else:
-            others.append(item)
-    for group in (examples, others):
-        for start in range(0, len(group), MAX_DETAIL_CANDIDATES):
-            yield group[start:start + MAX_DETAIL_CANDIDATES]
+    markup: Decimal,
+) -> Iterator[tuple[list[tuple[Provider, CarListing]], Decimal | None]]:
+    """Даёт партии и нижнюю границу цены оставшихся машин при включённом НДС."""
     if not ranked:
         # При расширении условий проверяем уже загруженные карточки даже без новых.
-        yield []
+        yield [], None
+    for start in range(0, len(ranked), MAX_DETAIL_CANDIDATES):
+        end = start + MAX_DETAIL_CANDIDATES
+        lowest = min((car.price for _, car in ranked[end:]), default=None)
+        yield ranked[start:end], None if lowest is None else lowest + markup
 
 
 @dataclass(frozen=True)
@@ -276,52 +258,21 @@ def _analysis_batches(
         key: final_price(LeasingCandidate(car, listing_vat(car), Decimal(0)), vat, markup)
         for key, car in unique.items()
     }
-    if filters.sort_by_price:
-        # После обновления цены неизменны. Сортируем один раз и двигаем границу по источникам.
-        sources: dict[str, list[tuple[str, str]]] = {}
-        for key in sorted(unique, key=lambda item: (prices[item], item)):
-            sources.setdefault(key[0], []).append(key)
-        for offset in range(0, max(map(len, sources.values()), default=0), 5):
-            keys = [key for group in sources.values() for key in group[offset:offset + 5]]
-            keys.sort(key=lambda item: (prices[item], item))
-            remaining = (
-                prices[group[offset + 5]] for group in sources.values() if len(group) > offset + 5
-            )
-            yield [unique[key] for key in keys], min(remaining, default=None)
-        return
-    complete = {
-        key: score_listing(car, filters) is not None
-        for key, car in unique.items()
-    }
-    use_color = use_default_color_priority(filters)
-    minima: dict[tuple[str, bool], Decimal] = {}
+    sources: dict[str, list[tuple[str, str]]] = {}
 
-    def priority(key: tuple[str, str]) -> tuple[bool, bool, int, Decimal, str, str]:
-        """Сравнивает карточки с учётом цветовой надбавки в оставшейся группе."""
-        price = prices[key]
-        within = use_color and price <= minima[key[0], complete[key]] + POPULAR_COLOR_PREMIUM_RUB
-        return (
-            not complete[key],
-            not within,
-            color_priority(unique[key], within),
-            price,
-            *key,
+    def priority(key: tuple[str, str]) -> tuple[Decimal, bool, tuple[str, str]]:
+        """При равной цене сначала проверяет карточки с подтверждёнными параметрами."""
+        return prices[key], score_listing(unique[key], filters) is None, key
+
+    for key in sorted(unique, key=priority):
+        sources.setdefault(key[0], []).append(key)
+    for offset in range(0, max(map(len, sources.values()), default=0), 5):
+        keys = [key for group in sources.values() for key in group[offset:offset + 5]]
+        keys.sort(key=priority)
+        remaining = (
+            prices[group[offset + 5]] for group in sources.values() if len(group) > offset + 5
         )
-
-    while unique:
-        minima.clear()
-        if use_color:
-            for key in unique:
-                group = (key[0], complete[key])
-                minima[group] = min(prices[key], minima.get(group, prices[key]))
-        counts: dict[str, int] = {}
-        batch = []
-        for key in sorted(unique, key=priority):
-            source = key[0]
-            if counts.get(source, 0) < 5:
-                batch.append(unique.pop(key))
-                counts[source] = counts.get(source, 0) + 1
-        yield batch, None
+        yield [unique[key] for key in keys], min(remaining, default=None)
 
 
 FILTER_CRITERIA = (

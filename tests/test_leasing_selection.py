@@ -13,7 +13,6 @@ from app.services.leasing_selection import (
     offer_search_attempts,
     score_listing,
     select_candidate,
-    use_default_color_priority,
 )
 
 
@@ -199,48 +198,14 @@ def test_cheapest_among_all_matches_before_preference_score() -> None:
     assert result is not None and result.listing.external_id == "6"
 
 
-def test_default_color_order_breaks_equal_price_ties():
-    def car(number, color, price=100):
-        item = candidate(number, price, 0, VatStatus.UNKNOWN)
-        return LeasingCandidate(
-            item.listing.model_copy(update={"color": color}), item.vat, item.score
-        )
-
-    values = [car(1, "red"), car(2, "серый"), car(3, "white"), car(4, "чёрный")]
-
-    def choose(items):
-        return select_candidate(
-            items, vat_rate=Decimal(0), markup=Decimal(0), prefer_default_colors=True
-        )
-
-    assert choose(values) == values[3]
-    assert choose(values[:3]) == values[2]
-    assert choose(values[:2]) == values[1]
-    assert choose([car(4, "black", 120_000), car(5, "red", 100_000)]).listing.color == "black"
-    assert choose([car(4, "black", 120_001), car(5, "red", 100_000)]).listing.color == "red"
-    assert (
-        choose(
-            [car(4, "black", 130_000), car(5, "white", 100_000), car(6, "red", 90_000)]
-        ).listing.color
-        == "white"
-    )
-    assert choose([values[3], car(6, None)]) == values[3]
-    preferred_red = LeasingCandidate(values[0].listing, values[0].vat, Decimal(1))
-    assert choose([preferred_red, values[3]]) == values[3]
-
-
-@pytest.mark.parametrize(
-    "filters,enabled",
-    [
-        (CarSearchFilters(), True),
-        (CarSearchFilters(color="blue"), False),
-        (CarSearchFilters(preferences="желательно белого цвета"), False),
-        (CarSearchFilters(preferences="желательно синий"), False),
-        (CarSearchFilters(preferences="желательно камера"), True),
-    ],
-)
-def test_default_color_priority_only_without_color_request(filters, enabled):
-    assert use_default_color_priority(filters) is enabled
+@pytest.mark.parametrize("premium", [0, 1, 20_000])
+def test_default_colors_never_override_price_or_score(premium: int) -> None:
+    """Без пожеланий клиента чёрный цвет не даёт преимущества даже при равных ценах."""
+    black = candidate(1, 5_000_000 + premium, 0, VatStatus.INCLUDED)
+    red = candidate(2, 5_000_000, 1, VatStatus.INCLUDED)
+    black.listing.color = "black"
+    red.listing.color = "red"
+    assert select_candidate([black, red], vat_rate=Decimal(0), markup=Decimal(0)) == red
 
 
 def test_optional_blue_color_scores_normalized_listing_without_excluding_other_colors():

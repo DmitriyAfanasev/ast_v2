@@ -36,8 +36,8 @@ def test_complete_match_after_first_thirty_is_prioritized_without_dropping_unkno
     )
 
 
-def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None:
-    """При прочих равных подтверждённая модификация имеет приоритет перед ценой."""
+def test_cheaper_incomplete_summary_is_checked_for_requested_trim() -> None:
+    """Дешёвая карточка без описания версии остаётся в начале очереди на проверку."""
     filters = CarSearchFilters(
         brand="Lexus", model="RX300", modification="Black Edition", color="black",
     )
@@ -54,7 +54,7 @@ def test_requested_trim_is_checked_before_cheaper_incomplete_summaries() -> None
         ),
     ]
     first_batch, _ = next(_analysis_batches(listings, filters, Decimal(0), Decimal(0)))
-    assert first_batch[0].external_id == "trim"
+    assert first_batch[0].external_id == "cheap"
 
 
 @pytest.mark.asyncio
@@ -658,11 +658,17 @@ async def test_listing_detail_retries_transient_failure(
 
 
 @pytest.mark.parametrize(
-    ("change", "total"),
-    [("rise", b"1281000.00"), ("fall", b"976000.00"), ("vat", b"1050000.00")],
+    ("change", "winner", "total"),
+    [
+        ("rise", 5, b"1281000.00"),
+        ("fall", 5, b"976000.00"),
+        ("vat", 5, b"1050000.00"),
+        ("vat", 15, b"1150000.00"),
+    ],
 )
 async def test_cheapest_after_refresh_can_be_in_next_batch(
     change: str,
+    winner: int,
     total: bytes,
     monkeypatch: pytest.MonkeyPatch,
     fortuner: CarListing,
@@ -677,7 +683,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
                 "price": Decimal(1_000_000 + i * 10_000),
             },
         )
-        for i in range(6)
+        for i in range(winner + 1)
     }
     seen: set[str] = set()
 
@@ -689,7 +695,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
             if change == "fall" and key in {"0", "5"}:
                 price = 1_005_000 if key == "0" else 800_000
                 return offers[key].model_copy(update={"price": Decimal(price)})
-            if change == "vat" and key == "5":
+            if change == "vat" and key == str(winner):
                 return offers[key].model_copy(
                     update={"description_original": "Цена с НДС"},
                 )
@@ -716,7 +722,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), Decimal(0),
         provider_factory=lambda name: provider,
     )
-    assert offer and offer.listing_url == "https://example.com/5"
+    assert offer and offer.listing_url == f"https://example.com/{winner}"
     assert offer.pdf == total
 
 

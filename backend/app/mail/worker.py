@@ -120,6 +120,7 @@ class MailWorkerProvider(Provider):
                 else "",
                 settings.telegram_report_time,
                 settings.telegram_report_timezone,
+                settings.work_hours,
             )
 
     @provide(scope=Scope.APP)

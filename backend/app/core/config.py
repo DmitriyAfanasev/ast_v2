@@ -1,15 +1,17 @@
 """Типизированные параметры приложения и инфраструктуры."""
 
-from datetime import time
+from datetime import date, time
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.domain.calls import WorkHours
 from app.domain.markup import Markup
 
 
@@ -82,6 +84,11 @@ class Settings(BaseSettings):
     mail_sent_folder: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     mail_processing_concurrency: int = Field(default=1, ge=1, le=8)
+    mail_work_start: time = time(9)
+    mail_work_end: time = time(18)
+    mail_work_timezone: str = "Europe/Samara"
+    mail_days_off: frozenset[date] = frozenset()
+    mail_working_days: frozenset[date] = frozenset()
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_manual_search_chat_id: str = ""
     telegram_reports_chat_id: str = ""
@@ -89,6 +96,17 @@ class Settings(BaseSettings):
     telegram_report_timezone: str = "Europe/Samara"
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
+
+    @property
+    def work_hours(self) -> WorkHours:
+        """Строит рабочий календарь для сроков звонков по КП."""
+        return WorkHours(
+            self.mail_work_start,
+            self.mail_work_end,
+            ZoneInfo(self.mail_work_timezone),
+            self.mail_days_off,
+            self.mail_working_days,
+        )
 
     @field_validator("telegram_report_time")
     @classmethod

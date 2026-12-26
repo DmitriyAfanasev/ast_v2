@@ -1,37 +1,40 @@
 """Проверки срока запроса обратной связи."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 import pytest
-from app.mail.feedback import feedback_due_at
+from app.domain.calls import WorkHours
 from app.mail.store import feedback_notification
 from app.services.mailbox import IncomingMail, parse_message
 
 
 @pytest.mark.parametrize(
-    ("hour", "minute", "expected_hour", "expected_minute"),
-    [(10, 0, 16, 30), (15, 30, 16, 30), (16, 25, 17, 25)],
+    ("sent", "due"),
+    [
+        ("25 08:00", "25 11:00"),
+        ("25 10:30", "25 12:30"),
+        ("25 16:00", "25 18:00"),
+        ("25 17:30", "29 10:30"),
+        ("26 12:00", "29 11:00"),
+    ],
 )
-def test_feedback_due_after_offer(
-    hour: int,
-    minute: int,
-    expected_hour: int,
-    expected_minute: int,
-) -> None:
-    """Учитывает самарское время и час ожидания после отправки КП."""
-    sent = datetime(2026, 12, 25, hour, minute, tzinfo=ZoneInfo("Europe/Samara"))
-    assert feedback_due_at(sent.astimezone(UTC)) == sent.replace(
-        hour=expected_hour,
-        minute=expected_minute,
-    )
+def test_feedback_due_after_offer(sent: str, due: str) -> None:
+    """Считает только рабочие часы, пропускает выходные и дополнительный праздник."""
+    hours = WorkHours(days_off=frozenset({date(2026, 12, 28)}))
+
+    def local(value: str) -> datetime:
+        """Интерпретирует день и время в часовом поясе сотрудника."""
+        return datetime.fromisoformat("2026-12-" + value).replace(tzinfo=ZoneInfo("Europe/Samara"))
+
+    assert hours.due(local(sent).astimezone(UTC)) == local(due)
 
 
 def test_feedback_due_rejects_naive_time() -> None:
     """Не интерпретирует дату без часового пояса как местное время сервера."""
     with pytest.raises(ValueError):
-        feedback_due_at(datetime(2026, 12, 25, 10))
+        WorkHours().due(datetime(2026, 12, 25, 10))
 
 
 def test_feedback_reads_in_reply_to_without_references() -> None:

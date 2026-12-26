@@ -3,7 +3,7 @@
 import json
 import os
 from collections.abc import AsyncIterator
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta, timezone
 from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
@@ -16,6 +16,7 @@ import pytest
 from app.infra.database import create_engine
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
 from app.infra.telegram import TelegramBot, TelegramUnavailable
+from app.mail.feedback import send_feedback
 from app.mail.models import RESEND_UNCONFIRMED
 from app.mail.reports import ReportRow, daily_report, notification
 from app.mail.store import MailStore
@@ -587,3 +588,93 @@ async def test_claim_keeps_first_employee(
     assert "закреплена" in answers[0]
     assert "уже взяли" in answers[1]
     assert "Сотрудник 1" in answers[2]
+
+
+@pytest.mark.parametrize("action", ["called", "postpone", "reply"])
+async def test_group_call_lifecycle(
+    sessions: async_sessionmaker[AsyncSession],
+    action: str,
+) -> None:
+    """Проверяет ответ под КП, захват, перенос, завершение и отмену входящим письмом."""
+    address = f"{uuid4()}@example.org"
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Фиксирует только публикации задач в группе."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
+        if request.url.path.endswith("/sendDocument"):
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 101}})
+        payload = json.loads(request.content)
+        if request.url.path.endswith("/sendMessage"):
+            assert payload["chat_id"] == "-123" and payload["reply_to_message_id"] == 101
+            calls.append(payload["text"])
+            assert "Позвонил" in str(payload["reply_markup"])
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 102}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        reports = TelegramReports(
+            sessions,
+            TelegramBot(client, SecretStr("fake")),
+            address,
+            "-123",
+            time(17),
+            "Europe/Samara",
+        )
+        async with sessions() as session:
+            store = MailStore(session, address, "-123")
+            await store.ensure_cursor()
+            await store.initialize_cursor(1, 0)
+            mail = IncomingMail(1, "to@example.org", "Заявка", "<1@example.org>", "Запрос")
+            await store.ingest(1, [mail])
+            claim = await store.claim_message(1)
+            assert claim
+            await store.queue_reply(claim, b"mail", "КП", PDF, vehicle="Audi Q7")
+            assert await store.claim_outgoing(mail.message_id)
+            await store.sent_outgoing(mail.message_id, 1, 1, "<offer@example.org>", None)
+            await reports.deliver(NOW)
+            async with session.begin():
+                await session.execute(
+                    update(MailFeedback).where(MailFeedback.mailbox == address).values(
+                        due_at=datetime(2020, 1, 1, tzinfo=UTC),
+                    ),
+                )
+            await send_feedback(session, Mock(spec=Mailbox), address)
+            await reports.deliver(NOW)
+            await reports.deliver(NOW)
+            assert len(calls) == 1 and "Audi Q7" in calls[0]
+
+            async def click(user: int, data: str) -> None:
+                """Нажимает кнопку в групповом сообщении задачи."""
+                await reports.handle_claim(
+                    {
+                        "id": str(user),
+                        "data": data,
+                        "from": {"id": user, "first_name": f"Сотрудник {user}"},
+                        "message": {"message_id": 102, "chat": {"id": -123, "type": "group"}},
+                    },
+                )
+
+            await click(1, "claim")
+            await click(2, "called")
+            if action == "reply":
+                await store.ingest(1, [
+                    IncomingMail(
+                        2, mail.sender, "Re: КП", "<2>", "Да", references="<offer@example.org>",
+                    ),
+                ])
+            else:
+                await click(1, action)
+            await click(1, "called")
+            await reports.deliver(NOW)
+            async with session.begin():
+                task = await session.get(
+                    MailFeedback, (address, mail.message_id), populate_existing=True,
+                )
+                assert task and task.assignee_telegram_id == 1
+                assert task.state == {
+                    "called": "called", "postpone": "call_pending", "reply": "cancelled",
+                }[action]
+                assert task.call_message_id is None and not task.call_dirty
+                if action == "postpone":
+                    assert task.due_at > datetime.now(UTC)

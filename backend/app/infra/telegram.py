@@ -46,6 +46,17 @@ class TelegramDocumentRejected(Exception):
     """Telegram отклонил загрузку файла, можно отправить текст отдельно."""
 
 
+def _call_keyboard(label: str, active: bool) -> dict[str, list[list[dict[str, str]]]]:
+    """Оставляет у закрытой задачи только кнопку со статусом."""
+    rows = [[{"text": label[:64], "callback_data": "claim"}]]
+    if active:
+        rows.append([
+            {"text": "Позвонил", "callback_data": "called"},
+            {"text": "Перенести", "callback_data": "postpone"},
+        ])
+    return {"inline_keyboard": rows}
+
+
 class TelegramBot:
     """Отправляет сообщения без предварительного просмотра ссылок."""
 
@@ -68,6 +79,31 @@ class TelegramBot:
             raise TelegramUnavailable()
         return str(group_id)
 
+    async def update_call(
+        self,
+        chat: str,
+        message_id: int,
+        label: str,
+        active: bool,
+    ) -> None:
+        """Обновляет состояние звонка в группе без повторной публикации."""
+        endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
+        group = await self._group_id(endpoint, telegram_target(chat).chat_id)
+        try:
+            response = await self.client.post(
+                f"{endpoint}/editMessageReplyMarkup",
+                json={
+                    "chat_id": group,
+                    "message_id": message_id,
+                    "reply_markup": _call_keyboard(label, active),
+                },
+            )
+            if response.status_code == 400 and "message is not modified" in response.text:
+                return
+            _telegram_result(response)
+        except httpx.HTTPError as error:
+            raise TelegramUnavailable() from error
+
     async def send(
         self,
         chat: str,
@@ -77,6 +113,7 @@ class TelegramBot:
         pdf: bytes | None = None,
         reply_to: int | None = None,
         claim_button: bool = False,
+        call_owner: str | None = None,
     ) -> int | None:
         """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
         target = telegram_target(chat)
@@ -90,6 +127,10 @@ class TelegramBot:
             destination["reply_to_message_id"] = reply_to
             destination["allow_sending_without_reply"] = True
         keyboard = {"inline_keyboard": [[{"text": "Взять в работу", "callback_data": "claim"}]]}
+        if call_owner is not None:
+            label = f"В работе · {call_owner}" if call_owner else "Взять в работу"
+            keyboard = _call_keyboard(label, True)
+            claim_button = True
         method = "sendRichMessage" if rich else "sendMessage"
         content = (
             {"rich_message": {"html": text}}

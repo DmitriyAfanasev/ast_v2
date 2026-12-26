@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.domain.calls import WorkHours
 from app.domain.errors import EntityNotFound, StateConflict
 from app.domain.mail_thread import EmailSearchRequest
 from app.infra.models import (
@@ -26,7 +27,6 @@ from app.infra.models import (
     MailPendingSentCopy,
     TelegramOutbox,
 )
-from app.mail.feedback import feedback_due_at
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
@@ -141,11 +141,13 @@ class MailStore:
         session: AsyncSession,
         mailbox: str,
         reports_chat: str = "",
+        work_hours: WorkHours = WorkHours(),
     ) -> None:
         """Принимает сессию БД и нормализованный адрес ящика."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
         self.reports_chat = reports_chat
+        self.work_hours = work_hours
         if not self.mailbox:
             raise ValueError("Не настроен MAIL_ADDRESS")
 
@@ -273,6 +275,11 @@ class MailStore:
                             ))
                 elif entry.state == "pending":
                     entry.state = "cancelled"
+                elif entry.state in ("call_pending", "call_ready", "call_open"):
+                    entry.state = "cancelled"
+                    entry.response_id = message.message_id
+                    entry.call_dirty = entry.call_message_id is not None
+                    entry.updated_at = datetime.now(UTC)
         return handled
 
     def _missing_content(self, validity: int) -> ColumnElement[bool]:
@@ -913,8 +920,9 @@ class MailStore:
                         mailbox=self.mailbox,
                         request_id=message_id,
                         offer_id=outgoing_id,
-                        due_at=feedback_due_at(now),
-                        state="pending",
+                        due_at=self.work_hours.due(now),
+                        state="call_pending",
+                        call_chat=self.reports_chat or None,
                     ).on_conflict_do_nothing(),
                 )
                 self._notify(

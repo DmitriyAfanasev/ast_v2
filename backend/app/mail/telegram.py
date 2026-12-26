@@ -12,6 +12,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.calls import WorkHours, apply_action
 from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
 from app.infra.telegram import (
     TelegramBot,
@@ -19,6 +20,7 @@ from app.infra.telegram import (
     TelegramUnavailable,
     telegram_target,
 )
+from app.mail.calls import deliver_call
 from app.mail.reports import ReportRow, daily_report
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ class TelegramReports:
     chat: str
     report_time: time
     timezone: str
+    work_hours: WorkHours = WorkHours()
 
     async def schedule(self, now: datetime) -> None:
         """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки."""
@@ -161,7 +164,14 @@ class TelegramReports:
                 .with_for_update(skip_locked=True),
             )
             if entry is None or not entry.parts:
-                return 5
+                try:
+                    delivered = await deliver_call(
+                        session, self.bot, self.mailbox, self.chat, self.work_hours, now,
+                    )
+                except TelegramUnavailable as error:
+                    log.warning("Не удалось обновить задачу звонка в группе Telegram")
+                    return error.retry_after
+                return 4 if delivered else 5
             if entry.reply_to_request_id:
                 parent = await session.scalar(
                     select(q.id)
@@ -237,28 +247,30 @@ class TelegramReports:
         if isinstance(username, str) and username:
             name = f"{name} (@{username})".strip()
         name = name or f"ID {user_id}"
+        action = callback.get("data", "claim")
+        if not isinstance(action, str) or action not in ("claim", "called", "postpone"):
+            return
         async with self.sessions.begin() as session:
+            f = MailFeedback
+            match = f.call_message_id == message_id
+            if action == "claim":
+                match = match | (f.telegram_message_id == message_id)
             feedback = await session.scalar(
-                select(MailFeedback)
+                select(f)
                 .where(
-                    MailFeedback.mailbox == self.mailbox,
-                    MailFeedback.telegram_message_id == message_id,
+                    f.mailbox == self.mailbox,
+                    (f.call_chat == self.chat) | f.call_chat.is_(None),
+                    match,
                 )
-                .with_for_update()
+                .with_for_update(),
             )
-            if feedback is None:
-                result = "Заявка не найдена."
-            elif feedback.assignee_telegram_id is None:
-                feedback.assignee_telegram_id = user_id
-                feedback.assignee_name = name
-                feedback.assigned_at = datetime.now(UTC)
-                result = "Заявка закреплена за вами."
-            elif feedback.assignee_telegram_id == user_id:
-                result = "Вы уже взяли эту заявку в работу."
-            else:
-                result = f"Заявка уже в работе: {feedback.assignee_name}."
+            result = (
+                apply_action(feedback, action, user_id, name, datetime.now(UTC), self.work_hours)
+                if feedback else "Заявка не найдена."
+            )
             owner = feedback.assignee_name if feedback else None
             assigned_at = feedback.assigned_at if feedback else None
+            original_id = feedback.telegram_message_id if feedback else None
         if owner and assigned_at:
             zone: tzinfo
             try:
@@ -275,12 +287,12 @@ class TelegramReports:
                 "show_alert": True,
             },
         )
-        if owner:
+        if owner and original_id:
             await self.bot.client.post(
                 f"{endpoint}/editMessageReplyMarkup",
                 json={
                     "chat_id": chat_id,
-                    "message_id": message_id,
+                    "message_id": original_id,
                     "reply_markup": {
                         "inline_keyboard": [
                             [
@@ -335,7 +347,7 @@ class TelegramReports:
                             if not isinstance(item, dict) or type(item.get("update_id")) is not int:
                                 continue
                             callback = item.get("callback_query")
-                            if isinstance(callback, dict) and callback.get("data") == "claim":
+                            if isinstance(callback, dict):
                                 await self.handle_claim(callback)
                             offset = item["update_id"] + 1
                 except asyncio.CancelledError:

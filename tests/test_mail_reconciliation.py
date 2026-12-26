@@ -126,14 +126,14 @@ async def make_due(store: MailStore) -> None:
 
 
 async def test_feedback_lifecycle(queued: MailStore) -> None:
-    """После отправки КП напоминание и ответ сохраняются один раз и уведомляют чат."""
+    """Уже поставленное в очередь до обновления письмо и ответ обрабатываются один раз."""
     queued.reports_chat = "feedback-chat"
     assert await queued.claim_outgoing(ORIGINAL)
     await queued.sent_outgoing(ORIGINAL, 1, VALIDITY, REPLY, None)
     async with queued.session.begin():
         await queued.session.execute(
             update(MailFeedback).where(MailFeedback.mailbox == queued.mailbox).values(
-                due_at=func.now(),
+                due_at=func.now(), state="pending",
             ),
         )
     mailbox = Mailbox(MailSettings(queued.mailbox, "test"))

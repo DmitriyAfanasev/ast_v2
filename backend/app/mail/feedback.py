@@ -2,19 +2,16 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from email import policy
-from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.models import MailFeedback, MailMessage, MailPendingSentCopy
 from app.services.mailbox import IncomingMail, Mailbox, RetryableSendError
 
-SAMARA = ZoneInfo("Europe/Samara")
-FEEDBACK_TIME = time(16, 30)
 log = logging.getLogger(__name__)
 FEEDBACK_TEXT = (
     "Здравствуйте!\n\n"
@@ -23,18 +20,6 @@ FEEDBACK_TEXT = (
     "насколько предложение вам подходит и что сообщил клиент.\n\n"
     "Будем ждать вашего ответа."
 )
-
-
-def feedback_due_at(sent_at: datetime) -> datetime:
-    """Возвращает срок по Самаре: не раньше 16:30 и часа после отправки КП.
-
-    Принимает только дату с часовым поясом; срок может наступить на следующий день.
-    """
-    if sent_at.utcoffset() is None:
-        raise ValueError("Время отправки КП должно содержать часовой пояс")
-    local = sent_at.astimezone(SAMARA)
-    target = datetime.combine(local.date(), FEEDBACK_TIME, tzinfo=SAMARA)
-    return max(target, local + timedelta(hours=1))
 
 
 async def recover_feedback(session: AsyncSession, mailbox: str) -> None:
@@ -55,7 +40,17 @@ async def recover_feedback(session: AsyncSession, mailbox: str) -> None:
 
 
 async def send_feedback(session: AsyncSession, mailbox: Mailbox, address: str) -> None:
-    """Отправляет созревшие запросы; неизвестный результат оставляет для проверки."""
+    """Разрешает звонки после сверки IMAP и завершает старые задания отправки писем."""
+    async with session.begin():
+        await session.execute(
+            update(MailFeedback)
+            .where(
+                MailFeedback.mailbox == address,
+                MailFeedback.state == "call_pending",
+                MailFeedback.due_at <= func.now(),
+            )
+            .values(state="call_ready", updated_at=func.now()),
+        )
     while True:
         async with session.begin():
             row = (

@@ -2,11 +2,11 @@
 :root {
   --work-ink: #182331;
   --work-muted: #596878;
-  --work-line: #e4e0da;
+  --work-line: #dce2e9;
   --work-accent: #b84417;
   --work-hover: #993611;
   --work-tint: #fff1e8;
-  --work-shadow: 0 6px 24px #1a2a3d08, 0 1px 3px #1a2a3d04;
+  --work-shadow: 0 6px 24px #1a2a3d0c, 0 1px 3px #1a2a3d04;
 }
 
 .work-icon { width: 18px; height: 18px; flex: none; vertical-align: middle; }
@@ -48,7 +48,7 @@
 .work-header nav a > span::first-letter { text-transform: uppercase; }
 .workspace {
   min-height: calc(100svh - 138px);
-  background: #f8f6f3;
+  background: #f5f7fa;
   color: var(--work-ink);
   padding: clamp(30px, 3.3vw, 48px) 0 70px;
 }
@@ -95,7 +95,7 @@
   gap: 8px;
   padding: 0 14px;
   min-height: 40px;
-  border: 1px solid #dcdedc;
+  border: 1px solid #dce2e9;
   border-radius: 9px;
   background: #fff;
   box-shadow: 0 1px 2px #17233306;
@@ -175,7 +175,7 @@
   margin: 0 0 14px;
   overflow-wrap: anywhere;
 }
-.workspace-notice { background: #efedea; color: #455566; }
+.workspace-notice { background: #e9eef5; color: #455566; }
 .workspace-notice-error { background: #fcece9; color: #a03933; }
 .workspace-notice a { text-decoration: underline; font-weight: 750; }
 .status-badge {
@@ -206,7 +206,7 @@
     grid-template-rows: 60px 46px;
     gap: 0;
   }
-  .work-header nav { grid-row: 2; grid-column: 1 / -1; margin: 0; gap: 24px; border-top: 1px solid #f1eeea; }
+  .work-header nav { grid-row: 2; grid-column: 1 / -1; margin: 0; gap: 24px; border-top: 1px solid #e7ecf2; }
   .account-nav { gap: 10px; }
   .work-header .account-nav a[aria-current]::after { display: none; }
   .workspace { min-height: calc(100svh - 174px); }
@@ -240,4 +240,13 @@
 }
 @media (max-width: 350px) {
   .work-header nav { gap: 8px; }
+}
+
+.work-header { box-shadow: 0 3px 14px #18233108; position: relative; }
+.work-header nav { overflow-x: auto; min-width: 0; }
+.work-header nav a { flex: none; white-space: nowrap; }
+.work-header nav a[aria-current]::after { bottom: 0; }
+.work-header :is(a, button):focus-visible {
+  outline: 2px solid var(--work-accent);
+  outline-offset: -2px;
 }

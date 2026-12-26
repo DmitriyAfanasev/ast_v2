@@ -141,10 +141,10 @@
   grid-template-areas: "visual form";
   margin-inline: auto;
   overflow: hidden;
-  border: 1px solid #e2dcd4;
+  border: 1px solid #dce2e9;
   border-radius: 22px;
   background: #fff;
-  box-shadow: 0 16px 44px #18233112;
+  box-shadow: 0 16px 44px #18233116;
 }
 
 .auth-visual {
@@ -256,7 +256,7 @@
 }
 
 .auth-password-toggle:hover:not(:disabled) {
-  background: #f1ede7;
+  background: #edf1f6;
   color: var(--entry-ink);
 }
 

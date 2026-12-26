@@ -31,7 +31,7 @@ DB = os.getenv("TEST_MAIL_DATABASE_URL")
 @pytest.mark.parametrize(
     ("failure", "selected", "drom_calls"),
     [
-        (TimeoutError(), None, 2),
+        (TimeoutError(), None, 3),
         (ProviderUnavailable(), "auto_ru", 2),
         (httpx.ReadTimeout("timeout"), "drom", 2),
         (httpx.ConnectError("unavailable"), "drom", 2),

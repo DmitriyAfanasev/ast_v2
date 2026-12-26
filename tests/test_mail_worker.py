@@ -45,7 +45,7 @@ from app.services.mailbox import (
 )
 from app.services.offer_diagnostics import OfferDiagnostics
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 DB = os.getenv("TEST_MAIL_DATABASE_URL")
 VALIDITY = 7
@@ -740,6 +740,9 @@ async def test_imap_outage_prepares_saved_request_but_defers_delivery(
     """Готовит КП при тайм-ауте и отправляет его только после сверки исходного ящика."""
     claim = ClaimedMail(incoming(11), VALIDITY, uuid4(), confirmed_request=True)
     store = Mock(spec=MailStore)
+    store.session = AsyncMock(spec=AsyncSession)
+    store.mailbox = "office@example.org"
+    monkeypatch.setattr(worker, "send_feedback", AsyncMock())
     store.cursor.return_value = (VALIDITY, 11)
     store.claim_message.side_effect = [claim, None, None]
     store.pending_flags.return_value = []
@@ -783,6 +786,9 @@ async def test_imap_failure_during_search_keeps_active_claim(
 ) -> None:
     """Сбой первого FETCH не прерывает поиск, следующий опрос и повтор флагов."""
     store = AsyncMock(spec=MailStore)
+    store.session = AsyncMock(spec=AsyncSession)
+    store.mailbox = "office@example.org"
+    monkeypatch.setattr(worker, "send_feedback", AsyncMock())
     store.claim_message.side_effect = [ClaimedMail(incoming(1), VALIDITY, uuid4()), None]
     store.cursor.return_value = (VALIDITY, 1)
     store.due_outgoing.return_value = []

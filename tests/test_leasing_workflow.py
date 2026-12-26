@@ -797,6 +797,11 @@ async def test_refresh_does_not_restore_missing_evidence(
     removed: str,
 ) -> None:
     """Старые сведения не подтверждают НДС, оснащение или обложку."""
+    async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:
+        """Оставляет признаки НДС и оснащение из проверяемой версии объявления."""
+        return car, VatStatus.UNKNOWN
+
+    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
     fortuner.description_original = "Цена с НДС"
     fresh = fortuner.model_copy(
         update={"description_original": ""} if removed == "vat" else {removed: []},
@@ -842,6 +847,7 @@ async def test_updated_drom_card_reopens_previously_rejected_listing(
     fresh = fortuner.model_copy(
         update={
             "price": Decimal(800_000),
+            "description_original": "Цена с НДС",
             "equipment": ["Камера"],
             "extra": {
                 "attributes": {"Комплектация": "Luxury", "Продажа с НДС": "Да"},
@@ -851,6 +857,10 @@ async def test_updated_drom_card_reopens_previously_rejected_listing(
     )
     provider = AsyncMock()
     provider.search.side_effect = [[fortuner], [fresh], [], [], []]
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.analyze_listing",
+        AsyncMock(return_value=(fresh, VatStatus.INCLUDED)),
+    )
     provider.get_listing.return_value = fresh
     monkeypatch.setattr(
         "app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters),

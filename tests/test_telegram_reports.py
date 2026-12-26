@@ -15,7 +15,7 @@ import httpx
 import pytest
 from app.infra.database import create_engine
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
-from app.infra.telegram import TelegramBot
+from app.infra.telegram import TelegramBot, TelegramUnavailable
 from app.mail.models import RESEND_UNCONFIRMED
 from app.mail.reports import ReportRow, daily_report, notification
 from app.mail.store import MailStore
@@ -62,7 +62,13 @@ async def test_bot_routes_topic_links(link: str, chat: str, topic: int | None) -
     def respond(request: httpx.Request) -> httpx.Response:
         """Проверяет параметры адресата в запросе Bot API."""
         payload = json.loads(request.content)
-        assert payload["chat_id"] == chat
+        if request.url.path.endswith("/getChat"):
+            assert payload == {"chat_id": chat}
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": {"type": "supergroup", "id": -1001234567890}},
+            )
+        assert payload["chat_id"] == "-1001234567890"
         if topic is None:
             assert "message_thread_id" not in payload
         else:
@@ -71,6 +77,24 @@ async def test_bot_routes_topic_links(link: str, chat: str, topic: int | None) -
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         await TelegramBot(client, SecretStr("fake")).send(link, "Тест")
+
+
+@pytest.mark.parametrize("kind", ["private", "channel", None])
+async def test_bot_blocks_non_group_destinations(kind: str | None) -> None:
+    """Блокирует текст и PDF, если Telegram не подтвердил группу сотрудников."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Разрешает только проверку адресата без отправки данных заявки."""
+        assert request.url.path.endswith("/getChat")
+        assert json.loads(request.content) == {"chat_id": "@test_team"}
+        result = {"type": kind, "id": 123 if kind == "private" else -123}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        bot = TelegramBot(client, SecretStr("fake"))
+        for attachment in (None, PDF):
+            with pytest.raises(TelegramUnavailable):
+                await bot.send("@test_team", "Заявка", pdf=attachment)
 
 
 def test_report_preserves_rows_and_escapes_untrusted_text() -> None:
@@ -235,6 +259,8 @@ async def test_confirmed_mail_and_telegram_retry(
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Имитирует ограничение частоты при первой попытке."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
         sent.append(_document_caption(request))
         if len(sent) == 1:
             return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 15}})
@@ -308,6 +334,8 @@ async def test_unconfirmed_pdf_with_continuation(
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Разделяет загрузку документа и текстовые сообщения."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
         if request.url.path.endswith("/sendDocument"):
             captions.append(_document_caption(request))
             if reject_pdf:
@@ -351,6 +379,8 @@ async def test_feedback_replies_to_sent_offer(sessions: async_sessionmaker[Async
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Подтверждает документ и обычное сообщение с разными ID."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
         requests.append(request)
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 100 + len(requests)}})
 
@@ -399,6 +429,8 @@ async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[Asyn
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Принимает сообщения только в тестовом транспорте."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
         payload = json.loads(request.content)
         if "rich_message" in payload:
             assert request.url.path.endswith("/sendRichMessage")
@@ -491,6 +523,8 @@ async def test_offer_claim_button_is_sent_with_pdf() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Проверяет разметку кнопки в multipart-запросе."""
+        if request.url.path.endswith("/getChat"):
+            return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
         header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
         message = BytesParser(policy=policy.default).parsebytes(header + request.content)
         fields = {
@@ -543,7 +577,7 @@ async def test_claim_keeps_first_employee(
                 {
                     "id": str(user_id),
                     "from": {"id": user_id, "first_name": f"Сотрудник {user_id}"},
-                    "message": {"message_id": 42, "chat": {"id": -123}},
+                    "message": {"message_id": 42, "chat": {"id": -123, "type": "group"}},
                 }
             )
     async with sessions() as session:

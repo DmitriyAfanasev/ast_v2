@@ -54,6 +54,20 @@ class TelegramBot:
         self.client = client
         self.token = token
 
+    async def _group_id(self, endpoint: str, chat: str) -> str:
+        """Разрешает отправку только в подтверждённую группу или супергруппу."""
+        try:
+            response = await self.client.post(f"{endpoint}/getChat", json={"chat_id": chat})
+        except httpx.HTTPError as error:
+            raise TelegramUnavailable() from error
+        result = _telegram_result(response)
+        if not isinstance(result, dict) or result.get("type") not in ("group", "supergroup"):
+            raise TelegramUnavailable()
+        group_id = result.get("id")
+        if type(group_id) is not int or group_id >= 0:
+            raise TelegramUnavailable()
+        return str(group_id)
+
     async def send(
         self,
         chat: str,
@@ -67,7 +81,9 @@ class TelegramBot:
         """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
         target = telegram_target(chat)
         endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
-        destination: dict[str, str | int | bool] = {"chat_id": target.chat_id}
+        destination: dict[str, str | int | bool] = {
+            "chat_id": await self._group_id(endpoint, target.chat_id),
+        }
         if target.thread_id:
             destination["message_thread_id"] = target.thread_id
         if reply_to is not None:
@@ -104,15 +120,23 @@ class TelegramBot:
                         **({"reply_markup": keyboard} if claim_button else {}),
                     },
                 )
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as error:
+        except httpx.HTTPError as error:
             raise TelegramUnavailable() from error
-        if not isinstance(data, dict):
-            raise TelegramUnavailable()
-        if response.is_success and data.get("ok") is True:
-            result = data.get("result")
-            message_id = result.get("message_id") if isinstance(result, dict) else None
-            return message_id if type(message_id) is int else None
-        params = data.get("parameters")
-        wait = params.get("retry_after") if isinstance(params, dict) else None
-        raise TelegramUnavailable(max(4, wait) if isinstance(wait, int) else 60)
+        result = _telegram_result(response)
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        return message_id if type(message_id) is int else None
+
+
+def _telegram_result(response: httpx.Response) -> object:
+    """Извлекает результат Bot API или сообщает срок повтора в секундах."""
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise TelegramUnavailable() from error
+    if not isinstance(data, dict):
+        raise TelegramUnavailable()
+    if response.is_success and data.get("ok") is True:
+        return data.get("result")
+    params = data.get("parameters")
+    wait = params.get("retry_after") if isinstance(params, dict) else None
+    raise TelegramUnavailable(max(4, wait) if isinstance(wait, int) else 60)

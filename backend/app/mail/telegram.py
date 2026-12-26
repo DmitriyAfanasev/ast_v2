@@ -217,7 +217,7 @@ class TelegramReports:
         ):
             return
         chat = message.get("chat")
-        if not isinstance(chat, dict):
+        if not isinstance(chat, dict) or chat.get("type") not in ("group", "supergroup"):
             return
         target = telegram_target(self.chat)
         chat_id = chat.get("id")

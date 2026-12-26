@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+import httpx
+
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
@@ -15,12 +17,7 @@ from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.vehicle_request import matches_model_year
-from app.providers.base import (
-    Provider,
-    ProviderAccessRestricted,
-    ProviderRequestRejected,
-    ProviderUnavailable,
-)
+from app.providers.base import Provider, ProviderUnavailable
 from app.providers.browser_profile import detail_timeout
 from app.providers.registry import detail_batch
 from app.quotes.links import resolve_link
@@ -45,6 +42,7 @@ from app.services.offer_diagnostics import (
     describe_filter_rejection,
     describe_interior_rejection,
 )
+from app.services.provider_retry import retry_delay
 
 log = logging.getLogger(__name__)
 
@@ -201,25 +199,33 @@ async def _load_detail(
 ) -> CarListing | _ExcludedDetail | None:
     """Загружает карточку с повтором и сверяет её идентичность перед объединением."""
     try:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 async with semaphore, detail_timeout(45):
                     detail = await provider.get_listing(listing.external_id)
                 break
-            except (ProviderAccessRestricted, ProviderRequestRejected):
-                raise
-            except (ProviderUnavailable, TimeoutError) as exc:
-                if attempt:
+            except (
+                ProviderUnavailable,
+                TimeoutError,
+                httpx.NetworkError,
+                httpx.TimeoutException,
+            ) as exc:
+                delay = retry_delay(listing.source, exc, attempt)
+                if delay is None:
                     raise
                 log.warning(
-                    "Leasing candidate source=%s id=%s url=%s detail fetch failed: "
-                    "error=%s; retrying once",
-                    listing.source,
-                    listing.external_id,
-                    listing.source_url,
-                    type(exc).__name__,
+                    "Повтор загрузки карточки",
+                    extra={
+                        "event_fields": {
+                            "provider": listing.source,
+                            "listing_id": listing.external_id,
+                            "attempt": attempt + 1,
+                            "delay_seconds": delay,
+                            "error": type(exc).__name__,
+                        },
+                    },
                 )
-                await asyncio.sleep(1)
+                await asyncio.sleep(delay)
         if (detail.source, detail.external_id) != (listing.source, listing.external_id):
             log.warning(
                 "Leasing candidate source=%s id=%s url=%s rejected: detail identity mismatch "

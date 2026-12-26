@@ -1,4 +1,4 @@
-"""Bounded public Drom access with HTTP and Selenium transports."""
+"""Загрузка объявлений Дрома через HTTP и Playwright."""
 
 import asyncio
 import logging
@@ -28,6 +28,7 @@ from app.providers.base import (
     remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
+from app.providers.browser_pages import BrowserPageLoader
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import (
@@ -36,8 +37,8 @@ from app.providers.model_routes import (
     catalog_search_path,
     find_model_route,
 )
+from app.providers.request_spacing import wait_for_marketplace
 from app.providers.search_variants import search_with_engine
-from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
 BASE_URL = "https://auto.drom.ru/"
@@ -166,7 +167,7 @@ class DromProvider:
         """Настраивает загрузчик и требование актуальности при чтении карточки."""
         self._transport = transport
         self._require_active = require_active
-        self._browser = SeleniumPageLoader(host="auto.drom.ru", label="Drom")
+        self._browser = BrowserPageLoader(host="auto.drom.ru", label="Drom")
         self._urls: dict[str, str] = {}
         self._next_pages: dict[str, str] = {}
         self._detail_limit = asyncio.Semaphore(2)
@@ -180,6 +181,7 @@ class DromProvider:
             return self._parse_listings(self.search_pages[url], url, detail=False)
         if not detail:
             log_search_request("drom", url)
+        await wait_for_marketplace("drom", get_settings())
         settings = get_settings() if self._transport is None else None
         if settings is not None and settings.marketplace_transport == "selenium":
             try:

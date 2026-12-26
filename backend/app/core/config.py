@@ -19,9 +19,13 @@ class Settings(BaseSettings):
     avtonika_api_url: str = "https://api.avtonika.su"
     avtonika_device_id: str = ""
     browser_headless: bool = True
+    browser_disk_cache_mib: int = Field(default=256, ge=1, le=4096)
+    browser_session_max_pages: int = Field(default=200, ge=1, le=10000)
     browser_executable_path: str | None = None
     browser_error_screenshot_dir: str = ""
 
+    marketplace_interval_seconds: float = Field(default=0, ge=0, le=60)
+    marketplace_spacing_db: Path = Path.home() / ".cache" / "ast-leasing" / "requests.sqlite"
     marketplace_transport: Literal["http", "selenium"] = "http"
     auto_ru_transport: Literal["default", "playwright"] = "playwright"
     auto_ru_proxy_server: str = ""

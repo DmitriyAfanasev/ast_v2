@@ -18,6 +18,7 @@ from playwright.async_api import (
     ProxySettings,
     Response,
     Route,
+    ViewportSize,
     async_playwright,
 )
 from playwright.async_api import Error as PlaywrightError
@@ -30,11 +31,14 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.browser_diagnostics import screenshot_path
+from app.providers.browser_pages import BrowserPageLoader
 from app.providers.browser_profile import lock_browser_profile
-from app.providers.selenium_pages import SeleniumPageLoader
+from app.providers.chrome_environment import marketplace_browser_args
+from app.providers.request_spacing import wait_for_marketplace
 
 log = logging.getLogger(__name__)
 _STARTUP_TIMEOUT_MS = 10_000
+_VIEWPORT: ViewportSize = {"width": 1920, "height": 1080}
 
 
 class BrowserStartupError(ProviderUnavailable):
@@ -101,6 +105,8 @@ async def auto_ru_browser_context(
                     args=args,
                     proxy=proxy,
                     locale="ru-RU",
+                    timezone_id="Europe/Moscow",
+                    viewport=_VIEWPORT,
                     service_workers="block",
                     timeout=_STARTUP_TIMEOUT_MS,
                 )
@@ -108,10 +114,12 @@ async def auto_ru_browser_context(
                 raise BrowserStartupError(
                     f"Chromium не запустился за {_STARTUP_TIMEOUT_MS // 1000} с, "
                     "проверьте блокировку профиля Auto.ru",
+                    reason=ProviderFailure.BROWSER,
                 ) from exc
             except PlaywrightError as exc:
                 raise BrowserStartupError(
-                    "Не удалось запустить Chromium с профилем Auto.ru"
+                    "Не удалось запустить Chromium с профилем Auto.ru",
+                    reason=ProviderFailure.BROWSER,
                 ) from exc
             try:
                 yield context
@@ -125,7 +133,12 @@ async def auto_ru_browser_context(
             proxy=proxy,
         )
         try:
-            context = await browser.new_context(locale="ru-RU", service_workers="block")
+            context = await browser.new_context(
+                locale="ru-RU",
+                timezone_id="Europe/Moscow",
+                viewport=_VIEWPORT,
+                service_workers="block",
+            )
             yield context
         finally:
             await browser.close()
@@ -275,6 +288,7 @@ class VisibleAutoRuLoader:
         self.pinned_ip = pinned_ip
         self._batch: AsyncExitStack | None = None
         self._shared: BrowserContext | None = None
+        self._pages_loaded = 0
         self._lock = asyncio.Lock()
 
     async def load(
@@ -284,8 +298,8 @@ class VisibleAutoRuLoader:
         validate: Callable[[AutoRuPage], None] | None = None,
     ) -> AutoRuPage:
         """Открывает страницу и возвращает HTML с характеристиками каталога."""
-        guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
-        guard._check_url(url)
+        guard = BrowserPageLoader(host="auto.ru", label="Auto.ru")
+        guard.check_url(url)
         async with self._context() as context:
             pending: set[asyncio.Task] = set()
             existing = list(context.pages)
@@ -333,12 +347,18 @@ class VisibleAutoRuLoader:
             async with self._lock:
                 if self._shared is None:
                     self._shared = await self._batch.enter_async_context(self._open())
+                    self._pages_loaded = 0
+                self._pages_loaded += 1
                 try:
                     yield self._shared
                 except (PlaywrightError, asyncio.CancelledError):
                     self._shared = None
-                    await self._batch.aclose()
                     raise
+                finally:
+                    reached_limit = self._pages_loaded >= get_settings().browser_session_max_pages
+                    if self._shared is None or reached_limit:
+                        self._shared = None
+                        await self._batch.aclose()
         except PlaywrightError as exc:
             raise ProviderUnavailable(
                 f"Auto.ru: ошибка браузера ({type(exc).__name__})",
@@ -351,7 +371,7 @@ class VisibleAutoRuLoader:
         settings = get_settings()
         try:
             async with async_playwright() as playwright:
-                args = ["--no-sandbox", "--disable-dev-shm-usage"]
+                args = marketplace_browser_args(settings.browser_disk_cache_mib)
                 if self.pinned_ip:
                     address = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
                     static_ip = await resolve_static_host()
@@ -407,11 +427,12 @@ class VisibleAutoRuLoader:
     async def _load_page(
         self,
         context: BrowserContext,
-        guard: SeleniumPageLoader,
+        guard: BrowserPageLoader,
         url: str,
         pending: set[asyncio.Task],
     ) -> AutoRuPage:
         """Загружает страницу и собирает характеристики в открытом контексте."""
+        await wait_for_marketplace("auto_ru", get_settings())
         page = await context.new_page()
         match = re.fullmatch(
             r"/cars/new/group/[a-z0-9_-]+/[a-z0-9_-]+/(\d+)/\d+/[0-9]+-[a-zA-Z0-9]+/",
@@ -467,7 +488,7 @@ class VisibleAutoRuLoader:
             await page.route("**/*", restrict_request)
             await page.route_web_socket("**/*", lambda ws: ws.close())
         response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        guard._check_url(page.url)
+        guard.check_url(page.url)
         status = response.status if response else None
         title = await page.title()
         if is_access_challenge(title, page.url):

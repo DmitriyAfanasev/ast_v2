@@ -406,9 +406,49 @@ async def test_provider_failure_logs_safe_reason_and_cause(
         formatted = JsonFormatter("leasing").format(record)
     payload = json.loads(formatted)
     assert payload["mail_uid"] == 315
+    assert payload["provider"] == "auto_ru"
+    assert payload["outcome"] == "failed"
+    assert payload["duration_ms"] >= 0
+    assert payload["reason"] == "load_or_parse_failed"
     assert "reason=load_or_parse_failed" in payload["message"]
     assert "ProviderUnavailable -> ValueError" in payload["message"]
     assert "secret from provider" not in formatted
+
+
+async def test_empty_search_after_timeout(caplog: pytest.LogCaptureFixture) -> None:
+    """Отличает восстановление после таймаута от окончательного отказа площадки."""
+    provider = AsyncMock()
+    error = ProviderUnavailable("секрет")
+    error.__cause__ = TimeoutError("секрет")
+    provider.search.side_effect = [error, error, []]
+    with caplog.at_level(logging.INFO):
+        results = await _search_marketplaces(
+            ["auto_ru"],
+            CarSearchFilters(brand="BMW", model="X3"),
+            None,
+            provider_factory=lambda _: provider,
+        )
+    assert results["auto_ru"][1] == []
+    formatter = JsonFormatter("leasing")
+    events = [json.loads(formatter.format(record)) for record in caplog.records]
+    retry, second, empty = [event for event in events if event.get("event") == "marketplace_search"]
+    assert [retry["delay_seconds"], second["delay_seconds"]] == [1, 2]
+    assert retry["outcome"] == "retry" and retry["reason"] == "timeout"
+    assert empty["outcome"] == "empty" and empty["listing_count"] == 0
+    assert "секрет" not in str(events)
+
+
+async def test_search_does_not_repeat_http_429() -> None:
+    """Останавливает поиск даже при общем типе ошибки с HTTP 429."""
+    provider = AsyncMock()
+    provider.search.side_effect = [ProviderUnavailable(status_code=429), []]
+    with pytest.raises(OfferPreparationError):
+        await _search_marketplaces(
+            ["avito"],
+            CarSearchFilters(brand="BMW", model="X3"),
+            None,
+            provider_factory=lambda _: provider,
+        )
 
 
 @pytest.mark.parametrize(("known_in_search", "fetches"), [(True, []), (False, ["1"])])

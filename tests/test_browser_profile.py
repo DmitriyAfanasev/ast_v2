@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.providers.base import ProviderUnavailable
+from app.providers.browser_pages import BrowserPageLoader
 from app.providers.browser_profile import detail_timeout, lock_browser_profile, profile_slot
 from app.providers.playwright_pages import (
     BrowserStartupError,
     VisibleAutoRuLoader,
     auto_ru_browser_context,
 )
-from app.providers.selenium_pages import SeleniumPageLoader
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
@@ -184,7 +184,7 @@ async def test_missing_navigation_response_is_reported_as_unavailable() -> None:
     page.goto.return_value = None
     page.title.return_value = ""
     page.url = url
-    guard = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
+    guard = BrowserPageLoader(host="auto.ru", label="Auto.ru")
     with pytest.raises(ProviderUnavailable, match="недоступен"):
         await VisibleAutoRuLoader()._load_page(context, guard, url, set())
 

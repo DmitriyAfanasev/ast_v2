@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 
 import httpx
@@ -32,6 +33,7 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.provider_filter_rules import provider_filters as _provider_filters
+from app.services.provider_retry import retry_delay
 
 log = logging.getLogger(__name__)
 
@@ -234,7 +236,7 @@ async def _search_provider(
             return await provider.search(criteria)
 
     first_codex_error: CodexSearchError | None = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             found = await search(provider_filters)
             break
@@ -244,9 +246,8 @@ async def _search_provider(
             httpx.TimeoutException,
             httpx.NetworkError,
         ) as exc:
-            if isinstance(exc, (ProviderAccessRestricted, ProviderRequestRejected)):
-                raise
-            if attempt or asyncio.get_running_loop().time() + 1 >= deadline:
+            delay = retry_delay(name, exc, attempt)
+            if delay is None or asyncio.get_running_loop().time() + delay >= deadline:
                 if first_codex_error is not None and isinstance(exc, CodexSearchError):
                     raise CodexSearchError(
                         f"Первая попытка. {first_codex_error}\nПовторная попытка. {exc}",
@@ -254,8 +255,14 @@ async def _search_provider(
                 raise
             if isinstance(exc, CodexSearchError):
                 first_codex_error = exc
-            log.warning("Leasing provider %s failed temporarily; retrying search once", name)
-            await asyncio.sleep(1)
+            fields = _failure_fields(name, exc, "retry")
+            fields.update(attempt=attempt + 1, delay_seconds=delay)
+            log.warning(
+                "Leasing provider %s failed temporarily; retrying search",
+                name,
+                extra={"event_fields": fields},
+            )
+            await asyncio.sleep(delay)
     if name == "drom" and provider_filters.model != search_filters.model:
         alternate = provider_filters.model_copy(update={"model": search_filters.model})
         try:
@@ -295,6 +302,7 @@ async def _search_marketplaces(
 
     async def search_with_progress(name: str) -> SearchResult | Exception:
         """Выполняет поиск и обновляет статус одной площадки."""
+        started = time.monotonic()
         try:
             provider = (provider_factory or get_provider)(name)
             result: SearchResult | Exception = await _search_provider(
@@ -305,6 +313,7 @@ async def _search_marketplaces(
             )
         except Exception as exc:
             result = exc
+        _log_search_result(name, result, round((time.monotonic() - started) * 1000))
         if report_progress is not None:
             # The search tasks share the progress reporter's database session.
             async with progress_lock:
@@ -323,12 +332,6 @@ async def _search_marketplaces(
     failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
-            log.warning(
-                "Leasing provider %s failed: reason=%s exceptions=%s",
-                name,
-                _provider_failure_reason(result),
-                _exception_types(result),
-            )
             if isinstance(result, CodexSearchError):
                 failed_sources.append(str(result))
                 continue
@@ -348,12 +351,55 @@ async def _search_marketplaces(
             failed_sources.append(f"{source} — {reason}")
         else:
             successful[name] = result
-            log.info("Leasing provider %s returned %s listings", name, len(result[1]))
     if failed_sources and not successful:
         raise OfferPreparationError(
             "\n".join((*failed_sources, "Сравнить цены и подготовить КП не получилось.")),
         )
     return successful
+
+
+def _failure_fields(name: str, error: BaseException, outcome: str) -> dict[str, str | int]:
+    """Собирает безопасные поля отказа для повтора и итоговой записи поиска."""
+    fields: dict[str, str | int] = {
+        "event": "marketplace_search",
+        "provider": name,
+        "outcome": outcome,
+        "reason": _provider_failure_reason(error),
+        "exceptions": _exception_types(error),
+    }
+    if isinstance(error, ProviderUnavailable) and error.status_code is not None:
+        fields["http_status"] = error.status_code
+    return fields
+
+
+def _log_search_result(name: str, result: SearchResult | Exception, duration_ms: int) -> None:
+    """Фиксирует итог поиска с повторами до ожидания остальных площадок."""
+    if isinstance(result, Exception):
+        fields = _failure_fields(name, result, "failed")
+        fields["duration_ms"] = duration_ms
+        log.warning(
+            "Leasing provider %s failed: reason=%s exceptions=%s",
+            name,
+            fields["reason"],
+            fields["exceptions"],
+            extra={"event_fields": fields},
+        )
+        return
+    count = len(result[1])
+    log.info(
+        "Leasing provider %s returned %s listings",
+        name,
+        count,
+        extra={
+            "event_fields": {
+                "event": "marketplace_search",
+                "provider": name,
+                "outcome": "found" if count else "empty",
+                "duration_ms": duration_ms,
+                "listing_count": count,
+            },
+        },
+    )
 
 
 def _provider_failure_reason(error: BaseException) -> str:
@@ -362,7 +408,8 @@ def _provider_failure_reason(error: BaseException) -> str:
         return "access_restricted"
     if isinstance(error, ProviderRequestRejected):
         return f"request_rejected_http_{error.status_code or 'unknown'}"
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+    timeouts = (TimeoutError, httpx.TimeoutException)
+    if isinstance(error, timeouts) or isinstance(error.__cause__, timeouts):
         return "timeout"
     if isinstance(error, ProviderUnavailable):
         return error.reason.value

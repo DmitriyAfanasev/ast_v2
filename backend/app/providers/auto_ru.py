@@ -1,4 +1,4 @@
-"""Single-page public Auto.ru adapter with HTTP and Selenium transports."""
+"""Загрузка объявлений Авто.ру через HTTP и Playwright."""
 
 import asyncio
 import logging
@@ -24,6 +24,7 @@ from app.providers.base import (
     remember_search_page,
 )
 from app.providers.browser_diagnostics import log_search_request
+from app.providers.browser_pages import BrowserPageLoader
 from app.providers.city_routes import search_city_pages
 from app.providers.empty_search import is_empty_search
 from app.providers.model_routes import (
@@ -34,8 +35,8 @@ from app.providers.model_routes import (
     find_model_route,
 )
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
+from app.providers.request_spacing import wait_for_marketplace
 from app.providers.search_variants import search_with_engine
-from app.providers.selenium_pages import SeleniumPageLoader
 
 log = logging.getLogger(__name__)
 BASE_PATH = "https://auto.ru/rossiya/cars/"
@@ -153,7 +154,7 @@ class AutoRuProvider:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         """Создаёт загрузчики и пустые индексы ссылок и выдачи."""
         self._transport = transport
-        self._browser = SeleniumPageLoader(host="auto.ru", label="Auto.ru")
+        self._browser = BrowserPageLoader(host="auto.ru", label="Auto.ru")
         self._visible_browser = VisibleAutoRuLoader()
         self._urls: dict[str, str] = {}
         self._search_html = ""
@@ -164,7 +165,7 @@ class AutoRuProvider:
         return self._visible_browser.batch()
 
     async def fetch_listings(self, url: str) -> list[CarListing]:
-        """Загружает страницу через Playwright, Selenium или HTTP и разбирает карточки."""
+        """Загружает страницу через Playwright или HTTP и разбирает карточки."""
         is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
         if is_search and self.search_pages is not None and url in self.search_pages:
             return self._parse_listings(self.search_pages[url], page_url=url)
@@ -195,16 +196,17 @@ class AutoRuProvider:
                     "Не удалось разобрать страницу Auto.ru",
                     reason=ProviderFailure.LOAD,
                 ) from exc
+        await wait_for_marketplace("auto_ru", get_settings())
         if self._transport is None and get_settings().marketplace_transport == "selenium":
             try:
-                selenium_listings: list[CarListing] = []
+                browser_listings: list[CarListing] = []
 
                 def validate_html(html: str) -> None:
                     """Разбирает HTML до закрытия браузера для диагностики ошибок."""
-                    selenium_listings.extend(self._parse_listings(html, page_url=url))
+                    browser_listings.extend(self._parse_listings(html, page_url=url))
 
                 await self._browser.load(url, validate=validate_html)
-                return selenium_listings
+                return browser_listings
             except (TimeoutError, ValueError, UnicodeError) as exc:
                 raise ProviderUnavailable(
                     "Не удалось разобрать страницу Auto.ru",

@@ -1,7 +1,23 @@
-"""Окружение рабочего стола для локальных проверок Chrome."""
+"""Параметры запуска браузеров для загрузки страниц площадок."""
 
 import os
 from pathlib import Path
+
+
+def disk_cache_flag(size_mib: int) -> str:
+    """Переводит размер дискового HTTP-кеша из МиБ в байты для Chromium."""
+    return f"--disk-cache-size={size_mib * 1024**2}"
+
+
+def marketplace_browser_args(cache_mib: int) -> list[str]:
+    """Задаёт параметры Chromium для Playwright, включая ограничение UDP в WebRTC."""
+    return [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--force-webrtc-ip-handling-policy",
+        disk_cache_flag(cache_mib),
+    ]
 
 
 def chrome_environment() -> dict[str, str]:

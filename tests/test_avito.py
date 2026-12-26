@@ -372,7 +372,7 @@ async def test_manual_check_waits_for_card_in_worker_profile(
     assert car.model == "DBX"
     assert factory.call_args.kwargs["headless"] is False
     assert factory.call_args.kwargs["user_data_dir"] == str(tmp_path)
-    assert factory.call_args.kwargs["extra_flags"] == ["--ozone-platform=wayland"]
+    assert "--ozone-platform=wayland" in factory.call_args.kwargs["extra_flags"]
     proxy = factory.call_args.kwargs["additional_args"].get("proxy")
     if proxy_server:
         assert proxy["server"] == proxy_server
@@ -662,18 +662,26 @@ async def test_warm_profile_locked_until_idle_close(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Защищает открытый профиль от второго воркера и освобождает после простоя."""
+    """Освобождает профиль по лимиту страниц и после простоя следующей сессии."""
     factory = mock_browser_session(monkeypatch, CARD)
     provider = AvitoProvider(
-        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=1),
+        Settings(
+            avito_browser_profile_path=tmp_path,
+            avito_session_idle_seconds=1,
+            browser_session_max_pages=2,
+        ),
     )
     try:
         await provider.get_listing_by_url(URL)
         with pytest.raises(ProviderUnavailable, match="занят"):
             async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
                 pytest.fail("Браузер ещё открыт")
-        async with lock_browser_profile(str(tmp_path), timeout_seconds=3):
+        await provider.get_listing_by_url(URL)
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
             factory.return_value.close.assert_called_once()
+        assert (await provider.get_listing_by_url(URL)).source_url == URL
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=3):
+            assert factory.return_value.close.call_count == 2
     finally:
         await provider.aclose()
 

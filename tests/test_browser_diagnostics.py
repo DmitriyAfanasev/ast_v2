@@ -1,17 +1,18 @@
 """Проверяет сохранение снимков страниц при ошибках браузера."""
 
-import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
+from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.providers.browser_diagnostics import log_search_request
+from app.providers.browser_pages import BrowserPageLoader
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
-from app.providers.selenium_pages import SeleniumPageLoader
 
 
 async def test_playwright_saves_page_before_context_closes_on_parse_error(
@@ -112,8 +113,8 @@ async def test_successful_search_does_not_save_screenshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """При успешном поиске снимок не создаётся."""
-    settings = Settings(browser_error_screenshot_dir=str(tmp_path))
+    """Закрывает сессию на границе лимита и продолжает поиск без снимков ошибок."""
+    settings = Settings(browser_error_screenshot_dir=str(tmp_path), browser_session_max_pages=2)
     monkeypatch.setattr("app.providers.browser_diagnostics.get_settings", lambda: settings)
     monkeypatch.setattr("app.providers.playwright_pages.get_settings", lambda: settings)
 
@@ -154,9 +155,11 @@ async def test_successful_search_does_not_save_screenshot(
     loader = VisibleAutoRuLoader()
     async with loader.batch():
         await loader.load("https://auto.ru/")
-        await loader.load("https://auto.ru/cars/")
         assert lifecycle == ["open"]
-    assert lifecycle == ["open", "closed"]
+        await loader.load("https://auto.ru/cars/")
+        assert lifecycle == ["open", "closed"]
+        await loader.load("https://auto.ru/cars/new/")
+    assert lifecycle == ["open", "closed", "open", "closed"]
     assert not list(tmp_path.iterdir())
 
 
@@ -168,66 +171,45 @@ def test_search_log_includes_filters_without_unknown_query_parameters(caplog) ->
     assert "secret" not in caplog.text
 
 
-def test_selenium_saves_before_quit_when_parsing_fails(
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(200, InvalidListing), (403, ProviderAccessRestricted), (None, ProviderUnavailable)],
+)
+async def test_browser_saves_before_quit_when_parsing_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    status: int | None,
+    error: type[Exception],
 ) -> None:
-    """Selenium сохраняет экран неразобранной выдачи до закрытия браузера."""
+    """Сохраняет экран Дрома до закрытия, различая отказ в доступе и ошибку разбора."""
     settings = Settings(browser_error_screenshot_dir=str(tmp_path))
     monkeypatch.setattr("app.providers.browser_diagnostics.get_settings", lambda: settings)
-    monkeypatch.setattr("app.providers.selenium_pages.get_settings", lambda: settings)
+    monkeypatch.setattr("app.providers.browser_pages.get_settings", lambda: settings)
+    browser = AsyncMock()
+    page = browser.new_page.return_value
+    page.url = "https://auto.drom.ru/"
+    page.goto.return_value = SimpleNamespace(status=status) if status is not None else None
+    page.content.return_value = "<h1>Неизвестная страница</h1>"
+    manager = MagicMock()
+    manager.__aenter__.return_value.chromium.launch = AsyncMock(return_value=browser)
+    monkeypatch.setattr("app.providers.browser_pages.async_playwright", lambda: manager)
 
-    class Driver:
-        current_url = "https://auto.drom.ru/"
-        page_source = "<h1>Неизвестная страница</h1>"
-        closed = False
-
-        def set_page_load_timeout(self, value: int) -> None:
-            pass
-
-        def get(self, url: str) -> None:
-            pass
-
-        def execute_cdp_cmd(self, name: str, params: dict) -> dict:
-            return {"frameTree": {"frame": {"id": "frame"}}} if name == "Page.getFrameTree" else {}
-
-        def get_log(self, name: str) -> list[dict]:
-            return [
-                {
-                    "message": json.dumps(
-                        {
-                            "message": {
-                                "method": "Network.responseReceived",
-                                "params": {
-                                    "type": "Document",
-                                    "frameId": "frame",
-                                    "response": {"status": 200},
-                                },
-                            }
-                        }
-                    )
-                }
-            ]
-
-        def save_screenshot(self, path: str) -> bool:
-            assert not self.closed
-            Path(path).write_bytes(b"screenshot")
-            return True
-
-        def quit(self) -> None:
-            self.closed = True
-
-    driver = Driver()
-    monkeypatch.setattr("app.providers.selenium_pages.webdriver.Chrome", lambda **kwargs: driver)
-    monkeypatch.setattr("app.providers.selenium_pages.Service", lambda **kwargs: object())
+    async def screenshot(*, path: str, timeout: int) -> None:
+        """Записывает снимок только до завершения сессии."""
+        assert not browser.close.await_count
+        Path(path).write_bytes(b"screenshot")
 
     def reject_html(html: str) -> None:
+        """Имитирует отказ парсера при неизвестной разметке."""
         raise InvalidListing("неизвестная разметка")
 
-    with pytest.raises(InvalidListing):
-        SeleniumPageLoader(host="auto.drom.ru", label="Drom")._load(
-            "https://auto.drom.ru/",
+    page.screenshot.side_effect = screenshot
+    with pytest.raises(error) as failure:
+        await BrowserPageLoader(host="auto.drom.ru", label="Drom").load(
+            page.url,
             validate=reject_html,
         )
-    assert driver.closed
+    if status is None:
+        assert type(failure.value) is ProviderUnavailable
+    browser.close.assert_awaited_once()
     assert len(list(tmp_path.glob("drom-*.png"))) == 1

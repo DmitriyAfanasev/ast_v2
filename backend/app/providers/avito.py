@@ -48,6 +48,8 @@ from app.providers.base import (
 )
 from app.providers.browser_diagnostics import log_search_request, screenshot_path
 from app.providers.browser_profile import lock_browser_profile, profile_slot
+from app.providers.chrome_environment import disk_cache_flag
+from app.providers.request_spacing import wait_for_marketplace
 
 log = logging.getLogger(__name__)
 CARD_MARKERS = 'link[rel="canonical"], [data-marker="item-view/title-info"]'
@@ -294,12 +296,14 @@ class AvitoBrowser:
                     **proxy,
                     "bypass": ",".join(sorted(PUZZLE_LOADERS | PUZZLE_STATIC_HOSTS)),
                 }
+        flags = [disk_cache_flag(settings.browser_disk_cache_mib)]
+        if interactive and settings.avito_wayland:
+            flags.append("--ozone-platform=wayland")
         session = StealthySession(
             real_chrome=True,
             headless=headless,
-            extra_flags=["--ozone-platform=wayland"]
-            if interactive and settings.avito_wayland
-            else [],
+            block_webrtc=True,
+            extra_flags=flags,
             user_data_dir=str(settings.avito_browser_profile_path.expanduser()),
             proxy=proxy,
             locale="ru-RU",
@@ -420,7 +424,10 @@ class AvitoBrowser:
                 raise
             except (BrowserError, OSError, RuntimeError) as exc:
                 self.close_session()
-                raise ProviderUnavailable("Не удалось загрузить выдачу Авито") from exc
+                raise ProviderUnavailable(
+                    "Не удалось загрузить выдачу Авито",
+                    reason=ProviderFailure.BROWSER,
+                ) from exc
             if result is not None and result is not CheckResult.SUCCESS:
                 raise AvitoAccessRestricted(page.status)
             return self._parse_search_response(page, url, applied)
@@ -604,6 +611,8 @@ class AvitoProvider:
         self.browser = AvitoBrowser(settings)
         self.profile_path = str(settings.avito_browser_profile_path.expanduser())
         self.idle_seconds = settings.avito_session_idle_seconds
+        self.max_pages = settings.browser_session_max_pages
+        self.pages_loaded = 0
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="avito-browser")
         self.request_lock = asyncio.Lock()
         self.profile = AsyncExitStack()
@@ -640,6 +649,7 @@ class AvitoProvider:
             if self.browser.session is not None:
                 await self.run_in_browser_thread(self.browser.close_session)
         finally:
+            self.pages_loaded = 0
             await self.profile.aclose()
 
     async def get_listing_by_url(
@@ -675,9 +685,15 @@ class AvitoProvider:
             if self.browser.session is None:
                 await self.profile.enter_async_context(lock_browser_profile(self.profile_path))
             try:
+                await wait_for_marketplace("avito", self.browser.settings)
                 return await self.run_in_browser_thread(operation)
             finally:
-                if self.browser.session is None or self.idle_seconds == 0:
+                self.pages_loaded += 1
+                if (
+                    self.browser.session is None
+                    or self.idle_seconds == 0
+                    or self.pages_loaded >= self.max_pages
+                ):
                     await self.release_profile()
                 else:
                     self.idle_task = asyncio.create_task(self.close_after_idle())

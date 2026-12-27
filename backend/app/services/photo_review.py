@@ -59,6 +59,13 @@ _EDIT_INSTRUCTION = (
 )
 
 
+_PLATE_INSTRUCTION = (
+    " Cover every visible registration plate, dealer plate and branded plate frame "
+    "with a solid opaque dark mask matching the exact perspective of the plate. "
+    "Include partial plates and background vehicles. Never invent license characters."
+)
+
+
 class ImageReviewer(Protocol):
     """Описывает клиент модели, принимающий изображения и инструкцию."""
 
@@ -87,6 +94,7 @@ class RetouchFallback:
     backup_only: bool = False
     cover_cache: CoverCache | None = None
     cache: AnalysisCache | None = None
+    codex_only: bool = False
 
 
 class FinalPhotoCheck(StrEnum):
@@ -241,11 +249,12 @@ async def retouch_with_editor(
     editor: ImageEditor,
     *,
     retry_sign: bool = False,
+    codex_only: bool = False,
 ) -> RetouchResult:
     """Возвращает прошедший проверку снимок того же автомобиля и оценку его ракурса."""
     try:
-        original = await asyncio.to_thread(mask_photo, image, initial.regions)
-        instruction = _EDIT_INSTRUCTION
+        original = image if codex_only else await asyncio.to_thread(mask_photo, image, initial.regions)
+        instruction = _EDIT_INSTRUCTION + (_PLATE_INSTRUCTION if codex_only else "")
         if retry_sign:
             instruction += (
                 " Restore each affected sign panel as a continuous blank surface. "
@@ -258,11 +267,14 @@ async def retouch_with_editor(
             normalize_editor_image,
             original,
             edited,
-            initial.text_regions,
+            [] if codex_only else initial.text_regions,
         )
         (review,) = await review_in_batches([edited], reviewer, already_masked=True)
+        if codex_only and (review.regions or review.drom_watermark_only or _needs_text_retouch(review)):
+            return RetouchResult(FinalPhotoCheck.REJECTED)
         if (
-            review.vehicle_photo
+            not codex_only
+            and review.vehicle_photo
             and review.text_unsafe is False
             and (review.text_regions or (review.dealer_brand_visible and review.regions))
             and not review.uncertain
@@ -334,9 +346,10 @@ async def _verified_retouch(
     cache = fallback.cache
     if cache:
         key = cache.key(
-            "verified-retouch-v1",
+            "codex-selected-v1" if fallback.codex_only else "verified-retouch-v1",
             [
-                sha256(image).hexdigest(), asdict(review), _EDIT_INSTRUCTION,
+                sha256(image).hexdigest(), asdict(review),
+                _EDIT_INSTRUCTION + (_PLATE_INSTRUCTION if fallback.codex_only else ""),
                 review_messages(1, already_masked=True),
             ],
         )
@@ -352,7 +365,9 @@ async def _verified_retouch(
                     log.info("Использована проверенная ретушь из кэша")
                     return RetouchResult(FinalPhotoCheck.ACCEPTED, photo, final)
     started = monotonic()
-    result = await retouch_with_editor(image, review, client, editor, retry_sign=retry_sign)
+    result = await retouch_with_editor(
+        image, review, client, editor, retry_sign=retry_sign, codex_only=fallback.codex_only,
+    )
     log.info("Ретушь с проверкой duration_seconds=%.1f", monotonic() - started)
     if cache and result.image and result.review and result.decision == FinalPhotoCheck.ACCEPTED:
         data = _REVIEW.dump_json(result.review) + b"\n" + result.image
@@ -582,7 +597,12 @@ def _download_photos(urls: list[str]) -> list[bytes | None]:
     return results
 
 
-async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
+async def _load_photo_batch(
+    urls: list[str],
+    seen: set[bytes],
+    *,
+    originals: bool = False,
+) -> list[bytes]:
     """Загружает уникальные снимки в исходном порядке и запоминает их до обработки."""
     batch = []
     unique = list(dict.fromkeys(urls))
@@ -595,6 +615,9 @@ async def _load_photo_batch(urls: list[str], seen: set[bytes]) -> list[bytes]:
         if image is None or image in seen:
             continue
         seen.add(image)
+        if originals:
+            batch.append(image)
+            continue
         try:
             image = await asyncio.to_thread(remove_drom_watermark, url, image)
         except (OSError, ValueError, cv2.error):

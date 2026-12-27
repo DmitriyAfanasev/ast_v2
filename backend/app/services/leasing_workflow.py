@@ -75,7 +75,9 @@ from app.services.offer_diagnostics import (
 )
 from app.services.offer_location import ReadAvitoListing, confirm_offer_location
 from app.services.offer_progress import OfferStage, ReportProgress
-from app.services.photo_review import ReviewedPhotos, prepare_reviewed_photos
+from app.services.photo.codex_gallery import prepare_reviewed_photos
+from app.services.photo_review import ReviewedPhotos
+from app.services.photo_review import prepare_reviewed_photos as prepare_hybrid_photos
 from app.services.result_cache import AnalysisCache, read_result, result_key, save_request
 from app.services.trim_review import TrimCatalog, TrimReview
 
@@ -204,6 +206,7 @@ class _PhotoClient:
         """Создаёт клиент проверки и задаёт предел одного редактирования в секундах."""
         self.client = photo_client(settings)
         self.edit_timeout = settings.leasing_retouch_timeout_seconds
+        self.deadline: float | None = None
 
     async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
         """Проверяет партию фотографий."""
@@ -229,6 +232,7 @@ class _OfferPhotos:
         self.colors = photo_color_requirements(filters)
         self.cache = cache
         self.timeout = settings.leasing_gallery_timeout_seconds
+        self.mode = settings.leasing_photo_mode
 
     async def get(self, listing: CarListing) -> ReviewedPhotos:
         """Проверяет до 12 снимков, сохраняя полную выборку для проверки цвета."""
@@ -237,9 +241,14 @@ class _OfferPhotos:
         colors = self.colors.for_listing(listing)
         try:
             async with asyncio.timeout(self.timeout):
+                self.client.deadline = asyncio.get_running_loop().time() + self.timeout * 0.95
+                if self.mode == "hybrid":
+                    return await prepare_hybrid_photos(
+                        urls, self.client, colors=colors, cache=self.cache, prioritize_cover=True,
+                    )
                 if self.cache:
                     return await prepare_reviewed_photos(
-                        urls, self.client, colors=colors, cache=self.cache, prioritize_cover=True,
+                        urls, self.client, colors=colors, cache=self.cache,
                     )
                 if self.colors.requested:
                     return await prepare_reviewed_photos(urls, self.client, colors=colors)

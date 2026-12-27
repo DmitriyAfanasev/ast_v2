@@ -94,7 +94,10 @@ def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
     model, _ = split_generation(filters.brand or "", filters.model or "")
     if avito_escalade_v(filters):
         model = "Escalade-V"
-    params: dict[str, str | int] = {"source": "avito.ru", "sort": "time_desc"}
+    params: dict[str, str | int] = {
+        "source": "avito.ru",
+        "sort": "price_asc" if filters.sort_by_price else "time_desc",
+    }
     for key, value in (
         ("marka", filters.brand),
         ("model", model or None),
@@ -171,25 +174,16 @@ _UNAVAILABLE = re.compile(
     r"в\s+(?:китае|корее|оаэ|японии|германии))\b",
     re.I,
 )
-_IN_STOCK = re.compile(
-    r"\b(?:в\s+наличии|готов[ао]?\s+к\s+(?:выдаче|передаче)"
-    r"|(?:автомобиль|авто|машина|а/м)\s+(?:уже\s+)?(?:находится\s+|стоит\s+)?"
-    r"(?:на\s+(?:нашем\s+)?складе|на\s+(?:нашей\s+)?площадке"
-    r"|в\s+(?:нашем\s+)?(?:авто)?салоне|у\s+дилера))\b",
-    re.I,
-)
 
 
-def _require_stock(text: str) -> None:
-    """Различает явный отказ и отсутствие подтверждения наличия у продавца."""
+def _check_stock_description(text: str) -> None:
+    """Исключает противоречия отметке наличия, полученной из поля onorder."""
     if re.search(r"\bпродан[аоы]?\b", text, re.I):
         raise ListingExcluded("В описании указано, что автомобиль продан.")
     if re.search(r"\b(?:под|на)[\s-]+заказ\b", text, re.I):
         raise ListingExcluded("В описании указана поставка под заказ.")
     if _UNAVAILABLE.search(text):
         raise ListingExcluded("По описанию автомобиль недоступен из наличия.")
-    if not _IN_STOCK.search(text):
-        raise ListingExcluded("Объявление активно, но наличие автомобиля не подтверждено.")
 
 
 def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
@@ -216,7 +210,7 @@ def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
 
 
 class AvtonikaProvider:
-    """Ищет до 100 свежих объявлений Авито и повторно проверяет выбранные карточки."""
+    """Ищет объявления Авито и повторно проверяет выбранные карточки."""
 
     name = "avtonika"
 
@@ -238,7 +232,7 @@ class AvtonikaProvider:
             raise ProviderUnavailable("Автоника: ошибка получения данных") from exc
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Возвращает до запрошенного лимита из первых 100 свежих результатов Авито."""
+        """При поиске по цене читает страницы до набора нужного числа подходящих машин."""
         if filters.countries and "RU" not in filters.countries:
             return []
         params = _search_params(filters)
@@ -248,14 +242,21 @@ class AvtonikaProvider:
         found: list[CarListing] = []
         self._ads.clear()
         self._filters = filters
-        for offset, limit in ((0, 60), (60, 40)):
+        offset = 0
+        count = 100
+        while offset < count:
+            limit = 60 if filters.sort_by_price else min(60, count - offset)
             try:
                 response = AvtonikaSearchResponse.model_validate(
                     await self._get("/searchAds", {**params, "offset": offset, "limit": limit}),
                 )
             except ValidationError as exc:
                 raise ProviderUnavailable("Автоника: неожиданный формат выдачи") from exc
+            if offset == 0:
+                count = response.count if filters.sort_by_price else min(response.count, 100)
             for ad in response.ads:
+                if ad.id in self._ads:
+                    continue
                 if filters.search_in_stock and ad.onorder != 0:
                     continue
                 if filters.search_no_damage and ad.damaged != 0:
@@ -279,8 +280,9 @@ class AvtonikaProvider:
                     continue
                 self._ads[listing.external_id] = ad
                 found.append(listing)
-            if offset + len(response.ads) >= response.count or len(response.ads) < limit:
+            if not response.ads or (filters.sort_by_price and len(found) >= filters.limit):
                 break
+            offset += len(response.ads)
         found.sort(key=lambda listing: listing.price)
         selected = found[:filters.limit]
         log.info("Автоника: найдено подходящих карточек=%s, отобрано=%s", len(found), len(selected))
@@ -342,7 +344,7 @@ class AvtonikaProvider:
             raise ProviderUnavailable("Автоника: проверка актуальности устарела")
         description = actual.info or ad.info or ""
         if self._filters and self._filters.search_in_stock:
-            _require_stock(description)
+            _check_stock_description(description)
         ad = await self._complete_lm_modification(ad)
         updated = ad.model_copy(
             update={

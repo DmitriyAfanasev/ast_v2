@@ -63,6 +63,25 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
     assert params["source"] == "avito.ru" and params["sort"] == "time_desc"
 
 
+async def test_price_search_reads_past_unsuitable_first_hundred() -> None:
+    """Находит дешёвые машины за сотней заказных и не считает дубли дважды."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 122, "ads": [ad(str(i), i + 1, onorder=1) for i in range(60)]},
+            {"count": 122, "ads": [ad(str(i), i + 1, damaged=1) for i in range(60, 119)]
+                + [ad("119", 120)]},
+            {"count": 122, "ads": [ad("119", 120), ad("120", 121)]},
+        ],
+    )
+    filters = CarSearchFilters(
+        limit=2, sort_by_price=True, search_no_damage=True, search_in_stock=True,
+    )
+    cars = await provider.search(filters)
+    assert [car.price for car in cars] == [120, 121]
+    assert provider._get.await_args.args[1]["sort"] == "price_asc"
+
+
 async def test_avtonika_keeps_later_candidates_for_offer_batches() -> None:
     """Карточки после первых двадцати доступны для проверки цены КП и ссылок из письма."""
     provider = AvtonikaProvider()
@@ -80,7 +99,7 @@ async def test_avtonika_keeps_later_candidates_for_offer_batches() -> None:
         ("removed", "Автомобиль в наличии", False),
         ("alive", "Под заказ, ранее был в наличии", False),
         ("alive", "Не в наличии", False),
-        ("alive", "Автомобиль", False),
+        ("alive", "Автомобиль", True),
         ("alive", "Машина находится на нашей площадке", True),
         ("alive", "Автомобиль на складе в Москве", True),
         ("alive", "Авто уже в нашем автосалоне", True),
@@ -89,7 +108,7 @@ async def test_avtonika_keeps_later_candidates_for_offer_batches() -> None:
         ("alive", "Будет готов к выдаче через месяц", False),
         ("alive", "В наличии — нет", False),
         ("alive", "Автомобиль на складе в Китае", False),
-        ("alive", "Запчасти на складе", False),
+        ("alive", "Новый автомобиль. Запчасти на складе", True),
         ("alive", "В наличии нет, привезём", False),
         ("alive", "В наличии, но в резерве", False),
         ("alive", "Готов к выдаче, пока в пути", False),
@@ -102,7 +121,7 @@ async def test_detail_requires_active_ad_and_confirmed_stock(
     description: str,
     accepted: bool,
 ) -> None:
-    """Не допускает снятые объявления и неподтверждённое наличие в результаты."""
+    """Принимает отметку наличия при активной карточке без противоречий в описании."""
     provider = AvtonikaProvider()
     provider._get = AsyncMock(
         side_effect=[

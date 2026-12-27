@@ -391,6 +391,7 @@ class _OfferRequest:
     result_cache: Cache | None
     read_avito: ReadAvitoListing | None = None
     cards: _OfferCards = field(default_factory=_OfferCards)
+    best_price: Decimal | None = None
 
     def price(self, candidate: LeasingCandidate) -> Decimal:
         """Рассчитывает цену для сравнения с бюджетом и печати."""
@@ -538,6 +539,10 @@ async def _select_offer(
             request, chosen, candidates, filters, refreshed, detail_limit, analyze_detail,
         ):
             continue
+        if request.best_price is not None and request.price(chosen) >= request.best_price:
+            # Цена и НДС могли измениться при перепроверке. Равная цена не улучшает готовое КП.
+            candidates.remove(chosen)
+            continue
         if trim_review:
             await trim_review.load([chosen.listing])
             if not trim_review.confirmed(chosen.listing, diagnostics):
@@ -627,6 +632,12 @@ async def _prepare_from_results(
         details = [
             car for car in cards.available(filters, diagnostics, request.excluded_sellers)
             if (car.source, car.external_id) in refreshed
+        ]
+    if request.best_price is not None and refreshed:
+        details = [
+            car for car in details
+            if (car.source, car.external_id) not in refreshed
+            or request.price(_verified_candidate(car, filters)) < request.best_price
         ]
     if not details:
         return None
@@ -785,21 +796,22 @@ async def prepare_offer(
             await cards.load_batch(results, batch, diagnostics, refresh=index == 0)
             try:
                 offer = await _prepare_from_results(
-                    request,
+                    replace(request, best_price=best.price_rub if best else None),
                     results,
                     attempt,
                     trim_review if attempt.trim_level == "maximum" else None,
                 )
             except NoPreparedOffer as error:
                 failure = error
-                continue
-            if offer is None:
-                continue
-            if offer.price_rub is None:
-                return offer
-            if best is None or best.price_rub is None or offer.price_rub < best.price_rub:
-                best = offer
-            if lower_bound is None or offer.price_rub <= lower_bound:
+                offer = None
+            if offer is not None:
+                if offer.price_rub is None:
+                    return offer
+                if best is None or best.price_rub is None or offer.price_rub < best.price_rub:
+                    best = offer
+            if lower_bound is None or (
+                best is not None and best.price_rub is not None and best.price_rub <= lower_bound
+            ):
                 break
         return best
 

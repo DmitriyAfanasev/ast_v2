@@ -668,6 +668,7 @@ async def test_listing_detail_retries_transient_failure(
         ("fall", 5, b"976000.00"),
         ("vat", 5, b"1050000.00"),
         ("vat", 15, b"1150000.00"),
+        ("expensive", 0, b"1220000.00"),
     ],
 )
 async def test_cheapest_after_refresh_can_be_in_next_batch(
@@ -685,9 +686,10 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
                 "external_id": str(i),
                 "source_url": f"https://example.com/{i}",
                 "price": Decimal(1_000_000 + i * 10_000),
+                "photos": [f"https://example.com/{i}.jpg"],
             },
         )
-        for i in range(winner + 1)
+        for i in range(16 if change == "expensive" else winner + 1)
     }
     seen: set[str] = set()
 
@@ -715,9 +717,8 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     provider.get_listing.side_effect = detail
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
-    monkeypatch.setattr(
-        "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"cover"]),
-    )
+    review = AsyncMock(return_value=[b"cover"])
+    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
     monkeypatch.setattr(
         "app.services.leasing_workflow.render_offer",
         lambda car, total, photos: str(total).encode(),
@@ -728,6 +729,9 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     )
     assert offer and offer.listing_url == f"https://example.com/{winner}"
     assert offer.pdf == total
+    if change == "expensive":
+        assert "15" in seen
+        assert all(call.args[0] != offers["15"].photos for call in review.await_args_list)
 
 
 async def test_all_prices_arrive_before_details_and_drom_refreshes_once(

@@ -414,6 +414,7 @@ async def _queue_offer(
         listing_price_rub=offer.listing_price_rub,
         listing_city=offer.listing_city,
         seller_type=offer.seller_type,
+        calculation=offer.calculation,
         search_summary=search_summary,
     )
 

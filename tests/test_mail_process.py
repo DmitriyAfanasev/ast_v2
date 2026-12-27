@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -12,6 +13,8 @@ import pytest
 from app.api.schemas.mail import MailHistoryResponse
 from app.core.config import OfferPricing, Settings
 from app.domain.errors import StateConflict
+from app.domain.markup import Markup
+from app.domain.offer_calculation import VatStatus, calculate_offer
 from app.domain.seller_type import SellerType
 from app.infra.database import create_engine
 from app.infra.models import (
@@ -75,11 +78,19 @@ async def test_parallel_queue_and_delivery(
     ]
     arrivals = asyncio.Barrier(10)
     sent: list[str] = []
+    calculation = calculate_offer(
+        Decimal("3185500.75"),
+        VatStatus.UNKNOWN,
+        Decimal("0.17"),
+        Markup(Decimal("127000")),
+    )
 
     async def offer(*args: object, **kwargs: object) -> PreparedOffer:
         """Требует десять одновременных заданий до подготовки каждой партии КП."""
         await arrivals.wait()
-        return PreparedOffer(b"PDF", None, seller_type=SellerType.BUSINESS)
+        return PreparedOffer(
+            b"PDF", None, seller_type=SellerType.BUSINESS, calculation=calculation,
+        )
 
     def send(message: EmailMessage) -> None:
         """Фиксирует цепочку доставленного ответа без отправки по сети."""
@@ -128,3 +139,4 @@ async def test_parallel_queue_and_delivery(
             page = await history(store.session, store.mailbox, None, "UTC", 5, None)
             items = MailHistoryResponse.model_validate(page).items
             assert items and all(item.seller_type == SellerType.BUSINESS for item in items)
+            assert all(item.calculation == calculation for item in items)

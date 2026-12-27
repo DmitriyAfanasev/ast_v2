@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 from app.domain.markup import Markup
+from app.domain.offer_calculation import calculate_offer
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import matches
 from app.services.leasing_selection import (
@@ -91,6 +92,11 @@ def test_price_and_unknown_vat() -> None:
     assert final_price(excluded, Decimal("0.22"), FIXED_MARKUP) == Decimal(2_684_000)
     unknown = candidate(3, 2_000_000, 1, VatStatus.UNKNOWN)
     assert final_price(unknown, Decimal("0.22"), FIXED_MARKUP) == Decimal(2_684_000)
+    for item in (included, excluded, unknown):
+        calculation = calculate_offer(item.listing.price, item.vat, Decimal("0.22"), FIXED_MARKUP)
+        assert calculation.vat_status == item.vat
+        assert calculation.applied_vat_rate == (None if item is included else Decimal("0.22"))
+        assert calculation.added_vat_rub == (0 if item is included else 484_000)
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
 from app.domain.markup import Markup
+from app.domain.offer_calculation import OfferCalculation, calculate_offer
 from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -91,6 +92,7 @@ class PreparedOffer:
     listing_price_rub: Decimal | None = field(default=None, compare=False)
     listing_city: str | None = field(default=None, compare=False)
     seller_type: SellerType | None = field(default=None, compare=False)
+    calculation: OfferCalculation | None = field(default=None, compare=False)
 
 
 class NoPreparedOffer(OfferPreparationError):
@@ -553,19 +555,22 @@ async def _select_offer(
             diagnostics.observe(chosen.listing, reason=location_failure)
             candidates.remove(chosen)
             continue
+        calculation = calculate_offer(
+            verified.price, chosen.vat, request.vat, request.markup,
+        )
         log.info(
             "Leasing selected source=%s id=%s score=%s final_price=%s",
             chosen.listing.source,
             chosen.listing.external_id,
             chosen.score,
-            request.price(chosen),
+            calculation.total_rub,
         )
         backup = _backup_candidate(
             request, candidates, chosen, remaining_price,
         )
         offer = await _render_candidate(
             replace(chosen, listing=verified),
-            request.price(chosen),
+            calculation.total_rub,
             filters,
             backup,
             request.report_stage,
@@ -573,7 +578,7 @@ async def _select_offer(
             photos,
         )
         if isinstance(offer, PreparedOffer):
-            return offer
+            return replace(offer, calculation=calculation)
         had_confirmed_candidate |= offer == CandidatePhotoRejection.COVER
         candidates.remove(chosen)
         if candidates:

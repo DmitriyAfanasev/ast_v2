@@ -6,11 +6,13 @@ from typing import cast as type_cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import DateTime, Text, and_, cast, func, literal, or_, select, tuple_
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement, Select
 
 from app.domain.errors import InvalidInput
+from app.domain.offer_calculation import OfferCalculation, VatStatus
 from app.infra.models import MailMessage, MailPendingOutgoing
 from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage, MailHistoryStatus
 from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
@@ -147,6 +149,12 @@ def _page_query(
             m.response_has_pdf,
             m.listing_url,
             m.seller_type,
+            m.listing_price_rub,
+            m.markup_rub,
+            m.vat_status,
+            m.applied_vat_rate,
+            m.added_vat_rub,
+            m.offer_price_rub,
             m.received_at,
             m.received_at_source,
             m.sent_at,
@@ -159,6 +167,22 @@ def _page_query(
         .order_by(received.desc(), *order)
         .limit(limit + 1)
     )
+
+
+def _history_entry(row: RowMapping) -> MailHistoryEntry:
+    """Собирает сохранённый расчёт без повторного применения текущих настроек."""
+    calculation = None
+    if row["vat_status"] is not None:
+        calculation = OfferCalculation(
+            listing_price_rub=row["listing_price_rub"],
+            markup_rub=row["markup_rub"],
+            vat_status=VatStatus(row["vat_status"]),
+            applied_vat_rate=row["applied_vat_rate"],
+            added_vat_rub=row["added_vat_rub"],
+            total_rub=row["offer_price_rub"],
+        )
+    fields = {key: row[key] for key in MailHistoryEntry.__annotations__ if key != "calculation"}
+    return type_cast(MailHistoryEntry, {**fields, "calculation": calculation})
 
 
 async def history(
@@ -241,10 +265,7 @@ async def history(
         "requests": stats.requests,
         "sent": stats.sent,
         "needs_attention": stats.needs_attention,
-        "items": [
-            type_cast(MailHistoryEntry, {key: row[key] for key in MailHistoryEntry.__annotations__})
-            for row in page
-        ],
+        "items": [_history_entry(row) for row in page],
         "next_cursor": page[-1]["message_id"] if has_more else None,
     }
 

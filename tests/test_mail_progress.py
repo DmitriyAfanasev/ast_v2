@@ -216,6 +216,7 @@ async def test_mail_history_keeps_claim_scoped_preparation_and_search_timing() -
                 claim, "failed_or_delivery_unknown", processing_error="Ошибка PDF"
             )
             finished = await view(session)
+            assert finished.calculation is None
             assert finished.search_finished_at == selected.search_finished_at
             assert finished.processing_finished_at is not None
             assert finished.search_finished_at <= finished.processing_finished_at

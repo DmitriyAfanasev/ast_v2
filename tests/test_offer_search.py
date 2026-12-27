@@ -382,6 +382,13 @@ async def test_bmw_x1_compares_reference_with_other_listings(
     )
     reference_allowed = included and address == "Москва" and other_price == 4_550_000
     assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
+    assert offer.calculation is not None
+    assert offer.calculation.total_rub == offer.price_rub
+    assert offer.calculation.listing_price_rub == offer.listing_price_rub
+    assert offer.calculation.markup_rub == 200_000
+    assert offer.calculation.vat_status == (
+        VatStatus.INCLUDED if reference_allowed else VatStatus.UNKNOWN
+    )
     assert offer.seller_type == (SellerType.BUSINESS if reference_allowed else SellerType.INDIVIDUAL)
     assert offer.listing_city == ("Москва" if reference_allowed else "Самара")
 

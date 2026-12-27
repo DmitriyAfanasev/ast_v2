@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
+import MailCalculation, { type OfferCalculation } from './MailCalculation';
 import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import Icon from './WorkspaceIcon';
 import './mail.css';
@@ -21,6 +22,7 @@ type MailItem = {
   response_text: string | null; response_has_pdf: boolean | null;
   listing_url: string | null;
   seller_type?: keyof typeof sellerTypes | null;
+  calculation?: OfferCalculation | null;
   processing_error: string | null;
   processing_stage: MailStage | null;
   search_providers: Record<string, ProviderState> | null;
@@ -393,6 +395,7 @@ export default function MailWorkspace() {
                     </p>
                   )}
                   {item.seller_type && <p>Тип продавца · <strong>{sellerTypes[item.seller_type]}</strong></p>}
+                  {item.calculation && <MailCalculation value={item.calculation}/>}
                   {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a></p>}
                   {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
                 </div>}

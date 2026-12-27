@@ -18,6 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.domain.calls import WorkHours
 from app.domain.errors import EntityNotFound, StateConflict
 from app.domain.mail_thread import EmailSearchRequest
+from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
 from app.infra.models import (
     MailCursor,
@@ -649,6 +650,7 @@ class MailStore:
         listing_price_rub: Decimal | None = None,
         listing_city: str | None = None,
         seller_type: SellerType | None = None,
+        calculation: OfferCalculation | None = None,
         search_summary: str = "",
     ) -> None:
         """Атомарно сохраняет ответ и исходящее письмо для отправки."""
@@ -668,8 +670,14 @@ class MailStore:
                     response_pdf=pdf,
                     listing_url=listing_url,
                     offer_vehicle=vehicle,
-                    offer_price_rub=price_rub,
-                    listing_price_rub=listing_price_rub,
+                    offer_price_rub=calculation.total_rub if calculation else price_rub,
+                    listing_price_rub=(
+                        calculation.listing_price_rub if calculation else listing_price_rub
+                    ),
+                    markup_rub=calculation.markup_rub if calculation else None,
+                    vat_status=calculation.vat_status if calculation else None,
+                    applied_vat_rate=calculation.applied_vat_rate if calculation else None,
+                    added_vat_rub=calculation.added_vat_rub if calculation else None,
                     listing_city=listing_city,
                     seller_type=seller_type,
                     search_summary=search_summary or None,

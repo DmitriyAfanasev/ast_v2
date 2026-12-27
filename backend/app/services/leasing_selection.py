@@ -4,7 +4,6 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import StrEnum
 
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
@@ -16,6 +15,8 @@ from app.domain.mercedes import (
     s_class_long_confirmed,
 )
 from app.domain.model_alternatives import model_alternatives
+from app.domain.offer_calculation import VatStatus as VatStatus
+from app.domain.offer_calculation import calculate_offer
 from app.domain.photo_colors import base_body_colors
 from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -41,15 +42,6 @@ from app.providers.model_identity import (
     catalog_listing_model,
     matches_land_cruiser_300,
 )
-
-
-class VatStatus(StrEnum):
-    """Описывает достоверность сведений о НДС в цене."""
-
-    INCLUDED = "included"
-    EXCLUDED = "excluded"
-    UNKNOWN = "unknown"
-
 
 # Сохраняем позиции букв для дословной цитаты из описания продавца.
 _VAT_LETTERS = str.maketrans("ёЁacekopxyABCEHKMOPTX", "еЕасекорхуАВСЕНКМОРТХ")
@@ -661,12 +653,7 @@ def preference_score(listing: CarListing, filters: CarSearchFilters) -> Decimal:
 
 def final_price(candidate: LeasingCandidate, vat_rate: Decimal, markup: Markup) -> Decimal:
     """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену."""
-    if not vat_rate.is_finite() or vat_rate < 0:
-        raise ValueError("Ставка НДС должна быть конечной и неотрицательной")
-    price = candidate.listing.price + markup.amount(candidate.listing.price)
-    if candidate.vat != VatStatus.INCLUDED:
-        price *= 1 + vat_rate
-    return price.quantize(Decimal("0.01"))
+    return calculate_offer(candidate.listing.price, candidate.vat, vat_rate, markup).total_rub
 
 
 def select_candidate(

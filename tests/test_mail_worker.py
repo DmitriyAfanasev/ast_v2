@@ -854,7 +854,14 @@ async def test_search_deadline_keeps_only_prepared_offer(
         if ready:
             remember = kwargs["on_prepared"]
             assert callable(remember)
+            remember(PreparedOffer(b"expensive", None))
+            report = kwargs["report_progress"]
+            assert callable(report)
+            await report(worker.OfferStage.PREPARING_PHOTOS, None)
+            await asyncio.sleep(1.05)
+            await report(worker.OfferStage.CREATING_PDF, None)
             remember(PreparedOffer(b"PDF", None))
+            await report(worker.OfferStage.LOADING_LISTINGS, None)
         await asyncio.Event().wait()
 
     monkeypatch.setattr(worker, "prepare_offer", stalled)

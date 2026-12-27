@@ -62,7 +62,7 @@ def test_cheaper_incomplete_summary_is_checked_for_requested_trim() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing_cheapest", [False, True, "all", "timeout"])
+@pytest.mark.parametrize("missing_cheapest", [False, True, "all", "timeout", "pdf"])
 async def test_prepare_offer_selects_cheapest_across_all_candidates(
     monkeypatch: pytest.MonkeyPatch,
     missing_cheapest: bool | str,
@@ -122,8 +122,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
         if colors is not None:
             assert colors.body.allowed == ("black",)
         if missing_cheapest == "timeout" and "/5/" in urls[0]:
-            await asyncio.Event().wait()
-        if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
+            raise TimeoutError
+        if missing_cheapest == "all" or (missing_cheapest is True and "/5/" in urls[0]):
             return ReviewedPhotos([None, b"gallery"], verified_body_color="black")
         return ReviewedPhotos([b"fake"], verified_body_color="black")
 
@@ -131,7 +131,10 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
 
     monkeypatch.setattr(
         "app.services.leasing_workflow.render_offer",
-        lambda candidate, total, images: f"{total}".encode(),
+        lambda candidate, total, images: (
+            b"" if missing_cheapest == "pdf" and candidate.listing.external_id == "5"
+            else f"{total}".encode()
+        ),
     )
 
     async def run():

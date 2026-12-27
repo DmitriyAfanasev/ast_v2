@@ -452,6 +452,8 @@ async def process_message(
     search_started = monotonic()
 
     prepared: PreparedOffer | None = None
+    budget = asyncio.timeout(processing.settings.leasing_search_timeout_seconds)
+    remaining: float | None = None
 
     def remember_offer(candidate: PreparedOffer) -> None:
         """Сохраняет готовое КП на случай истечения общего срока в следующей партии."""
@@ -460,13 +462,22 @@ async def process_message(
 
     async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
         """Сохраняет этап только для действующего захвата письма."""
+        nonlocal remaining
+        deadline = budget.when()
+        now = asyncio.get_running_loop().time()
+        if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.CREATING_PDF):
+            if deadline is not None:
+                remaining = max(0.0, deadline - now)
+                budget.reschedule(None)
+        elif remaining is not None:
+            budget.reschedule(now + remaining)
+            remaining = None
         results = diagnostics.search_results() if stage == OfferStage.SEARCHING else None
         await store.set_progress(claim, stage, providers, search_results=results or None)
         log.info("Этап обработки заявки: %s", stage.value)
 
     with log_context(mail_uid=message.uid):
         try:
-            budget = asyncio.timeout(processing.settings.leasing_search_timeout_seconds)
             try:
                 async with budget:
                     if not await _needs_offer(store, claim, processing):

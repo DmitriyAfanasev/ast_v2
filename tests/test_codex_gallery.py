@@ -8,7 +8,7 @@ from test_photo_review import photo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["ok", "plate", "changed", "no_cover"])
+@pytest.mark.parametrize("outcome", ["ok", "plate", "changed", "no_cover", "retry"])
 async def test_only_selected_cover_is_edited_after_review(
     monkeypatch: pytest.MonkeyPatch,
     outcome: str,
@@ -24,8 +24,6 @@ async def test_only_selected_cover_is_edited_after_review(
 
     class Client:
         """Имитирует оценку галереи с одним подходящим ракурсом обложки."""
-
-        deadline: float | None = None
 
         async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
             """Описывает исходные кадры, остаточный номер или изменение автомобиля."""
@@ -54,11 +52,14 @@ async def test_only_selected_cover_is_edited_after_review(
         async def edit_image(self, prompt: str, image: bytes) -> bytes:
             """Запоминает объём проверки к началу редактирования."""
             edits.append((len(screened), image))
+            if outcome == "retry" and len(edits) == 1:
+                raise TimeoutError
             return photo("gray")
 
     result = await prepare_reviewed_photos([str(i) for i in range(len(photos))], Client())
-    assert edits == ([] if outcome == "no_cover" else [(len(photos), photos[1])])
-    if outcome == "ok":
+    attempts = {"no_cover": 0, "ok": 1}.get(outcome, 2)
+    assert edits == [(len(photos), photos[1])] * attempts
+    if outcome in ("ok", "retry"):
         assert result[0] and result[0] not in photos
         assert result[1:] == photos[3:]
     else:

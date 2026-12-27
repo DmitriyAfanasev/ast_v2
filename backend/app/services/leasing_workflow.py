@@ -105,6 +105,7 @@ class NoPreparedOffer(OfferPreparationError):
 class CandidatePhotoRejection(Enum):
     """Различает отсутствие обложки и неподтверждённое пожелание по цвету."""
 
+    PDF = auto()
     COVER = auto()
     COLOR = auto()
 
@@ -205,17 +206,19 @@ class _PhotoClient:
     def __init__(self, settings: Settings) -> None:
         """Создаёт клиент проверки и задаёт предел одного редактирования в секундах."""
         self.client = photo_client(settings)
-        self.edit_timeout = settings.leasing_retouch_timeout_seconds
-        self.deadline: float | None = None
+        self.editor = photo_client(
+            settings.model_copy(
+                update={"codex_photo_timeout_seconds": settings.leasing_retouch_timeout_seconds},
+            ),
+        )
 
     async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
         """Проверяет партию фотографий."""
         return await self.client.run(messages, images)
 
     async def edit_image(self, prompt: str, image: bytes) -> bytes:
-        """Останавливает затянувшуюся ретушь, оставляя время для других кадров."""
-        async with asyncio.timeout(self.edit_timeout):
-            return await self.client.edit_image(prompt, image)
+        """Даёт каждому редактированию независимый срок для завершения."""
+        return await self.editor.edit_image(prompt, image)
 
 
 class _OfferPhotos:
@@ -235,24 +238,24 @@ class _OfferPhotos:
         self.mode = settings.leasing_photo_mode
 
     async def get(self, listing: CarListing) -> ReviewedPhotos:
-        """Проверяет до 12 снимков, сохраняя полную выборку для проверки цвета."""
+        """Передаёт Codex всю доступную выборку, чтобы проверить запасные обложки."""
         start = monotonic()
-        urls = list(listing.photos if self.colors.requested else listing.photos[:12])
+        full = self.mode == "codex" or self.colors.requested
+        urls = list(listing.photos if full else listing.photos[:12])
         colors = self.colors.for_listing(listing)
         try:
-            async with asyncio.timeout(self.timeout):
-                self.client.deadline = asyncio.get_running_loop().time() + self.timeout * 0.95
-                if self.mode == "hybrid":
+            if self.mode == "hybrid":
+                async with asyncio.timeout(self.timeout):
                     return await prepare_hybrid_photos(
                         urls, self.client, colors=colors, cache=self.cache, prioritize_cover=True,
                     )
-                if self.cache:
-                    return await prepare_reviewed_photos(
-                        urls, self.client, colors=colors, cache=self.cache,
-                    )
-                if self.colors.requested:
-                    return await prepare_reviewed_photos(urls, self.client, colors=colors)
-                return await prepare_reviewed_photos(urls, self.client)
+            if self.cache:
+                return await prepare_reviewed_photos(
+                    urls, self.client, colors=colors, cache=self.cache,
+                )
+            if self.colors.requested:
+                return await prepare_reviewed_photos(urls, self.client, colors=colors)
+            return await prepare_reviewed_photos(urls, self.client)
         finally:
             log.info(
                 "Галерея source=%s id=%s duration_seconds=%.1f",
@@ -271,25 +274,18 @@ async def _render_candidate(
     """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF."""
     await report_stage(OfferStage.PREPARING_PHOTOS)
     colors = photo_color_requirements(filters)
-    try:
-        selected_photos = await photos.get(chosen.listing)
-    except TimeoutError:
-        diagnostics.observe(chosen.listing, reason="Истёк срок проверки фотографий.")
-        log.warning(
-            "Истёк срок проверки галереи source=%s id=%s",
-            chosen.listing.source, chosen.listing.external_id,
-        )
+    for attempt in range(2):
+        try:
+            selected_photos = await photos.get(chosen.listing)
+            break
+        except (TimeoutError, OSError, ValueError, RuntimeError) as exc:
+            log.warning(
+                "Ошибка галереи id=%s attempt=%s error=%s",
+                chosen.listing.external_id, attempt + 1, type(exc).__name__,
+            )
+    else:
+        diagnostics.observe(chosen.listing, reason="Две попытки проверки фото не удались.")
         return CandidatePhotoRejection.COVER
-    except Exception as exc:
-        diagnostics.observe(chosen.listing, reason="Не удалось обработать фотографии.")
-        log.warning(
-            "Leasing candidate source=%s id=%s url=%s photo processing failed error=%s",
-            chosen.listing.source,
-            chosen.listing.external_id,
-            chosen.listing.source_url,
-            type(exc).__name__,
-        )
-        raise OfferPreparationError("Не удалось обработать фотографии автомобиля.") from exc
     if colors.requested:
         body = (
             selected_photos.verified_body_color
@@ -348,11 +344,12 @@ async def _render_candidate(
     await report_stage(OfferStage.CREATING_PDF)
     try:
         pdf = await asyncio.to_thread(render_offer, chosen, total, selected_photos)
-    except Exception as exc:
+        if not pdf:
+            raise ValueError("Пустой PDF")
+    except (OSError, ValueError, RuntimeError):
+        log.exception("Не удалось сформировать PDF id=%s", chosen.listing.external_id)
         diagnostics.observe(chosen.listing, reason="Не удалось сформировать PDF для карточки.")
-        raise OfferPreparationError(
-            "Не удалось сформировать PDF коммерческого предложения."
-        ) from exc
+        return CandidatePhotoRejection.PDF
     vehicle = display_vehicle(chosen.listing)
     name = f"{vehicle.make} {vehicle.model}"
     return PreparedOffer(
@@ -493,6 +490,7 @@ async def _select_offer(
     diagnostics = request.diagnostics
     had_confirmed_candidate = False
     needs_color_check = photo_color_requirements(filters).requested
+    pdf_failed = False
     missing_equipment = False
     location_failure: str | None = None
     detail_limit = asyncio.Semaphore(1)
@@ -554,10 +552,13 @@ async def _select_offer(
         )
         if isinstance(offer, PreparedOffer):
             return replace(offer, calculation=calculation)
+        pdf_failed |= offer == CandidatePhotoRejection.PDF
         had_confirmed_candidate |= offer == CandidatePhotoRejection.COVER
         candidates.remove(chosen)
         if candidates:
             await request.report_stage(OfferStage.ANALYZING_LISTINGS)
+    if pdf_failed:
+        raise NoPreparedOffer("Не удалось сформировать PDF подходящих автомобилей.")
     if had_confirmed_candidate:
         if missing_equipment:
             raise NoPreparedOffer("Не удалось получить оснащение подходящих автомобилей.")

@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     leasing_search_timeout_seconds: int = Field(default=1800, gt=0)
     leasing_photo_mode: Literal["codex", "hybrid"] = "codex"
     leasing_gallery_timeout_seconds: int = Field(default=120, gt=0)
-    leasing_retouch_timeout_seconds: int = Field(default=45, gt=0)
+    leasing_retouch_timeout_seconds: int = Field(default=600, gt=0)
     codex_timeout_seconds: int = Field(default=60, gt=0)
     codex_photo_timeout_seconds: int = Field(default=120, gt=0)
     reference_search_engine: Literal["disabled", "bing", "google", "yandex"] = "bing"

@@ -30,9 +30,7 @@ log = logging.getLogger(__name__)
 
 
 class GalleryClient(ImageReviewer, ImageEditor, Protocol):
-    """Проверяет и редактирует изображения до указанного срока по часам цикла событий."""
-
-    deadline: float | None
+    """Проверяет оригиналы и редактирует выбранные снимки."""
 
 
 def _needs_edit(review: PhotoReview) -> bool:
@@ -74,27 +72,24 @@ async def _prepare_selected(
             if result.image is not None and result.review is not None:
                 reviews[index] = result.review
 
-    budget = asyncio.timeout_at(client.deadline)
-    try:
-        async with budget:
-            while chosen := _choose(reviews, processed):
-                pending = [i for i in chosen if i not in processed]
-                if not pending:
-                    break
-                for i in pending:
-                    if not _needs_edit(reviews[i]):
-                        processed[i] = images[i]
-                if chosen[0] not in processed:
-                    await edit(chosen[0])
-                    continue
-                async with asyncio.TaskGroup() as group:
-                    for i in pending:
-                        if i not in processed:
-                            group.create_task(edit(i))
-    except TimeoutError:
-        if not budget.expired():
-            raise
-        log.warning("Срок ретуши истёк, используем только проверенные снимки")
+    while chosen := _choose(reviews, processed):
+        pending = [i for i in chosen if i not in processed]
+        if not pending:
+            break
+        for i in pending:
+            if not _needs_edit(reviews[i]):
+                processed[i] = images[i]
+        cover = chosen[0]
+        if cover not in processed:
+            await edit(cover)
+            if processed[cover] is None:
+                log.warning("Повтор обработки обложки index=%s", cover)
+                await edit(cover)
+            continue
+        async with asyncio.TaskGroup() as group:
+            for i in pending:
+                if i not in processed:
+                    group.create_task(edit(i))
     return processed
 
 
@@ -108,6 +103,12 @@ async def prepare_reviewed_photos(
     """Проверяет оригиналы до выбора кадров, исключая ретушь неподходящих машин."""
     images = await _load_photo_batch(urls[:30], set(), originals=True)
     reviews = await review_in_batches(images, client, cache=cache)
+    if not _choose(reviews, {}) and any(review.review_failed for review in reviews):
+        log.warning("Повтор оценки снимков без результата")
+        failed = [i for i, review in enumerate(reviews) if review.review_failed]
+        retried = await review_in_batches([images[i] for i in failed], client)
+        for i, review in zip(failed, retried, strict=True):
+            reviews[i] = review
     paint = verified_body_color(reviews) if colors.body.requested else None
     seats = verified_seat_color(reviews) if colors.interior.requested else None
     finish = verified_finish(reviews, paint)

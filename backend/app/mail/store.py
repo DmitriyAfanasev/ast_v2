@@ -33,7 +33,7 @@ from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
 from app.services.mailbox import IncomingMail
-from app.services.offer_progress import OfferStage, ProviderProgress
+from app.services.offer_progress import OfferStage, ProviderProgress, ProviderResults
 
 DELIVERY_UNKNOWN = "Отправка не подтверждена. Система проверит папку «Отправленные»."
 SENT_CHECK_DELAY = timedelta(minutes=1)
@@ -48,6 +48,7 @@ def pending_request() -> dict[str, object]:
         "processing_claim": None,
         "processing_stage": None,
         "search_providers": None,
+        "search_results": None,
         "search_summary": None,
         "processing_started_at": None,
         "processing_finished_at": None,
@@ -339,6 +340,7 @@ class MailStore:
                     processing_claim=None,
                     processing_stage=None,
                     search_providers=None,
+                    search_results=None,
                     processing_started_at=None,
                     processing_finished_at=None,
                     search_started_at=None,
@@ -385,6 +387,7 @@ class MailStore:
                     processing_claim=None,
                     processing_stage=None,
                     search_providers=None,
+                    search_results=None,
                     updated_at=func.now(),
                     **finish_timing(),
                 )
@@ -577,11 +580,14 @@ class MailStore:
         claim: ClaimedMail,
         stage: OfferStage,
         providers: ProviderProgress | None = None,
+        search_results: ProviderResults | None = None,
     ) -> None:
         """Сохраняет этап обработки и статусы площадок."""
         values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
         if providers is not None:
             values["search_providers"] = providers
+        if search_results is not None:
+            values["search_results"] = search_results
         if stage == OfferStage.SEARCHING:
             values["search_started_at"] = func.coalesce(MailMessage.search_started_at, func.now())
         if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.PREPARING_REPLY):

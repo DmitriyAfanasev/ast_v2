@@ -197,7 +197,10 @@ async def test_mail_history_keeps_claim_scoped_preparation_and_search_timing() -
 
             await store.set_category(claim, "request")
             await store.set_progress(
-                claim, OfferStage.SEARCHING, {"drom": ProviderSearchStatus.DONE}
+                claim,
+                OfferStage.SEARCHING,
+                {"drom": ProviderSearchStatus.DONE},
+                search_results={"drom": {"count": 0, "failure": None}},
             )
             await store.set_progress(claim, OfferStage.PREPARING_PHOTOS)
             selected = await view(session)
@@ -216,6 +219,9 @@ async def test_mail_history_keeps_claim_scoped_preparation_and_search_timing() -
                 claim, "failed_or_delivery_unknown", processing_error="Ошибка PDF"
             )
             finished = await view(session)
+            assert finished.search_results is not None
+            assert finished.search_results["drom"].count == 0
+            assert finished.search_results["drom"].failure is None
             assert finished.calculation is None
             assert finished.search_finished_at == selected.search_finished_at
             assert finished.processing_finished_at is not None

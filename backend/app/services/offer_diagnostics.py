@@ -15,6 +15,7 @@ from app.domain.photo_colors import (
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import catalog_model_year
+from app.services.offer_progress import ProviderResults
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром", "avito": "Авито", "avtonika": "Авито"}
 log = logging.getLogger(__name__)
@@ -155,6 +156,28 @@ class OfferDiagnostics:
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
     _search_lines: tuple[str, ...] = ()
     _requested_options: bool = False
+
+    _found: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    _failures: dict[str, str] = field(default_factory=dict)
+
+    def record_listings(self, name: str, listings: list[CarListing]) -> None:
+        """Объединяет выдачи при расширении поиска до фильтрации и проверки карточек."""
+        identifiers = self._found.setdefault(name, set())
+        identifiers.update((item.source, item.external_id) for item in listings)
+
+    def record_failure(self, name: str, reason: str) -> None:
+        """Запоминает безопасную причину отказа, не обнуляя частичную выдачу."""
+        self._failures[name] = reason
+
+    def search_results(self) -> ProviderResults:
+        """Отличает пустую выдачу от сбоя без единого успешного поиска."""
+        return {
+            name: {
+                "count": len(self._found[name]) if name in self._found else None,
+                "failure": self._failures.get(name),
+            }
+            for name in sorted(self._found.keys() | self._failures.keys())
+        }
 
     def record_search(self, filters: CarSearchFilters) -> None:
         """Сохраняет исходные условия и краткую историю расширения поиска."""

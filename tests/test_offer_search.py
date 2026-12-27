@@ -239,14 +239,20 @@ async def test_offer_loads_unique_batches_across_search_attempts(
         checkpoints.append(sum(provider.get_listing.await_count for provider in providers.values()))
 
     monkeypatch.setattr("app.services.leasing_workflow._prepare_from_results", no_offer)
+    diagnostics = OfferDiagnostics()
     offer = await prepare_offer(
         "Zeekr 8X",
         Settings(enabled_providers="auto_ru,drom"),
         Decimal(0),
         NO_MARKUP,
         provider_factory=providers.__getitem__,
+        diagnostics=diagnostics,
     )
     assert offer is None
+    assert diagnostics.search_results() == {
+        "auto_ru": {"count": 20, "failure": None},
+        "drom": {"count": 20, "failure": None},
+    }
     assert checkpoints[:3] == [15, 30, 40]
     assert checkpoints[-1] == 40
     for provider in providers.values():
@@ -408,6 +414,7 @@ async def test_provider_failure_logs_safe_reason_and_cause(
                 reason=ProviderFailure.LOAD,
             ) from exc
 
+    diagnostics = OfferDiagnostics()
     with caplog.at_level(logging.WARNING), log_context(mail_uid=315):
         with pytest.raises(OfferPreparationError):
             await _search_marketplaces(
@@ -415,10 +422,14 @@ async def test_provider_failure_logs_safe_reason_and_cause(
                 CarSearchFilters(),
                 None,
                 provider_factory=failing_provider,
+                diagnostics=diagnostics,
             )
         record = next(record for record in caplog.records if "exceptions=" in record.getMessage())
         formatted = JsonFormatter("leasing").format(record)
     payload = json.loads(formatted)
+    assert diagnostics.search_results() == {
+        "auto_ru": {"count": None, "failure": "load_or_parse_failed"},
+    }
     assert payload["mail_uid"] == 315
     assert payload["provider"] == "auto_ru"
     assert payload["outcome"] == "failed"

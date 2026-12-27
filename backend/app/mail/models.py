@@ -6,6 +6,7 @@ from typing import Literal, TypedDict
 
 from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
+from app.services.offer_progress import ProviderResults
 
 MailHistoryStatus = Literal[
     "all",
@@ -49,6 +50,7 @@ class MailHistoryEntry(TypedDict):
     processing_error: str | None
     processing_stage: str | None
     search_providers: dict[str, str] | None
+    search_results: ProviderResults | None
     processing_started_at: datetime | None
     processing_finished_at: datetime | None
     search_started_at: datetime | None

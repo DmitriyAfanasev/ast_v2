@@ -146,6 +146,7 @@ async def _search_alternative_models(
     provider: Provider,
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
+    diagnostics: OfferDiagnostics | None,
 ) -> SearchResult:
     """Объединяет самостоятельные поиски допустимых моделей одной площадки."""
     alternatives = model_alternatives(search_filters.model)
@@ -159,9 +160,12 @@ async def _search_alternative_models(
                 provider,
                 filters.model_copy(update={"model": model}),
                 search_filters.model_copy(update={"model": model}),
+                diagnostics,
             )
         except Exception as exc:
             last_error = exc
+            if diagnostics is not None:
+                diagnostics.record_failure(name, _provider_failure_reason(exc))
             if isinstance(exc, ProviderAccessRestricted):
                 break
             log.warning("Leasing provider %s failed for model %s", name, model)
@@ -179,10 +183,13 @@ async def _search_provider(
     provider: Provider,
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
+    diagnostics: OfferDiagnostics | None,
 ) -> SearchResult:
     """Ищет объявления на одной площадке с повтором временного сбоя."""
     if len(model_alternatives(search_filters.model)) > 1:
-        return await _search_alternative_models(name, provider, filters, search_filters)
+        return await _search_alternative_models(
+            name, provider, filters, search_filters, diagnostics,
+        )
     provider_filters = _provider_filters(name, filters, search_filters)
     logged_fields = {
         "brand",
@@ -267,9 +274,11 @@ async def _search_provider(
             more = await search(alternate)
             seen = {(item.source, item.external_id) for item in found}
             found.extend(item for item in more if (item.source, item.external_id) not in seen)
-        except Exception:
+        except Exception as exc:
             if not found:
                 raise
+            if diagnostics is not None:
+                diagnostics.record_failure(name, _provider_failure_reason(exc))
             log.warning("Additional model search failed for %s", name)
     return provider, found
 
@@ -308,9 +317,15 @@ async def _search_marketplaces(
                 provider,
                 filters,
                 search_filters,
+                diagnostics,
             )
         except Exception as exc:
             result = exc
+        if diagnostics is not None:
+            if isinstance(result, Exception):
+                diagnostics.record_failure(name, _provider_failure_reason(result))
+            else:
+                diagnostics.record_listings(name, result[1])
         _log_search_result(name, result, round((time.monotonic() - started) * 1000))
         if report_progress is not None:
             # The search tasks share the progress reporter's database session.

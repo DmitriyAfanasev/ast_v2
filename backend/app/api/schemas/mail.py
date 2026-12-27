@@ -48,6 +48,13 @@ class MailRetryResponse(BaseModel):
     status: str
 
 
+class ProviderSearchResult(BaseModel):
+    """Результат одной площадки с учётом всех этапов подбора."""
+
+    count: int | None = Field(ge=0)
+    failure: str | None
+
+
 class MailHistoryItem(BaseModel):
     """Описывает одно письмо в истории обработки."""
 
@@ -57,6 +64,7 @@ class MailHistoryItem(BaseModel):
     processing_error: str | None = None
     processing_stage: OfferStage | None = None
     search_providers: ProviderProgress | None = None
+    search_results: dict[str, ProviderSearchResult] | None = None
     processing_started_at: datetime | None = None
     processing_finished_at: datetime | None = None
     search_started_at: datetime | None = None

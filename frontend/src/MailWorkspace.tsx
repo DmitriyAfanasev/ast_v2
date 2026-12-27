@@ -16,6 +16,7 @@ const sellerTypes = {
   unknown: 'Не определён',
 } as const;
 
+type SearchResult = { count: number | null; failure: string | null };
 type MailItem = {
   message_id: string; uid: number; status: string; category: string | null;
   sender: string | null; subject: string | null; request_text: string | null;
@@ -26,6 +27,7 @@ type MailItem = {
   processing_error: string | null;
   processing_stage: MailStage | null;
   search_providers: Record<string, ProviderState> | null;
+  search_results?: Record<string, SearchResult> | null;
   processing_started_at: string | null;
   processing_finished_at: string | null;
   search_started_at: string | null;
@@ -72,10 +74,29 @@ function mailHistoryUrl({day, dayTo, status}: HistoryFilters, before?: string | 
   return `/api/mail/requests?${params}`;
 }
 
+const failureLabels: Record<string, string> = {
+  access_restricted: 'доступ ограничен', timeout: 'истекло время ожидания',
+  provider_unavailable: 'площадка недоступна', load_or_parse_failed: 'не удалось разобрать выдачу',
+  browser_failed: 'сбой браузера', html_too_large: 'слишком большой ответ',
+  http_status_unknown: 'неизвестный ответ сервера', http_unavailable: 'ошибка подключения',
+  access_challenge: 'проверка доступа', listing_missing: 'объявление недоступно',
+  not_html: 'неожиданный формат ответа',
+};
+
+function searchOutcome(result: SearchResult) {
+  const count = result.count === 0 ? 'пустая выдача' : result.count !== null ? `найдено ${result.count}` : '';
+  if (!result.failure) return count;
+  const code = /^request_rejected_http_(\d{3})$/.exec(result.failure);
+  const reason = code ? `HTTP ${code[1]}` : failureLabels[result.failure] ?? 'ошибка поиска';
+  return count ? `${count}, был сбой (${reason})` : reason;
+}
+
 function providerProgress(item: MailItem) {
-  return Object.entries(item.search_providers ?? {}).map(
-    ([provider, state]) => `${providerLabels[provider] ?? provider} — ${providerStates[state]}`,
-  ).join(' · ');
+  return Object.entries(item.search_providers ?? {}).map(([provider, state]) => {
+    const result = item.search_results?.[provider];
+    const outcome = result && state !== 'searching' ? searchOutcome(result) : providerStates[state];
+    return `${providerLabels[provider] ?? provider} — ${outcome}`;
+  }).join(' · ');
 }
 
 function MailProgress({ item, now }: { item: MailItem; now: number }) {

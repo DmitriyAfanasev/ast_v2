@@ -48,6 +48,7 @@ from app.services.marketplace_search import (
     SearchResult,
     _exception_types,
     _marketplace_filters,
+    _provider_failure_reason,
     _provider_names,
     _search_marketplaces,
 )
@@ -821,8 +822,12 @@ async def prepare_offer(
         try:
             new_listings = await provider.search_additional(_marketplace_filters(attempt))
         except ProviderUnavailable as error:
+            diagnostics.record_failure("codex", _provider_failure_reason(error))
+            await report_stage(OfferStage.SEARCHING)
             log.warning("Leasing supplemental search unavailable: %s", _exception_types(error))
             continue
+        diagnostics.record_listings("codex", new_listings)
+        await report_stage(OfferStage.SEARCHING)
         if new_listings:
             supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
             if offer := await try_results(supplemental, attempt):

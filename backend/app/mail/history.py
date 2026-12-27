@@ -137,6 +137,7 @@ def _page_query(
             m.processing_error,
             m.processing_stage,
             m.search_providers,
+            m.search_results,
             m.processing_started_at,
             m.processing_finished_at,
             m.search_started_at,

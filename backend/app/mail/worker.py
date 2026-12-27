@@ -453,7 +453,8 @@ async def process_message(
 
     async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
         """Сохраняет этап только для действующего захвата письма."""
-        await store.set_progress(claim, stage, providers)
+        results = diagnostics.search_results() if stage == OfferStage.SEARCHING else None
+        await store.set_progress(claim, stage, providers, search_results=results or None)
         log.info("Этап обработки заявки: %s", stage.value)
 
     with log_context(mail_uid=message.uid):

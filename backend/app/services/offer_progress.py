@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
+from typing import TypedDict
 
 
 class OfferStage(StrEnum):
@@ -25,5 +26,13 @@ class ProviderSearchStatus(StrEnum):
     FAILED = "failed"
 
 
+class ProviderResult(TypedDict):
+    """Число уникальных объявлений или отсутствие выдачи и последняя причина отказа."""
+
+    count: int | None
+    failure: str | None
+
+
+ProviderResults = dict[str, ProviderResult]
 ProviderProgress = dict[str, ProviderSearchStatus]
 ReportProgress = Callable[[OfferStage, ProviderProgress | None], Awaitable[None]]

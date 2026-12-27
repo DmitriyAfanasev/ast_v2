@@ -597,18 +597,20 @@ async def _prepare_from_results(
     vat, markup = request.vat, request.markup
     details = cards.available(filters, diagnostics, request.excluded_sellers)
     refreshed: set[tuple[str, str]] = set()
-    if filters.sort_by_price:
+    # После первого КП сначала подтверждаем цену и НДС, до дорогого анализа текста.
+    if filters.sort_by_price or request.best_price is not None:
         refreshed = await cards.price_snapshot(details, diagnostics)
         details = [
             car for car in cards.available(filters, diagnostics, request.excluded_sellers)
             if (car.source, car.external_id) in refreshed
         ]
-    if request.best_price is not None and refreshed:
+    if request.best_price is not None:
         details = [
             car for car in details
-            if (car.source, car.external_id) not in refreshed
-            or request.price(_verified_candidate(car, filters)) < request.best_price
+            if request.price(_verified_candidate(car, filters)) < request.best_price
         ]
+        if not details:
+            log.info("В партии нет подтверждённых цен ниже готового КП")
     if not details:
         return None
     if result_cache is not None:

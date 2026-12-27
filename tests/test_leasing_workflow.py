@@ -715,8 +715,11 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         seen.add(key)
         return offers[key]
 
+    analyzed: set[str] = set()
+
     async def analyze(car: CarListing, client: object) -> tuple[CarListing, VatStatus]:
         """Оставляет исходные данные без обращения к модели."""
+        analyzed.add(car.external_id)
         return car, VatStatus.UNKNOWN
 
     provider = AsyncMock()
@@ -740,7 +743,7 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
     assert ready[-1] == offer
     assert offer.pdf == total
     if change == "expensive":
-        assert "15" in seen
+        assert "15" in seen and "15" not in analyzed
         assert all(call.args[0] != offers["15"].photos for call in review.await_args_list)
 
 

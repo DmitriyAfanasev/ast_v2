@@ -451,6 +451,13 @@ async def process_message(
     diagnostics = OfferDiagnostics()
     search_started = monotonic()
 
+    prepared: PreparedOffer | None = None
+
+    def remember_offer(candidate: PreparedOffer) -> None:
+        """Сохраняет готовое КП на случай истечения общего срока в следующей партии."""
+        nonlocal prepared
+        prepared = candidate
+
     async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
         """Сохраняет этап только для действующего захвата письма."""
         results = diagnostics.search_results() if stage == OfferStage.SEARCHING else None
@@ -484,6 +491,7 @@ async def process_message(
                         processing.pricing.leasing_vat_rate,
                         processing.pricing.markup,
                         report_progress=report_progress,
+                        on_prepared=remember_offer,
                         diagnostics=diagnostics,
                         excluded_sellers=excluded_sellers,
                         trim_catalog=processing.trim_catalog,
@@ -494,7 +502,10 @@ async def process_message(
             except TimeoutError as error:
                 if not budget.expired():
                     raise
-                raise OfferPreparationError("Превышено время обработки заявки.") from error
+                if prepared is None:
+                    raise OfferPreparationError("Превышено время обработки заявки.") from error
+                log.warning("Срок поиска истёк, используем лучшее проверенное КП")
+                offer = prepared
             if offer is None or not offer.pdf:
                 await _finish_without_offer(
                     store,

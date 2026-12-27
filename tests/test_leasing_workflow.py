@@ -11,7 +11,7 @@ from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
 from app.services.leasing_selection import VatStatus
-from app.services.leasing_workflow import NoPreparedOffer, prepare_offer
+from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
 from app.services.offer_cards import _analysis_batches
 from app.services.photo_review import ReviewedPhotos
 
@@ -727,11 +727,14 @@ async def test_cheapest_after_refresh_can_be_in_next_batch(
         "app.services.leasing_workflow.render_offer",
         lambda car, total, photos: str(total).encode(),
     )
+    ready: list[PreparedOffer] = []
     offer = await prepare_offer(
         "Fortuner Luxury", Settings(enabled_providers="auto_ru"), Decimal("0.22"), NO_MARKUP,
         provider_factory=lambda name: provider,
+        on_prepared=ready.append,
     )
     assert offer and offer.listing_url == f"https://example.com/{winner}"
+    assert ready[-1] == offer
     assert offer.pdf == total
     if change == "expensive":
         assert "15" in seen

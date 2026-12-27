@@ -835,10 +835,12 @@ async def test_imap_failure_during_search_keeps_active_claim(
 
 
 @pytest.mark.asyncio
-async def test_search_deadline_finishes_claim_without_sending(
+@pytest.mark.parametrize("ready", [True, False])
+async def test_search_deadline_keeps_only_prepared_offer(
+    ready: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Истечение срока освобождает задание без постановки письма в очередь."""
+    """При истечении срока ставит в очередь только уже готовое КП."""
     claim = ClaimedMail(incoming(11), VALIDITY, uuid4(), confirmed_request=True)
     processing = worker.MailProcessing(
         Settings(_env_file=None, leasing_search_timeout_seconds=1),
@@ -849,11 +851,20 @@ async def test_search_deadline_finishes_claim_without_sending(
 
     async def stalled(*args: object, **kwargs: object) -> None:
         """Моделирует зависший поиск."""
+        if ready:
+            remember = kwargs["on_prepared"]
+            assert callable(remember)
+            remember(PreparedOffer(b"PDF", None))
         await asyncio.Event().wait()
 
     monkeypatch.setattr(worker, "prepare_offer", stalled)
+    mailbox = Mailbox(MailSettings("office@example.org", "test"))
     async with asyncio.timeout(3):
-        await worker.process_message(store, Mock(spec=Mailbox), claim, processing)
+        await worker.process_message(store, mailbox, claim, processing)
+    if ready:
+        store.queue_reply.assert_awaited_once()
+        assert store.queue_reply.await_args.args[3] == b"PDF"
+        return
     assert "Превышено время" in store.finish_message.await_args.kwargs["processing_error"]
     store.queue_reply.assert_not_awaited()
 

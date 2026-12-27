@@ -704,6 +704,7 @@ async def prepare_offer(
     markup: Markup,
     *,
     report_progress: ReportProgress | None = None,
+    on_prepared: Callable[[PreparedOffer], None] | None = None,
     diagnostics: OfferDiagnostics | None = None,
     excluded_sellers: frozenset[str] = frozenset(),
     trim_catalog: TrimCatalog | None = None,
@@ -776,6 +777,8 @@ async def prepare_offer(
                     return offer
                 if best is None or best.price_rub is None or offer.price_rub < best.price_rub:
                     best = offer
+                    if on_prepared is not None and best.pdf:
+                        on_prepared(best)
             if lower_bound is None or (
                 best is not None and best.price_rub is not None and best.price_rub <= lower_bound
             ):

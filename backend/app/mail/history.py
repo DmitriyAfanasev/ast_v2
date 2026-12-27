@@ -146,6 +146,7 @@ def _page_query(
             m.response_text,
             m.response_has_pdf,
             m.listing_url,
+            m.seller_type,
             m.received_at,
             m.received_at_source,
             m.sent_at,

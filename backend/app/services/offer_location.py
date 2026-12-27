@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.location import AVITO_ADDRESS_FIELD, is_excluded_location, matches_city
 from app.domain.schemas import CarListing
+from app.domain.seller_type import SELLER_TYPE_FIELD, combine_seller_types, seller_type
 from app.parsers.location import parse_city
 from app.providers.base import ProviderUnavailable
 from app.services.offer_cards import _listing_key
@@ -46,4 +47,8 @@ async def confirm_offer_location(
         raise ListingExcluded("Местоположение в карточке Авито исключено из подбора.")
     if requested_city and not matches_city(city, requested_city):
         raise ListingExcluded("Город в карточке Авито не соответствует заявке.")
-    return listing.model_copy(update={"city": city})
+    extra = listing.extra.copy()
+    kind = combine_seller_types(seller_type(listing), seller_type(original))
+    if kind is not None:
+        extra[SELLER_TYPE_FIELD] = kind.value
+    return listing.model_copy(update={"city": city, "extra": extra})

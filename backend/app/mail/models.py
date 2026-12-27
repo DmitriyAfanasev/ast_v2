@@ -4,6 +4,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal, TypedDict
 
+from app.domain.seller_type import SellerType
+
 MailHistoryStatus = Literal[
     "all",
     "ignored_other",
@@ -57,6 +59,7 @@ class MailHistoryEntry(TypedDict):
     response_text: str | None
     response_has_pdf: bool | None
     listing_url: str | None
+    seller_type: SellerType | None
     received_at: datetime | None
     received_at_source: str | None
     sent_at: datetime | None

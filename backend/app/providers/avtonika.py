@@ -17,6 +17,7 @@ from app.domain.generations import split_generation
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
+from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType
 from app.parsers.base import avito_description_equipment, mask_contacts
 from app.providers.base import ProviderUnavailable, matches
 from app.providers.model_identity import avito_escalade_v
@@ -117,7 +118,7 @@ def _listing(ad: AvtonikaAd) -> CarListing:
     if ad.runUnit and ad.runUnit.casefold() not in {"км", "km"}:
         raise InvalidListing("Неизвестная единица пробега Автоники")
     photos = [re.sub(r"^http://", "https://", item, flags=re.I) for item in ad.photos]
-    return CarListing(
+    listing = CarListing(
         source="avtonika",
         external_id=ad.id,
         source_url=url,
@@ -149,6 +150,11 @@ def _listing(ad: AvtonikaAd) -> CarListing:
             },
         },
     )
+
+    if ad.company is not None:
+        kind = SellerType.BUSINESS if ad.company else SellerType.INDIVIDUAL
+        listing.extra[SELLER_TYPE_FIELD] = kind.value
+    return listing
 
 
 _UNAVAILABLE = re.compile(

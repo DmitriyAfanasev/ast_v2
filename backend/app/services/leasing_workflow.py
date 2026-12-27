@@ -18,6 +18,7 @@ from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
+from app.domain.seller_type import SellerType, seller_type
 from app.llm.engine_lookup import lookup_engine
 from app.llm.leasing import EmailSearchRequest, extract_request, leasing_client, photo_client
 from app.llm.listing_analysis import StructuredClient, analyze_listing
@@ -89,6 +90,7 @@ class PreparedOffer:
     price_rub: Decimal | None = field(default=None, compare=False)
     listing_price_rub: Decimal | None = field(default=None, compare=False)
     listing_city: str | None = field(default=None, compare=False)
+    seller_type: SellerType | None = field(default=None, compare=False)
 
 
 class NoPreparedOffer(OfferPreparationError):
@@ -369,6 +371,7 @@ async def _render_candidate(
         price_rub=total,
         listing_price_rub=chosen.listing.price,
         listing_city=chosen.listing.city,
+        seller_type=seller_type(chosen.listing) or SellerType.UNKNOWN,
     )
 
 

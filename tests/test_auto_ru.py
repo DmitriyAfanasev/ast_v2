@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
+from app.domain.seller_type import SellerType, seller_type
 from app.parsers.auto_ru import parse_auto_ru_html, validate_listing_url
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable
@@ -68,6 +69,8 @@ def test_seller_name_stays_with_its_own_offer() -> None:
     html = '<script type="application/ld+json">' + json.dumps(offers) + "</script>"
     listings = {item.source_url: item for item in parse_auto_ru_html(html, page_url=url)}
     assert listings[url].extra["seller_organization"] == "Тестовый автосалон"
+    assert seller_type(listings[url]) == SellerType.BUSINESS
+    assert seller_type(listings[other_url]) is None
     assert "private@example.org" not in listings[url].model_dump_json()
     assert "seller_organization" not in listings[other_url].extra
 

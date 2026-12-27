@@ -8,11 +8,19 @@ import './mail.css';
 type MailStage = 'classifying' | 'extracting_request' | 'searching' | 'loading_listings'
   | 'analyzing_listings' | 'preparing_photos' | 'creating_pdf' | 'preparing_reply';
 type ProviderState = 'searching' | 'done' | 'failed';
+const sellerTypes = {
+  official_dealer: 'Официальный дилер',
+  business: 'Юрлицо или ИП',
+  individual: 'Физлицо',
+  unknown: 'Не определён',
+} as const;
+
 type MailItem = {
   message_id: string; uid: number; status: string; category: string | null;
   sender: string | null; subject: string | null; request_text: string | null;
   response_text: string | null; response_has_pdf: boolean | null;
   listing_url: string | null;
+  seller_type?: keyof typeof sellerTypes | null;
   processing_error: string | null;
   processing_stage: MailStage | null;
   search_providers: Record<string, ProviderState> | null;
@@ -384,6 +392,7 @@ export default function MailWorkspace() {
                       </a>
                     </p>
                   )}
+                  {item.seller_type && <p>Тип продавца · <strong>{sellerTypes[item.seller_type]}</strong></p>}
                   {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a></p>}
                   {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
                 </div>}

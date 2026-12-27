@@ -23,7 +23,7 @@ from app.parsers.base import (
 )
 from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
-from app.parsers.seller import organization_from_offer, visible_seller_name
+from app.parsers.seller import organization_from_offer, record_seller_type, visible_seller_name
 
 SALE_PATH = re.compile(
     r"/cars/used/sale/([a-z0-9_-]+)/([a-z0-9_-]+)/([0-9]{8,16}-[a-zA-Z0-9]{6,32})/"
@@ -165,6 +165,7 @@ def parse_jsonld_listings(html: str) -> list[CarListing]:
                 }
                 # Product carries more facts than its nested Offer.
                 existing = listings.setdefault(external_id, listing)
+                record_seller_type(existing.extra, offer.get("seller"))
                 if seller:
                     existing.extra.setdefault(SELLER_NAME_FIELD, seller)
                 recognized = True
@@ -569,6 +570,12 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         listing.city = cities.get(listing.source_url or "")
         if listing is primary and primary_city:
             listing.city = parse_city(primary_city.get_text())
+        if listing is primary:
+            badge = locations.select_one(
+                '.CardSellerNamePlace2__type, .CardSellerNamePlace2__badge, '
+                '[itemprop="seller"] [itemprop="additionalType"]',
+            )
+            record_seller_type(listing.extra, label=visible_seller_name(badge) or "")
         if listing is primary and primary_seller:
             listing.extra[SELLER_NAME_FIELD] = primary_seller
         card = facts.cards.get(listing.source_url or "")

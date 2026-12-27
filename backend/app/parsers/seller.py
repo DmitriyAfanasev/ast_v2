@@ -1,8 +1,10 @@
 """Извлечение публичного названия организации продавца."""
 
 from bs4 import Tag
+from pydantic import JsonValue
 
 from app.domain.seller_exclusions import SELLER_NAME_LIMIT
+from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType, combine_seller_types
 
 
 def _name(value: object) -> str | None:
@@ -26,3 +28,30 @@ def organization_from_offer(seller: object) -> str | None:
 def visible_seller_name(node: Tag | None) -> str | None:
     """Читает название из отдельного публичного элемента продавца."""
     return _name(node.get_text(" ", strip=True)) if node is not None else None
+
+
+def record_seller_type(
+    extra: dict[str, JsonValue],
+    seller: object = None,
+    label: str = "",
+) -> None:
+    """Объединяет тип из JSON-LD и метку площадки, сохраняя конфликты как неизвестные."""
+    kind = seller.get("@type") if isinstance(seller, dict) else None
+    signals = set()
+    if kind == "Person":
+        signals.add(SellerType.INDIVIDUAL)
+    elif kind in ("Organization", "AutoDealer", "LocalBusiness", "Corporation"):
+        signals.add(SellerType.BUSINESS)
+    badge = " ".join(label.casefold().split())
+    if badge == "официальный дилер":
+        signals.add(SellerType.OFFICIAL_DEALER)
+    elif badge in ("компания", "автосалон", "дилер", "юридическое лицо", "ип"):
+        signals.add(SellerType.BUSINESS)
+    elif badge in ("частное лицо", "частный продавец", "физическое лицо"):
+        signals.add(SellerType.INDIVIDUAL)
+    previous = extra.get(SELLER_TYPE_FIELD)
+    if isinstance(previous, str) and previous in SellerType:
+        signals.add(SellerType(previous))
+    result = combine_seller_types(*signals)
+    if result is not None:
+        extra[SELLER_TYPE_FIELD] = result.value

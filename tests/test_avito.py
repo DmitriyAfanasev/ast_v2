@@ -18,6 +18,7 @@ from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.schemas import CarSearchFilters
+from app.domain.seller_type import SellerType, seller_type
 from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
 from app.providers.avito import (
     AvitoAccessRestricted,
@@ -110,6 +111,21 @@ def test_rejects_non_car_links(url: str) -> None:
     """Отсекает выдачу, другие категории и недопустимые адреса."""
     with pytest.raises(InvalidListing):
         resolve_link(url)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("AutoDealer", SellerType.OFFICIAL_DEALER), ("Person", SellerType.UNKNOWN)],
+)
+def test_dealer_badge_requires_consistent_seller(kind: str, expected: SellerType) -> None:
+    """Признаёт официального дилера по метке, если тип продавца ей не противоречит."""
+    markup = (
+        '<script type="application/ld+json">'
+        '{"@type":"Car","offers":{"seller":{"@type":"' + kind + '"}}}</script>'
+        '<span data-marker="seller-info/type">Официальный дилер</span>'
+    )
+    car = parse_avito_listing(Selector(CARD.replace("</body>", markup + "</body>")), page_url=URL)
+    assert seller_type(car) == expected
 
 
 def test_visible_vehicle_facts() -> None:

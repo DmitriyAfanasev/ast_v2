@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from app.api.schemas.mail import MailHistoryResponse
 from app.core.config import OfferPricing, Settings
 from app.domain.errors import StateConflict
+from app.domain.seller_type import SellerType
 from app.infra.database import create_engine
 from app.infra.models import (
     MailCursor,
@@ -21,6 +23,7 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.mail import worker
+from app.mail.history import history
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.store import MailStore
 from app.services.leasing_workflow import PreparedOffer
@@ -76,7 +79,7 @@ async def test_parallel_queue_and_delivery(
     async def offer(*args: object, **kwargs: object) -> PreparedOffer:
         """Требует десять одновременных заданий до подготовки каждой партии КП."""
         await arrivals.wait()
-        return PreparedOffer(b"PDF", None)
+        return PreparedOffer(b"PDF", None, seller_type=SellerType.BUSINESS)
 
     def send(message: EmailMessage) -> None:
         """Фиксирует цепочку доставленного ответа без отправки по сети."""
@@ -122,3 +125,6 @@ async def test_parallel_queue_and_delivery(
                 select(MailMessage.status).where(MailMessage.mailbox == store.mailbox),
             )
             assert states.all() == ["sent"] * len(batch)
+            page = await history(store.session, store.mailbox, None, "UTC", 5, None)
+            items = MailHistoryResponse.model_validate(page).items
+            assert items and all(item.seller_type == SellerType.BUSINESS for item in items)

@@ -8,6 +8,7 @@ import httpx
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarSearchFilters
+from app.domain.seller_type import SellerType, seller_type
 from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
 from app.providers.base import ProviderAccessRestricted, ProviderUnavailable, matches
 from app.providers.drom import DromProvider, append_search_filters
@@ -298,6 +299,14 @@ def test_drom_lc300_premium(description: str, trim: str, accepted: bool) -> None
         other = car.model_copy(update=update)
         assert not matches(other, filters)
         assert score_listing(other, filters) is None
+
+
+def test_private_seller_is_not_a_dealer_from_description() -> None:
+    """Слова об официальном дилере в описании не меняют тип частного продавца."""
+    record = vehicle(description="Автомобиль обслуживает официальный дилер")
+    record["offers"]["seller"] = {"@type": "Person"}
+    (car,) = parse_drom_html(ld(record) + SPECS, page_url=URL)
+    assert seller_type(car) == SellerType.INDIVIDUAL
 
 
 def test_detail_reads_drom_seller_from_profile_link() -> None:

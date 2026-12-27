@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.domain.seller_type import SellerType
 from app.mail.models import MailDecision
 from app.services.offer_progress import OfferStage, ProviderProgress
 
@@ -66,6 +67,7 @@ class MailHistoryItem(BaseModel):
     response_text: str | None
     response_has_pdf: bool | None
     listing_url: str | None
+    seller_type: SellerType | None = None
     received_at: datetime | None
     received_at_source: str | None
     sent_at: datetime | None

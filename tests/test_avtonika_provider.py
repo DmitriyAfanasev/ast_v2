@@ -8,6 +8,7 @@ import pytest
 from app.documents.offer import proposal_features
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_type import SellerType, seller_type
 from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import ProviderUnavailable
 from app.services.leasing_selection import listing_rejections
@@ -40,8 +41,8 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
         return_value={
             "count": 5,
             "ads": [
-                ad("a", 500),
-                ad("b", 300),
+                ad("a", 500, company=True),
+                ad("b", 300, company=False),
                 ad("c", 100, onorder=1),
                 ad("d", 50, damaged=1),
                 ad("e", 10, dt=(datetime.now(UTC) - timedelta(days=20)).isoformat()),
@@ -57,6 +58,7 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
     )
     cars = await provider.search(filters)
     assert [car.price for car in cars] == [300, 500]
+    assert [seller_type(car) for car in cars] == [SellerType.INDIVIDUAL, SellerType.BUSINESS]
     params = provider._get.await_args.args[1]
     assert params["source"] == "avito.ru" and params["sort"] == "time_desc"
 

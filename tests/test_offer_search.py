@@ -10,6 +10,7 @@ from app.core.logging import JsonFormatter, log_context
 from app.domain.markup import Markup
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_type import SellerType
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import Provider as MarketplaceProvider
 from app.providers.base import ProviderAccessRestricted, ProviderFailure, ProviderUnavailable
@@ -353,7 +354,10 @@ async def test_bmw_x1_compares_reference_with_other_listings(
                 "source": "avito",
                 "source_url": link,
                 "external_id": link.rsplit("_", 1)[1],
-                "extra": {"avito_listing_address": actual},
+                "extra": {
+                    "avito_listing_address": actual,
+                    "seller_type": "business" if link == url else "individual",
+                },
             },
         )
 
@@ -378,6 +382,7 @@ async def test_bmw_x1_compares_reference_with_other_listings(
     )
     reference_allowed = included and address == "Москва" and other_price == 4_550_000
     assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
+    assert offer.seller_type == (SellerType.BUSINESS if reference_allowed else SellerType.INDIVIDUAL)
     assert offer.listing_city == ("Москва" if reference_allowed else "Самара")
 
 

@@ -62,6 +62,7 @@ class MailMessage(Base):
     response_has_pdf: Mapped[bool | None] = mapped_column(Boolean)
     response_pdf: Mapped[bytes | None] = mapped_column(LargeBinary)
     listing_url: Mapped[str | None] = mapped_column(Text)
+    seller_type: Mapped[str | None] = mapped_column(Text)
     listing_price_rub: Mapped[Decimal | None] = mapped_column(Numeric)
     listing_city: Mapped[str | None] = mapped_column(Text)
     offer_vehicle: Mapped[str | None] = mapped_column(Text)

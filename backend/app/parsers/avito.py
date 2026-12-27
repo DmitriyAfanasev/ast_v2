@@ -22,6 +22,7 @@ from app.domain.urls import validate_public_url
 from app.parsers.base import avito_description_equipment, extract_vehicle_facts, mask_contacts
 from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
+from app.parsers.seller import record_seller_type
 from app.providers.avito_catalog import (
     avito_catalog_path,
     avito_listing_model,
@@ -579,6 +580,11 @@ def parse_avito_listing(
         if re.fullmatch(r"\d{1,9}", distance):
             facts.setdefault("mileage_km", int(distance))
     extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
+    record_seller_type(
+        extra,
+        offer.get("seller"),
+        _value(page, '[data-marker="seller-info/type"], [data-marker="seller-info/badge"]'),
+    )
     seller = _name(offer.get("seller")) or _value(
         page,
         '[data-marker="seller-info/name"], [data-marker="seller-info/link"]',

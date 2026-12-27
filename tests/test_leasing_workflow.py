@@ -62,7 +62,7 @@ def test_cheaper_incomplete_summary_is_checked_for_requested_trim() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing_cheapest", [False, True, "all"])
+@pytest.mark.parametrize("missing_cheapest", [False, True, "all", "timeout"])
 async def test_prepare_offer_selects_cheapest_across_all_candidates(
     monkeypatch: pytest.MonkeyPatch,
     missing_cheapest: bool | str,
@@ -121,6 +121,8 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
         """Подтверждает кузов, сохраняя проверку резервной обложки."""
         if colors is not None:
             assert colors.body.allowed == ("black",)
+        if missing_cheapest == "timeout" and "/5/" in urls[0]:
+            await asyncio.Event().wait()
         if missing_cheapest == "all" or (missing_cheapest and "/5/" in urls[0]):
             return ReviewedPhotos([None, b"gallery"], verified_body_color="black")
         return ReviewedPhotos([b"fake"], verified_body_color="black")
@@ -135,7 +137,9 @@ async def test_prepare_offer_selects_cheapest_across_all_candidates(
     async def run():
         return await prepare_offer(
             "Audi A8",
-            Settings(enabled_providers="auto_ru"),
+            Settings(enabled_providers="auto_ru").model_copy(
+                update={"leasing_gallery_timeout_seconds": 0.1},
+            ),
             Decimal("0.22"),
             FIXED_MARKUP,
         )
@@ -774,18 +778,11 @@ async def test_all_prices_arrive_before_details_and_drom_refreshes_once(
     filters = CarSearchFilters(brand="Toyota", model="Fortuner", year_from=2026)
     monkeypatch.setattr("app.services.leasing_workflow.extract_request", AsyncMock(return_value=filters))
     monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
-    backup_started = asyncio.Event()
-    backup_stopped = asyncio.Event()
+    reviewed: list[str] = []
 
     async def review(urls: list[str], client: object) -> list[bytes]:
-        """Задерживает основной кадр до запуска резерва и проверяет отмену резерва."""
-        if urls == fortuner.photos:
-            backup_started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                backup_stopped.set()
-        await backup_started.wait()
+        """Фиксирует проверенные галереи после обновления цены и фотографий."""
+        reviewed.extend(urls)
         return [urls[0].encode()]
 
     monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
@@ -801,7 +798,7 @@ async def test_all_prices_arrive_before_details_and_drom_refreshes_once(
     assert offer and offer.listing_url == lower.source_url
     assert offer.pdf == b"1100000.00 https://example.com/current.jpg"
     assert drom.get_listing.await_count == 1
-    assert backup_stopped.is_set()
+    assert reviewed == ["https://example.com/current.jpg"]
 
 
 @pytest.mark.parametrize("removed", ["vat", "photos", "equipment"])

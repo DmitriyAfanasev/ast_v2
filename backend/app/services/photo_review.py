@@ -94,7 +94,6 @@ class RetouchFallback:
     backup_only: bool = False
     cover_cache: CoverCache | None = None
     cache: AnalysisCache | None = None
-    codex_only: bool = False
 
 
 class FinalPhotoCheck(StrEnum):
@@ -249,12 +248,11 @@ async def retouch_with_editor(
     editor: ImageEditor,
     *,
     retry_sign: bool = False,
-    codex_only: bool = False,
 ) -> RetouchResult:
     """Возвращает прошедший проверку снимок того же автомобиля и оценку его ракурса."""
     try:
-        original = image if codex_only else await asyncio.to_thread(mask_photo, image, initial.regions)
-        instruction = _EDIT_INSTRUCTION + (_PLATE_INSTRUCTION if codex_only else "")
+        original = await asyncio.to_thread(mask_photo, image, initial.regions)
+        instruction = _EDIT_INSTRUCTION
         if retry_sign:
             instruction += (
                 " Restore each affected sign panel as a continuous blank surface. "
@@ -267,14 +265,11 @@ async def retouch_with_editor(
             normalize_editor_image,
             original,
             edited,
-            [] if codex_only else initial.text_regions,
+            initial.text_regions,
         )
         (review,) = await review_in_batches([edited], reviewer, already_masked=True)
-        if codex_only and (review.regions or review.drom_watermark_only or _needs_text_retouch(review)):
-            return RetouchResult(FinalPhotoCheck.REJECTED)
         if (
-            not codex_only
-            and review.vehicle_photo
+            review.vehicle_photo
             and review.text_unsafe is False
             and (review.text_regions or (review.dealer_brand_visible and review.regions))
             and not review.uncertain
@@ -346,10 +341,9 @@ async def _verified_retouch(
     cache = fallback.cache
     if cache:
         key = cache.key(
-            "codex-selected-v1" if fallback.codex_only else "verified-retouch-v1",
+            "verified-retouch-v1",
             [
-                sha256(image).hexdigest(), asdict(review),
-                _EDIT_INSTRUCTION + (_PLATE_INSTRUCTION if fallback.codex_only else ""),
+                sha256(image).hexdigest(), asdict(review), _EDIT_INSTRUCTION,
                 review_messages(1, already_masked=True),
             ],
         )
@@ -365,9 +359,7 @@ async def _verified_retouch(
                     log.info("Использована проверенная ретушь из кэша")
                     return RetouchResult(FinalPhotoCheck.ACCEPTED, photo, final)
     started = monotonic()
-    result = await retouch_with_editor(
-        image, review, client, editor, retry_sign=retry_sign, codex_only=fallback.codex_only,
-    )
+    result = await retouch_with_editor(image, review, client, editor, retry_sign=retry_sign)
     log.info("Ретушь с проверкой duration_seconds=%.1f", monotonic() - started)
     if cache and result.image and result.review and result.decision == FinalPhotoCheck.ACCEPTED:
         data = _REVIEW.dump_json(result.review) + b"\n" + result.image

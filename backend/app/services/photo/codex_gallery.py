@@ -2,19 +2,17 @@
 
 import asyncio
 import logging
-from typing import Protocol
+from time import monotonic
 
 from app.domain.photo_colors import PhotoColorRequirements
 from app.services.offer_diagnostics import describe_photo_color_rejection
 from app.services.photo.gallery import ReviewedPhotos, _gallery_candidates, _review_result
+from app.services.photo.gallery_edits import Edit, GalleryClient, edit_selected
 from app.services.photo_review import (
-    ImageEditor,
-    ImageReviewer,
-    RetouchFallback,
     _catalog_seats,
     _load_photo_batch,
     _needs_text_retouch,
-    _verified_retouch,
+    review_images,
     review_in_batches,
 )
 from app.services.photo_rules import (
@@ -29,8 +27,17 @@ from app.services.result_cache import AnalysisCache
 log = logging.getLogger(__name__)
 
 
-class GalleryClient(ImageReviewer, ImageEditor, Protocol):
-    """Проверяет оригиналы и редактирует выбранные снимки."""
+async def _screen(
+    images: list[bytes],
+    client: GalleryClient,
+    cache: AnalysisCache | None,
+) -> list[PhotoReview]:
+    """Оценивает до 16 оригиналов одним вызовом CLI с повтором малыми группами при сбое."""
+    try:
+        return await review_images(images, client, cache=cache)
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning("Повтор оценки галереи малыми группами error=%s", type(error).__name__)
+        return await review_in_batches(images, client, cache=cache)
 
 
 def _needs_edit(review: PhotoReview) -> bool:
@@ -59,37 +66,24 @@ async def _prepare_selected(
     client: GalleryClient,
     cache: AnalysisCache | None,
 ) -> dict[int, bytes | None]:
-    """Сначала подтверждает обложку, затем обрабатывает остальные выбранные ракурсы."""
+    """Проверяет выбранные ракурсы вместе и заменяет отклонённые из той же галереи."""
     processed: dict[int, bytes | None] = {}
-    fallback = RetouchFallback(client, cache=cache, codex_only=True)
-    limit = asyncio.Semaphore(2)
-
-    async def edit(index: int) -> None:
-        """Сохраняет только проверенный результат с исходным автомобилем и ракурсом."""
-        async with limit:
-            result = await _verified_retouch(images[index], reviews[index], client, fallback)
-            processed[index] = result.image if result.review is not None else None
-            if result.image is not None and result.review is not None:
-                reviews[index] = result.review
-
     while chosen := _choose(reviews, processed):
         pending = [i for i in chosen if i not in processed]
         if not pending:
             break
+        edits = []
         for i in pending:
-            if not _needs_edit(reviews[i]):
+            if _needs_edit(reviews[i]):
+                edits.append(Edit(i, images[i], reviews[i]))
+            else:
                 processed[i] = images[i]
+        processed.update(await edit_selected(edits, client, cache))
         cover = chosen[0]
-        if cover not in processed:
-            await edit(cover)
-            if processed[cover] is None:
-                log.warning("Повтор обработки обложки index=%s", cover)
-                await edit(cover)
-            continue
-        async with asyncio.TaskGroup() as group:
-            for i in pending:
-                if i not in processed:
-                    group.create_task(edit(i))
+        if processed[cover] is None:
+            log.warning("Повтор обработки обложки index=%s", cover)
+            retry = Edit(cover, images[cover], reviews[cover])
+            processed.update(await edit_selected([retry], client, cache))
     return processed
 
 
@@ -102,13 +96,12 @@ async def prepare_reviewed_photos(
 ) -> ReviewedPhotos:
     """Проверяет оригиналы до выбора кадров, исключая ретушь неподходящих машин."""
     images = await _load_photo_batch(urls[:30], set(), originals=True)
-    reviews = await review_in_batches(images, client, cache=cache)
-    if not _choose(reviews, {}) and any(review.review_failed for review in reviews):
-        log.warning("Повтор оценки снимков без результата")
-        failed = [i for i, review in enumerate(reviews) if review.review_failed]
-        retried = await review_in_batches([images[i] for i in failed], client)
-        for i, review in zip(failed, retried, strict=True):
-            reviews[i] = review
+    start = monotonic()
+    batches = await asyncio.gather(
+        *(_screen(images[i : i + 16], client, cache) for i in range(0, len(images), 16))
+    )
+    reviews = [review for batch in batches for review in batch]
+    log.info("Оценка оригиналов count=%s duration_seconds=%.1f", len(images), monotonic() - start)
     paint = verified_body_color(reviews) if colors.body.requested else None
     seats = verified_seat_color(reviews) if colors.interior.requested else None
     finish = verified_finish(reviews, paint)

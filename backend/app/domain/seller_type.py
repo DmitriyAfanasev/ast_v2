@@ -28,11 +28,16 @@ def combine_seller_types(*signals: SellerType | None) -> SellerType | None:
     return kinds.pop() if len(kinds) == 1 else SellerType.UNKNOWN
 
 
+def has_legal_form(name: str) -> bool:
+    """Распознаёт явную правовую форму в начале публичного названия продавца."""
+    return re.match(r"^\s*(?:ООО|АО|ПАО|ЗАО|ОАО|ИП)\b", name, re.I) is not None
+
+
 def seller_type(listing: CarListing) -> SellerType | None:
     """Учитывает категорию площадки и явную правовую форму в названии продавца."""
     value = listing.extra.get(SELLER_TYPE_FIELD)
     kind = SellerType(value) if isinstance(value, str) and value in SellerType else None
     name = listing.extra.get(SELLER_NAME_FIELD)
-    if isinstance(name, str) and re.match(r"^\s*(?:ООО|АО|ПАО|ЗАО|ОАО|ИП)\b", name, re.I):
+    if isinstance(name, str) and has_legal_form(name):
         return combine_seller_types(kind, SellerType.BUSINESS)
     return kind

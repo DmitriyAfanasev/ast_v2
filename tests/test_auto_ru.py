@@ -48,7 +48,11 @@ def test_detail_offer_jsonld_preserves_description_for_requested_url() -> None:
     )
 
 
-def test_seller_name_stays_with_its_own_offer() -> None:
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("AutoDealer", SellerType.BUSINESS), ("Person", SellerType.UNKNOWN)],
+)
+def test_seller_name_stays_with_its_own_offer(kind: str, expected: SellerType) -> None:
     """Сохраняет только название организации продавца в связанной карточке."""
     url = "https://auto.ru/cars/used/sale/porsche/cayenne/1160908875-599c34e3/"
     other_url = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
@@ -59,7 +63,7 @@ def test_seller_name_stays_with_its_own_offer() -> None:
             "price": 16500000,
             "priceCurrency": "RUB",
             "seller": {
-                "@type": "AutoDealer",
+                "@type": kind,
                 "name": "Тестовый автосалон",
                 "email": "private@example.org",
             },
@@ -67,9 +71,15 @@ def test_seller_name_stays_with_its_own_offer() -> None:
         {"@type": "Offer", "url": other_url, "price": 7000000, "priceCurrency": "RUB"},
     ]
     html = '<script type="application/ld+json">' + json.dumps(offers) + "</script>"
+    if kind == "Person":
+        html += (
+            '<div class="CardSellerNamePlace2__owner-info">'
+            '<a class="CardSellerNamePlace2__name CardSellerNamePlace2__name_type_commercial">'
+            'Тестовый автосалон</a></div>'
+        )
     listings = {item.source_url: item for item in parse_auto_ru_html(html, page_url=url)}
     assert listings[url].extra["seller_organization"] == "Тестовый автосалон"
-    assert seller_type(listings[url]) == SellerType.BUSINESS
+    assert seller_type(listings[url]) == expected
     assert seller_type(listings[other_url]) is None
     assert "private@example.org" not in listings[url].model_dump_json()
     assert "seller_organization" not in listings[other_url].extra
@@ -403,7 +413,8 @@ def test_http_captcha_redirect_is_reported_as_access_restriction():
     asyncio.run(run())
 
 
-def test_visible_new_car_search_and_detail():
+def test_visible_new_car_search_and_detail() -> None:
+    """Разбирает цену, параметры и коммерческого продавца новой машины без JSON-LD."""
     url = "https://auto.ru/cars/new/group/bmw/x3/24054774/24063468/1130738207-ed3ce07f/"
     search = f'''<div class="ListingItemUniversal-abc">
       <a class="ListingItemTitle__link" href="{url}">BMW X3 Long 30L xDrive IV</a>
@@ -417,6 +428,8 @@ def test_visible_new_car_search_and_detail():
         от 8 740 000 ₽</div><div>8 990 000 ₽ без скидок</div></div></div>'''
     detail = """<h1 class="CardHead__title">BMW X3 Long 30L xDrive IV, 2025</h1>
       <div class="CardHead__infoItem CardHead__year">Новый</div>
+      <a class="CardSellerNamePlace2__name CardSellerNamePlace2__name_type_commercial"
+         href="/diler/test/">Тестовый автосалон</a>
       <div class="CardSellerNamePlace2__address"><span class="MetroListPlace__regionName">Самара</span></div>
       <div class="PriceUsedOfferNew-x">от 8 740 000 ₽ <div>8 990 000 ₽ без скидок</div></div>
       <li class="CardInfoSummaryComplexRow-x"><div class="CardInfoSummaryComplexRow__cellTitle-x">
@@ -446,6 +459,8 @@ def test_visible_new_car_search_and_detail():
         )
         assert car.extra["engine_volume_display"] == "2,0 л"
         if page_url:
+            assert seller_type(car) == SellerType.BUSINESS
+            assert car.extra["seller_organization"] == "Тестовый автосалон"
             assert car.photos == ["https://photo.auto.ru/image/test/1200x900"]
             assert car.extra["attributes"]["Продажа с НДС"] == "Возможен вычет"
             assert car.extra["catalog_specs"]["Колёсная база"] == "2975 мм"

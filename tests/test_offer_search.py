@@ -817,7 +817,7 @@ async def test_prepare_offer_logs_scores_and_rejection_reasons(
     assert "rejected: ['color']" in caplog.text
     assert "id=over-budget" in caplog.text
     assert "score=0" in caplog.text
-    assert "final_price=305.00 eligible=False" in caplog.text
+    assert "final_price=305.00 within_budget=False" in caplog.text
     assert "budget=302" not in caplog.text
 
 

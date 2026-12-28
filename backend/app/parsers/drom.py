@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
+from pydantic import JsonValue
 
 from app.domain.errors import ApplicationError, InvalidListing
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
@@ -159,17 +160,41 @@ def _specifications(soup: BeautifulSoup) -> dict[str, str]:
     return {}
 
 
-def _detail_seller(soup: BeautifulSoup) -> str | None:
+def _seller_nodes(soup: Tag, selector: str) -> list[Tag]:
+    """Исключает из данных продавца описание и рекомендации других объявлений."""
+    return [
+        node for node in soup.select(selector)
+        if not node.find_parent(attrs={"data-ftid": ["bulletin-description", "bulls-list_bull"]})
+    ]
+
+
+def _detail_seller(soup: Tag) -> str | None:
     """Читает название из ссылки, которая ведёт в ту же карточку продавца."""
-    links = soup.select("a[href]")
     label = "смотреть карточку продавца"
+    links = _seller_nodes(soup, "a[href]")
     profile = next((link.get("href") for link in links if _text(link).casefold() == label), None)
     if profile is not None:
         for link in links:
             if link.get("href") == profile and _text(link).casefold() != label:
                 if name := visible_seller_name(link):
                     return name
-    return visible_seller_name(soup.select_one('[data-ftid="bulletin-seller-name"]'))
+    names = _seller_nodes(soup, '[data-ftid="bulletin-seller-name"]')
+    return visible_seller_name(names[0]) if names else None
+
+
+def _read_detail_seller(extra: dict[str, JsonValue], soup: BeautifulSoup) -> None:
+    """Сверяет дилерскую карточку с типом продавца и сохраняет название организации."""
+    for badge in _seller_nodes(soup, '[data-ftid="bulletin-seller-type"]'):
+        record_seller_type(extra, label=_text(badge))
+    dealers = _seller_nodes(soup, '[data-ftid="bulletin-card_dealer"]')
+    if dealers:
+        record_seller_type(extra, label="Дилер")
+        title = dealers[0].select_one('[data-ftid="bulletin-card_title"]')
+        seller = visible_seller_name(title) or _detail_seller(dealers[0])
+    else:
+        seller = _detail_seller(soup)
+    if seller:
+        extra[SELLER_NAME_FIELD] = seller
 
 
 class DromListingClosed(ApplicationError):
@@ -199,13 +224,7 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup, sale_notice: Tag | 
         or "услуга покупки и привоза авто" in _text(location_banner).casefold()
     ):
         record["extra"][LISTING_IN_STOCK_FIELD] = False
-    record_seller_type(
-        record["extra"],
-        label=_text(soup.select_one('[data-ftid="bulletin-seller-type"]')),
-    )
-    seller = _detail_seller(soup)
-    if seller:
-        record["extra"][SELLER_NAME_FIELD] = seller
+    _read_detail_seller(record["extra"], soup)
     city = parse_city(_text(soup.select_one('[data-ftid="city"] [data-ftid="value"]')))
     if city:
         record["city"] = city

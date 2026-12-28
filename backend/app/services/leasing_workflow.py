@@ -14,7 +14,7 @@ from app.documents.offer import display_vehicle, proposal_features, render_offer
 from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
 from app.domain.markup import Markup
-from app.domain.offer_calculation import OfferCalculation, calculate_offer
+from app.domain.offer_calculation import OfferCalculation, calculate_offer, exceeds_offer_limit
 from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -474,11 +474,7 @@ async def _refresh_candidate(
     if refusal and (refusal != "interior_color_unconfirmed" or not fresh.photos):
         diagnostics.observe(fresh, reason=describe_interior_rejection(refusal))
         return None
-    updated = _verified_candidate(fresh, filters)
-    if filters.budget_rub is not None and request.price(updated) > filters.budget_rub:
-        diagnostics.observe(fresh, reason="После обновления цена превысила бюджет.")
-        return None
-    return updated
+    return _verified_candidate(fresh, filters)
 
 
 async def _refresh_selected_candidate(
@@ -539,7 +535,7 @@ async def _select_offer(
     needs_color_check = photo_color_requirements(filters).requested
     pdf_failed = False
     missing_equipment = False
-    location_failure: str | None = None
+    rejection: str | None = None
     detail_limit = asyncio.Semaphore(1)
     while candidates:
         confirmed = [
@@ -548,6 +544,11 @@ async def _select_offer(
         chosen = select_candidate(candidates, vat_rate=request.vat, markup=request.markup)
         if chosen is None:
             break
+        if exceeds_offer_limit(request.price(chosen), filters.budget_rub):
+            rejection = "После обновления цена выше бюджета на 15% или более."
+            diagnostics.observe(chosen.listing, reason=rejection)
+            candidates.remove(chosen)
+            continue
         if remaining_price is not None and request.price(chosen) >= remaining_price:
             # Сохраняем обновлённых кандидатов до сравнения со следующей группой.
             return None
@@ -578,8 +579,8 @@ async def _select_offer(
         try:
             verified = await confirm_offer_location(chosen.listing, filters.city, request.read_avito)
         except ListingExcluded as exc:
-            location_failure = str(exc)
-            diagnostics.observe(chosen.listing, reason=location_failure)
+            rejection = str(exc)
+            diagnostics.observe(chosen.listing, reason=rejection)
             candidates.remove(chosen)
             continue
         calculation = calculate_offer(
@@ -612,8 +613,8 @@ async def _select_offer(
     if had_confirmed_candidate:
         if missing_equipment:
             raise NoPreparedOffer("Не удалось получить оснащение подходящих автомобилей.")
-        if location_failure:
-            raise NoPreparedOffer(location_failure)
+        if rejection:
+            raise NoPreparedOffer(rejection)
         raise NoPreparedOffer("Не найдено подходящее объявление с проверенным основным фото.")
     return None
 
@@ -796,6 +797,78 @@ async def _load_trim_review(
     return trim_review
 
 
+@dataclass
+class _OfferSelection:
+    """Хранит лучшее проверенное КП по одной машине между партиями и расширениями поиска."""
+
+    request: _OfferRequest
+    trim_review: TrimReview | None
+    on_prepared: Callable[[PreparedOffer], None] | None
+    failure: NoPreparedOffer | None = None
+    best: PreparedOffer | None = None
+
+    @property
+    def best_price(self) -> Decimal | None:
+        """Возвращает цену готового КП в рублях для сравнения со следующей партией."""
+        return self.best.price_rub if self.best else None
+
+    async def try_results(
+        self,
+        results: dict[str, SearchResult],
+        attempt: CarSearchFilters,
+    ) -> PreparedOffer | None:
+        """Возвращает КП в бюджете, сохраняя допустимое превышение для конца поиска."""
+        request = self.request
+        cards = request.cards
+        ranked = _prioritize_details(
+            results,
+            attempt,
+            request.diagnostics,
+            request.excluded_sellers,
+            vat=request.vat,
+            markup=request.markup,
+            excluded_keys=frozenset(cards.attempted),
+        )
+        for index, (batch, lower_bound) in enumerate(_detail_batches(ranked, request.markup)):
+            log.info(
+                "Leasing detail batch: eligible=%s batch=%s selected=%s total_selected=%s",
+                len(ranked),
+                index + 1,
+                len(batch),
+                len(cards.attempted) + len(batch),
+            )
+            await request.report_stage(OfferStage.LOADING_LISTINGS)
+            await cards.load_batch(results, batch, request.diagnostics, refresh=index == 0)
+            try:
+                offer = await _prepare_from_results(
+                    replace(request, best_price=self.best_price),
+                    results,
+                    attempt,
+                    self.trim_review if attempt.trim_level == "maximum" else None,
+                )
+            except NoPreparedOffer as error:
+                self.failure = error
+                offer = None
+            if offer is not None:
+                if offer.price_rub is None:
+                    return offer
+                if self.best_price is None or offer.price_rub < self.best_price:
+                    self.best = offer
+                    if self.on_prepared is not None and offer.pdf:
+                        self.on_prepared(offer)
+            if lower_bound is None or (
+                self.best_price is not None and self.best_price <= lower_bound
+            ):
+                break
+        if (
+            self.best_price is not None
+            and attempt.budget_rub is not None
+            and self.best_price > attempt.budget_rub
+        ):
+            return None
+        return self.best
+
+
 async def prepare_offer(
     text: str | EmailSearchRequest | CarSearchFilters,
     settings: Settings,
@@ -812,7 +885,7 @@ async def prepare_offer(
     read_avito: ReadAvitoListing | None = None,
     modification_catalog: ModificationCatalog | None = None,
 ) -> PreparedOffer | None:
-    """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
+    """Ищет КП в бюджете, сохраняя самое дешёвое готовое КП на случай превышения."""
 
     async def report_stage(stage: OfferStage) -> None:
         """Передаёт смену этапа работающему воркеру."""
@@ -835,67 +908,23 @@ async def prepare_offer(
         ModificationReview(filters, modification_catalog), read_avito,
     )
     provider_factory = request_providers(provider_factory or get_provider)
-    failure: NoPreparedOffer | None = None
-
-    async def try_results(
-        results: dict[str, SearchResult],
-        attempt: CarSearchFilters,
-    ) -> PreparedOffer | None:
-        """Проверяет партии до готового КП или исчерпания текущей выдачи."""
-        nonlocal failure
-        cards = request.cards
-        ranked = _prioritize_details(
-            results,
-            attempt,
-            diagnostics,
-            excluded_sellers,
-            vat=vat,
-            markup=markup,
-            excluded_keys=frozenset(cards.attempted),
-        )
-        best: PreparedOffer | None = None
-        for index, (batch, lower_bound) in enumerate(_detail_batches(ranked, markup)):
-            log.info(
-                "Leasing detail batch: eligible=%s batch=%s selected=%s total_selected=%s",
-                len(ranked),
-                index + 1,
-                len(batch),
-                len(cards.attempted) + len(batch),
-            )
-            await report_stage(OfferStage.LOADING_LISTINGS)
-            await cards.load_batch(results, batch, diagnostics, refresh=index == 0)
-            try:
-                offer = await _prepare_from_results(
-                    replace(request, best_price=best.price_rub if best else None),
-                    results,
-                    attempt,
-                    trim_review if attempt.trim_level == "maximum" else None,
-                )
-            except NoPreparedOffer as error:
-                failure = error
-                offer = None
-            if offer is not None:
-                if offer.price_rub is None:
-                    return offer
-                if best is None or best.price_rub is None or offer.price_rub < best.price_rub:
-                    best = offer
-                    if on_prepared is not None and best.pdf:
-                        on_prepared(best)
-            if lower_bound is None or (
-                best is not None and best.price_rub is not None and best.price_rub <= lower_bound
-            ):
-                break
-        return best
+    selection = _OfferSelection(request, trim_review, on_prepared)
 
     for attempt in offer_search_attempts(filters):
-        results = await _search_marketplaces(
-            names,
-            attempt,
-            report_progress,
-            diagnostics=diagnostics,
-            provider_factory=provider_factory,
-        )
-        if offer := await try_results(results, attempt):
+        try:
+            results = await _search_marketplaces(
+                names,
+                attempt,
+                report_progress,
+                diagnostics=diagnostics,
+                provider_factory=provider_factory,
+            )
+        except OfferPreparationError:
+            if selection.best is None:
+                raise
+            log.warning("Площадки недоступны при расширении поиска, сохранено готовое КП")
+            return selection.best
+        if offer := await selection.try_results(results, attempt):
             return offer
         if "codex" not in results or not photo_color_requirements(attempt).interior.requested:
             continue
@@ -914,12 +943,14 @@ async def prepare_offer(
         await report_stage(OfferStage.SEARCHING)
         if new_listings:
             supplemental: dict[str, SearchResult] = {"codex": (provider, new_listings)}
-            if offer := await try_results(supplemental, attempt):
+            if offer := await selection.try_results(supplemental, attempt):
                 return offer
+    if selection.best is not None:
+        return selection.best
     if request.cards.load_failed and not request.cards.details:
         raise OfferPreparationError(
             "Поиск нашёл объявления, но не удалось загрузить их карточки для подготовки КП."
         )
-    if failure:
-        raise failure
+    if selection.failure:
+        raise selection.failure
     return None

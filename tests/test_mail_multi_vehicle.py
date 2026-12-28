@@ -21,7 +21,7 @@ from app.services.leasing_selection import LeasingCandidate
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
 from app.services.photo_review import ReviewedPhotos
 
-GLE = "Mercedes-Benz GLE Coupe от 2024 года, от 300 л.с."
+GLE = "Mercedes-Benz GLE Coupe от 2024 года, от 300 л.с., до 13 млн с НДС"
 CAYENNE = "Porsche Cayenne Coupe от 2025 года"
 SHARED = "Оба в Москве"
 MESSAGE = IncomingMail(
@@ -42,6 +42,7 @@ def _extraction() -> str:
                     "brand": "Mercedes-Benz",
                     "model": "GLE Coupe",
                     "year_from": 2024,
+                    "budget_rub": 13_000_000,
                     "city": "Москва",
                     "fragments": [GLE, SHARED],
                 },
@@ -71,7 +72,7 @@ def _pages(content: bytes) -> list[str]:
 
 
 @pytest.mark.usefixtures("offline_engine_catalog")
-@pytest.mark.parametrize("failure", [None, "first", "second", "both"])
+@pytest.mark.parametrize("failure", [None, "first", "second", "both", "limit"])
 async def test_independent_offers_in_one_reply(
     monkeypatch: pytest.MonkeyPatch,
     failure: str | None,
@@ -98,9 +99,12 @@ async def test_independent_offers_in_one_reply(
         first = filters.brand == "Mercedes-Benz"
         if first and failure == "first":
             raise ProviderRequestRejected("Отказ", status_code=404)
-        if failure == "both" or (not first and failure == "second"):
+        if failure == "both" or (not first and failure in {"second", "limit"}):
             return []
         key = "123" if first else "456"
+        price = 10_900_000 if first else 10_000_000
+        if failure == "limit":
+            price = 12_000_000  # С наценкой и НДС получится 15 079 200 ₽.
         assert filters.brand and filters.model
         listings[key] = CarListing(
             source="auto_ru",
@@ -111,7 +115,7 @@ async def test_independent_offers_in_one_reply(
             power_hp=Decimal(350 if first else 250),
             city="Москва",
             mileage_km=5,
-            price=Decimal(10_000_000),
+            price=Decimal(price),
             currency="RUB",
             country="RU",
             equipment=["Климат-контроль"],
@@ -138,11 +142,13 @@ async def test_independent_offers_in_one_reply(
     assert (gle.year_from, gle.power_hp, gle.city) == (2024, 300, "Москва")
     assert (cayenne.year_from, cayenne.power_hp, cayenne.city) == (2025, None, "Москва")
     assert CAYENNE not in gle.search_request and GLE not in cayenne.search_request
-    if failure == "both":
+    if failure in {"both", "limit"}:
         store.queue_reply.assert_not_awaited()
         assert store.finish_message.await_args.args[1] == "no_offer"
         reason = store.finish_message.await_args.kwargs["processing_error"]
         assert "Mercedes-Benz" in reason and "Porsche" in reason
+        if failure == "limit":
+            assert "выше бюджета на 15%" in reason
         return
     store.queue_reply.assert_awaited_once()
     _, raw, text, history_pdf = store.queue_reply.await_args.args
@@ -154,6 +160,11 @@ async def test_independent_offers_in_one_reply(
         expected.pop(0 if failure == "first" else 1)
         assert "Пока не удалось" in text
     assert "Mercedes-Benz" in text and "Porsche" in text
+    notice = "Mercedes-Benz GLE Coupe — 13 696 940 ₽ с НДС. Это на 696 940 ₽ выше бюджета 13 000 000 ₽."
+    assert text.count("выше бюджета") == (0 if failure == "first" else 1)
+    if failure != "first":
+        assert notice in text
+        assert notice in store.queue_reply.await_args.kwargs["search_summary"]
     assert len({part.get_filename() for part in attachments}) == len(expected)
     assert [_pages(part.get_content()) for part in attachments] == [[brand] for brand in expected]
     assert _pages(history_pdf) == expected

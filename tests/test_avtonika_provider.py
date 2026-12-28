@@ -63,6 +63,27 @@ async def test_search_selects_fresh_lowest_price_without_orders_or_damage() -> N
     assert params["source"] == "avito.ru" and params["sort"] == "time_desc"
 
 
+@pytest.mark.parametrize(
+    ("model", "catalog_model"),
+    [("GLE Coupe", "GLE-класс Coupe"), ("GLC Coupe", "GLC-класс Coupe")],
+)
+async def test_mercedes_coupe_search_uses_avtonika_catalog(model: str, catalog_model: str) -> None:
+    """Запрашивает точное имя купе в Автонике и не смешивает GLE с GLC."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        return_value={
+            "count": 2,
+            "ads": [
+                ad("gle", 10_900_000, marka="Mercedes-Benz", model="GLE-класс Coupe"),
+                ad("glc", 8_600_000, marka="Mercedes-Benz", model="GLC-класс Coupe"),
+            ],
+        },
+    )
+    cars = await provider.search(CarSearchFilters(brand="Mercedes-Benz", model=model))
+    assert provider._get.await_args.args[1]["model"] == catalog_model
+    assert [car.model for car in cars] == [catalog_model]
+
+
 async def test_price_search_reads_past_unsuitable_first_hundred() -> None:
     """Находит дешёвые машины за сотней заказных и не считает дубли дважды."""
     provider = AvtonikaProvider()
@@ -226,6 +247,35 @@ async def test_candidates_respect_power_before_sorting() -> None:
     )
     cars = await provider.search(CarSearchFilters(brand="Mitsubishi", model="L200", power_hp=184))
     assert [car.price for car in cars] == [200]
+
+
+@pytest.mark.parametrize(
+    ("company", "name", "expected"),
+    [
+        (None, 'ООО «Авто»', SellerType.BUSINESS),
+        (False, 'ООО «Авто»', SellerType.UNKNOWN),
+        (None, "Андрей", None),
+        (False, "Андрей", SellerType.INDIVIDUAL),
+    ],
+)
+async def test_seller_after_avtonika_refresh(
+    company: bool | None,
+    name: str,
+    expected: SellerType | None,
+) -> None:
+    """Сверяет флаг компании с правовой формой и не переносит имя частника в карточку."""
+    provider = AvtonikaProvider()
+    summary = ad("a", 500, company=company, fio=name, isLikelyReseller=True)
+    provider._get = AsyncMock(
+        side_effect=[
+            {"count": 1, "ads": [summary]},
+            {"status": "alive", "price": 500, "checkedAt": datetime.now(UTC).isoformat()},
+        ],
+    )
+    (car,) = await provider.search(CarSearchFilters())
+    detail = await provider.get_listing(car.external_id)
+    assert seller_type(car) == seller_type(detail) == expected
+    assert "Андрей" not in detail.model_dump_json()
 
 
 async def test_live_description_supplies_offer_features() -> None:

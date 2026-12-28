@@ -115,16 +115,26 @@ def test_rejects_non_car_links(url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected"),
-    [("AutoDealer", SellerType.OFFICIAL_DEALER), ("Person", SellerType.UNKNOWN)],
+    ("kind", "label", "expected"),
+    [
+        ("AutoDealer", "Официальный дилер", SellerType.OFFICIAL_DEALER),
+        ("AutoDealer", "Компания", SellerType.OFFICIAL_DEALER),
+        ("Person", "Компания", SellerType.UNKNOWN),
+    ],
 )
-def test_dealer_badge_requires_consistent_seller(kind: str, expected: SellerType) -> None:
+def test_dealer_badge_requires_consistent_seller(
+    kind: str,
+    label: str,
+    expected: SellerType,
+) -> None:
     """Признаёт официального дилера по метке, если тип продавца ей не противоречит."""
     markup = (
         '<script type="application/ld+json">'
         '{"@type":"Car","offers":{"seller":{"@type":"' + kind + '"}}}</script>'
-        '<span data-marker="seller-info/type">Официальный дилер</span>'
+        f'<span data-marker="seller-info/type">{label}</span>'
     )
+    if label == "Компания":
+        markup += '<span data-marker="seller-info/badge">Официальный дилер</span>'
     car = parse_avito_listing(Selector(CARD.replace("</body>", markup + "</body>")), page_url=URL)
     assert seller_type(car) == expected
 

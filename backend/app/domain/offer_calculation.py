@@ -7,6 +7,11 @@ from enum import StrEnum
 from app.domain.markup import Markup
 
 
+def exceeds_offer_limit(price: Decimal, budget: Decimal | None) -> bool:
+    """Запрещает автоматическое КП при превышении бюджета на 15% и более, суммы в рублях."""
+    return budget is not None and price >= budget * Decimal("1.15")
+
+
 class VatStatus(StrEnum):
     """Описывает сведения о НДС в исходной цене объявления."""
 

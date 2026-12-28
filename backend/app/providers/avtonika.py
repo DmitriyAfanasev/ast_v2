@@ -18,13 +18,18 @@ from app.domain.location import includes_central_district
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
-from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType
+from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType, has_legal_form
 from app.parsers.base import avito_description_equipment, mask_contacts
 from app.providers.base import ProviderUnavailable, matches
 from app.providers.model_identity import avito_escalade_v
 from app.quotes.links import resolve_link
 
 log = logging.getLogger(__name__)
+
+_AVTONIKA_MODELS = {
+    ("Mercedes-Benz", "GLE Coupe"): "GLE-класс Coupe",
+    ("Mercedes-Benz", "GLC Coupe"): "GLC-класс Coupe",
+}
 
 
 class AvtonikaAd(BaseModel):
@@ -93,6 +98,7 @@ def _publication(value: str | None) -> datetime | None:
 def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
     """Переводит поддерживаемые условия заявки в параметры выдачи Авито."""
     model, _ = split_generation(filters.brand or "", filters.model or "")
+    model = _AVTONIKA_MODELS.get((filters.brand or "", model), model)
     if avito_escalade_v(filters):
         model = "Escalade-V"
     params: dict[str, str | int] = {
@@ -122,6 +128,8 @@ def _listing(ad: AvtonikaAd) -> CarListing:
     if ad.runUnit and ad.runUnit.casefold() not in {"км", "km"}:
         raise InvalidListing("Неизвестная единица пробега Автоники")
     photos = [re.sub(r"^http://", "https://", item, flags=re.I) for item in ad.photos]
+    seller = ad.fio or ""
+    organization = mask_contacts(seller) if ad.company or has_legal_form(seller) else ""
     listing = CarListing(
         source="avtonika",
         external_id=ad.id,
@@ -144,7 +152,7 @@ def _listing(ad: AvtonikaAd) -> CarListing:
         photos=photos,
         published_at=_publication(ad.dt),
         extra={
-            SELLER_NAME_FIELD: mask_contacts(ad.fio or "") if ad.company else "",
+            SELLER_NAME_FIELD: organization,
             "attributes": {
                 "Комплектация": ad.complect or "",
                 "Модификация": ad.modification or "",

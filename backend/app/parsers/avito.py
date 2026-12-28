@@ -580,11 +580,8 @@ def parse_avito_listing(
         if re.fullmatch(r"\d{1,9}", distance):
             facts.setdefault("mileage_km", int(distance))
     extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
-    record_seller_type(
-        extra,
-        offer.get("seller"),
-        _value(page, '[data-marker="seller-info/type"], [data-marker="seller-info/badge"]'),
-    )
+    record_seller_type(extra, offer.get("seller"), _value(page, '[data-marker="seller-info/type"]'))
+    record_seller_type(extra, label=_value(page, '[data-marker="seller-info/badge"]'))
     seller = _name(offer.get("seller")) or _value(
         page,
         '[data-marker="seller-info/name"], [data-marker="seller-info/link"]',

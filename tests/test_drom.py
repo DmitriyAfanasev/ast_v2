@@ -305,18 +305,32 @@ def test_private_seller_is_not_a_dealer_from_description() -> None:
     """Слова об официальном дилере в описании не меняют тип частного продавца."""
     record = vehicle(description="Автомобиль обслуживает официальный дилер")
     record["offers"]["seller"] = {"@type": "Person"}
-    (car,) = parse_drom_html(ld(record) + SPECS, page_url=URL)
+    related = '<div data-ftid="bulls-list_bull"><div data-ftid="bulletin-card_dealer"></div></div>'
+    (car,) = parse_drom_html(ld(record) + SPECS + related, page_url=URL)
     assert seller_type(car) == SellerType.INDIVIDUAL
 
 
-def test_detail_reads_drom_seller_from_profile_link() -> None:
+@pytest.mark.parametrize(
+    ("badge", "expected"),
+    [(None, None), ("", SellerType.BUSINESS), ("Официальный дилер", SellerType.OFFICIAL_DEALER)],
+)
+def test_detail_reads_drom_seller_from_profile_link(
+    badge: str | None,
+    expected: SellerType | None,
+) -> None:
     """Связывает публичное название продавца со ссылкой на его карточку."""
     seller = (
-        '<a href="/example-dealer/">Тестовый автосалон</a>'
+        '<a data-ftid="bulletin-card_title" href="/example-dealer/">Тестовый автосалон</a>'
         '<a href="/example-dealer/">Смотреть карточку продавца</a>'
     )
+    if badge is not None:
+        seller = (
+            f'<div data-ftid="bulletin-card_dealer">{seller}'
+            f'<span data-ftid="bulletin-seller-type">{badge}</span></div>'
+        )
     (car,) = parse_drom_html(ld(vehicle()) + SPECS + seller, page_url=URL)
     assert car.extra["seller_organization"] == "Тестовый автосалон"
+    assert seller_type(car) == expected
 
 
 def test_detail_normalizes_visible_facts_without_inventing_displacement_or_vin():

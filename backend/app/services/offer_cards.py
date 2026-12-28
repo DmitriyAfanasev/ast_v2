@@ -14,6 +14,7 @@ from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock, merge_listing_data
 from app.domain.location import is_excluded_location, matches_listing_city
 from app.domain.markup import Markup
+from app.domain.offer_calculation import exceeds_offer_limit
 from app.domain.publication import RECENT_DAYS, is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
@@ -125,8 +126,8 @@ def _prioritize_details(
                 continue
             if listing.currency != "RUB" or listing.price <= 0:
                 continue
-            if filters.budget_rub is not None and listing.price > filters.budget_rub:
-                diagnostics.observe(listing, reason="Цена объявления выше бюджета.")
+            if exceeds_offer_limit(listing.price, filters.budget_rub):
+                diagnostics.observe(listing, reason="Цена объявления выше бюджета на 15% или более.")
                 continue
             available[key] = provider, listing
 
@@ -327,7 +328,7 @@ def _eligible_candidates(
     diagnostics: OfferDiagnostics,
     checked: Sequence[list[str]] | None = None,
 ) -> list[LeasingCandidate]:
-    """Проверяет соответствие параметрам и бюджету, учитывает причины отклонений."""
+    """Проверяет требования к машине, сохраняя запасные варианты сверх бюджета."""
     candidates = []
     rejected = dict.fromkeys(FILTER_CRITERIA, 0)
     if checked is None:
@@ -385,7 +386,7 @@ def _eligible_candidates(
         within_budget = filters.budget_rub is None or total <= filters.budget_rub
         log.info(
             "Leasing candidate source=%s id=%s url=%s score=%s price=%s "
-            "vat=%s final_price=%s eligible=%s",
+            "vat=%s final_price=%s within_budget=%s",
             listing.source,
             listing.external_id,
             listing.source_url,
@@ -393,18 +394,14 @@ def _eligible_candidates(
             listing.price,
             item.vat,
             total,
-            within_budget and evidence_failure is None,
+            within_budget,
         )
-        if within_budget:
-            candidates.append(item)
-        else:
-            diagnostics.observe(listing, reason="Итоговая цена с НДС и наценкой выше бюджета.")
-            log.info(
-                "Leasing candidate source=%s id=%s url=%s rejected: final price exceeds budget",
-                listing.source,
-                listing.external_id,
-                listing.source_url,
+        if exceeds_offer_limit(total, filters.budget_rub):
+            diagnostics.observe(
+                listing, reason="Итоговая цена с НДС и наценкой выше бюджета на 15% или более.",
             )
+            continue
+        candidates.append(item)
     log.info("Leasing rejection counts by criterion: %s", rejected)
     return candidates
 

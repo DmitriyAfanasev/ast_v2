@@ -10,10 +10,21 @@ test -z "$(git status --porcelain --untracked-files=no)" || { echo 'В клон�
 git checkout --detach "$commit"
 
 running=$(docker compose ps --status running --services)
-workers=()
-for worker in leasing quote_worker; do
-  if grep -Fxq "$worker" <<< "$running"; then workers+=("$worker"); fi
+active=()
+for worker in leasing leasing-inbox leasing-delivery leasing-reports quote_worker; do
+  if grep -Fxq "$worker" <<< "$running"; then active+=("$worker"); fi
 done
+workers=("${active[@]}")
+# Единственный старый воркер обслуживал все четыре роли. При последующих
+# обновлениях сохраняем выбор запущенных ролей, включая отключённую почту.
+if grep -Fxq leasing <<< "$running"; then
+  command=$(docker inspect --format '{{json .Config.Cmd}}' "$(docker compose ps -q leasing)")
+  if [[ $command == *'"app.mail.worker"'* ]]; then
+    for role in leasing-inbox leasing-delivery leasing-reports; do
+      if ! grep -Fxq "$role" <<< "$running"; then workers+=("$role"); fi
+    done
+  fi
+fi
 
 docker compose config -q
 docker compose build api frontend "${workers[@]}"
@@ -23,7 +34,7 @@ install -d -m 700 "$backup_dir"
 backup="$backup_dir/$(date -u +%Y%m%dT%H%M%SZ)-$commit.dump"
 docker compose exec -T postgres sh -ec 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$backup"
 docker compose exec -T postgres pg_restore --list < "$backup" > /dev/null
-if ((${#workers[@]})); then docker compose stop "${workers[@]}"; fi
+if ((${#active[@]})); then docker compose stop "${active[@]}"; fi
 docker compose run -T --rm --no-deps api uv run --no-sync alembic upgrade head
 docker compose up -d --wait --no-deps api
 docker compose up -d --wait --no-deps frontend "${workers[@]}"

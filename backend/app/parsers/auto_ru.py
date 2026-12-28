@@ -355,6 +355,29 @@ def _seller_description(soup: Any) -> str:
     return mask_contacts("\n".join(line for line in lines if line))
 
 
+def _read_detail_seller(page: BeautifulSoup, listing: CarListing) -> None:
+    """Дополняет основную карточку именем и метками продавца в обоих форматах Авто.ру."""
+    owner = page.select_one(".CardSellerNamePlace2__owner-info") or page
+    name = owner.select_one(
+        '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
+        '[class*="CardSellerNamePlace2"] a[href^="/diler/"]',
+    )
+    private = owner.select_one(".CardSellerNamePlace2__name_type_private")
+    if not private and (seller := visible_seller_name(name)):
+        listing.extra[SELLER_NAME_FIELD] = seller
+    if owner.select_one(
+        ".CardSellerNamePlace2__name_type_commercial, .CardSellerNamePlace2__address_salon",
+    ):
+        record_seller_type(listing.extra, label="Автосалон")
+    if private:
+        record_seller_type(listing.extra, label="Частное лицо")
+    for badge in owner.select(
+        '.CardSellerNamePlace2__type, .CardSellerNamePlace2__badge, '
+        '[itemprop="seller"] [itemprop="additionalType"]',
+    ):
+        record_seller_type(listing.extra, label=visible_seller_name(badge) or "")
+
+
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
     """Разбирает видимые карточки выдачи."""
     cards: list[Any] = list(soup.select('[class*="ListingItemUniversal-"]'))
@@ -424,6 +447,7 @@ def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarList
             if liters:
                 car.extra["engine_volume_display"] = liters[1].replace(".", ",") + " л"
             if card is soup:
+                _read_detail_seller(soup, car)
                 facts_parser = VehicleFactsParser()
                 facts_parser.feed(str(card))
                 attributes = facts_parser.attributes
@@ -536,12 +560,6 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
     primary_city = locations.select_one(
         ".CardSellerNamePlace2__address .MetroListPlace__regionName"
     )
-    primary_seller = visible_seller_name(
-        locations.select_one(
-            '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
-            '[class*="CardSellerNamePlace2"] a[href^="/diler/"]',
-        ),
-    )
     visible_prices: dict[str, int | None] = {}
     for listing_card in locations.select('[class*="ListingItemUniversal-"]'):
         link = listing_card.select_one("a.ListingItemTitle__link[href]")
@@ -571,13 +589,7 @@ def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarLis
         if listing is primary and primary_city:
             listing.city = parse_city(primary_city.get_text())
         if listing is primary:
-            badge = locations.select_one(
-                '.CardSellerNamePlace2__type, .CardSellerNamePlace2__badge, '
-                '[itemprop="seller"] [itemprop="additionalType"]',
-            )
-            record_seller_type(listing.extra, label=visible_seller_name(badge) or "")
-        if listing is primary and primary_seller:
-            listing.extra[SELLER_NAME_FIELD] = primary_seller
+            _read_detail_seller(locations, listing)
         card = facts.cards.get(listing.source_url or "")
         attributes: dict[str, str] = {}
         text = None

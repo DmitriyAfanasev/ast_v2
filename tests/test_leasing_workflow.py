@@ -352,6 +352,8 @@ def fortuner() -> CarListing:
         ("alternative", 5),
         ("photo", 5),
         ("previous", 7),
+        ("over-budget", 7),
+        ("closer", 7),
         ("none", 7),
     ],
 )
@@ -361,7 +363,7 @@ async def test_offer_expands_search_before_changing_year(
     match: str,
     attempts: int,
 ) -> None:
-    """Ищет точную версию и дешёвую замену того же года до перехода к 2024–2025 годам."""
+    """Расширяет поиск до варианта в бюджете или выбирает минимальное превышение."""
     filters = CarSearchFilters(
         brand="Toyota",
         model="Fortuner",
@@ -393,8 +395,10 @@ async def test_offer_expands_search_before_changing_year(
         car("wrong-brand", brand="BMW"),
         car("old", published_at=now - timedelta(days=31)),
         car("high-mileage", mileage_km=10_001),
-        car("over-budget", price=Decimal(16_000_000)),
     ]
+    expensive = car("over-budget", price=Decimal(16_000_000))
+    if match != "none":
+        offers.append(expensive)
     if match in {"initial", "month", "alternative", "photo"}:
         offers.append(fortuner)
     if match in {"initial", "month", "photo"}:
@@ -405,11 +409,14 @@ async def test_offer_expands_search_before_changing_year(
         car("2024", year=2024, mileage_km=8_000, price=Decimal(9_000_000)),
         car("2023", year=2023, mileage_km=500, price=Decimal(8_000_000)),
     ]
-    by_id = {item.external_id: item for item in [*offers, *extra, *earlier]}
+    closer = car("closer", year=2025, price=Decimal(15_500_000))
+    by_id = {item.external_id: item for item in [*offers, *extra, *earlier, closer]}
 
     async def search(query: CarSearchFilters) -> list[CarListing]:
         """Имитирует выпадение базовой версии из расширенной выдачи."""
         if query.year_from == 2024:
+            if match == "closer":
+                return [closer]
             return earlier if match == "previous" else []
         if query.trim is None:
             return extra if match == "alternative" else []
@@ -440,7 +447,13 @@ async def test_offer_expands_search_before_changing_year(
         Decimal(0),
         NO_MARKUP,
     )
-    expected = {"initial": exact, "month": exact, "previous": earlier[1]}
+    expected = {
+        "initial": exact,
+        "month": exact,
+        "previous": earlier[1],
+        "over-budget": expensive,
+        "closer": closer,
+    }
     if match == "none":
         assert offer is None
     else:
@@ -455,6 +468,48 @@ async def test_offer_expands_search_before_changing_year(
             (2024, 2025, 1_000),
             (2024, 2025, 10_000),
         ]
+
+
+@pytest.mark.parametrize(
+    ("updated_price", "expected_total"),
+    [(14_749_999, 14_949_999), (14_750_000, None), (15_000_000, None)],
+)
+async def test_budget_limit_after_price_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+    fortuner: CarListing,
+    updated_price: int,
+    expected_total: int | None,
+) -> None:
+    """Запрещает даже резервное КП при росте цены с наценкой до 115% бюджета."""
+    filters = CarSearchFilters(
+        brand="Toyota", model="Fortuner", year_from=2026, budget_rub=13_000_000,
+    )
+    updated = fortuner.model_copy(update={"price": Decimal(updated_price)})
+    provider = AsyncMock()
+    provider.search.return_value = [fortuner]
+    provider.get_listing.side_effect = [fortuner, updated]
+    monkeypatch.setattr(
+        "app.services.leasing_workflow.prepare_reviewed_photos",
+        AsyncMock(return_value=[b"cover"]),
+    )
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    ready: list[PreparedOffer] = []
+    operation = prepare_offer(
+        filters,
+        Settings(enabled_providers="auto_ru"),
+        Decimal(0),
+        FIXED_MARKUP,
+        provider_factory=lambda _: provider,
+        on_prepared=ready.append,
+    )
+    if expected_total is None:
+        with pytest.raises(NoPreparedOffer, match="выше бюджета на 15%"):
+            await operation
+        assert not ready
+    else:
+        offer = await operation
+        assert offer and offer.price_rub == expected_total
+        assert ready[-1].price_rub == expected_total
 
 
 @pytest.mark.asyncio

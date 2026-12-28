@@ -27,7 +27,12 @@ if grep -Fxq leasing <<< "$running"; then
 fi
 
 docker compose config -q
-docker compose build api frontend "${workers[@]}"
+# API и воркеры используют один Dockerfile. Сначала распаковываем общие слои
+# один раз, иначе при холодной сборке containerd пишет копию для каждой роли.
+docker compose build api frontend
+for worker in "${workers[@]}"; do
+  docker compose build "$worker"
+done
 docker compose up -d --wait --no-recreate postgres redis
 backup_dir=/var/backups/ast-leasing
 install -d -m 700 "$backup_dir"

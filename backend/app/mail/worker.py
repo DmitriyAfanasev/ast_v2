@@ -137,6 +137,7 @@ class MailWorkerProvider(Provider):
                 settings.telegram_report_time,
                 settings.telegram_report_timezone,
                 settings.work_hours,
+                call_reminders_enabled=settings.telegram_call_reminders_enabled,
             )
 
     @provide(scope=Scope.APP)

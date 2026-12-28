@@ -33,9 +33,12 @@ async def deliver_call(
     chat: str,
     hours: WorkHours,
     now: datetime,
+    *,
+    reminders_enabled: bool,
 ) -> bool:
     """Под блокировкой заявки публикует одну задачу или обновляет кнопки предыдущей."""
     f = MailFeedback
+    states = ("call_ready",) if reminders_enabled else ("call_pending", "call_ready")
     row = (
         await session.execute(
             select(f, MailMessage.offer_vehicle, MailMessage.subject, MailMessage.sent_at)
@@ -47,7 +50,7 @@ async def deliver_call(
                 f.mailbox == mailbox,
                 f.call_chat == chat,
                 f.telegram_message_id.is_not(None),
-                or_(f.state == "call_ready", f.call_dirty),
+                or_(f.state.in_(states), f.call_dirty),
             )
             .order_by(f.updated_at, f.request_id)
             .limit(1)
@@ -58,8 +61,11 @@ async def deliver_call(
         return False
     task, vehicle, subject, sent = row
     task.updated_at = now
+    if not reminders_enabled and task.state in states:
+        task.state = "claim_only"
     if task.call_dirty and task.call_message_id is not None:
         label = {
+            "claim_only": "Напоминания о звонках отключены",
             "cancelled": "Ответ получен · звонок отменён",
             "called": "Позвонили",
             "call_open": f"В работе · {task.assignee_name}",
@@ -68,7 +74,7 @@ async def deliver_call(
         if task.state != "call_open":
             task.call_message_id = None
         task.call_dirty = False
-    else:
+    elif reminders_enabled and task.state == "call_ready":
         message_id = await bot.send(
             chat,
             call_text(task, vehicle or subject or "Заявка", sent or task.updated_at, hours),

@@ -3,6 +3,7 @@
 import json
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta, timezone
 from decimal import Decimal
 from email import policy
@@ -590,14 +591,15 @@ async def test_claim_keeps_first_employee(
     assert "Сотрудник 1" in answers[2]
 
 
-@pytest.mark.parametrize("action", ["called", "postpone", "reply"])
+@pytest.mark.parametrize("action", ["called", "postpone", "reply", "paused", "pause_after_send"])
 async def test_group_call_lifecycle(
     sessions: async_sessionmaker[AsyncSession],
     action: str,
 ) -> None:
-    """Проверяет ответ под КП, захват, перенос, завершение и отмену входящим письмом."""
+    """Проверяет звонки и независимое закрепление КП до, во время и после паузы."""
     address = f"{uuid4()}@example.org"
     calls: list[str] = []
+    paused = action in {"paused", "pause_after_send"}
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Фиксирует только публикации задач в группе."""
@@ -620,9 +622,10 @@ async def test_group_call_lifecycle(
             "-123",
             time(17),
             "Europe/Samara",
+            call_reminders_enabled=not paused,
         )
         async with sessions() as session:
-            store = MailStore(session, address, "-123")
+            store = MailStore(session, address, "-123", call_reminders_enabled=action != "paused")
             await store.ensure_cursor()
             await store.initialize_cursor(1, 0)
             mail = IncomingMail(1, "to@example.org", "Заявка", "<1@example.org>", "Запрос")
@@ -640,22 +643,36 @@ async def test_group_call_lifecycle(
                     ),
                 )
             await send_feedback(session, Mock(spec=Mailbox), address)
-            await reports.deliver(NOW)
-            await reports.deliver(NOW)
-            assert len(calls) == 1 and "Audi Q7" in calls[0]
+            if action != "paused":
+                await reports.deliver(NOW)
+                await reports.deliver(NOW)
 
             async def click(user: int, data: str) -> None:
-                """Нажимает кнопку в групповом сообщении задачи."""
+                """Нажимает кнопку под КП или опубликованной задачей."""
                 await reports.handle_claim(
                     {
                         "id": str(user),
                         "data": data,
                         "from": {"id": user, "first_name": f"Сотрудник {user}"},
-                        "message": {"message_id": 102, "chat": {"id": -123, "type": "group"}},
+                        "message": {
+                            "message_id": 101 if paused else 102,
+                            "chat": {"id": -123, "type": "group"},
+                        },
                     },
                 )
 
             await click(1, "claim")
+            if paused:
+                await send_feedback(session, Mock(spec=Mailbox), address)
+                await replace(reports, call_reminders_enabled=True).deliver(NOW)
+                assert not calls
+                async with session.begin():
+                    task = await session.get(
+                        MailFeedback, (address, mail.message_id), populate_existing=True,
+                    )
+                    assert task and task.assignee_telegram_id == 1 and task.call_message_id is None
+                return
+            assert len(calls) == 1 and "Audi Q7" in calls[0]
             await click(2, "called")
             if action == "reply":
                 await store.ingest(1, [

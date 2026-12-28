@@ -37,6 +37,7 @@ class TelegramReports:
     report_time: time
     timezone: str
     work_hours: WorkHours = WorkHours()
+    call_reminders_enabled: bool = False
 
     async def schedule(self, now: datetime) -> None:
         """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки."""
@@ -167,6 +168,7 @@ class TelegramReports:
                 try:
                     delivered = await deliver_call(
                         session, self.bot, self.mailbox, self.chat, self.work_hours, now,
+                        reminders_enabled=self.call_reminders_enabled,
                     )
                 except TelegramUnavailable as error:
                     log.warning("Не удалось обновить задачу звонка в группе Telegram")
@@ -264,10 +266,14 @@ class TelegramReports:
                 )
                 .with_for_update(),
             )
-            result = (
-                apply_action(feedback, action, user_id, name, datetime.now(UTC), self.work_hours)
-                if feedback else "Заявка не найдена."
-            )
+            if feedback is None:
+                result = "Заявка не найдена."
+            elif action == "postpone" and not self.call_reminders_enabled:
+                result = "Напоминания о звонках временно отключены."
+            else:
+                result = apply_action(
+                    feedback, action, user_id, name, datetime.now(UTC), self.work_hours,
+                )
             owner = feedback.assignee_name if feedback else None
             assigned_at = feedback.assigned_at if feedback else None
             original_id = feedback.telegram_message_id if feedback else None

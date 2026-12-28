@@ -157,12 +157,14 @@ class MailStore:
         mailbox: str,
         reports_chat: str = "",
         work_hours: WorkHours = WorkHours(),
+        call_reminders_enabled: bool = False,
     ) -> None:
         """Принимает сессию БД и нормализованный адрес ящика."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
         self.reports_chat = reports_chat
         self.work_hours = work_hours
+        self.call_reminders_enabled = call_reminders_enabled
         if not self.mailbox:
             raise ValueError("Не настроен MAIL_ADDRESS")
 
@@ -290,7 +292,7 @@ class MailStore:
                             ))
                 elif entry.state == "pending":
                     entry.state = "cancelled"
-                elif entry.state in ("call_pending", "call_ready", "call_open"):
+                elif entry.state in ("call_pending", "call_ready", "call_open", "claim_only"):
                     entry.state = "cancelled"
                     entry.response_id = message.message_id
                     entry.call_dirty = entry.call_message_id is not None
@@ -1088,13 +1090,15 @@ class MailStore:
             )
             if (sent := result.one_or_none()) and sent.response_has_pdf:
                 now = datetime.now(UTC)
+                # Для кнопки «Взять в работу» нужна связь с сообщением даже без звонка.
+                schedule_call = self.call_reminders_enabled
                 await self.session.execute(
                     insert(MailFeedback).values(
                         mailbox=self.mailbox,
                         request_id=message_id,
                         offer_id=outgoing_id,
-                        due_at=self.work_hours.due(now),
-                        state="call_pending",
+                        due_at=self.work_hours.due(now) if schedule_call else now,
+                        state="call_pending" if schedule_call else "claim_only",
                         call_chat=self.reports_chat or None,
                     ).on_conflict_do_nothing(),
                 )

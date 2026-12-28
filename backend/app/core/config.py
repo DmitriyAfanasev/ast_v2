@@ -95,6 +95,7 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_manual_search_chat_id: str = ""
     telegram_reports_chat_id: str = ""
+    telegram_call_reminders_enabled: bool = False
     telegram_report_time: time = time(17)
     telegram_report_timezone: str = "Europe/Samara"
     auth_public_url: AnyHttpUrl | None = None

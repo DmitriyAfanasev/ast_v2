@@ -158,8 +158,10 @@ async def test_feedback_lifecycle(queued: MailStore) -> None:
         assert sum("Подходит &amp; спасибо" in (part or "") for n in notices for part in n.parts or []) == 1
 
 
-async def test_answer_to_offer_cancels_feedback(queued: MailStore) -> None:
+@pytest.mark.parametrize("reminders", [True, False])
+async def test_answer_to_offer_cancels_feedback(queued: MailStore, reminders: bool) -> None:
     """Ответ на КП до напоминания отменяет его до отправки."""
+    queued.call_reminders_enabled = reminders
     assert await queued.claim_outgoing(ORIGINAL)
     await queued.sent_outgoing(ORIGINAL, 1, VALIDITY, REPLY, None)
     await queued.ingest(VALIDITY, [IncomingMail(

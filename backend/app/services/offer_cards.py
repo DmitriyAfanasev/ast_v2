@@ -325,15 +325,18 @@ def _eligible_candidates(
     vat: Decimal,
     markup: Markup,
     diagnostics: OfferDiagnostics,
+    checked: Sequence[list[str]] | None = None,
 ) -> list[LeasingCandidate]:
     """Проверяет соответствие параметрам и бюджету, учитывает причины отклонений."""
     candidates = []
     rejected = dict.fromkeys(FILTER_CRITERIA, 0)
-    for listing in details:
+    if checked is None:
+        checked = [_rejection_reasons(listing, filters) for listing in details]
+    for listing, reasons in zip(details, checked, strict=True):
         if _excluded_location(listing):
             diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
             continue
-        if reasons := _rejection_reasons(listing, filters):
+        if reasons:
             diagnostics.observe(
                 listing,
                 reason=describe_filter_rejection(

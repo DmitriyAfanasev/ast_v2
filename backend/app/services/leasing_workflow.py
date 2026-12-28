@@ -58,6 +58,7 @@ from app.services.marketplace_search import (
     _provider_names,
     _search_marketplaces,
 )
+from app.services.modification_review import ModificationCatalog, ModificationReview
 from app.services.offer_cards import (
     EXCLUDED_SELLER_REASON,
     OUT_OF_STOCK_REASON,
@@ -416,6 +417,7 @@ class _OfferRequest:
     diagnostics: OfferDiagnostics
     excluded_sellers: frozenset[str]
     result_cache: Cache | None
+    modifications: ModificationReview
     read_avito: ReadAvitoListing | None = None
     cards: _OfferCards = field(default_factory=_OfferCards)
     best_price: Decimal | None = None
@@ -460,7 +462,8 @@ async def _refresh_candidate(
     if _excluded_location(fresh):
         diagnostics.observe(fresh, reason="Местоположение исключено из подбора.")
         return None
-    if reasons := _rejection_reasons(fresh, filters):
+    (reasons,) = await request.modifications.rejections([fresh], filters)
+    if reasons:
         diagnostics.observe(
             fresh, reason=describe_filter_rejection(reasons)
         )
@@ -546,7 +549,10 @@ async def _select_offer(
         if remaining_price is not None and request.price(chosen) >= remaining_price:
             # Сохраняем обновлённых кандидатов до сравнения со следующей группой.
             return None
-        if trim_review is None:
+        # При допуске по каталогу подтверждение относится только к текущей версии карточки.
+        if trim_review is None and not (
+            filters.modification and _rejection_reasons(chosen.listing, filters)
+        ):
             had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         if await _refresh_selected_candidate(
             request, chosen, candidates, filters, refreshed, detail_limit, analyze_detail,
@@ -561,7 +567,7 @@ async def _select_offer(
             if not trim_review.confirmed(chosen.listing, diagnostics):
                 candidates.remove(chosen)
                 continue
-            had_confirmed_candidate |= bool(confirmed) and not needs_color_check
+        had_confirmed_candidate |= bool(confirmed) and not needs_color_check
         if not _has_proposal_equipment(chosen, diagnostics):
             missing_equipment = True
             had_confirmed_candidate |= bool(confirmed)
@@ -699,7 +705,10 @@ async def _prepare_from_results(
             await asyncio.gather(
                 *(save_equipment_reference(result_cache, listing) for listing in analyzed)
             )
-        candidates.extend(_eligible_candidates(analyzed, filters, vat, markup, diagnostics))
+        reasons = await request.modifications.rejections(analyzed, filters)
+        candidates.extend(
+            _eligible_candidates(analyzed, filters, vat, markup, diagnostics, reasons),
+        )
         if trim_review:
             candidates = await _confirmed_trims(candidates, trim_review, diagnostics)
         log.info(
@@ -756,6 +765,7 @@ async def prepare_offer(
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,
     read_avito: ReadAvitoListing | None = None,
+    modification_catalog: ModificationCatalog | None = None,
 ) -> PreparedOffer | None:
     """Готовит первое доступное КП, последовательно расширяя условия одной заявки."""
 
@@ -776,7 +786,8 @@ async def prepare_offer(
     trim_review = await _load_trim_review(trim_catalog, filters)
     names = _provider_names(settings)
     request = _OfferRequest(
-        settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache, read_avito,
+        settings, vat, markup, report_stage, diagnostics, excluded_sellers, result_cache,
+        ModificationReview(filters, modification_catalog), read_avito,
     )
     provider_factory = request_providers(provider_factory or get_provider)
     failure: NoPreparedOffer | None = None

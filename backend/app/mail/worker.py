@@ -32,6 +32,7 @@ from app.infra.file_cache import managed_cache
 from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
+from app.llm.modification_catalog import CodexModificationCatalog
 from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
@@ -57,6 +58,7 @@ from app.services.mailbox import (
     RetryableSendError,
 )
 from app.services.marketplace_search import OfferPreparationError, ProviderFactory
+from app.services.modification_review import ModificationCatalog
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_location import ReadAvitoListing
 from app.services.offer_progress import OfferStage, ProviderProgress
@@ -106,6 +108,7 @@ class MailProcessing:
     result_cache: Cache | None = None
     provider_factory: ProviderFactory | None = None
     read_avito: ReadAvitoListing | None = None
+    modification_catalog: ModificationCatalog | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -197,6 +200,7 @@ class MailWorkerProvider(Provider):
             result_cache,
             provider_factory=partial(get_provider, avito=avito),
             read_avito=avito.get_listing_by_url,
+            modification_catalog=CodexModificationCatalog(leasing_client(settings, web_search=True)),
         )
 
 
@@ -529,6 +533,7 @@ async def _search_vehicle(
                 result_cache=processing.result_cache,
                 provider_factory=processing.provider_factory,
                 read_avito=processing.read_avito,
+                modification_catalog=processing.modification_catalog,
             )
     except SQLAlchemyError:
         raise

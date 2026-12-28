@@ -80,17 +80,15 @@ def _comparison(
     original: CarSearchFilters,
     listing: CarListing,
     reasons: list[str],
+    *,
+    model_year: int | None,
 ) -> ModificationCase | None:
-    """Отбирает расхождения в названии при совпадении остальных известных параметров."""
+    """Сверяет обозначение из заявки после проверки года и пробега текущей попытки."""
     if "modification" not in reasons or set(reasons) - {"modification", "drive", "transmission"}:
         return None
     if not original.brand or not original.model or not original.modification:
         return None
     if not listing.year or not listing.power_hp or _strict_request(original):
-        return None
-    if original.year_from and listing.year < original.year_from:
-        return None
-    if original.year_to and listing.year > original.year_to:
         return None
     engine = original.catalog_engine
     if original.power_hp is not None:
@@ -130,7 +128,7 @@ def _comparison(
         model=original.model,
         listed_model=listing.model,
         requested=original.modification,
-        model_year=original.model_year,
+        model_year=model_year,
         production_year=listing.year,
         requested_drive=original.drive,
         requested_transmission=original.transmission,
@@ -200,12 +198,12 @@ class ModificationReview:
         listings: Sequence[CarListing],
         filters: CarSearchFilters,
     ) -> list[list[str]]:
-        """Проверяет партию с текущими фильтрами и разрешает расхождения по исходной заявке."""
+        """Проверяет год по фильтрам попытки, а обозначение и запреты замены по заявке."""
         reasons = [list(dict.fromkeys(listing_rejections(car, filters))) for car in listings]
         if self.catalog is None or not self.original.modification:
             return reasons
         cases = [
-            _comparison(self.original, car, rejected)
+            _comparison(self.original, car, rejected, model_year=filters.model_year)
             for car, rejected in zip(listings, reasons, strict=True)
         ]
         pending = list(dict.fromkeys(c for c in cases if c is not None and c not in self.accepted))

@@ -10,6 +10,7 @@ from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.modification_catalog import CodexModificationCatalog
 from app.services import leasing_workflow as workflow
+from app.services.leasing_selection import offer_search_attempts
 from app.services.modification_review import ModificationDecision, ModificationReview
 
 
@@ -129,6 +130,29 @@ async def test_only_confirmed_catalog_matches_pass(
     )
     reasons = await review.rejections(listings, request_filters)
     assert reasons == [[], []] + [["modification"]] * 5
+
+
+async def test_typo_review_uses_current_model_year(
+    request_filters: CarSearchFilters,
+    car: CarListing,
+    typo: ModificationDecision,
+) -> None:
+    """Передаёт каталогу модельный год текущей попытки отдельно от года выпуска."""
+    original = request_filters.model_copy(update={"year_from": None, "model_year": 2026})
+    listing = car.model_copy(
+        update={"extra": {"attributes": {"Модельный год": "2025"}}},
+    )
+    catalog = AsyncMock()
+    catalog.compare.return_value = [typo]
+    review = ModificationReview(original, catalog)
+    expanded = next(stage for stage in offer_search_attempts(original) if stage.model_year == 2025)
+    assert "model_year" in (await review.rejections([listing], original))[0]
+    catalog.compare.assert_not_awaited()
+
+    assert await review.rejections([listing], expanded) == [[]]
+    (case,) = catalog.compare.await_args.args[0]
+    assert case.production_year == listing.year
+    assert case.model_year == 2025
 
 
 @pytest.mark.parametrize("failure", [TimeoutError(), "invalid", '{"decisions":[]}'])

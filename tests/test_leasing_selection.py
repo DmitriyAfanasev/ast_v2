@@ -516,6 +516,7 @@ def test_modification_must_be_present_in_listing() -> None:
         ("FSI", "Audi Q3 45 TFSI quattro S tronic"),
         ("45 FSI quattro", "45 TFSI quattro"),
         ("2,0 FSI quattro S tronic", "2.0 TFSI"),
+        ("FSI 2.0 quattro S tronic", "2.0 45 TFSI S tronic quattro Fashion"),
     ],
 )
 async def test_q3_missing_t_requires_confirmed_specs(modification: str, badge: str) -> None:
@@ -600,9 +601,13 @@ async def test_q3_missing_t_requires_confirmed_specs(modification: str, badge: s
         assert (await ModificationReview(request, catalog).rejections([listing], request))[0]
     other = listing.model_copy(update={"model": "Q5"})
     assert (await review.rejections([other], filters))[0]
-    previous = listing.model_copy(update={"year": 2025})
-    for attempt in offer_search_attempts(filters):
-        assert (await review.rejections([previous], attempt))[0]
+    previous = listing.model_copy(update={"year": 2025, "mileage_km": 8792})
+    _, same_year, low_mileage, expanded = offer_search_attempts(filters)
+    assert "year_from" in (await review.rejections([previous], same_year))[0]
+    assert "max_mileage_km" in (await review.rejections([previous], low_mileage))[0]
+    assert await review.rejections([previous], expanded) == [[]]
+    assert "year_from" in (await review.rejections([previous], same_year))[0]
+    assert "year_to" in (await review.rejections([listing], expanded))[0]
 
 
 def test_modification_can_span_title_and_equipment() -> None:

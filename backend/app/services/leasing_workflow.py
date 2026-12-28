@@ -20,6 +20,7 @@ from app.domain.request_fallbacks import restore_listing_reference, restore_requ
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.seller_type import SellerType, seller_type
+from app.domain.vehicle_request import normalize_search_constraints
 from app.llm.engine_lookup import lookup_engine
 from app.llm.leasing import (
     EmailSearchRequest,
@@ -134,6 +135,7 @@ async def _cached_parameters(
     if filters is None or not filters.brand or not filters.model:
         return key, None
     filters.search_request = original
+    normalize_search_constraints(filters)
     return key, filters
 
 

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import split_generation
+from app.domain.location import includes_central_district
 from app.domain.publication import is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
@@ -192,6 +193,7 @@ def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
     criteria = CarSearchFilters(
         brand=filters.brand,
         model=model,
+        city=filters.city if includes_central_district(filters.city) else None,
         year_from=filters.year_from,
         year_to=filters.year_to,
         max_mileage_km=filters.search_max_mileage_km,

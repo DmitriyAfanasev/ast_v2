@@ -31,6 +31,7 @@ from app.providers.avito_check.solver import AvitoCheck, CheckOutcome
 from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
+    matches,
 )
 from app.providers.browser_profile import lock_browser_profile
 from app.providers.codex_search import CodexSearchProvider
@@ -172,6 +173,26 @@ def test_address_takes_precedence_over_subway_and_gallery_caption(address: str, 
     car = parse_avito_listing(Selector(html), page_url=URL)
     assert car.city == city
     assert car.extra["vehicle_condition"] == "new"
+
+
+@pytest.mark.parametrize(
+    ("region", "accepted"),
+    [("Калужская область", True), ("Кировская область", False)],
+)
+async def test_district_verified_by_original_address(region: str, accepted: bool) -> None:
+    """Различает одноимённые города по области в оригинальном объявлении."""
+    html = CARD.replace(
+        "</body>",
+        '<div id="item-view-address"><h2>Расположение</h2>'
+        f"<div><span>{region}, г. Киров, ул. Мира, 1</span></div></div></body>",
+    )
+    car = parse_avito_listing(Selector(html), page_url=URL)
+    assert matches(car, CarSearchFilters(city="ЦФО")) is accepted
+    if accepted:
+        assert (await confirm_offer_location(car, "ЦФО", None)).city == "Киров"
+    else:
+        with pytest.raises(ListingExcluded, match="Город"):
+            await confirm_offer_location(car, "ЦФО", None)
 
 
 @pytest.mark.parametrize("requested_city", ["Москва", None])

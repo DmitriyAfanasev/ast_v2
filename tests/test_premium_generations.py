@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 from app.core.config import Settings
 from app.domain.generation_catalog import model_generations
+from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
@@ -19,6 +20,7 @@ from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths, catalog_search_path
 from app.services import leasing_workflow as workflow
 from app.services.leasing_selection import offer_search_attempts, score_listing
+from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -50,6 +52,7 @@ from app.services.leasing_selection import offer_search_attempts, score_listing
         ("Мерседес E-Класс 214", "mercedes/e_klasse/23584850", "mercedes-benz/e-class/generation6"),
         ("МБ V-Класс 447", "mercedes/v_klasse/23963589", "mercedes-benz/v-class/generation3"),
         ("Toyota LC300", "toyota/land_cruiser", "toyota/land_cruiser"),
+        ("Toyota RAV4 VI (XA60)", "toyota/rav_4/24084866", "toyota/rav4/generation6"),
         ("Мерседес Майбах GLS", "mercedes/maybach_gls", "mercedes-benz/gls-class"),
         ("Voyah Free+", "voyah/free/24088497", "voyah/free_plus"),
         ("БМВ Х5 G05", "bmw/x5/23510867", "bmw/x5/generation4"),
@@ -123,6 +126,7 @@ def test_no_generation_guess(text: str) -> None:
             "land_rover/range_rover_sport/23275510",
         ),
         ("Voyah Free", "Нужен Voyah Free+", "voyah/free/24088497"),
+        ("Toyota RAV4", "RAV4 Luxury Edition 2.0 CVT AWD XA60", "toyota/rav_4/24084866"),
     ],
 )
 def test_generation_after_variant(name: str, text: str, path: str) -> None:
@@ -146,6 +150,91 @@ async def test_old_generation_from_email(monkeypatch: pytest.MonkeyPatch) -> Non
     search = workflow._marketplace_filters(filters)
     assert catalog_search_path(search, "auto_ru") == "bmw/x5/10382710"
     assert catalog_search_path(search, "drom") == "bmw/x5/generation3"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+async def test_rav4_xa60_from_forwarded_mail(monkeypatch: pytest.MonkeyPatch, cached: bool) -> None:
+    """Находит белый RAV4 Luxury в ЦФО и проверяет индекс по поколению карточки."""
+    client = AsyncMock()
+    client.complete.return_value = json.dumps(
+        {
+            "brand": "Toyota",
+            "model": "RAV4 XA60",
+            "modification": "2.0",
+            "nominal_engine_volume_cm3": 2000,
+            "trim": "Luxury Edition",
+            "transmission": "cvt",
+            "drive": "full",
+            "budget_rub": 5400000,
+        },
+    )
+    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "lookup_engine", AsyncMock(return_value=None))
+    message = EmailSearchRequest(
+        "FW: Toyota RAV4 Luxury Edition 2.0 CVT AWD XA60 БЕЛЫЙ цвет",
+        "> Смотрит Toyota RAV4 Luxury Edition 2.0 CVT AWD XA60 белый цвет кузова\n"
+        "> Цена нужна ниже 5,4 млн.\n> ЦФО территориально",
+    )
+    settings = Settings()
+    cache = AsyncMock() if cached else None
+    if cache is not None:
+        cache.get.return_value = client.complete.return_value.encode()
+        client.complete.side_effect = AssertionError("Ожидался разбор из кэша")
+    (request,) = await workflow.mail_requests(message, settings, cache)
+    assert request is not None
+    filters = await workflow._extract_filters(request, settings)
+    attempts = list(offer_search_attempts(filters))
+    assert all(item.city == "ЦФО" and item.body_code == "XA60" for item in attempts)
+    search = workflow._marketplace_filters(attempts[0])
+    assert search.model == "RAV4" and search.search_colors == ["white"]
+    assert catalog_search_path(search, "auto_ru") == "toyota/rav_4/24084866"
+    assert catalog_search_path(search, "drom") == "toyota/rav4/generation6"
+    attrs: dict[str, JsonValue] = {
+        "Поколение": "6 поколение",
+        "Привод": "4WD",
+        "Комплектация": "2.0 CVT 4WD Luxury",
+    }
+    car = CarListing(
+        source="drom",
+        external_id="123456789",
+        brand="Toyota",
+        model="RAV4",
+        year=2026,
+        transmission="cvt",
+        engine_volume_cm3=1987,
+        mileage_km=15,
+        city="Москва",
+        price=Decimal(4150000),
+        currency="RUB",
+        country="RU",
+        color="white",
+        extra={"attributes": attrs},
+    )
+    assert matches(car, search, allow_missing=True)
+    assert score_listing(car, filters) is not None
+    auto_ru = car.model_copy(
+        update={
+            "source": "auto_ru",
+            "title": "Toyota RAV4 VI (XA60)",
+            "extra": {"attributes": {"Привод": "Полный", "Комплектация": "Luxury"}},
+        },
+    )
+    assert score_listing(auto_ru, filters) is not None
+    assert score_listing(car.model_copy(update={"engine_volume_cm3": 2487}), filters) is None
+    assert score_listing(car.model_copy(update={"city": "Воронеж"}), filters) is not None
+    assert score_listing(car.model_copy(update={"city": "Казань"}), filters) is None
+    older = resolve_catalog_model(CarSearchFilters(brand="Toyota RAV4 XA50", trim="Luxury Edition"))
+    previous = car.model_copy(update={"extra": {"attributes": attrs | {"Поколение": "XA50"}}})
+    assert score_listing(previous, older) is None
+    for changes in (
+        {"Поколение": "5 поколение (XA50)"},
+        {"Поколение": ""},
+        {"Комплектация": "Luxury Plus"},
+        {"Комплектация": "Comfort"},
+        {"Привод": "Передний"},
+    ):
+        other = car.model_copy(update={"extra": {"attributes": attrs | changes}})
+        assert score_listing(other, filters) is None
 
 
 def _listing(title: str) -> CarListing:

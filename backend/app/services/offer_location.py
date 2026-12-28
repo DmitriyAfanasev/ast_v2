@@ -45,7 +45,7 @@ async def confirm_offer_location(
         raise ListingExcluded(_UNCONFIRMED)
     if is_excluded_location(address) or is_excluded_location(city):
         raise ListingExcluded("Местоположение в карточке Авито исключено из подбора.")
-    if requested_city and not matches_city(city, requested_city):
+    if requested_city and not matches_city(city, requested_city, address=address):
         raise ListingExcluded("Город в карточке Авито не соответствует заявке.")
     extra = listing.extra.copy()
     kind = combine_seller_types(seller_type(listing), seller_type(original))

@@ -82,6 +82,25 @@ async def test_price_search_reads_past_unsuitable_first_hundred() -> None:
     assert provider._get.await_args.args[1]["sort"] == "price_asc"
 
 
+async def test_district_applies_before_price_limit() -> None:
+    """Не отдаёт места в ценовой выборке машинам вне запрошенного округа."""
+    provider = AvtonikaProvider()
+    provider._get = AsyncMock(
+        return_value={
+            "count": 5,
+            "ads": [
+                ad("a", 100, region="Самарская область"),
+                ad("b", 200, region="Киров"),
+                ad("c", 300, region="Московская область"),
+                ad("d", 400, region="Химки"),
+                ad("e", 500, region="Калужская обл., г. Киров"),
+            ],
+        },
+    )
+    filters = CarSearchFilters(city="Центральный федеральный округ", sort_by_price=True, limit=3)
+    assert [car.external_id for car in await provider.search(filters)] == ["c", "d", "e"]
+
+
 async def test_avtonika_keeps_later_candidates_for_offer_batches() -> None:
     """Карточки после первых двадцати доступны для проверки цены КП и ссылок из письма."""
     provider = AvtonikaProvider()

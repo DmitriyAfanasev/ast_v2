@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from app.domain.schemas import CarListing
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key, restyling_from_label
 from app.domain.vehicle_request import camry_generation, engine_volume, generation_labels
 
@@ -79,6 +79,31 @@ def trim_name(listing: CarListing) -> str:
 def trim_key(name: str) -> str:
     """Сравнивает полные названия без учёта регистра, пробелов и разделителей."""
     return re.sub(r"[\W_]+", "", name.casefold().replace("ё", "е").replace("+", "plus"))
+
+
+def matches_requested_trim(listing: CarListing, filters: CarSearchFilters) -> bool:
+    """Сверяет комплектацию, учитывая краткое название Luxury у RAV4 шестого поколения."""
+    requested = _requested_trim_key(filters.trim or "")
+    name = trim_name(listing)
+    actual = _requested_trim_key(name)
+    if not requested or not actual:
+        return False
+    if requested in actual:
+        return True
+    return (
+        requested == "luxuryedition"
+        and filters.brand == "Toyota"
+        and model_comparison_key(filters.brand, filters.model or "") == "rav4"
+        and filters.generation is not None
+        and "XA60" in filters.generation.codes
+        and re.fullmatch(r"(?:2[.,]0 CVT (?:4WD|AWD) )?Luxury", name, re.I) is not None
+    )
+
+
+def _requested_trim_key(name: str) -> str:
+    """Сохраняет правила поиска части названия комплектации из заявки."""
+    key = re.sub(r"[^\w]+", "", name.casefold().replace("ё", "е"))
+    return key.removeprefix("комплектация")
 
 
 _MARKETS = {

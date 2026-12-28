@@ -159,6 +159,24 @@ async def test_independent_offers_in_one_reply(
     assert _pages(history_pdf) == expected
 
 
+async def test_district_is_scoped_to_its_vehicle() -> None:
+    """Восстанавливает округ только для автомобиля из соответствующего фрагмента письма."""
+    first = "Toyota RAV4 Luxury Edition 2.0 CVT AWD XA60, ЦФО территориально"
+    second = "BMW X5 по всей России"
+    client = AsyncMock()
+    client.complete.return_value = json.dumps(
+        {
+            "vehicles": [
+                {"brand": "Toyota", "model": "RAV4", "fragments": [first]},
+                {"brand": "BMW", "model": "X5", "fragments": [second]},
+            ],
+        },
+    )
+    toyota, bmw = await extract_requests(f"{first}\n{second}", client)
+    assert toyota is not None and toyota.city == "ЦФО"
+    assert bmw is not None and bmw.city is None
+
+
 async def test_bad_position_does_not_replace_valid_alternatives() -> None:
     """Нераспознанная позиция не мешает одному поиску по двум допустимым моделям BMW."""
     client = AsyncMock()

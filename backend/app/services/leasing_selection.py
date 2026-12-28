@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
-from app.domain.location import matches_city
+from app.domain.location import includes_central_district, matches_listing_city
 from app.domain.markup import Markup
 from app.domain.mercedes import (
     e_class_listing_index,
@@ -30,7 +30,7 @@ from app.domain.taxonomy import (
     normalize_taxonomy,
     restyling_from_label,
 )
-from app.domain.trim import trim_name
+from app.domain.trim import matches_requested_trim
 from app.domain.vehicle_request import (
     camry_generation,
     engine_volume,
@@ -174,9 +174,9 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
-    """Сначала ищет в городах заявки, затем повторяет подбор по России с исходных условий."""
+    """Расширяет поиск по городам до России, сохраняя явно указанный федеральный округ."""
     yield from _regional_attempts(filters)
-    if filters.city:
+    if filters.city and not includes_central_district(filters.city):
         yield from _regional_attempts(filters.model_copy(update={"city": None}))
 
 
@@ -496,14 +496,8 @@ def _model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterato
             and not _bmw_x3_long_30l(listing, modification)
         ):
             yield "modification"
-    if filters.trim:
-        actual_trim = trim_name(listing)
-        requested_trim = re.sub(r"[^\w]+", "", filters.trim.casefold().replace("ё", "е"))
-        actual_trim = re.sub(r"[^\w]+", "", actual_trim.casefold().replace("ё", "е"))
-        requested_trim = requested_trim.removeprefix("комплектация")
-        actual_trim = actual_trim.removeprefix("комплектация")
-        if not requested_trim or not actual_trim or requested_trim not in actual_trim:
-            yield "trim"
+    if filters.trim and not matches_requested_trim(listing, filters):
+        yield "trim"
 
 
 def _specification_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
@@ -601,7 +595,7 @@ def listing_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterat
         return
     filters = resolve_generation(filters)
     yield from _model_rejections(listing, filters)
-    if filters.city and not matches_city(listing.city, filters.city):
+    if filters.city and not matches_listing_city(listing, filters.city):
         yield "city"
     if filters.year_from is not None and (listing.year is None or listing.year < filters.year_from):
         yield "year_from"

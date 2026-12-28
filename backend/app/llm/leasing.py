@@ -175,6 +175,7 @@ _REQUEST_INSTRUCTION = (
     "In 'новый автомобиль, желательно подешевле', new is required and only price is a wish. "
     "Use nominative city names. If several cities are acceptable, keep them all "
     "in city as a single string separated by ' или ', for example 'Москва или Казань'. "
+    "Keep an explicit Central Federal District restriction as city='ЦФО'. "
     "Use drive values full, front, or rear for all-wheel, front-wheel, "
     "or rear-wheel drive. "
     "Use transmission values automatic, manual, cvt or robot, and fuel values "

@@ -280,7 +280,8 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
         )
         return httpx.Response(200, headers={"content-type": "text/html"}, text=html)
 
-    result = await AutoRuProvider(transport=httpx.MockTransport(handler)).search(
+    provider = AutoRuProvider(transport=httpx.MockTransport(handler))
+    result = await provider.search(
         CarSearchFilters(brand="BMW", model="X5", city="Москва или Самара"),
     )
     assert paths == [
@@ -288,6 +289,10 @@ async def test_search_uses_requested_cities_on_auto_ru() -> None:
         "/samara/cars/bmw/x5/all/",
     ]
     assert [listing.city for listing in result] == ["Самара"]
+    paths.clear()
+    district = await provider.search(CarSearchFilters(brand="BMW", model="X5", city="ЦФО"))
+    assert paths == ["/rossiya/cars/bmw/x5/all/"]
+    assert not district
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from app.domain.location import requested_cities
+from app.domain.location import CENTRAL_DISTRICT, requested_cities
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.base import ProviderRequestRejected
 
@@ -58,6 +58,8 @@ type CityProvider = Literal["auto_ru", "drom", "avito"]
 
 def city_slug(city: str, provider: CityProvider) -> str | None:
     """Получает сегмент URL для нормализованного названия города."""
+    if city == CENTRAL_DISTRICT.casefold():
+        return None
     overrides = _DROM_CITY_SLUGS if provider == "drom" else _AUTO_RU_CITY_SLUGS
     separator = "_" if provider == "avito" else "-"
     slug = overrides.get(city, city.translate(_CYRILLIC).replace(" ", separator))

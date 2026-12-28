@@ -7,6 +7,7 @@ from pydantic import HttpUrl
 
 from app.domain.catalog_engine import CatalogModelYear
 from app.domain.fuel import excludes_hybrids, requires_hybrid
+from app.domain.location import requested_location
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
 
@@ -124,6 +125,18 @@ def _normalize_displacement(filters: CarSearchFilters, text: str) -> None:
         return
 
 
+def normalize_search_constraints(filters: CarSearchFilters) -> None:
+    """Уточняет географию и убирает дублирующий литраж из свежих и сохранённых параметров."""
+    filters.city = requested_location(filters.city, filters.search_request)
+    if filters.nominal_engine_volume_cm3 and filters.modification:
+        litres = filters.modification.replace(",", ".")
+        if (
+            re.fullmatch(r"[1-9]\.\d", litres)
+            and Decimal(litres) * 1000 == filters.nominal_engine_volume_cm3
+        ):
+            filters.modification = None
+
+
 def _maximum_requested(text: str) -> bool:
     """Отличает требование к оснащению от пожелания и ограничения цены или мощности."""
     for match in _LEVEL.finditer(text):
@@ -174,6 +187,7 @@ def normalize_vehicle_request(filters: CarSearchFilters) -> None:
     text = filters.search_request
     _normalize_year(filters, text)
     _normalize_displacement(filters, text)
+    normalize_search_constraints(filters)
     if requires_hybrid(text):
         filters.fuel_type = "hybrid"
     _normalize_lexus_lm(filters)

@@ -6,7 +6,7 @@ from app.domain.errors import InvalidProviderFilters
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock
-from app.domain.location import matches_city
+from app.domain.location import matches_listing_city
 from app.domain.mercedes import is_e_class
 from app.domain.model_alternatives import model_alternatives
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -128,7 +128,7 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
     if filters.city and not (
-        (not listing.city and allow_missing) or matches_city(listing.city, filters.city)
+        (not listing.city and allow_missing) or matches_listing_city(listing, filters.city)
     ):
         return False
     if filters.transmission and not (

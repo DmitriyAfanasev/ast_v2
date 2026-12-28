@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing
 from app.domain.fuel import allows_petrol_hybrids, matches_fuel
-from app.domain.location import matches_city, requested_cities
+from app.domain.location import matches_listing_city, requested_cities
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.photo_colors import COLOR_NAMES, photo_color_requirements
 from app.domain.publication import is_recent_publication
@@ -523,7 +523,7 @@ class CodexSearchProvider:
             and not any(
                 isinstance(item, CarListing)
                 and matches_stock(item, filters)
-                and matches_city(item.city, city)
+                and matches_listing_city(item, city)
                 for item in results
             )
         )
@@ -578,7 +578,7 @@ class CodexSearchProvider:
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
         if city := filters.city:
-            listings.sort(key=lambda listing: not matches_city(listing.city, city))
+            listings.sort(key=lambda listing: not matches_listing_city(listing, city))
         return listings[: filters.limit]
 
     async def _search_catalogs(
@@ -664,7 +664,7 @@ class CodexSearchProvider:
                 for listing in confirmed
                 if matches_stock(listing, filters)
                 and _matches_catalog_search(listing, filters, indexes)
-                and (not filters.city or matches_city(listing.city, filters.city))
+                and (not filters.city or matches_listing_city(listing, filters.city))
             ]
 
         results = await asyncio.gather(

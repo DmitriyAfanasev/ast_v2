@@ -643,8 +643,6 @@ async def _prepare_from_results(
 ) -> PreparedOffer | None:
     """Проверяет одну выборку объявлений и готовит предложение по подходящей машине."""
     cards, diagnostics = request.cards, request.diagnostics
-    settings, result_cache = request.settings, request.result_cache
-    vat, markup = request.vat, request.markup
     details = cards.available(filters, diagnostics, request.excluded_sellers)
     refreshed: set[tuple[str, str]] = set()
     # После первого КП сначала подтверждаем цену и НДС, до дорогого анализа текста.
@@ -663,6 +661,51 @@ async def _prepare_from_results(
             log.info("В партии нет подтверждённых цен ниже готового КП")
     if not details:
         return None
+    return await _prepare_details(request, details, filters, trim_review, refreshed, len(results))
+
+
+async def prepare_selected_offer(
+    listing: CarListing,
+    settings: Settings,
+    vat: Decimal,
+    markup: Markup,
+    *,
+    report_stage: ReportStage,
+    excluded_sellers: frozenset[str],
+    result_cache: Cache | None,
+) -> PreparedOffer:
+    """Готовит КП по свежей карточке, пропуская поиск и сверку с критериями письма."""
+    if is_out_of_stock(listing):
+        raise NoPreparedOffer(OUT_OF_STOCK_REASON)
+    if is_excluded_seller(listing, excluded_sellers):
+        raise NoPreparedOffer(EXCLUDED_SELLER_REASON)
+    if _excluded_location(listing):
+        raise NoPreparedOffer("Местоположение исключено из подбора.")
+    if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
+        raise NoPreparedOffer("Не удалось подтвердить цену автомобиля в рублях.")
+    filters = CarSearchFilters()
+    request = _OfferRequest(
+        settings, vat, markup, report_stage, OfferDiagnostics(), excluded_sellers, result_cache,
+        ModificationReview(filters, None),
+    )
+    offer = await _prepare_details(request, [listing], filters, None, set(), 1)
+    if offer is None or not offer.pdf.startswith(b"%PDF-"):
+        raise NoPreparedOffer("Не удалось подготовить PDF по выбранному объявлению.")
+    return offer
+
+
+async def _prepare_details(
+    request: _OfferRequest,
+    details: list[CarListing],
+    filters: CarSearchFilters,
+    trim_review: TrimReview | None,
+    refreshed: set[tuple[str, str]],
+    provider_count: int,
+) -> PreparedOffer | None:
+    """Анализирует загруженные карточки, проверяет фото и рассчитывает стоимость КП."""
+    cards, diagnostics = request.cards, request.diagnostics
+    settings, result_cache = request.settings, request.result_cache
+    vat, markup = request.vat, request.markup
     if result_cache is not None:
         await asyncio.gather(
             *(save_equipment_reference(result_cache, listing) for listing in details)
@@ -715,7 +758,7 @@ async def _prepare_from_results(
             candidates = await _confirmed_trims(candidates, trim_review, diagnostics)
         log.info(
             "Leasing search: providers=%s listings=%s details=%s eligible=%s photo_pending=%s",
-            len(results),
+            provider_count,
             len(cards.details),
             detail_count,
             len(candidates),

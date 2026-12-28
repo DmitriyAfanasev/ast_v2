@@ -15,11 +15,13 @@ from app.api.schemas.mail import MailHistoryResponse
 from app.core.config import OfferPricing, Settings
 from app.documents.pdf import COMPANY_DETAILS
 from app.domain.errors import StateConflict
+from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.markup import Markup
 from app.domain.offer_calculation import VatStatus, calculate_offer
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType
 from app.infra.database import create_engine
+from app.infra.listings import DirectListingProcessor
 from app.infra.models import (
     MailCursor,
     MailFeedback,
@@ -32,6 +34,7 @@ from app.mail import worker
 from app.mail.history import PostgresMailHistory, history
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.store import MailStore
+from app.services import leasing_workflow
 from app.services.leasing_workflow import PreparedOffer
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
 from sqlalchemy import delete, select
@@ -68,6 +71,124 @@ async def stores() -> AsyncIterator[worker.StoreScope]:
             ):
                 await session.execute(delete(model).where(model.mailbox == address))
         await engine.dispose()
+
+
+async def test_cancel_reviewed_listing(stores: worker.StoreScope) -> None:
+    """Отмена сохраняет список, а запоздалое КП не заменяет следующий выбор."""
+    message = IncomingMail(1, "buyer@example.org", "КП", "<cancel@example.org>", "Toyota")
+    first = "https://auto.drom.ru/toyota/camry/12345678.html"
+    second = first.replace("12345678", "22345678")
+    summary = (
+        f"Найдено карточек: 2.\n• Toyota, Дром {first} — Цвет.\n• Toyota, Дром {second} — Год."
+    )
+    async with stores() as store:
+        await store.ensure_cursor()
+        await store.initialize_cursor(7, 0)
+        await store.ingest(7, [message])
+        initial = await store.claim_message(7)
+        assert initial
+        await store.set_category(initial, "request")
+        await store.finish_message(initial, "no_offer", processing_error=summary)
+        await store.select_listing(message.message_id, first)
+        stale = await store.claim_message(7)
+        assert stale
+        await store.cancel_request(message.message_id)
+        async with store.session.begin():
+            item = (await history(store.session, store.mailbox, None, "UTC", 5, None))["items"][0]
+            assert item["status"] == "cancelled" and item["processing_error"] == summary
+        await store.select_listing(message.message_id, second)
+        current = await store.claim_message(7)
+        assert current and current.selected_listing_url == second
+        await store.queue_reply(stale, b"old", "old", b"pdf", listing_url=first)
+        assert not await store.due_outgoing()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_send_reviewed_listing(
+    stores: worker.StoreScope,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy: bool,
+) -> None:
+    """Сохраняет выбор при перезапуске и после отказа отправляет только вторую карточку."""
+    message = IncomingMail(
+        1, "buyer@example.org", "Нужен G 450 d 2027", "<choice@example.org>", "2027 год",
+    )
+    first = "https://auto.ru/cars/used/sale/mercedes/g_klasse/123456789-abcdef/"
+    second = first.replace("123456789", "223456789")
+    foreign = first.replace("123456789", "323456789")
+    listing = CarListing(
+        source="auto_ru", external_id="223456789-abcdef", source_url=second,
+        brand="Mercedes-Benz", model="G-Class", year=2026, price=21_000_000,
+        currency="RUB", country="RU", equipment=["Обогрев руля"],
+        photos=["https://example.com/cover.jpg"],
+    )
+    sold = listing.model_copy(update={
+        "external_id": "123456789-abcdef", "source_url": first,
+        "extra": {LISTING_IN_STOCK_FIELD: False},
+    })
+    diagnostics = worker.OfferDiagnostics()
+    diagnostics.observe(sold, reason=f"Другая версия. См. {foreign}")
+    diagnostics.observe(listing, reason="Не подтверждён модельный год.")
+    reader = DirectListingProcessor()
+    monkeypatch.setattr(reader, "_load_listing", AsyncMock(side_effect=[sold, listing]))
+    processing = worker.MailProcessing(
+        Settings.model_construct(), OfferPricing.model_construct(), AsyncMock(),
+        read_listing=reader.read_listing,
+    )
+    mailbox = Mock(spec=Mailbox)
+    mailbox.current_validity.return_value = 7
+    extract = AsyncMock(side_effect=AssertionError("Нельзя повторно разбирать письмо"))
+    monkeypatch.setattr(worker, "mail_requests", extract)
+    monkeypatch.setattr(
+        leasing_workflow, "prepare_reviewed_photos", AsyncMock(return_value=[b"x"]),
+    )
+    pdf = COMPANY_DETAILS.read_bytes()
+    monkeypatch.setattr(leasing_workflow, "render_offer", Mock(return_value=pdf))
+    async with stores() as store:
+        mailbox.build_reply = Mailbox(MailSettings(store.mailbox, "fake")).build_reply
+        await store.ensure_cursor()
+        await store.initialize_cursor(7, 0)
+        await store.ingest(7, [message])
+        initial = await store.claim_message(7)
+        assert initial
+        await store.set_category(initial, "request")
+        await store.finish_message(
+            initial, "no_offer", processing_error=diagnostics.summary(),
+            review_urls=None if legacy else diagnostics.review_urls(),
+        )
+        with pytest.raises(StateConflict):
+            await store.select_listing(message.message_id, foreign)
+        await store.select_listing(message.message_id, first)
+        with pytest.raises(StateConflict):
+            await store.select_listing(message.message_id, second)
+        assert await store.claim_message(7)
+    async with stores() as store:
+        await store.recover_processing(7)
+        claim = await store.claim_message(7)
+        assert claim and claim.selected_listing_url == first
+        await worker.process_message(store, mailbox, claim, processing)
+        assert not await store.due_outgoing()
+        async with store.session.begin():
+            item = (await history(store.session, store.mailbox, None, "UTC", 5, None))["items"][0]
+            assert item["status"] == "no_offer"
+            reason = item["processing_error"] or ""
+            assert "снят с продажи" in reason and second in reason
+        await store.select_listing(message.message_id, second)
+        claim = await store.claim_message(7)
+        assert claim and claim.selected_listing_url == second
+        await worker.process_message(store, mailbox, claim, processing)
+        with pytest.raises(StateConflict):
+            await store.select_listing(message.message_id, first)
+        await deliver_once(store, mailbox)
+        mailbox.send_prepared.assert_called_once()
+        reply = mailbox.send_prepared.call_args.args[0]
+        assert reply["To"] == message.sender and reply["In-Reply-To"] == message.message_id
+        assert [part.get_content() for part in reply.iter_attachments()] == [pdf]
+        extract.assert_not_awaited()
+        async with store.session.begin():
+            item = (await history(store.session, store.mailbox, None, "UTC", 5, None))["items"][0]
+            assert item["status"] == "sent" and item["listing_url"] == second
+            assert item["calculation"] and item["calculation"].total_rub > listing.price
 
 
 async def test_multiple_offers_survive_delivery_restart(

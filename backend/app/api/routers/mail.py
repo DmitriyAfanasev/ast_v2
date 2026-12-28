@@ -14,12 +14,20 @@ from app.api.schemas.mail import (
     MailDecisionRequest,
     MailDecisionResponse,
     MailHistoryResponse,
+    MailListingChoiceRequest,
+    MailListingChoiceResponse,
     MailRetryRequest,
     MailRetryResponse,
 )
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
 from app.mail.models import MailDecision, MailHistoryStatus, MailRetryResult
-from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRetries
+from app.mail.ports import (
+    MailCancellations,
+    MailDecisions,
+    MailHistory,
+    MailListingChoices,
+    MailRetries,
+)
 
 router = APIRouter(prefix="/api/mail", tags=["mail"], route_class=DishkaRoute)
 
@@ -56,6 +64,26 @@ async def cancel_request(
     except StateConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return MailCancelResponse()
+
+
+@router.post(
+    "/requests/select-listing",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(same_origin)],
+)
+async def select_listing(
+    body: MailListingChoiceRequest,
+    choices: FromDishka[MailListingChoices],
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+) -> MailListingChoiceResponse:
+    """Заказывает подготовку и отправку КП по одной карточке без нового поиска."""
+    try:
+        await choices.select_listing(body.message_id, body.listing_url)
+    except EntityNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return MailListingChoiceResponse()
 
 
 @router.post(

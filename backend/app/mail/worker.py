@@ -3,7 +3,7 @@
 import asyncio
 import imaplib
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from email import policy
@@ -25,10 +25,11 @@ from app.core.config import OfferPricing, Settings
 from app.core.logging import configure_logging, log_context
 from app.documents.pdf import combine_offers
 from app.domain.errors import InvalidInput, StateConflict
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
+from app.infra.listings import DirectListingProcessor
 from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
@@ -43,12 +44,14 @@ from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
+from app.quotes.models import QuoteError
 from app.quotes.ports import Cache
 from app.services.leasing_workflow import (
     NoPreparedOffer,
     PreparedOffer,
     mail_requests,
     prepare_offer,
+    prepare_selected_offer,
 )
 from app.services.mailbox import (
     ImapReadError,
@@ -109,6 +112,7 @@ class MailProcessing:
     provider_factory: ProviderFactory | None = None
     read_avito: ReadAvitoListing | None = None
     modification_catalog: ModificationCatalog | None = None
+    read_listing: Callable[[str], Awaitable[CarListing]] | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -201,6 +205,7 @@ class MailWorkerProvider(Provider):
             provider_factory=partial(get_provider, avito=avito),
             read_avito=avito.get_listing_by_url,
             modification_catalog=CodexModificationCatalog(leasing_client(settings, web_search=True)),
+            read_listing=DirectListingProcessor(avito=avito).read_listing,
         )
 
 
@@ -465,6 +470,7 @@ async def _finish_search(
         claim,
         "failed_or_delivery_unknown" if failed else NO_OFFER_STATUS,
         processing_error="\n\n".join(details),
+        review_urls=[url for result in results for url in result.diagnostics.review_urls()],
         search_summary=search_summary(results),
         notification_reason="\n".join(
             dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
@@ -557,6 +563,33 @@ async def _search_vehicle(
     return VehicleResult(name, diagnostics, offer if offer and offer.pdf else None)
 
 
+async def _prepare_choice(
+    store: MailStore,
+    claim: ClaimedMail,
+    processing: MailProcessing,
+    excluded_sellers: frozenset[str],
+) -> VehicleResult:
+    """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
+    if not processing.read_listing or not claim.selected_listing_url:
+        raise NoPreparedOffer("Загрузка выбранной карточки недоступна.")
+
+    async def report_stage(stage: OfferStage) -> None:
+        """Передаёт этап подготовки с сохранением результатов исходного поиска."""
+        await store.set_progress(claim, stage)
+
+    listing = await processing.read_listing(claim.selected_listing_url)
+    offer = await prepare_selected_offer(
+        listing,
+        processing.settings,
+        processing.pricing.leasing_vat_rate,
+        processing.pricing.markup,
+        report_stage=report_stage,
+        excluded_sellers=excluded_sellers,
+        result_cache=processing.result_cache,
+    )
+    return VehicleResult(f"{listing.brand} {listing.model}", OfferDiagnostics(), offer)
+
+
 async def process_message(
     store: MailStore,
     mailbox: Mailbox,
@@ -583,6 +616,11 @@ async def process_message(
                     if processing.seller_exclusions is not None
                     else frozenset()
                 )
+                if claim.selected_listing_url:
+                    choice = await _prepare_choice(store, claim, processing, excluded_sellers)
+                    failure_reason = "Не удалось подготовить ответ к отправке."
+                    await _queue_offers(store, mailbox, claim, [choice])
+                    return
                 await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
                 requests = await mail_requests(
                     EmailSearchRequest(subject=message.subject, body=message.text),
@@ -621,9 +659,9 @@ async def process_message(
         except SQLAlchemyError:
             # Восстановление после неопределённого коммита требует блокировки ящика.
             raise
-        except OfferPreparationError as exc:
+        except (OfferPreparationError, QuoteError) as exc:
             failure_reason = str(exc)
-            log.warning("Ошибка разбора заявки: %s", type(exc.__cause__).__name__)
+            log.warning("Ошибка подготовки КП: %s", type(exc).__name__)
         except TimeoutError:
             failure_reason = "Превышено время обработки заявки."
             log.warning("Истёк срок обработки заявки")
@@ -631,7 +669,7 @@ async def process_message(
             log.exception("Mail processing failed")
         await store.finish_message(
             claim,
-            "failed_or_delivery_unknown",
+            NO_OFFER_STATUS if claim.selected_listing_url else "failed_or_delivery_unknown",
             processing_error=failure_reason,
             notification_reason=failure_reason,
         )

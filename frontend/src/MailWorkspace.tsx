@@ -143,10 +143,30 @@ function listingLink(url: string | null) {
   catch { return null; }
 }
 
-function reviewReason(reason: string) {
+function linkedText(reason: string) {
   return reason.split(/(https:\/\/(?:auto\.ru|auto\.drom\.ru|www\.avito\.ru)\/[^\s,]+)/g).map((part, index) => {
     const url = index % 2 === 1 ? listingLink(part) : null;
     return url ? <a key={index} href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a> : part;
+  });
+}
+
+function reviewReason(reason: string, disabled: boolean, select?: (url: string, label: string) => void) {
+  if (!select) return linkedText(reason);
+  return reason.split('\n').map((line, index) => {
+    const card = /^• (.{1,140}, (?:Авто\.ру|Дром|Авито)) (https:\/\/(?:auto\.ru|auto\.drom\.ru|www\.avito\.ru)\/[^\s,]+)(, [\d ]+ ₽)? — (.+)$/u.exec(line);
+    if (!card || !listingLink(card[2])) return <div key={index}>{line ? linkedText(line) : <br/>}</div>;
+    const [, title, url, price = '', rejection] = card;
+    return <div className="mail-review-card" key={index}>
+      <div>
+        <strong>{title}{price}</strong>{' '}
+        <a href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a>
+        <div>{rejection}</div>
+      </div>
+      <button type="button" className="mail-retry" disabled={disabled}
+        onClick={() => select(url, title + price + '\n' + rejection)}>
+        <Icon name="document"/>Выбрать для КП
+      </button>
+    </div>;
   });
 }
 
@@ -229,7 +249,7 @@ export default function MailWorkspace() {
     finally { if (!signal.aborted) setNavigating(false); }
   }
 
-  async function runAction(item: MailItem, action: 'retry' | 'cancel' | 'request' | 'other') {
+  async function runAction(item: MailItem, action: 'retry' | 'cancel' | 'request' | 'other' | 'select-listing', listingUrl?: string) {
     const signal = historyRequest.current?.signal;
     if (!signal || signal.aborted) return;
     if (action === 'cancel' && !window.confirm('Отменить поиск? Письмо останется в истории. Ответ клиенту не отправится.')) return;
@@ -242,16 +262,19 @@ export default function MailWorkspace() {
       await request<{ status: string }>(`/api/mail/requests/${decision ? 'classify' : action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined }),
+        body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined, listing_url: listingUrl }),
       });
       if (signal.aborted) return;
       if (decision && filters.status !== 'all') {
         setActionNotice(action === 'request' ? 'Заявка поставлена в очередь на поиск.' : 'Письмо отмечено как «Не заявка».');
       }
-      const leavesView = decision && filters.status !== 'all' && (filters.status !== '' || action === 'other');
+      if (action === 'select-listing') {
+        setActionNotice('КП по выбранному объявлению поставлено в очередь на подготовку и отправку.');
+      }
+      const leavesView = (decision || action === 'select-listing') && filters.status !== 'all' && (filters.status !== '' || action === 'other');
       if (leavesView && page?.items.length === 1 && pageCursors.length > 1) {
         await loadPage(pageCursors.slice(0, -1));
-      } else if (action === 'cancel' || decision) await loadPage(pageCursors);
+      } else if (action === 'cancel' || decision || action === 'select-listing') await loadPage(pageCursors);
       else setRevision(value => value + 1);
     } catch (value) {
       if (signal.aborted) return;
@@ -335,8 +358,8 @@ export default function MailWorkspace() {
           const reason = attentionReason(item);
           const undecided = status === 'classification_uncertain' && item.category === 'uncertain';
           const ignored = status === 'ignored_other' && item.category === 'other';
-          const canDecide = (undecided || ignored) && !item.outgoing_state && !item.sent_at
-            && !item.response_has_pdf && item.response_text == null;
+          const unanswered = !item.outgoing_state && !item.sent_at && !item.response_has_pdf && item.response_text == null;
+          const canDecide = (undecided || ignored) && unanswered;
           const canQueue = Boolean(item.request_text?.trim() && item.sender?.trim());
           const noOffer = status === 'no_offer';
           const cancelled = status === 'cancelled';
@@ -355,12 +378,22 @@ export default function MailWorkspace() {
           const retryClassification = failed && item.category === null && item.processing_stage === 'classifying'
             && Boolean(item.processing_error && item.sender?.trim()) && !item.search_started_at;
           const retryable = (retryClassification || ((noOffer || failed) && item.category === 'request'))
-            && item.request_text?.trim() && !item.outgoing_state && !item.sent_at
-            && !item.response_has_pdf && item.response_text == null;
+            && item.request_text?.trim() && unanswered;
           const retryLabel = retryClassification ? 'Повторить обработку' : 'Повторить поиск';
-          const review = reason && <div className={`workspace-notice ${noOffer ? 'mail-review' : 'workspace-notice-error'}`}>
-            <strong>{noOffer ? 'Результат подбора' : 'Причина'}</strong>
-            <div className="mail-review-reason">{reviewReason(reason)}</div>
+          const showResults = noOffer || (cancelled && Boolean(reason));
+          const canSelect = showResults && item.category === 'request' && item.sender?.trim() && unanswered;
+          const select = (url: string, description: string) => {
+            const confirmation = [
+              'Подготовить и отправить КП по этому объявлению?',
+              description + '\n' + url,
+              'Получатель — ' + item.sender + '. Копии получат участники переписки по обычным правилам.',
+              'Условия заявки повторно не проверяются. КП будет рассчитано по актуальной цене и отправлено автоматически.',
+            ].join('\n\n');
+            if (window.confirm(confirmation)) void runAction(item, 'select-listing', url);
+          };
+          const review = reason && <div className={`workspace-notice ${showResults ? 'mail-review' : 'workspace-notice-error'}`}>
+            <strong>{showResults ? 'Результат подбора' : 'Причина'}</strong>
+            <div className="mail-review-reason">{reviewReason(reason, controlsDisabled, canSelect ? select : undefined)}</div>
             {retryable && <button className="mail-retry" onClick={() => void runAction(item, 'retry')} disabled={controlsDisabled}>
               <Icon name="refresh"/>{busyMessageId === item.message_id ? 'Ставим в очередь…' : retryLabel}
             </button>}
@@ -383,9 +416,9 @@ export default function MailWorkspace() {
                 </div>
               </summary>
               <div className="mail-entry-content">
-                {noOffer && review}
+                {showResults && review}
                 <div>
-                  {!noOffer && !canDecide && review}
+                  {!showResults && !canDecide && review}
                   {providers && <p className="mail-provider-result">{providers}</p>}
                   <h3>Текст обращения</h3>
                   <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>

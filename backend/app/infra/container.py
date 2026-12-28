@@ -22,7 +22,13 @@ from app.infra.registration import PostgresRegistration
 from app.infra.seller_exclusions import PostgresSellerExclusions
 from app.infra.verification_mail import SmtpVerificationMail
 from app.mail.history import PostgresMailHistory
-from app.mail.ports import MailCancellations, MailDecisions, MailHistory, MailRetries
+from app.mail.ports import (
+    MailCancellations,
+    MailDecisions,
+    MailHistory,
+    MailListingChoices,
+    MailRetries,
+)
 from app.mail.store import MailStore
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
@@ -37,6 +43,7 @@ class ApplicationProvider(Provider):
     user_quotes = alias(source=PostgresQuotes, provides=UserQuotes)
     quote_files = alias(source=LocalFiles, provides=Files)
     mail_decisions = alias(source=MailStore, provides=MailDecisions)
+    mail_listing_choices = alias(source=MailStore, provides=MailListingChoices)
     mail_retries = alias(source=MailStore, provides=MailRetries)
     mail_cancellations = alias(source=MailStore, provides=MailCancellations)
 

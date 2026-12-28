@@ -36,6 +36,19 @@ class MailDecisionResponse(BaseModel):
     status: Literal["pending_processing", "ignored_other"]
 
 
+class MailListingChoiceRequest(BaseModel):
+    """Связывает конкретное объявление с исходной почтовой заявкой."""
+
+    message_id: str = Field(min_length=1, max_length=1000)
+    listing_url: str = Field(min_length=1, max_length=4096)
+
+
+class MailListingChoiceResponse(BaseModel):
+    """Подтверждает постановку выбранного объявления в очередь подготовки КП."""
+
+    status: Literal["pending_processing"] = "pending_processing"
+
+
 class MailRetryRequest(BaseModel):
     """Содержит идентификатор письма для повторной обработки."""
 

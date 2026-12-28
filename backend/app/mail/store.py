@@ -16,7 +16,7 @@ from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.calls import WorkHours
-from app.domain.errors import EntityNotFound, StateConflict
+from app.domain.errors import EntityNotFound, InvalidListing, StateConflict
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
@@ -32,7 +32,9 @@ from app.infra.models import (
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
+from app.quotes.links import resolve_link
 from app.services.mailbox import IncomingMail
+from app.services.offer_diagnostics import legacy_review_urls
 from app.services.offer_progress import OfferStage, ProviderProgress, ProviderResults
 
 DELIVERY_UNKNOWN = "Отправка не подтверждена. Система проверит папку «Отправленные»."
@@ -45,6 +47,9 @@ def pending_request() -> dict[str, object]:
     return {
         "status": "pending_processing",
         "processing_error": None,
+        "selected_listing_url": None,
+        "review_urls": None,
+        "review_text": None,
         "processing_claim": None,
         "processing_stage": None,
         "search_providers": None,
@@ -134,6 +139,7 @@ class ClaimedMail:
     validity: int
     token: UUID
     confirmed_request: bool = False
+    selected_listing_url: str | None = None
 
 
 class MailStore:
@@ -371,6 +377,16 @@ class MailStore:
             .exists()
         )
 
+    def unanswered(self) -> ColumnElement[bool]:
+        """Разрешает новую обработку, пока нет ответа или попытки его доставки."""
+        return and_(
+            MailMessage.sent_at.is_(None),
+            MailMessage.response_text.is_(None),
+            MailMessage.response_has_pdf.is_not(True),
+            MailMessage.response_pdf.is_(None),
+            ~self.has_outgoing(),
+        )
+
     async def cancel_request(self, message_id: str) -> None:
         """Атомарно отзывает захват до отправки и сохраняет историю при повторной отмене."""
         target = self.message_filter(MailMessage, message_id)
@@ -439,11 +455,7 @@ class MailStore:
                 eligible,
                 MailMessage.incoming_automated.is_not(True),
                 MailMessage.incoming_parse_error.is_not(True),
-                MailMessage.sent_at.is_(None),
-                MailMessage.response_has_pdf.is_not(True),
-                MailMessage.response_pdf.is_(None),
-                MailMessage.response_text.is_(None),
-                ~self.has_outgoing(),
+                self.unanswered(),
             )
             if category == MailDecision.REQUEST:
                 change = change.where(
@@ -474,6 +486,56 @@ class MailStore:
                 ),
             )
 
+    async def select_listing(self, message_id: str, url: str) -> None:
+        """Резервирует ровно одну просмотренную карточку до подготовки ответа."""
+        target = self.message_filter(MailMessage, message_id)
+        async with self.session.begin():
+            cursor = await self.session.get(MailCursor, self.mailbox)
+            if cursor is None or cursor.validity is None:
+                raise StateConflict("Почтовый ящик недоступен.")
+            row = await self.session.scalar(
+                select(MailMessage)
+                .where(
+                    *target,
+                    MailMessage.validity == cursor.validity,
+                    MailMessage.category == "request",
+                    MailMessage.sender.regexp_match(r"\S"),
+                    or_(
+                        MailMessage.status == NO_OFFER_STATUS,
+                        and_(
+                            MailMessage.status == "cancelled",
+                            MailMessage.selected_listing_url.is_not(None),
+                        ),
+                    ),
+                    self.unanswered(),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True),
+            )
+            if row is None:
+                if await self.session.scalar(select(MailMessage.status).where(*target)) is None:
+                    raise EntityNotFound("Заявка не найдена")
+                raise StateConflict("Выбор недоступен. Проверьте статус заявки и ответа.")
+            urls = row.review_urls
+            if urls is None:
+                urls = legacy_review_urls(row.processing_error or "")
+            if url not in urls:
+                raise StateConflict("Объявления нет среди просмотренных по этой заявке.")
+            try:
+                _, canonical = resolve_link(url)
+            except InvalidListing as exc:
+                raise StateConflict("Ссылка не ведёт на поддерживаемую карточку.") from exc
+            row.review_urls = urls
+            row.review_text = row.review_text or row.processing_error
+            row.processing_error = None
+            row.selected_listing_url = canonical
+            row.status = "pending_processing"
+            row.processing_claim = None
+            row.processing_stage = None
+            row.processing_started_at = row.processing_finished_at = None
+            row.incoming_references = row.incoming_references or ""
+            row.updated_at = func.now()
+
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
         async with self.session.begin():
@@ -502,11 +564,7 @@ class MailStore:
                         ),
                     ),
                     MailMessage.request_text.regexp_match(r"\S"),
-                    MailMessage.sent_at.is_(None),
-                    MailMessage.response_text.is_(None),
-                    MailMessage.response_has_pdf.is_not(True),
-                    MailMessage.response_pdf.is_(None),
-                    ~self.has_outgoing(),
+                    self.unanswered(),
                 )
                 .values(**pending_request())
                 .returning(MailMessage.message_id)
@@ -544,6 +602,8 @@ class MailStore:
             row.processing_stage = (
                 OfferStage.EXTRACTING_REQUEST if confirmed else OfferStage.CLASSIFYING
             )
+            if row.selected_listing_url:
+                row.processing_stage = OfferStage.LOADING_LISTINGS
             row.processing_started_at = func.now()
             row.updated_at = func.now()
             message = IncomingMail(
@@ -558,7 +618,10 @@ class MailStore:
                 participants=tuple(row.incoming_participants or ()),
                 received_at=row.received_at,
             )
-            return ClaimedMail(message, validity, token, confirmed_request=confirmed)
+            return ClaimedMail(
+                message, validity, token, confirmed_request=confirmed,
+                selected_listing_url=row.selected_listing_url,
+            )
 
     def processing_update(self, claim: ClaimedMail) -> Update:
         """Строит обновление только для действующего захвата письма."""
@@ -607,6 +670,7 @@ class MailStore:
         processing_error: str | None = None,
         search_summary: str = "",
         notification_reason: str | None = None,
+        review_urls: list[str] | None = None,
     ) -> None:
         """Завершает обработку письма, сохраняя статус и уведомление при необходимости."""
         async with self.session.begin():
@@ -621,6 +685,14 @@ class MailStore:
                 "updated_at": func.now(),
                 **finish_timing(),
             }
+            if review_urls is not None:
+                values["review_urls"] = review_urls
+            if claim.selected_listing_url and status == NO_OFFER_STATUS:
+                values["processing_error"] = (
+                    f"КП по выбранному объявлению не отправлено. {processing_error}"
+                )
+                values["search_summary"] = MailMessage.search_summary
+                values["selected_listing_url"] = None
             if status == "ignored_other":
                 values.update(ignored_fields(claim.message))
             elif status == "classification_uncertain":
@@ -670,6 +742,9 @@ class MailStore:
                 .values(
                     status="queued",
                     processing_error=None,
+                    selected_listing_url=None,
+                    review_urls=None,
+                    review_text=None,
                     processing_claim=None,
                     incoming_references=None,
                     incoming_participants=None,
@@ -690,7 +765,10 @@ class MailStore:
                     added_vat_rub=calculation.added_vat_rub if calculation else None,
                     listing_city=listing_city,
                     seller_type=seller_type,
-                    search_summary=search_summary or None,
+                    search_summary=(
+                        MailMessage.search_summary if claim.selected_listing_url
+                        else search_summary or None
+                    ),
                     updated_at=func.now(),
                     **finish_timing(),
                 )

@@ -119,6 +119,17 @@
 .mail-review .mail-retry { border-color: #a6bad2; color: #344f6c; }
 .mail-review .mail-retry:hover:not(:disabled) { background: #f6f9fd; }
 .mail-review-reason { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; max-height: 24rem; overflow: auto; }
+.mail-review-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-top: 1px solid #cddbea;
+}
+.mail-review-reason > :not(.mail-review-card) + .mail-review-card { margin-top: 8px; }
+.mail-review-card > div { flex: 1 1 24rem; min-width: 0; }
+.mail-review-card .mail-retry { margin: 0; }
 @media (max-width: 900px) {
   .mail-stats { gap: 10px; }
   .mail-stats > div { padding: 16px; gap: 12px; font-size: 13px; }

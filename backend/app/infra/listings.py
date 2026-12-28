@@ -135,6 +135,17 @@ class DirectListingProcessor:
         self.reference_cache = reference_cache
         self.analysis_cache = analysis_cache
 
+    async def read_listing(self, url: str) -> CarListing:
+        """Читает только выбранное объявление, запрещая подмену карточки на площадке."""
+        try:
+            platform, canonical = resolve_link(url)
+            listing = await self._load_listing(canonical, platform)
+            if listing.source_url and resolve_link(listing.source_url) == (platform, canonical):
+                return listing
+        except InvalidListing as exc:
+            raise QuoteError("Не удалось проверить выбранное объявление.") from exc
+        raise QuoteError("Площадка вернула другое объявление.")
+
     async def _load_listing(self, canonical: str, platform: str) -> CarListing:
         """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
         try:

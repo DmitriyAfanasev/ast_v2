@@ -21,7 +21,7 @@ from app.infra.models import MailCursor, MailMessage, MailPendingReadFlag
 from app.mail import worker
 from app.mail.history import history
 from app.mail.models import MailDecision, MailRetryResult
-from app.mail.ports import MailDecisions
+from app.mail.ports import MailDecisions, MailListingChoices
 from app.mail.store import MailStore
 from app.services.mailbox import ImapReadError, IncomingMail, Mailbox, MailSettings
 from fastapi import status
@@ -31,6 +31,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB = os.getenv("TEST_MAIL_DATABASE_URL")
 URL = "/api/mail/requests/classify"
+CHOICE_URL = "/api/mail/requests/select-listing"
+LISTING = "https://auto.ru/cars/used/sale/zeekr/x/123456789-abcdef/"
 
 
 async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], None]) -> None:
@@ -43,8 +45,12 @@ async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], Non
     }
     decisions = Mock(spec=MailDecisions)
     accounts = Mock(get_user=AsyncMock(return_value=user))
-    dishka_overrides({SessionAccounts: accounts, MailDecisions: decisions})
+    choices = Mock(spec=MailListingChoices)
+    dishka_overrides({
+        SessionAccounts: accounts, MailDecisions: decisions, MailListingChoices: choices,
+    })
     body = {"message_id": "id", "category": "request"}
+    choice = {"message_id": "id", "listing_url": LISTING}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -52,7 +58,19 @@ async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], Non
         assert (await client.post(URL, json=body)).status_code == status.HTTP_401_UNAUTHORIZED
         client.cookies.set(COOKIE_NAME, "operator")
         assert (await client.post(URL, json=body)).status_code == status.HTTP_403_FORBIDDEN
+        denied = await client.post(CHOICE_URL, json=choice)
+        assert denied.status_code == status.HTTP_403_FORBIDDEN
         user["permissions"].append(MAIL_HISTORY_READ)
+        denied = await client.post(
+            CHOICE_URL, json=choice, headers={"origin": "https://other.example"},
+        )
+        assert denied.status_code == status.HTTP_403_FORBIDDEN
+        choices.select_listing.assert_not_awaited()
+        accepted = await client.post(CHOICE_URL, json=choice)
+        assert accepted.status_code == status.HTTP_202_ACCEPTED
+        choices.select_listing.side_effect = StateConflict("Выбор уже сделан")
+        repeated = await client.post(CHOICE_URL, json=choice)
+        assert repeated.status_code == status.HTTP_409_CONFLICT
         cross = await client.post(URL, json=body, headers={"origin": "https://other.example"})
         assert cross.status_code == status.HTTP_403_FORBIDDEN
         invalid = await client.post(URL, json={**body, "category": "uncertain"})
@@ -332,7 +350,7 @@ async def test_recover_and_queue_missed_request(monkeypatch: pytest.MonkeyPatch)
         await engine.dispose()
 
 
-@pytest.mark.parametrize("category", ["request", "other", None])
+@pytest.mark.parametrize("category", ["request", "other", None, "listing"])
 async def test_manual_choice_in_browser(category: str | None) -> None:
     """Проверяет ручной выбор на узком экране с имитацией API и без доступа к почте."""
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -350,6 +368,15 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
         "processing_stage": "classifying",
         "processing_error": "Не удалось определить тип обращения.",
     }
+    if category == "listing":
+        item.update(
+            status="no_offer", category="request", processing_stage=None,
+            processing_error=(
+                "Найдено карточек: 2.\n"
+                "• Zeekr X, Дром https://auto.drom.ru/zeekr/x/12345678.html — Другой год.\n"
+                f"• Zeekr X, Авто.ру {LISTING}, 5 000 000 ₽ — Другой цвет."
+            ),
+        )
 
     async def respond(route: Route) -> None:
         """Отдаёт сборку и обновляет тестовую историю по выбору пользователя."""
@@ -365,7 +392,10 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
                     "permissions": [MAIL_HISTORY_READ],
                 },
             )
-        elif url.path == "/api/mail/requests/retry" and route.request.method == "POST":
+        elif (
+            url.path in ("/api/mail/requests/retry", CHOICE_URL)
+            and route.request.method == "POST"
+        ):
             decisions.append(route.request.post_data_json or {})
             item.update(status="pending_processing", processing_error=None, processing_stage=None)
             await route.fulfill(status=status.HTTP_202_ACCEPTED, json={"status": "queued"})
@@ -411,6 +441,20 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
             await page.get_by_text("Пересылка", exact=True).click()
             await expect(page.get_by_text("> Ищу Zeekr X")).to_be_visible()
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if category == "listing":
+                button = page.get_by_role("button", name="Выбрать для КП").nth(1)
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                await button.click()
+                assert not decisions
+                page.once("dialog", lambda dialog: dialog.accept())
+                async with page.expect_request("**" + CHOICE_URL) as sent:
+                    await button.click()
+                assert (await sent.value).post_data_json == {
+                    "message_id": "id", "listing_url": LISTING,
+                }
+                await expect(page.get_by_text("Ожидает обработки")).to_be_visible()
+                await expect(button).to_have_count(0)
+                return
             if category is None:
                 await page.get_by_role("button", name="Повторить обработку").click()
                 await expect(page.get_by_text("Ожидает обработки")).to_be_visible()

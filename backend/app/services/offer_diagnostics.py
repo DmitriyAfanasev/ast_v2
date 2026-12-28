@@ -1,6 +1,7 @@
 """Сводка решений по объявлениям для сотрудника, обрабатывающего заявку."""
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 from app.domain.errors import InvalidListing
@@ -139,6 +140,27 @@ def describe_photo_color_rejection(
     return None
 
 
+def legacy_review_urls(summary: str) -> list[str]:
+    """Читает только ссылки из строк карточек старой сводки, исключая текст отказов."""
+    urls = []
+    remaining = 0
+    for line in summary.splitlines():
+        if header := re.fullmatch(r"Найдено карточек: (\d{1,9})\.", line):
+            remaining = int(header[1])
+        elif remaining and line.startswith("• "):
+            remaining -= 1
+            match = re.fullmatch(
+                r"• .{1,140}, (?:Авто\.ру|Дром|Авито) (https://[^\s,]+)"
+                r"(?:, [\d ]+ ₽)? — .+",
+                line,
+            )
+            if match:
+                urls.append(match[1])
+        else:
+            remaining = 0
+    return urls
+
+
 @dataclass(frozen=True)
 class ListingDecision:
     """Хранит видимое обозначение объявления и причину, по которой не подготовлено КП."""
@@ -147,6 +169,7 @@ class ListingDecision:
     reason: str | None = None
     manual_review: bool = False
     preliminary_match: bool = False
+    url: str | None = None
 
 
 @dataclass
@@ -319,16 +342,21 @@ class OfferDiagnostics:
         vehicle = " ".join((listing.title or f"{listing.brand} {listing.model}").split())[:140]
         source = _SOURCES.get(listing.source, listing.source)
         reference = f"№ {listing.external_id}"
+        url = None
         if listing.source_url:
             try:
-                reference = validate_public_url(listing.source_url, _LISTING_HOSTS)
+                url = reference = validate_public_url(listing.source_url, _LISTING_HOSTS)
             except InvalidListing:
                 pass
         caption = f"{vehicle}, {source} {reference}"
         if listing.price > 0 and listing.currency == "RUB":
             price = f"{listing.price:,.0f}".replace(",", " ")
             caption += f", {price} ₽"
-        self._entries[key] = ListingDecision(caption, reason, manual_review, preliminary_match)
+        self._entries[key] = ListingDecision(caption, reason, manual_review, preliminary_match, url)
+
+    def review_urls(self) -> list[str]:
+        """Возвращает только ссылки показанных карточек, без ссылок в названиях и причинах."""
+        return [entry.url for entry in self._entries.values() if entry.url]
 
     def request_summary(self) -> str:
         """Возвращает только условия заявки без ссылок и данных найденных объявлений."""

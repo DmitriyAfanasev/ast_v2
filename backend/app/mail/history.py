@@ -135,6 +135,7 @@ def _page_query(
             m.uid,
             m.status,
             m.processing_error,
+            m.review_text,
             m.processing_stage,
             m.search_providers,
             m.search_results,
@@ -183,6 +184,10 @@ def _history_entry(row: RowMapping) -> MailHistoryEntry:
             total_rub=row["offer_price_rub"],
         )
     fields = {key: row[key] for key in MailHistoryEntry.__annotations__ if key != "calculation"}
+    if row["review_text"] and row["status"] in (NO_OFFER_STATUS, "cancelled"):
+        fields["processing_error"] = "\n\n".join(
+            part for part in (row["processing_error"], row["review_text"]) if part
+        )
     return type_cast(MailHistoryEntry, {**fields, "calculation": calculation})
 
 

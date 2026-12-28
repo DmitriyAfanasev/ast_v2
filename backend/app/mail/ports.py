@@ -42,6 +42,14 @@ class MailDecisions(Protocol):
         ...
 
 
+class MailListingChoices(Protocol):
+    """Принимает выбор объявления из завершённого подбора."""
+
+    async def select_listing(self, message_id: str, url: str) -> None:
+        """Ставит в очередь КП только для карточки этой заявки без готового ответа."""
+        ...
+
+
 class MailRetries(Protocol):
     """Меняет состояние почтовых заявок для повторной обработки."""
 

@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 
+from app.domain.audi import matches_q3_fsi
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation, resolve_generation
 from app.domain.location import matches_city
@@ -600,6 +601,11 @@ def listing_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterat
             yield f"price={listing.price} (must be positive)"
         return
     filters = resolve_generation(filters)
+    if matches_q3_fsi(listing, filters):
+        # Эти три условия уже сверены вместе, в том числе по обозначениям из заголовка.
+        filters = filters.model_copy(
+            update={"modification": None, "drive": None, "transmission": None},
+        )
     yield from _model_rejections(listing, filters)
     if filters.city and not matches_city(listing.city, filters.city):
         yield "city"

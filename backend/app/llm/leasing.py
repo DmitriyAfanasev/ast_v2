@@ -149,6 +149,8 @@ _REQUEST_INSTRUCTION = (
     "use model X6 and modification 40d. "
     "For a named engine variant retain the full badge, e.g. BMW 7 серии "
     "740d xDrive: brand BMW, model 7 серии, modification 740d xDrive. "
+    "For Audi keep FSI or TFSI exactly as written, including any numeric badge. "
+    "Extract quattro as drive full and S tronic as transmission robot. "
     "Use the catalog manufacturer as brand; retain a sub-brand in the model. "
     "Engine specifications implied only by the badge are looked up separately. "
     "For Mercedes-Benz E 300 or E 350, use model E-Class and modification "

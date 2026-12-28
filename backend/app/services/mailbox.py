@@ -387,7 +387,7 @@ class Mailbox:
         self,
         original: IncomingMail,
         text: str,
-        pdf: bytes | None = None,
+        pdf: bytes | list[bytes] | None = None,
     ) -> EmailMessage:
         """Собирает ответ участникам переписки без цитаты, сохраняя цепочку писем."""
         s = self.settings
@@ -408,7 +408,12 @@ class Mailbox:
         )
         message["Message-ID"] = make_msgid()
         message.set_content(text)
-        if pdf is not None:
+        if isinstance(pdf, list):
+            for index, content in enumerate(pdf, 1):
+                message.add_attachment(
+                    content, maintype="application", subtype="pdf", filename=f"offer-{index}.pdf",
+                )
+        elif pdf is not None:
             message.add_attachment(pdf, maintype="application", subtype="pdf", filename="offer.pdf")
         return message
 

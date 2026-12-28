@@ -1,0 +1,54 @@
+"""Итоги независимых подборов и текст одного ответа на почтовую заявку."""
+
+from dataclasses import dataclass
+
+from app.services.leasing_workflow import PreparedOffer
+from app.services.offer_diagnostics import OfferDiagnostics
+
+
+@dataclass(frozen=True)
+class VehicleResult:
+    """Хранит готовое КП либо причину отсутствия предложения по одной позиции."""
+
+    name: str
+    diagnostics: OfferDiagnostics
+    offer: PreparedOffer | None = None
+    reason: str | None = None
+    failed: bool = False
+
+    def report(self) -> str:
+        """Добавляет к условиям поиска итог для сотрудников, включая частичные отказы."""
+        lines = [self.diagnostics.request_summary() or self.name]
+        if self.offer is None:
+            lines.append("Нужен ручной подбор. " + (self.reason or "Нет подходящих вариантов."))
+        else:
+            lines.append(f"КП — {self.offer.vehicle or self.name}")
+            if self.offer.price_rub is not None:
+                lines.append(f"Цена в КП — {self.offer.price_rub:,.0f} ₽".replace(",", " "))
+            if self.offer.listing_url:
+                lines.append(self.offer.listing_url)
+        return "\n• ".join(lines)
+
+
+def search_summary(results: list[VehicleResult]) -> str:
+    """Сохраняет условия и результат каждой позиции в общей сводке письма."""
+    if len(results) == 1:
+        return results[0].diagnostics.request_summary()
+    return "\n• ".join(result.report() for result in results)
+
+
+def reply_text(results: list[VehicleResult]) -> str:
+    """Связывает автомобили с вложениями и явно обозначает позиции без готового КП."""
+    if len(results) == 1:
+        return "Направляем предварительное предложение во вложении."
+    ready = [result for result in results if result.offer]
+    missing = [result.name for result in results if not result.offer]
+    if len(ready) == 1:
+        lines = [f"Направляем предварительное предложение по {ready[0].name} во вложении."]
+    else:
+        lines = ["Направляем предварительные предложения во вложениях."]
+        lines.extend(f"offer-{i}.pdf — {result.name}" for i, result in enumerate(ready, 1))
+    if missing:
+        lines.append("Пока не удалось подготовить КП по следующим позициям:")
+        lines.extend(f"• {name}" for name in missing)
+    return "\n".join(lines)

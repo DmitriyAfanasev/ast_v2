@@ -71,6 +71,7 @@ def test_references_with_null_cannot_poison_ingest():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("single_mail_request")
 async def test_offer_reaches_forwarders_and_signature_without_quoting_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -516,6 +517,7 @@ async def test_mail_stores_card_check_failures_from_both_search_attempts(
 @pytest.mark.asyncio
 @pytest.mark.skipif(not DB, reason="Нужен выделенный PostgreSQL с применёнными миграциями")
 @pytest.mark.parametrize("blocked_during_preparation", [False, True])
+@pytest.mark.usefixtures("single_mail_request")
 async def test_mail_without_offer_is_saved_and_never_queued(
     monkeypatch: pytest.MonkeyPatch,
     blocked_during_preparation: bool,
@@ -733,6 +735,7 @@ def test_imap_batch_preserves_uid_order_and_stops_before_gap(
     assert [(item.uid, item.text) for item in messages] == [(uid, str(uid)) for uid in expected]
 
 
+@pytest.mark.usefixtures("single_mail_request")
 async def test_imap_outage_prepares_saved_request_but_defers_delivery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -836,6 +839,7 @@ async def test_imap_failure_during_search_keeps_active_claim(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ready", [True, False])
+@pytest.mark.usefixtures("single_mail_request")
 async def test_search_deadline_keeps_only_prepared_offer(
     ready: bool,
     monkeypatch: pytest.MonkeyPatch,

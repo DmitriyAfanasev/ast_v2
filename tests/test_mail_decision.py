@@ -115,6 +115,7 @@ async def test_non_request_remains_unread_even_with_old_pending_flags() -> None:
 
 
 @pytest.mark.skipif(not DB, reason="Нужен отдельный PostgreSQL с миграциями")
+@pytest.mark.usefixtures("single_mail_request")
 async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет гонку решений, поиск без классификации и пересмотр ручного отказа."""
     assert DB is not None

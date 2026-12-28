@@ -72,6 +72,7 @@ async def test_cancel_api(dishka_overrides: Callable[[dict[type, object]], None]
         assert (await client.post(URL, json=body)).status_code == status.HTTP_409_CONFLICT
 
 
+@pytest.mark.usefixtures("single_mail_request")
 async def test_cancel_interrupts_search_and_worker_continues(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

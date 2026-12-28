@@ -10,6 +10,15 @@ COMPANY_DETAILS = Path(__file__).with_name("ast_company_details.pdf")
 _DETAILS_MARKER = "ASTCompanyDetails"
 
 
+def combine_offers(documents: list[bytes]) -> bytes:
+    """Собирает все страницы отправленных КП в один файл истории в порядке вложений."""
+    with PDF_LOCK, pymupdf.open() as combined:
+        for content in documents:
+            with pymupdf.open(stream=content, filetype="pdf") as document:
+                combined.insert_pdf(document)
+        return combined.tobytes()
+
+
 def append_company_details(content: bytes) -> bytes:
     """Добавляет к готовому КП исходный слайд АСТ без масштабирования."""
     with (

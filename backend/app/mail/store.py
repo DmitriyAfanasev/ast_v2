@@ -581,6 +581,8 @@ class MailStore:
         stage: OfferStage,
         providers: ProviderProgress | None = None,
         search_results: ProviderResults | None = None,
+        *,
+        next_vehicle: bool = False,
     ) -> None:
         """Сохраняет этап обработки и статусы площадок."""
         values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
@@ -590,6 +592,8 @@ class MailStore:
             values["search_results"] = search_results
         if stage == OfferStage.SEARCHING:
             values["search_started_at"] = func.coalesce(MailMessage.search_started_at, func.now())
+            if next_vehicle:
+                values["search_finished_at"] = None
         if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.PREPARING_REPLY):
             values["search_finished_at"] = search_end()
         async with self.session.begin():

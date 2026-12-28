@@ -169,6 +169,12 @@ class OfferDiagnostics:
         """Запоминает безопасную причину отказа, не обнуляя частичную выдачу."""
         self._failures[name] = reason
 
+    def include_results(self, other: "OfferDiagnostics") -> None:
+        """Добавляет выдачу автомобиля к итогам письма без повторного подсчёта объявлений."""
+        for name, found in other._found.items():
+            self._found.setdefault(name, set()).update(found)
+        self._failures.update(other._failures)
+
     def search_results(self) -> ProviderResults:
         """Отличает пустую выдачу от сбоя без единого успешного поиска."""
         return {

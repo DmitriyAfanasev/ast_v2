@@ -3,8 +3,16 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from app.api.main import app
+from app.domain.schemas import CarSearchFilters
 from dishka import Provider, Scope, make_async_container
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@pytest.fixture
+def single_mail_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Изолирует тесты очереди с подменённым подбором от вызова модели разбора."""
+    filters = CarSearchFilters(brand="Audi", model="Q7")
+    monkeypatch.setattr("app.mail.worker.mail_requests", AsyncMock(return_value=[filters]))
 
 
 @pytest.fixture

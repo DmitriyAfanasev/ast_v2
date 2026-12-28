@@ -21,7 +21,13 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.seller_type import SellerType, seller_type
 from app.llm.engine_lookup import lookup_engine
-from app.llm.leasing import EmailSearchRequest, extract_request, leasing_client, photo_client
+from app.llm.leasing import (
+    EmailSearchRequest,
+    extract_request,
+    extract_requests,
+    leasing_client,
+    photo_client,
+)
 from app.llm.listing_analysis import StructuredClient, analyze_listing
 from app.providers.base import (
     Provider,
@@ -113,34 +119,70 @@ class CandidatePhotoRejection(Enum):
 type ReportStage = Callable[[OfferStage], Awaitable[None]]
 
 
+async def _cached_parameters(
+    original: str,
+    settings: Settings,
+    cache: Cache | None,
+) -> tuple[str, CarSearchFilters | None]:
+    """Восстанавливает параметры одиночной заявки, добавляя текст только в памяти."""
+    key = result_key(
+        "mail-parameters-v9",
+        settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
+    )
+    filters = await read_result(cache, key, CarSearchFilters)
+    if filters is None or not filters.brand or not filters.model:
+        return key, None
+    filters.search_request = original
+    return key, filters
+
+
+async def mail_requests(
+    text: EmailSearchRequest,
+    settings: Settings,
+    cache: Cache | None,
+) -> list[CarSearchFilters | None]:
+    """Извлекает все позиции без записи фрагментов переписки в кэш."""
+    key, cached = await _cached_parameters(text.current().as_text(), settings, cache)
+    if cached is not None:
+        return [cached]
+    try:
+        requests = await extract_requests(text, leasing_client(settings))
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
+    if len(requests) == 1 and requests[0] is not None:
+        await save_request(cache, key, requests[0])
+    return requests
+
+
 async def _request_parameters(
     text: str | EmailSearchRequest,
     settings: Settings,
     cache: Cache | None,
 ) -> CarSearchFilters:
-    """Повторно использует успешный разбор письма; исходную переписку на диск не пишет."""
+    """Получает параметры для вызова подбора ровно одного автомобиля."""
     original = text.current().as_text() if isinstance(text, EmailSearchRequest) else text
-    key = result_key(
-        "mail-parameters-v8",
-        settings.codex_text_model + ":" + settings.codex_text_reasoning_effort + ":" + original,
-    )
-    filters = await read_result(cache, key, CarSearchFilters)
-    if filters is None or not filters.brand or not filters.model:
-        filters = await extract_request(text, leasing_client(settings))
-        await save_request(cache, key, filters)
+    key, cached = await _cached_parameters(original, settings, cache)
+    if cached is not None:
+        return cached
+    filters = await extract_request(text, leasing_client(settings))
+    await save_request(cache, key, filters)
     filters.search_request = original
     return filters
 
 
 async def _extract_filters(
-    text: str | EmailSearchRequest,
+    text: str | EmailSearchRequest | CarSearchFilters,
     settings: Settings,
     cache: Cache | None = None,
 ) -> CarSearchFilters:
     """Извлекает параметры запроса и подставляет исходные ограничения по году и пробегу."""
     try:
-        filters = await _request_parameters(text, settings, cache)
-    except Exception as exc:
+        filters = (
+            text
+            if isinstance(text, CarSearchFilters)
+            else await _request_parameters(text, settings, cache)
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
         raise OfferPreparationError("Не удалось извлечь параметры автомобиля из письма.") from exc
     filters = restore_listing_reference(filters, NEW_CAR_MAX_MILEAGE_KM)
     filters = apply_mileage_default(resolve_catalog_model(filters))
@@ -701,7 +743,7 @@ async def _load_trim_review(
 
 
 async def prepare_offer(
-    text: str | EmailSearchRequest,
+    text: str | EmailSearchRequest | CarSearchFilters,
     settings: Settings,
     vat: Decimal,
     markup: Markup,
@@ -722,7 +764,8 @@ async def prepare_offer(
         if report_progress is not None:
             await report_progress(stage, None)
 
-    await report_stage(OfferStage.EXTRACTING_REQUEST)
+    if not isinstance(text, CarSearchFilters):
+        await report_stage(OfferStage.EXTRACTING_REQUEST)
     if diagnostics is None:
         diagnostics = OfferDiagnostics()
     filters = (

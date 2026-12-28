@@ -23,7 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import OfferPricing, Settings
 from app.core.logging import configure_logging, log_context
+from app.documents.pdf import combine_offers
 from app.domain.errors import InvalidInput, StateConflict
+from app.domain.schemas import CarSearchFilters
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
@@ -33,6 +35,7 @@ from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing
 from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
+from app.mail.offers import VehicleResult, reply_text, search_summary
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -40,7 +43,12 @@ from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
-from app.services.leasing_workflow import NoPreparedOffer, PreparedOffer, prepare_offer
+from app.services.leasing_workflow import (
+    NoPreparedOffer,
+    PreparedOffer,
+    mail_requests,
+    prepare_offer,
+)
 from app.services.mailbox import (
     ImapReadError,
     IncomingMail,
@@ -63,7 +71,7 @@ CANCELLATION_CHECK_SECONDS = 2
 async def _notify_manual_search(
     settings: Settings,
     message: IncomingMail,
-    diagnostics: OfferDiagnostics,
+    summary: str,
 ) -> None:
     """Сообщает в служебный Telegram-чат о заявке без подходящего предложения."""
     token = settings.telegram_bot_token.get_secret_value()
@@ -76,7 +84,7 @@ async def _notify_manual_search(
     text = (
         "<b>Нужен ручной поиск автомобиля</b>\n"
         f"Заявка: {escape(message.subject or '(без темы)')}\n\n"
-        f"{escape(diagnostics.request_summary())}\n\n"
+        f"{escape(summary)}\n\n"
         "Подходящего автомобиля в наличии не нашлось. Проверьте вручную."
     )
     try:
@@ -389,54 +397,159 @@ async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailPro
     return True
 
 
-async def _queue_offer(
+async def _queue_offers(
     store: MailStore,
     mailbox: Mailbox,
     claim: ClaimedMail,
-    offer: PreparedOffer,
-    search_summary: str,
+    results: list[VehicleResult],
 ) -> None:
-    """Сохраняет готовый ответ вместе с PDF до попытки доставки."""
-    message = claim.message
-    body = "Направляем предварительное предложение во вложении."
+    """Ставит в очередь один ответ со всеми готовыми КП и сохраняет их в истории."""
     await store.set_progress(claim, OfferStage.PREPARING_REPLY)
-    outgoing = mailbox.build_reply(message, body, offer.pdf)
+    offers = [result.offer for result in results if result.offer is not None]
+    documents = [offer.pdf for offer in offers]
+    body = reply_text(results)
+    # Поля одной сделки не должны выдавать цену первого автомобиля за общую стоимость.
+    if len(offers) == 1:
+        archive = offers[0]
+        outgoing = mailbox.build_reply(claim.message, body, archive.pdf)
+    else:
+        archive = PreparedOffer(
+            pdf=await asyncio.to_thread(combine_offers, documents),
+            listing_url=None,
+            vehicle=", ".join(result.name for result in results if result.offer),
+        )
+        outgoing = mailbox.build_reply(claim.message, body, documents)
     part = outgoing.get_body(preferencelist=("plain",))
-    response_text = part.get_content() if part else body
     await store.queue_reply(
         claim,
         outgoing.as_bytes(policy=policy.SMTP),
-        response_text,
-        offer.pdf,
-        listing_url=offer.listing_url,
-        vehicle=offer.vehicle,
-        price_rub=offer.price_rub,
-        listing_price_rub=offer.listing_price_rub,
-        listing_city=offer.listing_city,
-        seller_type=offer.seller_type,
-        calculation=offer.calculation,
-        search_summary=search_summary,
+        part.get_content() if part else body,
+        archive.pdf,
+        listing_url=archive.listing_url,
+        vehicle=archive.vehicle,
+        price_rub=archive.price_rub,
+        listing_price_rub=archive.listing_price_rub,
+        listing_city=archive.listing_city,
+        seller_type=archive.seller_type,
+        calculation=archive.calculation,
+        search_summary=search_summary(results),
     )
 
 
-async def _finish_without_offer(
+async def _finish_search(
     store: MailStore,
-    settings: Settings,
+    mailbox: Mailbox,
     claim: ClaimedMail,
-    diagnostics: OfferDiagnostics,
-    started: float,
-    reason: str | None = None,
+    settings: Settings,
+    results: list[VehicleResult],
 ) -> None:
-    """Фиксирует отсутствие КП с краткой причиной для сотрудников и деталями для истории."""
-    await _notify_manual_search(settings, claim.message, diagnostics)
+    """Отправляет готовые КП даже при частичном отказе и не создаёт пустого ответа."""
+    for result in results:
+        if result.offer is None and not result.failed:
+            await _notify_manual_search(
+                settings, claim.message, result.diagnostics.request_summary() or result.name,
+            )
+    if any(result.offer for result in results):
+        await _queue_offers(store, mailbox, claim, results)
+        return
+    failed = any(result.failed for result in results)
+    details = []
+    for result in results:
+        summary = result.diagnostics.summary(result.reason)
+        details.append(f"{result.name}\n{summary}" if len(results) > 1 else summary)
     await store.finish_message(
         claim,
-        NO_OFFER_STATUS,
-        processing_error=diagnostics.summary(reason),
-        search_summary=diagnostics.request_summary(),
-        notification_reason=reason or "Поиск завершён без подходящих вариантов.",
+        "failed_or_delivery_unknown" if failed else NO_OFFER_STATUS,
+        processing_error="\n\n".join(details),
+        search_summary=search_summary(results),
+        notification_reason="\n".join(
+            dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
+        ),
     )
-    log.info("Поиск завершён: КП не подготовлено; duration_seconds=%.1f", monotonic() - started)
+
+
+async def _search_vehicle(
+    store: MailStore,
+    claim: ClaimedMail,
+    processing: MailProcessing,
+    filters: CarSearchFilters,
+    excluded_sellers: frozenset[str],
+    totals: OfferDiagnostics,
+    deadline: float,
+    *,
+    next_vehicle: bool,
+) -> VehicleResult:
+    """Изолирует таймер, диагностику и промежуточное КП одной машины от остальных."""
+    name = f"{filters.brand} {filters.model}"
+    diagnostics = OfferDiagnostics()
+    prepared: PreparedOffer | None = None
+    budget = asyncio.timeout_at(deadline)
+    remaining: float | None = None
+
+    def remember_offer(candidate: PreparedOffer) -> None:
+        """Сохраняет готовое КП на случай истечения срока в следующей партии."""
+        nonlocal prepared
+        prepared = candidate
+
+    async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
+        """Исключает фото и PDF из срока поиска и суммирует выдачу площадок по письму."""
+        nonlocal remaining, next_vehicle
+        end = budget.when()
+        now = asyncio.get_running_loop().time()
+        if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.CREATING_PDF):
+            if end is not None:
+                remaining = max(0.0, end - now)
+                budget.reschedule(None)
+        elif remaining is not None:
+            budget.reschedule(now + remaining)
+            remaining = None
+        results = None
+        if stage == OfferStage.SEARCHING:
+            totals.include_results(diagnostics)
+            results = totals.search_results()
+        await store.set_progress(
+            claim, stage, providers, search_results=results or None, next_vehicle=next_vehicle,
+        )
+        if stage == OfferStage.SEARCHING:
+            next_vehicle = False
+        log.info("Этап обработки заявки: %s", stage.value)
+
+    try:
+        async with budget:
+            offer = await prepare_offer(
+                filters,
+                processing.settings,
+                processing.pricing.leasing_vat_rate,
+                processing.pricing.markup,
+                report_progress=report_progress,
+                on_prepared=remember_offer,
+                diagnostics=diagnostics,
+                excluded_sellers=excluded_sellers,
+                trim_catalog=processing.trim_catalog,
+                result_cache=processing.result_cache,
+                provider_factory=processing.provider_factory,
+                read_avito=processing.read_avito,
+            )
+    except SQLAlchemyError:
+        raise
+    except NoPreparedOffer as exc:
+        return VehicleResult(name, diagnostics, reason=str(exc))
+    except OfferPreparationError as exc:
+        log.warning("Не удалось подготовить КП: %s", type(exc).__name__)
+        return VehicleResult(name, diagnostics, reason=str(exc), failed=True)
+    except TimeoutError:
+        if not budget.expired() or prepared is None:
+            return VehicleResult(
+                name, diagnostics, reason="Превышено время обработки заявки.", failed=True,
+            )
+        log.warning("Срок поиска истёк, используем лучшее проверенное КП")
+        offer = prepared
+    except Exception:
+        log.exception("Ошибка подбора автомобиля")
+        return VehicleResult(
+            name, diagnostics, reason="Не удалось обработать заявку и подготовить КП.", failed=True,
+        )
+    return VehicleResult(name, diagnostics, offer if offer and offer.pdf else None)
 
 
 async def process_message(
@@ -445,118 +558,78 @@ async def process_message(
     claim: ClaimedMail,
     processing: MailProcessing,
 ) -> None:
-    """Сохраняет итог поиска и ставит ответ в очередь только при наличии КП."""
+    """Классифицирует письмо один раз и выполняет подбор по каждой позиции по порядку."""
     message = claim.message
+    settings = processing.settings
     failure_reason = "Не удалось определить тип обращения."
-    diagnostics = OfferDiagnostics()
-    search_started = monotonic()
-
-    prepared: PreparedOffer | None = None
-    budget = asyncio.timeout(processing.settings.leasing_search_timeout_seconds)
-    remaining: float | None = None
-
-    def remember_offer(candidate: PreparedOffer) -> None:
-        """Сохраняет готовое КП на случай истечения общего срока в следующей партии."""
-        nonlocal prepared
-        prepared = candidate
-
-    async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
-        """Сохраняет этап только для действующего захвата письма."""
-        nonlocal remaining
-        deadline = budget.when()
-        now = asyncio.get_running_loop().time()
-        if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.CREATING_PDF):
-            if deadline is not None:
-                remaining = max(0.0, deadline - now)
-                budget.reschedule(None)
-        elif remaining is not None:
-            budget.reschedule(now + remaining)
-            remaining = None
-        results = diagnostics.search_results() if stage == OfferStage.SEARCHING else None
-        await store.set_progress(claim, stage, providers, search_results=results or None)
-        log.info("Этап обработки заявки: %s", stage.value)
-
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.leasing_search_timeout_seconds
     with log_context(mail_uid=message.uid):
         try:
-            try:
-                async with budget:
-                    if not await _needs_offer(store, claim, processing):
-                        return
-                    failure_reason = "Не удалось обработать заявку и подготовить КП."
-                    excluded_sellers = (
-                        frozenset(
-                            seller_key(entry.name)
-                            for entry in await processing.seller_exclusions.list()
-                        )
-                        if processing.seller_exclusions is not None
-                        else frozenset()
+            async with asyncio.timeout_at(deadline):
+                if not await _needs_offer(store, claim, processing):
+                    return
+                failure_reason = "Не удалось обработать заявку и подготовить КП."
+                excluded_sellers = (
+                    frozenset(
+                        seller_key(entry.name)
+                        for entry in await processing.seller_exclusions.list()
                     )
-                    search_started = monotonic()
-                    log.info(
-                        "Поиск начат; таймаут вызова Codex=%s с",
-                        processing.settings.codex_timeout_seconds,
-                    )
-                    offer = await prepare_offer(
-                        EmailSearchRequest(subject=message.subject, body=message.text),
-                        processing.settings,
-                        processing.pricing.leasing_vat_rate,
-                        processing.pricing.markup,
-                        report_progress=report_progress,
-                        on_prepared=remember_offer,
-                        diagnostics=diagnostics,
-                        excluded_sellers=excluded_sellers,
-                        trim_catalog=processing.trim_catalog,
-                        result_cache=processing.result_cache,
-                        provider_factory=processing.provider_factory,
-                        read_avito=processing.read_avito,
-                    )
-            except TimeoutError as error:
-                if not budget.expired():
-                    raise
-                if prepared is None:
-                    raise OfferPreparationError("Превышено время обработки заявки.") from error
-                log.warning("Срок поиска истёк, используем лучшее проверенное КП")
-                offer = prepared
-            if offer is None or not offer.pdf:
-                await _finish_without_offer(
-                    store,
-                    processing.settings,
-                    claim,
-                    diagnostics,
-                    search_started,
+                    if processing.seller_exclusions is not None
+                    else frozenset()
                 )
-                return
-            log.info(
-                "Поиск завершён: КП подготовлено; duration_seconds=%.1f",
-                monotonic() - search_started,
-            )
+                await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
+                requests = await mail_requests(
+                    EmailSearchRequest(subject=message.subject, body=message.text),
+                    settings,
+                    processing.result_cache,
+                )
+            totals = OfferDiagnostics()
+            results: list[VehicleResult] = []
+            for index, filters in enumerate(requests, 1):
+                if filters is None:
+                    results.append(
+                        VehicleResult(
+                            f"Позиция №{index}",
+                            OfferDiagnostics(),
+                            reason="Не удалось извлечь параметры автомобиля из письма.",
+                            failed=True,
+                        ),
+                    )
+                    continue
+                if index > 1:
+                    deadline = loop.time() + settings.leasing_search_timeout_seconds
+                with log_context(vehicle_index=index):
+                    started = monotonic()
+                    result = await _search_vehicle(
+                        store, claim, processing, filters, excluded_sellers, totals, deadline,
+                        next_vehicle=index > 1,
+                    )
+                    results.append(result)
+                    log.info(
+                        "Поиск завершён: КП=%s duration_seconds=%.1f",
+                        bool(result.offer), monotonic() - started,
+                    )
             failure_reason = "Не удалось подготовить ответ к отправке."
-            await _queue_offer(store, mailbox, claim, offer, diagnostics.request_summary())
+            await _finish_search(store, mailbox, claim, settings, results)
+            return
         except SQLAlchemyError:
-            # Restart under the mailbox lock so uncertain database commits are recovered.
+            # Восстановление после неопределённого коммита требует блокировки ящика.
             raise
-        except NoPreparedOffer as exc:
-            await _finish_without_offer(
-                store,
-                processing.settings,
-                claim,
-                diagnostics,
-                search_started,
-                str(exc),
-            )
-        except Exception as exc:
+        except OfferPreparationError as exc:
+            failure_reason = str(exc)
+            log.warning("Ошибка разбора заявки: %s", type(exc.__cause__).__name__)
+        except TimeoutError:
+            failure_reason = "Превышено время обработки заявки."
+            log.warning("Истёк срок обработки заявки")
+        except Exception:
             log.exception("Mail processing failed")
-            await store.finish_message(
-                claim,
-                "failed_or_delivery_unknown",
-                processing_error=diagnostics.summary(str(exc))
-                if isinstance(exc, OfferPreparationError)
-                else failure_reason,
-                search_summary=diagnostics.request_summary(),
-                notification_reason=str(exc)
-                if isinstance(exc, OfferPreparationError)
-                else failure_reason,
-            )
+        await store.finish_message(
+            claim,
+            "failed_or_delivery_unknown",
+            processing_error=failure_reason,
+            notification_reason=failure_reason,
+        )
 
 
 async def monitor_cancellation(

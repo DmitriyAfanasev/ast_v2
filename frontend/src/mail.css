@@ -130,6 +130,26 @@
 .mail-review-reason > :not(.mail-review-card) + .mail-review-card { margin-top: 8px; }
 .mail-review-card > div { flex: 1 1 24rem; min-width: 0; }
 .mail-review-card .mail-retry { margin: 0; }
+.mail-pick-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 8px; }
+.mail-pick-tabs button {
+  padding: 8px 12px; border: 1px solid #a6bad2; border-radius: 8px;
+  color: #344f6c; background: white; font-weight: 700; overflow-wrap: anywhere;
+}
+.mail-pick-tabs [aria-pressed=true] { background: #344f6c; color: white; }
+.mail-pick-list { background: white; border-radius: 8px; border: 1px solid #cddbea; }
+.mail-pick-list .mail-review-card { padding: 10px 12px; }
+.mail-pick-list .mail-review-card:first-child { border-top: 0; }
+.mail-review-card.is-selected { background: #fff3e9; }
+.mail-pick-summary { display: grid; gap: 4px; margin-top: 14px; overflow-wrap: anywhere; }
+.mail-draft-grid {
+  display: grid; gap: 12px; margin-top: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+.mail-draft-grid > section { background: white; padding: 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.mail-over-budget { background: #ffede6; color: #933509; padding: 10px; border-radius: 8px; }
+.mail-review .mail-pick-primary { background: var(--work-accent); border-color: var(--work-accent); color: white; margin-right: 10px; }
+.mail-review .mail-pick-primary:hover:not(:disabled) { background: #c74208; }
+.mail-review .mail-pick-primary:disabled { opacity: .6; }
 @media (max-width: 900px) {
   .mail-stats { gap: 10px; }
   .mail-stats > div { padding: 16px; gap: 12px; font-size: 13px; }

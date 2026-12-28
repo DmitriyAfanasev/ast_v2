@@ -16,6 +16,7 @@ from app.domain.offer_calculation import OfferCalculation, VatStatus
 from app.infra.models import MailMessage, MailPendingOutgoing
 from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage, MailHistoryStatus
 from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
+from app.mail.review import OfferBatch, review_groups
 
 
 def day_bounds(
@@ -136,6 +137,9 @@ def _page_query(
             m.status,
             m.processing_error,
             m.review_text,
+            m.review_urls,
+            m.review_groups,
+            m.manual_batch,
             m.processing_stage,
             m.search_providers,
             m.search_results,
@@ -183,7 +187,16 @@ def _history_entry(row: RowMapping) -> MailHistoryEntry:
             added_vat_rub=row["added_vat_rub"],
             total_rub=row["offer_price_rub"],
         )
-    fields = {key: row[key] for key in MailHistoryEntry.__annotations__ if key != "calculation"}
+    computed = {"calculation", "review_groups", "manual_preview"}
+    fields = {key: row[key] for key in MailHistoryEntry.__annotations__ if key not in computed}
+    fields.update(review_groups=[], manual_preview=None)
+    if row["status"] in (NO_OFFER_STATUS, "cancelled"):
+        fields["review_groups"] = review_groups(
+            row["review_groups"], row["review_text"] or row["processing_error"] or "",
+            row["review_urls"], row["request_text"] or "",
+        ).groups
+        if row["manual_batch"]:
+            fields["manual_preview"] = OfferBatch.model_validate_json(row["manual_batch"])
     if row["review_text"] and row["status"] in (NO_OFFER_STATUS, "cancelled"):
         fields["processing_error"] = "\n\n".join(
             part for part in (row["processing_error"], row["review_text"]) if part

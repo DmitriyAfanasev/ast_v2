@@ -32,6 +32,7 @@ from app.infra.models import (
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
+from app.mail.review import ListingPick, OfferBatch, ReviewGroups, review_groups
 from app.quotes.links import resolve_link
 from app.services.mailbox import IncomingMail
 from app.services.offer_diagnostics import legacy_review_urls
@@ -50,6 +51,9 @@ def pending_request() -> dict[str, object]:
         "selected_listing_url": None,
         "review_urls": None,
         "review_text": None,
+        "review_groups": None,
+        "manual_batch": None,
+        "manual_pdfs": None,
         "processing_claim": None,
         "processing_stage": None,
         "search_providers": None,
@@ -140,6 +144,8 @@ class ClaimedMail:
     token: UUID
     confirmed_request: bool = False
     selected_listing_url: str | None = None
+    batch: OfferBatch | None = None
+    documents: tuple[bytes, ...] = ()
 
 
 class MailStore:
@@ -400,6 +406,8 @@ class MailStore:
                 )
                 .values(
                     status="cancelled",
+                    manual_batch=None,
+                    manual_pdfs=None,
                     processing_claim=None,
                     processing_stage=None,
                     search_providers=None,
@@ -486,39 +494,55 @@ class MailStore:
                 ),
             )
 
-    async def select_listing(self, message_id: str, url: str) -> None:
-        """Резервирует ровно одну просмотренную карточку до подготовки ответа."""
+    async def _lock_review(self, message_id: str) -> MailMessage:
+        """Блокирует доступную для выбора заявку до завершения текущей транзакции."""
         target = self.message_filter(MailMessage, message_id)
-        async with self.session.begin():
-            cursor = await self.session.get(MailCursor, self.mailbox)
-            if cursor is None or cursor.validity is None:
-                raise StateConflict("Почтовый ящик недоступен.")
-            row = await self.session.scalar(
-                select(MailMessage)
-                .where(
-                    *target,
-                    MailMessage.validity == cursor.validity,
-                    MailMessage.category == "request",
-                    MailMessage.sender.regexp_match(r"\S"),
-                    or_(
-                        MailMessage.status == NO_OFFER_STATUS,
-                        and_(
-                            MailMessage.status == "cancelled",
-                            MailMessage.selected_listing_url.is_not(None),
-                        ),
-                    ),
-                    self.unanswered(),
-                )
-                .with_for_update()
-                .execution_options(populate_existing=True),
+        cursor = await self.session.get(MailCursor, self.mailbox)
+        if cursor is None or cursor.validity is None:
+            raise StateConflict("Почтовый ящик недоступен.")
+        row = await self.session.scalar(
+            select(MailMessage)
+            .where(
+                *target,
+                MailMessage.validity == cursor.validity,
+                MailMessage.category == "request",
+                MailMessage.sender.regexp_match(r"\S"),
+                or_(
+                    MailMessage.status == NO_OFFER_STATUS,
+                    and_(MailMessage.status == "cancelled", MailMessage.review_text.is_not(None)),
+                ),
+                self.unanswered(),
             )
-            if row is None:
-                if await self.session.scalar(select(MailMessage.status).where(*target)) is None:
-                    raise EntityNotFound("Заявка не найдена")
-                raise StateConflict("Выбор недоступен. Проверьте статус заявки и ответа.")
+            .with_for_update()
+            .execution_options(populate_existing=True),
+        )
+        if row is None:
+            if await self.session.scalar(select(MailMessage.status).where(*target)) is None:
+                raise EntityNotFound("Заявка не найдена")
+            raise StateConflict("Выбор недоступен. Проверьте статус заявки и ответа.")
+        return row
+
+    @staticmethod
+    def _schedule_choice(row: MailMessage) -> None:
+        """Начинает попытку без удаления прежней выдачи и адресатов."""
+        row.review_text = row.review_text or row.processing_error
+        row.processing_error = None
+        row.status = "pending_processing"
+        row.processing_claim = None
+        row.processing_stage = None
+        row.processing_started_at = row.processing_finished_at = None
+        row.incoming_references = row.incoming_references or ""
+        row.updated_at = func.now()
+
+    async def select_listing(self, message_id: str, url: str) -> None:
+        """Поддерживает прежнее подтверждение одной ссылки без замены готового черновика."""
+        async with self.session.begin():
+            row = await self._lock_review(message_id)
+            if row.manual_batch:
+                raise StateConflict("По заявке уже подготовлено КП. Обновите историю.")
             urls = row.review_urls
             if urls is None:
-                urls = legacy_review_urls(row.processing_error or "")
+                urls = legacy_review_urls(row.review_text or row.processing_error or "")
             if url not in urls:
                 raise StateConflict("Объявления нет среди просмотренных по этой заявке.")
             try:
@@ -526,15 +550,51 @@ class MailStore:
             except InvalidListing as exc:
                 raise StateConflict("Ссылка не ведёт на поддерживаемую карточку.") from exc
             row.review_urls = urls
-            row.review_text = row.review_text or row.processing_error
-            row.processing_error = None
             row.selected_listing_url = canonical
-            row.status = "pending_processing"
-            row.processing_claim = None
-            row.processing_stage = None
-            row.processing_started_at = row.processing_finished_at = None
-            row.incoming_references = row.incoming_references or ""
-            row.updated_at = func.now()
+            self._schedule_choice(row)
+
+    async def preview_listings(self, message_id: str, picks: list[ListingPick]) -> None:
+        """Заказывает расчёт выбранных вариантов без разрешения на отправку."""
+        async with self.session.begin():
+            row = await self._lock_review(message_id)
+            groups = review_groups(
+                row.review_groups, row.review_text or row.processing_error or "",
+                row.review_urls, row.request_text or "",
+            )
+            batch = groups.select(picks)
+            row.manual_batch = batch.model_dump_json()
+            row.manual_pdfs = None
+            row.selected_listing_url = None
+            self._schedule_choice(row)
+
+    async def save_preview(
+        self,
+        claim: ClaimedMail,
+        batch: OfferBatch,
+        documents: list[bytes],
+    ) -> None:
+        """Фиксирует все расчёты и PDF одним обновлением без создания исходящего письма."""
+        if len(documents) != len(batch.picks) or len(documents) != len(batch.prices):
+            raise StateConflict("Состав КП изменился при подготовке.")
+        async with self.session.begin():
+            await self.session.execute(
+                self.processing_update(claim).values(
+                    status=NO_OFFER_STATUS, processing_claim=None, processing_stage=None,
+                    manual_batch=batch.model_dump_json(), manual_pdfs=documents,
+                    updated_at=func.now(), **finish_timing(),
+                ),
+            )
+
+    async def confirm_preview(self, message_id: str, preview_id: UUID) -> None:
+        """Разрешает отправить только текущую версию подготовленных файлов и только один раз."""
+        async with self.session.begin():
+            row = await self._lock_review(message_id)
+            if not row.manual_batch or not row.manual_pdfs or row.status != NO_OFFER_STATUS:
+                raise StateConflict("Нет готового КП для отправки.")
+            batch = OfferBatch.model_validate_json(row.manual_batch)
+            if batch.id != preview_id or len(batch.prices) != len(row.manual_pdfs):
+                raise StateConflict("Расчёт изменился. Обновите историю и проверьте цены.")
+            self._schedule_choice(row)
 
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
         """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
@@ -602,8 +662,10 @@ class MailStore:
             row.processing_stage = (
                 OfferStage.EXTRACTING_REQUEST if confirmed else OfferStage.CLASSIFYING
             )
-            if row.selected_listing_url:
+            if row.selected_listing_url or row.manual_batch:
                 row.processing_stage = OfferStage.LOADING_LISTINGS
+            if row.manual_pdfs:
+                row.processing_stage = OfferStage.PREPARING_REPLY
             row.processing_started_at = func.now()
             row.updated_at = func.now()
             message = IncomingMail(
@@ -621,6 +683,10 @@ class MailStore:
             return ClaimedMail(
                 message, validity, token, confirmed_request=confirmed,
                 selected_listing_url=row.selected_listing_url,
+                batch=(
+                    OfferBatch.model_validate_json(row.manual_batch) if row.manual_batch else None
+                ),
+                documents=tuple(row.manual_pdfs or ()),
             )
 
     def processing_update(self, claim: ClaimedMail) -> Update:
@@ -671,6 +737,7 @@ class MailStore:
         search_summary: str = "",
         notification_reason: str | None = None,
         review_urls: list[str] | None = None,
+        groups: ReviewGroups | None = None,
     ) -> None:
         """Завершает обработку письма, сохраняя статус и уведомление при необходимости."""
         async with self.session.begin():
@@ -687,12 +754,16 @@ class MailStore:
             }
             if review_urls is not None:
                 values["review_urls"] = review_urls
-            if claim.selected_listing_url and status == NO_OFFER_STATUS:
+            if groups is not None:
+                values["review_groups"] = groups.model_dump_json()
+            if (claim.selected_listing_url or claim.batch) and status == NO_OFFER_STATUS:
                 values["processing_error"] = (
-                    f"КП по выбранному объявлению не отправлено. {processing_error}"
+                    f"КП не отправлено. {processing_error}"
                 )
                 values["search_summary"] = MailMessage.search_summary
                 values["selected_listing_url"] = None
+                values["manual_batch"] = None
+                values["manual_pdfs"] = None
             if status == "ignored_other":
                 values.update(ignored_fields(claim.message))
             elif status == "classification_uncertain":
@@ -745,6 +816,9 @@ class MailStore:
                     selected_listing_url=None,
                     review_urls=None,
                     review_text=None,
+                    review_groups=None,
+                    manual_batch=None,
+                    manual_pdfs=None,
                     processing_claim=None,
                     incoming_references=None,
                     incoming_participants=None,

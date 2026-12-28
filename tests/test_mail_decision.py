@@ -32,6 +32,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 DB = os.getenv("TEST_MAIL_DATABASE_URL")
 URL = "/api/mail/requests/classify"
 CHOICE_URL = "/api/mail/requests/select-listing"
+PREVIEW_URL = "/api/mail/requests/preview-listings"
+CONFIRM_URL = "/api/mail/requests/confirm-preview"
+SECOND = "https://auto.drom.ru/toyota/camry/12345678.html"
 LISTING = "https://auto.ru/cars/used/sale/zeekr/x/123456789-abcdef/"
 
 
@@ -66,6 +69,15 @@ async def test_decision_api(dishka_overrides: Callable[[dict[type, object]], Non
         )
         assert denied.status_code == status.HTTP_403_FORBIDDEN
         choices.select_listing.assert_not_awaited()
+        for path, payload in (
+            (PREVIEW_URL, {"message_id": "id", "picks": [{"position": 0, "url": LISTING}]}),
+            (CONFIRM_URL, {"message_id": "id", "preview_id": str(uuid4())}),
+        ):
+            denied = await client.post(
+                path, json=payload, headers={"origin": "https://other.example"},
+            )
+            assert denied.status_code == status.HTTP_403_FORBIDDEN
+            assert (await client.post(path, json=payload)).status_code == status.HTTP_202_ACCEPTED
         accepted = await client.post(CHOICE_URL, json=choice)
         assert accepted.status_code == status.HTTP_202_ACCEPTED
         choices.select_listing.side_effect = StateConflict("Выбор уже сделан")
@@ -358,7 +370,7 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
     if not executable or not (dist / "index.html").is_file():
         pytest.skip("Нужны TEST_PROFILE_CHROMIUM и сборка frontend")
     decisions: list[dict[str, str]] = []
-    item = {
+    item: dict[str, object] = {
         "message_id": "id",
         "subject": "Пересылка",
         "sender": "demo@example.org",
@@ -374,8 +386,16 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
             processing_error=(
                 "Найдено карточек: 2.\n"
                 "• Zeekr X, Дром https://auto.drom.ru/zeekr/x/12345678.html — Другой год.\n"
-                f"• Zeekr X, Авто.ру {LISTING}, 5 000 000 ₽ — Другой цвет."
+                f"• Zeekr X, Авто.ру {LISTING}, 5 000 000 ₽ — Другой цвет.\n\n"
+                f"Найдено карточек: 1.\n• Toyota, Дром {SECOND}, 5 000 000 ₽ — Год."
             ),
+            review_groups=[
+                {
+                    "name": "Zeekr X", "budget_rub": "5000000",
+                    "urls": ["https://auto.drom.ru/zeekr/x/12345678.html", LISTING],
+                },
+                {"name": "Toyota", "budget_rub": "8000000", "urls": [SECOND]},
+            ],
         )
 
     async def respond(route: Route) -> None:
@@ -392,12 +412,33 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
                     "permissions": [MAIL_HISTORY_READ],
                 },
             )
+        elif url.path == PREVIEW_URL and route.request.method == "POST":
+            decisions.append(route.request.post_data_json or {})
+            item["manual_preview"] = {
+                "id": "preview", "picks": decisions[-1]["picks"],
+                "prices": [
+                    {
+                        "vehicle": name, "calculation": {
+                            "listing_price_rub": "5000000", "markup_rub": "300000",
+                            "total_rub": "5300000", "vat_status": "included",
+                            "added_vat_rub": "0", "applied_vat_rate": None,
+                        },
+                    }
+                    for name in ("Zeekr X", "Toyota")
+                ],
+            }
+            await route.fulfill(
+                status=status.HTTP_202_ACCEPTED, json={"status": "pending_processing"},
+            )
         elif (
-            url.path in ("/api/mail/requests/retry", CHOICE_URL)
+            url.path in ("/api/mail/requests/retry", CONFIRM_URL)
             and route.request.method == "POST"
         ):
             decisions.append(route.request.post_data_json or {})
-            item.update(status="pending_processing", processing_error=None, processing_stage=None)
+            item.update(
+                status="pending_processing", processing_error=None, processing_stage=None,
+                manual_preview=None,
+            )
             await route.fulfill(status=status.HTTP_202_ACCEPTED, json={"status": "queued"})
         elif url.path == "/api/mail/requests/classify" and route.request.method == "POST":
             decisions.append(route.request.post_data_json or {})
@@ -442,15 +483,26 @@ async def test_manual_choice_in_browser(category: str | None) -> None:
             await expect(page.get_by_text("> Ищу Zeekr X")).to_be_visible()
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             if category == "listing":
-                button = page.get_by_role("button", name="Выбрать для КП").nth(1)
+                await page.get_by_role("button", name="Выбрать для КП").nth(1).click()
+                await page.get_by_role("button", name="Toyota").click()
+                await page.get_by_role("button", name="Выбрать для КП").click()
+                assert not decisions
+                await page.get_by_role("button", name="Подготовить КП (2)").click()
+                await expect(page.get_by_text("Выше бюджета на", exact=False)).to_have_count(1)
+                assert decisions == [{
+                    "message_id": "id",
+                    "picks": [{"position": 0, "url": LISTING}, {"position": 1, "url": SECOND}],
+                }]
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                button = page.get_by_role("button", name="Отправить КП (2)")
                 page.once("dialog", lambda dialog: dialog.dismiss())
                 await button.click()
-                assert not decisions
+                assert len(decisions) == 1
                 page.once("dialog", lambda dialog: dialog.accept())
-                async with page.expect_request("**" + CHOICE_URL) as sent:
+                async with page.expect_request("**" + CONFIRM_URL) as sent:
                     await button.click()
                 assert (await sent.value).post_data_json == {
-                    "message_id": "id", "listing_url": LISTING,
+                    "message_id": "id", "preview_id": "preview",
                 }
                 await expect(page.get_by_text("Ожидает обработки")).to_be_visible()
                 await expect(button).to_have_count(0)

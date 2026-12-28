@@ -118,6 +118,12 @@ def test_price_and_unknown_vat() -> None:
             "НДС уже включен в указанную сумму",
         ),
         ("Возможна продажа с НДС", VatStatus.UNKNOWN, ""),
+        (
+            "Стоимость указана без НДС.\nАвтомобиль можно приобрести:\n"
+            "✔️за наличные\n✔️с полным НДС\n✔️на юридическое лицо\n✔️в кредит\n✔️в лизинг",
+            VatStatus.EXCLUDED, "Стоимость указана без НДС",
+        ),
+        ("Цена без НДС. Цена с полным НДС 18 000 000 ₽.", VatStatus.UNKNOWN, ""),
         ("Возможно, НДС включен в стоимость", VatStatus.UNKNOWN, ""),
         ("Вoзможна цeна c НДС", VatStatus.UNKNOWN, ""),
         ("Цена с НДС. Цeна бeз HДC по запросу", VatStatus.UNKNOWN, ""),
@@ -146,6 +152,13 @@ def test_vat_label_in_listing_attributes() -> None:
     assert listing_vat(
         listing.model_copy(update={"description_original": "Доступна продажа с НДС"}),
     ) == VatStatus.UNKNOWN
+    description = (
+        "Стоимость указана без НДС. Автомобиль можно приобрести: "
+        "✔️за наличные ✔️с полным НДС ✔️на юридическое лицо ✔️в кредит ✔️в лизинг"
+    )
+    assert listing_vat(
+        listing.model_copy(update={"description_original": description}),
+    ) == VatStatus.EXCLUDED
 
 
 def test_camry_badge_alone_adds_vat_to_price_and_markup() -> None:

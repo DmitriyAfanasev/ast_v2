@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import MailCalculation, { type OfferCalculation } from './MailCalculation';
+import MailOfferReview, { type ListingPick, type OfferBatch, type ReviewGroup } from './MailOfferReview';
 import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import Icon from './WorkspaceIcon';
 import './mail.css';
@@ -25,6 +26,8 @@ type MailItem = {
   seller_type?: keyof typeof sellerTypes | null;
   calculation?: OfferCalculation | null;
   processing_error: string | null;
+  review_groups?: ReviewGroup[];
+  manual_preview?: OfferBatch | null;
   processing_stage: MailStage | null;
   search_providers: Record<string, ProviderState> | null;
   search_results?: Record<string, SearchResult> | null;
@@ -150,25 +153,7 @@ function linkedText(reason: string) {
   });
 }
 
-function reviewReason(reason: string, disabled: boolean, select?: (url: string, label: string) => void) {
-  if (!select) return linkedText(reason);
-  return reason.split('\n').map((line, index) => {
-    const card = /^• (.{1,140}, (?:Авто\.ру|Дром|Авито)) (https:\/\/(?:auto\.ru|auto\.drom\.ru|www\.avito\.ru)\/[^\s,]+)(, [\d ]+ ₽)? — (.+)$/u.exec(line);
-    if (!card || !listingLink(card[2])) return <div key={index}>{line ? linkedText(line) : <br/>}</div>;
-    const [, title, url, price = '', rejection] = card;
-    return <div className="mail-review-card" key={index}>
-      <div>
-        <strong>{title}{price}</strong>{' '}
-        <a href={url} target="_blank" rel="noopener noreferrer">Открыть объявление</a>
-        <div>{rejection}</div>
-      </div>
-      <button type="button" className="mail-retry" disabled={disabled}
-        onClick={() => select(url, title + price + '\n' + rejection)}>
-        <Icon name="document"/>Выбрать для КП
-      </button>
-    </div>;
-  });
-}
+type ReviewAction = { picks: ListingPick[] } | { preview_id: string };
 
 export default function MailWorkspace() {
   const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: ''}));
@@ -249,7 +234,7 @@ export default function MailWorkspace() {
     finally { if (!signal.aborted) setNavigating(false); }
   }
 
-  async function runAction(item: MailItem, action: 'retry' | 'cancel' | 'request' | 'other' | 'select-listing', listingUrl?: string) {
+  async function runAction(item: MailItem, action: 'retry' | 'cancel' | 'request' | 'other' | 'preview-listings' | 'confirm-preview', choice?: ReviewAction) {
     const signal = historyRequest.current?.signal;
     if (!signal || signal.aborted) return;
     if (action === 'cancel' && !window.confirm('Отменить поиск? Письмо останется в истории. Ответ клиенту не отправится.')) return;
@@ -262,19 +247,22 @@ export default function MailWorkspace() {
       await request<{ status: string }>(`/api/mail/requests/${decision ? 'classify' : action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined, listing_url: listingUrl }),
+        body: JSON.stringify({ message_id: item.message_id, category: decision ? action : undefined, ...choice }),
       });
       if (signal.aborted) return;
       if (decision && filters.status !== 'all') {
         setActionNotice(action === 'request' ? 'Заявка поставлена в очередь на поиск.' : 'Письмо отмечено как «Не заявка».');
       }
-      if (action === 'select-listing') {
-        setActionNotice('КП по выбранному объявлению поставлено в очередь на подготовку и отправку.');
+      if (action === 'preview-listings' && filters.status === 'no_offer') {
+        changeFilters({ status: '' });
+        setActionNotice('Готовим расчёт. Проверьте цены в заявке перед отправкой.');
+        return;
       }
-      const leavesView = (decision || action === 'select-listing') && filters.status !== 'all' && (filters.status !== '' || action === 'other');
+      if (action === 'confirm-preview') setActionNotice('Подтверждённые КП поставлены в очередь на отправку.');
+      const leavesView = (decision || choice) && filters.status !== 'all' && (filters.status !== '' || action === 'other');
       if (leavesView && page?.items.length === 1 && pageCursors.length > 1) {
         await loadPage(pageCursors.slice(0, -1));
-      } else if (action === 'cancel' || decision || action === 'select-listing') await loadPage(pageCursors);
+      } else if (action === 'cancel' || decision || choice) await loadPage(pageCursors);
       else setRevision(value => value + 1);
     } catch (value) {
       if (signal.aborted) return;
@@ -364,7 +352,8 @@ export default function MailWorkspace() {
           const noOffer = status === 'no_offer';
           const cancelled = status === 'cancelled';
           const canCancel = (status === 'pending_processing' || status === 'processing') && !item.outgoing_state;
-          const statusLabel = item.outgoing_state === 'unknown' ? 'Доставка не подтверждена'
+          const statusLabel = item.manual_preview ? 'Проверьте цены КП'
+            : item.outgoing_state === 'unknown' ? 'Доставка не подтверждена'
             : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
             : statuses[status] ?? status;
           const statusClass = status === 'sent' ? 'ready'
@@ -382,18 +371,16 @@ export default function MailWorkspace() {
           const retryLabel = retryClassification ? 'Повторить обработку' : 'Повторить поиск';
           const showResults = noOffer || (cancelled && Boolean(reason));
           const canSelect = showResults && item.category === 'request' && item.sender?.trim() && unanswered;
-          const select = (url: string, description: string) => {
-            const confirmation = [
-              'Подготовить и отправить КП по этому объявлению?',
-              description + '\n' + url,
-              'Получатель — ' + item.sender + '. Копии получат участники переписки по обычным правилам.',
-              'Условия заявки повторно не проверяются. КП будет рассчитано по актуальной цене и отправлено автоматически.',
-            ].join('\n\n');
-            if (window.confirm(confirmation)) void runAction(item, 'select-listing', url);
-          };
+          const groups = item.review_groups ?? [];
           const review = reason && <div className={`workspace-notice ${showResults ? 'mail-review' : 'workspace-notice-error'}`}>
             <strong>{showResults ? 'Результат подбора' : 'Причина'}</strong>
-            <div className="mail-review-reason">{reviewReason(reason, controlsDisabled, canSelect ? select : undefined)}</div>
+            {canSelect && groups.some(group => group.urls.length) ? <MailOfferReview
+              key={item.manual_preview?.id ?? item.processing_finished_at ?? reason}
+              groups={groups} preview={item.manual_preview} reason={reason}
+              sender={item.sender ?? ''} disabled={controlsDisabled}
+              prepare={picks => void runAction(item, 'preview-listings', { picks })}
+              confirm={preview_id => void runAction(item, 'confirm-preview', { preview_id })}
+            /> : <div className="mail-review-reason">{linkedText(reason)}</div>}
             {retryable && <button className="mail-retry" onClick={() => void runAction(item, 'retry')} disabled={controlsDisabled}>
               <Icon name="refresh"/>{busyMessageId === item.message_id ? 'Ставим в очередь…' : retryLabel}
             </button>}

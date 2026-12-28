@@ -38,6 +38,7 @@ from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
 from app.mail.offers import VehicleResult, reply_text, search_summary
+from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -471,6 +472,14 @@ async def _finish_search(
         "failed_or_delivery_unknown" if failed else NO_OFFER_STATUS,
         processing_error="\n\n".join(details),
         review_urls=[url for result in results for url in result.diagnostics.review_urls()],
+        groups=ReviewGroups(groups=[
+            ReviewGroup(
+                name=result.name,
+                urls=result.diagnostics.review_urls(),
+                budget_rub=result.diagnostics.budget_rub,
+            )
+            for result in results
+        ]),
         search_summary=search_summary(results),
         notification_reason="\n".join(
             dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
@@ -491,7 +500,7 @@ async def _search_vehicle(
 ) -> VehicleResult:
     """Изолирует таймер, диагностику и промежуточное КП одной машины от остальных."""
     name = f"{filters.brand} {filters.model}"
-    diagnostics = OfferDiagnostics()
+    diagnostics = OfferDiagnostics(budget_rub=filters.budget_rub)
     prepared: PreparedOffer | None = None
     budget = asyncio.timeout_at(deadline)
     remaining: float | None = None
@@ -568,17 +577,19 @@ async def _prepare_choice(
     claim: ClaimedMail,
     processing: MailProcessing,
     excluded_sellers: frozenset[str],
-) -> VehicleResult:
+    url: str,
+) -> PreparedOffer:
     """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
-    if not processing.read_listing or not claim.selected_listing_url:
+    if not processing.read_listing:
         raise NoPreparedOffer("Загрузка выбранной карточки недоступна.")
 
     async def report_stage(stage: OfferStage) -> None:
         """Передаёт этап подготовки с сохранением результатов исходного поиска."""
         await store.set_progress(claim, stage)
 
-    listing = await processing.read_listing(claim.selected_listing_url)
-    offer = await prepare_selected_offer(
+    await report_stage(OfferStage.LOADING_LISTINGS)
+    listing = await processing.read_listing(url)
+    return await prepare_selected_offer(
         listing,
         processing.settings,
         processing.pricing.leasing_vat_rate,
@@ -587,7 +598,46 @@ async def _prepare_choice(
         excluded_sellers=excluded_sellers,
         result_cache=processing.result_cache,
     )
-    return VehicleResult(f"{listing.brand} {listing.model}", OfferDiagnostics(), offer)
+
+
+async def _prepare_preview(
+    store: MailStore,
+    claim: ClaimedMail,
+    processing: MailProcessing,
+    excluded_sellers: frozenset[str],
+    batch: OfferBatch,
+) -> None:
+    """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа."""
+    documents = []
+    prices = []
+    for pick in batch.picks:
+        try:
+            offer = await _prepare_choice(store, claim, processing, excluded_sellers, pick.url)
+        except (OfferPreparationError, QuoteError) as exc:
+            raise NoPreparedOffer(f"Автомобиль №{pick.position + 1}. {exc}") from exc
+        if not offer.calculation or not offer.vehicle:
+            raise NoPreparedOffer("Не удалось подтвердить цену выбранного автомобиля.")
+        documents.append(offer.pdf)
+        prices.append(DraftPrice(
+            vehicle=offer.vehicle, calculation=offer.calculation,
+            listing_city=offer.listing_city, seller_type=offer.seller_type,
+        ))
+    await store.save_preview(claim, batch.model_copy(update={"prices": prices}), documents)
+
+
+def _confirmed_results(batch: OfferBatch, documents: tuple[bytes, ...]) -> list[VehicleResult]:
+    """Восстанавливает подтверждённые предложения без новых запросов и пересчёта цены."""
+    results = []
+    for pick, price, pdf in zip(batch.picks, batch.prices, documents, strict=True):
+        offer = PreparedOffer(
+            pdf=pdf, listing_url=pick.url, vehicle=price.vehicle,
+            price_rub=price.calculation.total_rub,
+            listing_price_rub=price.calculation.listing_price_rub,
+            listing_city=price.listing_city, seller_type=price.seller_type,
+            calculation=price.calculation,
+        )
+        results.append(VehicleResult(price.vehicle, OfferDiagnostics(), offer))
+    return results
 
 
 async def process_message(
@@ -608,6 +658,10 @@ async def process_message(
                 if not await _needs_offer(store, claim, processing):
                     return
                 failure_reason = "Не удалось обработать заявку и подготовить КП."
+                if claim.batch and claim.documents:
+                    confirmed = _confirmed_results(claim.batch, claim.documents)
+                    await _queue_offers(store, mailbox, claim, confirmed)
+                    return
                 excluded_sellers = (
                     frozenset(
                         seller_key(entry.name)
@@ -616,8 +670,14 @@ async def process_message(
                     if processing.seller_exclusions is not None
                     else frozenset()
                 )
+                if claim.batch:
+                    await _prepare_preview(store, claim, processing, excluded_sellers, claim.batch)
+                    return
                 if claim.selected_listing_url:
-                    choice = await _prepare_choice(store, claim, processing, excluded_sellers)
+                    offer = await _prepare_choice(
+                        store, claim, processing, excluded_sellers, claim.selected_listing_url,
+                    )
+                    choice = VehicleResult(offer.vehicle or "Автомобиль", OfferDiagnostics(), offer)
                     failure_reason = "Не удалось подготовить ответ к отправке."
                     await _queue_offers(store, mailbox, claim, [choice])
                     return
@@ -669,7 +729,8 @@ async def process_message(
             log.exception("Mail processing failed")
         await store.finish_message(
             claim,
-            NO_OFFER_STATUS if claim.selected_listing_url else "failed_or_delivery_unknown",
+            NO_OFFER_STATUS if claim.selected_listing_url or claim.batch
+            else "failed_or_delivery_unknown",
             processing_error=failure_reason,
             notification_reason=failure_reason,
         )

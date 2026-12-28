@@ -3,6 +3,7 @@
 import logging
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from app.domain.errors import InvalidListing
 from app.domain.fuel import fuel_alternatives
@@ -182,6 +183,7 @@ class OfferDiagnostics:
 
     _found: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
     _failures: dict[str, str] = field(default_factory=dict)
+    budget_rub: Decimal | None = None
 
     def record_listings(self, name: str, listings: list[CarListing]) -> None:
         """Объединяет выдачи при расширении поиска до фильтрации и проверки карточек."""

@@ -2,12 +2,14 @@
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
 from app.mail.models import MailDecision
+from app.mail.review import ListingPick, OfferBatch, ReviewGroup
 from app.services.offer_progress import OfferStage, ProviderProgress
 
 
@@ -43,6 +45,20 @@ class MailListingChoiceRequest(BaseModel):
     listing_url: str = Field(min_length=1, max_length=4096)
 
 
+class MailPreviewRequest(BaseModel):
+    """Выбранные карточки для расчёта без отправки клиенту."""
+
+    message_id: str = Field(min_length=1, max_length=1000)
+    picks: list[ListingPick] = Field(min_length=1)
+
+
+class MailConfirmRequest(BaseModel):
+    """Подтверждение отправки конкретной версии расчёта."""
+
+    message_id: str = Field(min_length=1, max_length=1000)
+    preview_id: UUID
+
+
 class MailListingChoiceResponse(BaseModel):
     """Подтверждает постановку выбранного объявления в очередь подготовки КП."""
 
@@ -75,6 +91,8 @@ class MailHistoryItem(BaseModel):
     uid: int
     status: str
     processing_error: str | None = None
+    review_groups: list[ReviewGroup] = Field(default_factory=list)
+    manual_preview: OfferBatch | None = None
     processing_stage: OfferStage | None = None
     search_providers: ProviderProgress | None = None
     search_results: dict[str, ProviderSearchResult] | None = None

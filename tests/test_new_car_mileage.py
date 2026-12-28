@@ -10,7 +10,11 @@ from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
-from app.services.leasing_selection import offer_search_attempts, score_listing
+from app.services.leasing_selection import (
+    apply_mileage_default,
+    offer_search_attempts,
+    score_listing,
+)
 from app.services.leasing_workflow import prepare_offer
 
 
@@ -46,7 +50,9 @@ def test_new_condition_accepts_at_most_10000_km(mileage, condition, eligible):
     assert (score_listing(listing, filters) is not None) is eligible
 
 
-@pytest.mark.parametrize(("requested", "limit"), [(0, 0), (15, 15), (20_000, 10_000), (None, 10_000)])
+@pytest.mark.parametrize(
+    ("requested", "limit"), [(0, 0), (15, 15), (20_000, 20_000), (None, 10_000)],
+)
 def test_explicit_tighter_mileage_limit_is_preserved(requested: int | None, limit: int) -> None:
     """Расширение периода, года и цвета не снимает верхнюю границу пробега."""
     filters = CarSearchFilters(
@@ -54,6 +60,19 @@ def test_explicit_tighter_mileage_limit_is_preserved(requested: int | None, limi
     )
     attempts = list(offer_search_attempts(filters))
     assert max(step.max_mileage_km for step in attempts) == limit
+
+
+@pytest.mark.parametrize(
+    "phrase", ["до 60т пробег", "пробег до 60 тыс. км", "с пробегом до 60 000 км"],
+)
+def test_explicit_mileage_from_first_attempt(phrase: str) -> None:
+    """Лимит клиента сохраняется с первой попытки и при изменении года или цвета."""
+    filters = CarSearchFilters(
+        brand="Mercedes-Benz", model="GLE Coupe", year_from=2026, color="black",
+        search_request=phrase,
+    )
+    attempts = list(offer_search_attempts(apply_mileage_default(filters)))
+    assert {attempt.max_mileage_km for attempt in attempts} == {60_000}
 
 
 @pytest.mark.parametrize(

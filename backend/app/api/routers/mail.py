@@ -11,11 +11,13 @@ from app.api.dependencies import require_mail_history, same_origin
 from app.api.schemas.mail import (
     MailCancelRequest,
     MailCancelResponse,
+    MailConfirmRequest,
     MailDecisionRequest,
     MailDecisionResponse,
     MailHistoryResponse,
     MailListingChoiceRequest,
     MailListingChoiceResponse,
+    MailPreviewRequest,
     MailRetryRequest,
     MailRetryResponse,
 )
@@ -64,6 +66,46 @@ async def cancel_request(
     except StateConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return MailCancelResponse()
+
+
+@router.post(
+    "/requests/preview-listings",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(same_origin)],
+)
+async def preview_listings(
+    body: MailPreviewRequest,
+    choices: FromDishka[MailListingChoices],
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+) -> MailListingChoiceResponse:
+    """Запускает подготовку выбранных КП без отправки письма."""
+    try:
+        await choices.preview_listings(body.message_id, body.picks)
+    except EntityNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return MailListingChoiceResponse()
+
+
+@router.post(
+    "/requests/confirm-preview",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(same_origin)],
+)
+async def confirm_preview(
+    body: MailConfirmRequest,
+    choices: FromDishka[MailListingChoices],
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+) -> MailListingChoiceResponse:
+    """Подтверждает версию расчёта для отправки всех вложений одним письмом."""
+    try:
+        await choices.confirm_preview(body.message_id, body.preview_id)
+    except EntityNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return MailListingChoiceResponse()
 
 
 @router.post(

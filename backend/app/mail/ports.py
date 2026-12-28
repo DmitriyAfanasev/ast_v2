@@ -2,8 +2,10 @@
 
 from datetime import date
 from typing import Protocol
+from uuid import UUID
 
 from app.mail.models import MailDecision, MailHistoryPage, MailHistoryStatus, MailRetryResult
+from app.mail.review import ListingPick
 
 
 class MailHistory(Protocol):
@@ -44,6 +46,14 @@ class MailDecisions(Protocol):
 
 class MailListingChoices(Protocol):
     """Принимает выбор объявления из завершённого подбора."""
+
+    async def preview_listings(self, message_id: str, picks: list[ListingPick]) -> None:
+        """Ставит выбранные карточки в очередь подготовки черновика."""
+        ...
+
+    async def confirm_preview(self, message_id: str, preview_id: UUID) -> None:
+        """Разрешает отправить подтверждённый оператором черновик."""
+        ...
 
     async def select_listing(self, message_id: str, url: str) -> None:
         """Ставит в очередь КП только для карточки этой заявки без готового ответа."""

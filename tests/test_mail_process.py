@@ -33,6 +33,7 @@ from app.infra.models import (
 from app.mail import worker
 from app.mail.history import PostgresMailHistory, history
 from app.mail.process import deliver_once, receive_once, search_pool
+from app.mail.review import ListingPick, ReviewGroup, ReviewGroups
 from app.mail.store import MailStore
 from app.services import leasing_workflow
 from app.services.leasing_workflow import PreparedOffer
@@ -189,6 +190,99 @@ async def test_send_reviewed_listing(
             item = (await history(store.session, store.mailbox, None, "UTC", 5, None))["items"][0]
             assert item["status"] == "sent" and item["listing_url"] == second
             assert item["calculation"] and item["calculation"].total_rub > listing.price
+
+
+@pytest.mark.parametrize(("both", "failed"), [(True, False), (False, False), (True, True)])
+async def test_confirm_manual_prices_before_sending(
+    stores: worker.StoreScope,
+    monkeypatch: pytest.MonkeyPatch,
+    both: bool,
+    failed: bool,
+) -> None:
+    """Проверяет выбор по позициям, сохранение цен и отправку только подтверждённых PDF."""
+    first = "https://auto.drom.ru/mercedes-benz/gle_coupe/12345678.html"
+    second = "https://auto.ru/cars/used/sale/porsche/cayenne/123456789-abcdef/"
+    message = IncomingMail(
+        1, "buyer@example.org", "Два автомобиля", "<batch@example.org>",
+        "GLE бюджет до 13 млн с НДС. Cayenne бюджет до 13 млн с НДС",
+    )
+    summary = (
+        "GLE\nПоиск по запросу «GLE»\n\nНайдено карточек: 1.\n"
+        f"• Mercedes, Дром {first} — Бюджет.\n\n"
+        "Cayenne\nПоиск по запросу «Cayenne»\n\nНайдено карточек: 1.\n"
+        f"• Porsche, Авто.ру {second} — Бюджет."
+    )
+    groups = ReviewGroups(groups=[
+        ReviewGroup(name="GLE", urls=[first], budget_rub=Decimal(13_000_000)),
+        ReviewGroup(name="Cayenne", urls=[second], budget_rub=Decimal(12_000_000)),
+    ])
+    picks = [ListingPick(position=1, url=second)]
+    if both:
+        picks.append(ListingPick(position=0, url=first))
+    pdf = COMPANY_DETAILS.read_bytes()
+    calculation = calculate_offer(
+        Decimal(10_900_000), VatStatus.UNKNOWN, Decimal("0.22"), Markup(),
+    )
+    offers = [
+        PreparedOffer(pdf + b"\n%GLE", first, "GLE", calculation=calculation),
+        PreparedOffer(pdf + b"\n%Cayenne", second, "Cayenne", calculation=calculation),
+    ]
+    expected = offers if both else offers[1:]
+    preparation = AsyncMock(
+        side_effect=[offers[0], worker.NoPreparedOffer("Снято с продажи")] if failed else expected,
+    )
+    monkeypatch.setattr(worker, "prepare_selected_offer", preparation)
+    processing = worker.MailProcessing(
+        Settings.model_construct(), OfferPricing.model_construct(), AsyncMock(),
+        read_listing=AsyncMock(),
+    )
+    mailbox = Mock(spec=Mailbox)
+    mailbox.current_validity.return_value = 7
+    async with stores() as store:
+        mailbox.build_reply = Mailbox(MailSettings(store.mailbox, "fake")).build_reply
+        await store.ensure_cursor()
+        await store.initialize_cursor(7, 0)
+        await store.ingest(7, [message])
+        initial = await store.claim_message(7)
+        assert initial
+        await store.set_category(initial, "request")
+        await store.finish_message(
+            initial, "no_offer", processing_error=summary, review_urls=[first, second],
+            groups=None if both else groups,
+        )
+        with pytest.raises(StateConflict):
+            await store.preview_listings(message.message_id, [ListingPick(position=0, url=second)])
+        with pytest.raises(StateConflict):
+            await store.preview_listings(message.message_id, [picks[0], picks[0]])
+        await store.preview_listings(message.message_id, picks)
+    assert await worker.process_next(stores, 7, mailbox, processing)
+    async with stores() as store:
+        assert not await store.due_outgoing()
+        async with store.session.begin():
+            page = await history(store.session, store.mailbox, None, "UTC", 5, None)
+            item = MailHistoryResponse.model_validate(page).items[0]
+            assert item.review_groups[1].budget_rub == (13_000_000 if both else 12_000_000)
+            preview = item.manual_preview
+            if failed:
+                assert preview is None
+                assert "Снято с продажи" in (item.processing_error or "")
+                assert [g.urls for g in item.review_groups] == [[first], [second]]
+                return
+            assert preview and preview.prices[0].calculation.total_rub == 13_696_940
+            assert [p.url for p in preview.picks] == [offer.listing_url for offer in expected]
+        with pytest.raises(StateConflict):
+            await store.confirm_preview(message.message_id, uuid4())
+        await store.confirm_preview(message.message_id, preview.id)
+        with pytest.raises(StateConflict):
+            await store.confirm_preview(message.message_id, preview.id)
+        assert await store.claim_message(7)
+        await store.recover_processing(7)
+    assert await worker.process_next(stores, 7, mailbox, processing)
+    async with stores() as store:
+        await deliver_once(store, mailbox)
+        mailbox.send_prepared.assert_called_once()
+        reply = mailbox.send_prepared.call_args.args[0]
+        assert [p.get_content() for p in reply.iter_attachments()] == [o.pdf for o in expected]
 
 
 async def test_multiple_offers_survive_delivery_restart(

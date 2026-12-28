@@ -66,6 +66,11 @@ _QUALIFIED_VAT = re.compile(
 )
 _BUYER = r"(?:юр(?:идическ\w*|\.?)|физ(?:ическ\w*|\.?))\s*лиц"
 _SERVICE_BUYER = re.compile(rf"\bтрейд[ -]ин\s+для\s+{_BUYER}\w*\b", re.IGNORECASE)
+_VAT_PURCHASE_OPTION = re.compile(
+    r"\b(?:можно|возможно)\s+(?:приобрести|купить|оформить)"
+    r"(?:[^\w]{1,24}за\s+наличные)?[^\w]{1,24}с\s+(?:полным\s+)?ндс\b",
+    re.IGNORECASE,
+)
 _CONDITIONAL_LISTED_PRICE = re.compile(
     rf"\b{_PRICE}[^.!?\n]{{0,100}}\b(?:сформирован[аы]?|действу\w*|актуальн\w*)"
     r"\s+(?:только\s+)?(?:при\s+(?!любом\b)|для\s+)",
@@ -135,7 +140,7 @@ def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[Va
     if status == VatStatus.INCLUDED and re.search(r"\bбез\s+ндс\b", text, re.IGNORECASE):
         return VatStatus.UNKNOWN, ""
     if status == VatStatus.EXCLUDED and re.search(
-        r"\bс\s+(?:полным\s+)?ндс\b", text, re.IGNORECASE
+        r"\bс\s+(?:полным\s+)?ндс\b", _VAT_PURCHASE_OPTION.sub("", text), re.IGNORECASE,
     ):
         return VatStatus.UNKNOWN, ""
     return status, source[match.start() : match.end()]
@@ -156,8 +161,25 @@ USED_CAR_MAX_MILEAGE_KM = 10_000
 PREVIOUS_PRODUCTION_YEARS = 2
 
 
+def explicit_mileage_limit(text: str) -> int | None:
+    """Читает однозначный предел пробега в километрах из фрагмента одной машины."""
+    amount = r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})?|\d{4,7})\s*(тыс(?:яч[аи]?)?|т)?\.?"
+    limits = set()
+    for pattern in (
+        rf"\bпробег\w*\s*[:—-]?\s*до\s*{amount}(?:\s*км)?(?!\w)",
+        rf"\bдо\s*{amount}\s*(?:км\s*)?пробег\w*\b",
+    ):
+        for match in re.finditer(pattern, text, re.I):
+            number = int("".join(match[1].split()))
+            limits.add(number * 1000 if match[2] else number)
+    return limits.pop() if len(limits) == 1 else None
+
+
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
     """Подставляет пробег по умолчанию с учётом требования нового автомобиля."""
+    explicit = explicit_mileage_limit(filters.search_request)
+    if explicit is not None:
+        return filters.model_copy(update={"max_mileage_km": explicit})
     if (
         filters.max_mileage_km in (None, 0)
         and re.search(r"\bбез\s+пробега\b", filters.search_request, re.I)
@@ -183,7 +205,14 @@ def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilter
 def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
     """Расширяет пробег, затем снимает пожелания до смены года выпуска."""
     maximum = filters.max_mileage_km
-    if filters.vehicle_condition == "used":
+    if filters.vehicle_condition == "used" or (
+        filters.vehicle_condition is None
+        and maximum is not None
+        and (
+            maximum > NEW_CAR_MAX_MILEAGE_KM
+            or explicit_mileage_limit(filters.search_request) is not None
+        )
+    ):
         limit = maximum if maximum is not None else USED_CAR_MAX_MILEAGE_KM
         initial = limit
     else:
@@ -273,7 +302,8 @@ def listing_vat(listing: CarListing) -> VatStatus:
     if price_status == VatStatus.INCLUDED:
         return VatStatus.UNKNOWN if label_excluded else price_status
     if price_status == VatStatus.EXCLUDED:
-        return VatStatus.UNKNOWN if label_included else price_status
+        # Метка «Продажа с НДС» подтверждает возможность покупки, а не состав цены.
+        return price_status
     # A qualifying or conflicting statement must not be overridden by a badge.
     if re.search(r"\bндс\b", text.translate(_VAT_LETTERS), re.IGNORECASE):
         return VatStatus.UNKNOWN

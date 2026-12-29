@@ -235,6 +235,12 @@ def generation_labels(listing: CarListing) -> list[str]:
     attributes = listing.extra.get("attributes")
     if isinstance(attributes, dict):
         if listing.source == "avito" and isinstance(number := attributes.get("Поколение"), str):
+            if (
+                listing.brand == "Toyota"
+                and listing.model == "Land Cruiser Prado"
+                and re.match(r"^250(?:\s*\(|$)", number.strip())
+            ):
+                labels.append("J250")
             if re.fullmatch(r"[1-9]\d?", number.strip()):
                 labels.append(f"{number} поколение")
         labels.extend(

@@ -193,7 +193,8 @@ async def _load_group(
     for start in range(0, len(listings), MAX_DETAIL_CANDIDATES):
         batch = listings[start:start + MAX_DETAIL_CANDIDATES]
         try:
-            async with limit, asyncio.timeout(270):
+            # До 260 секунд на Omkar и две прямые проверки по 30 секунд.
+            async with limit, asyncio.timeout(330):
                 details = await provider.get_listings([car.external_id for car in batch])
         except (ProviderUnavailable, TimeoutError) as exc:
             log.warning(

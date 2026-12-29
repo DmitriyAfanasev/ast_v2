@@ -11,8 +11,8 @@ import pytest
 from app.core.config import Settings
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.markup import Markup
-from app.domain.schemas import CarSearchFilters
-from app.providers.apify_avito import ApifyAvito
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.providers.apify_avito import ApifyAvito, ApifySearchProvider
 from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
 from app.providers.registry import get_provider, request_providers
 from app.services.leasing_selection import VatStatus
@@ -280,6 +280,122 @@ async def test_unconfirmed_card_cannot_supply_price(field: str, value: str | boo
             await provider.get_listing("100001")
 
 
+@pytest.mark.parametrize("reason", ["missing", "no_address", "no_stock", "partial", "no_photos"])
+async def test_only_incomplete_cards_are_opened_directly(reason: str) -> None:
+    """Дочитывает одну ссылку, сохраняя отказы по цене и статусу из того же ответа."""
+    settings = Settings(apify_token=SecretStr("offline-test"))
+    opened: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Отдаёт полную, неполную, закрытую и условно оценённую карточки."""
+        if "dami_studio" in request.url.path:
+            return httpx.Response(200, json=[_ad(i) for i in range(100001, 100005)])
+        rows = [
+            _detail(100001),
+            {**_detail(100003), "is_closed": True},
+            {**_detail(100004), "price_text": "от 10 500 000 ₽"},
+        ]
+        if reason != "missing":
+            changes: dict[str, dict[str, str | bool]] = {
+                "no_address": {"address": ""},
+                "no_stock": {"description": "Уточняйте у менеджера"},
+                "partial": {"has_full_details": False},
+                "no_photos": {"image_urls": ""},
+            }
+            rows.append({**_detail(100002), **changes[reason]})
+        return httpx.Response(200, json=rows)
+
+    async def direct(url: str) -> CarListing:
+        """Возвращает цену непосредственно с Авито, отличную от цены поиска."""
+        opened.append(url)
+        return CarListing(
+            source="avito",
+            external_id="100002",
+            source_url=url,
+            brand="Toyota",
+            model="Land Cruiser Prado",
+            year=2026,
+            price=Decimal(10_800_000),
+            currency="RUB",
+            country="RU",
+            description_original="Автомобиль в наличии",
+            extra={"avito_listing_address": "Москва"},
+        )
+
+    async with httpx.AsyncClient(
+        base_url=str(settings.apify_api_url),
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        provider = ApifySearchProvider(ApifyAvito(settings, client), direct)
+        filters = CarSearchFilters(
+            brand="Toyota",
+            model="Land Cruiser Prado",
+            search_in_stock=True,
+        )
+        cars = await provider.search(filters)
+        details = await provider.get_listings([car.external_id for car in cars])
+        assert opened == [_URL + "100002"]
+        first, second = details["100001"], details["100002"]
+        assert isinstance(first, CarListing) and first.price == 10_500_000
+        assert isinstance(second, CarListing) and second.price == 10_800_000
+        assert isinstance(details["100003"], ListingExcluded)
+        assert isinstance(details["100004"], ListingExcluded)
+
+
+async def test_failed_omkar_checks_direct_identity_and_limits_reads() -> None:
+    """При сбое Omkar отбрасывает подмену, пропуски наличия и не открывает всю выдачу."""
+    settings = Settings(apify_token=SecretStr("offline-test"))
+    opened: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Возвращает найденные машины с одной явной отметкой наличия в конце."""
+        if "dami_studio" in request.url.path:
+            rows = [_ad(i) for i in range(100001, 100017)]
+            return httpx.Response(200, json=[*rows[:-1], {**rows[-1], "badges": ["В наличии"]}])
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    async def direct(url: str) -> CarListing:
+        """Имитирует подмену ссылки и отсутствие подтверждения наличия."""
+        key = url.rsplit("_", 1)[1]
+        opened.append(key)
+        return CarListing(
+            source="avito",
+            external_id=key,
+            source_url=_URL + "199999" if key == "100001" else url,
+            brand="Toyota",
+            model="Land Cruiser Prado",
+            year=2026,
+            price=Decimal(10_600_000),
+            currency="RUB",
+            country="RU",
+            description_original="" if key == "100002" else "Автомобиль в наличии",
+            extra={"avito_listing_address": "Москва"},
+        )
+
+    async with httpx.AsyncClient(
+        base_url=str(settings.apify_api_url),
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        provider = ApifySearchProvider(ApifyAvito(settings, client), direct)
+        filters = CarSearchFilters(
+            brand="Toyota",
+            model="Land Cruiser Prado",
+            search_in_stock=True,
+            sort_by_price=True,
+        )
+        cars = await provider.search(filters)
+        ids = [car.external_id for car in cars]
+        assert len(ids) == 15 and "100016" in ids
+        details = await provider.get_listings(ids)
+        assert isinstance(details["100001"], ListingExcluded)
+        assert isinstance(details["100002"], ListingExcluded)
+        assert "100003" not in details
+        fresh = await provider.get_listings(["100003", "100004"])
+        assert isinstance(fresh["100003"], CarListing)
+        assert not await provider.get_listings(ids)
+        assert len(opened) == 4
+
+
 @pytest.mark.usefixtures("offline_engine_catalog")
 async def test_mail_offer_rechecks_price(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проводит разобранную заявку до КП с новой ценой без браузера и внешнего анализа."""
@@ -288,9 +404,17 @@ async def test_mail_offer_rechecks_price(monkeypatch: pytest.MonkeyPatch) -> Non
     def respond(request: httpx.Request) -> httpx.Response:
         """Подставляет изменение цены при повторном открытии той же карточки."""
         if "dami_studio" in request.url.path:
+            payload = json.loads(request.content)
+            assert payload["query"] == "Toyota Land Cruiser Prado"
+            fuel = "Бензин" if payload["sort"] == "cheapest" else "Бензин, Гибрид"
+            assert payload["avitoFilters"] == [
+                "Год выпуска: 2026-2026",
+                f"Тип двигателя: {fuel}",
+            ]
             return httpx.Response(200, json=[_ad(100001)])
         price = next(prices)
         row = {**_detail(100001), "price": price, "price_text": f"{price} ₽"}
+        row["specs"] = f'{row["specs"]} | Поколение: 250 (2023—2026)'
         return httpx.Response(200, json=[row])
 
     monkeypatch.setattr(
@@ -314,6 +438,7 @@ async def test_mail_offer_rechecks_price(monkeypatch: pytest.MonkeyPatch) -> Non
         year_to=2026,
         fuel_type="petrol",
         vehicle_condition="new",
+        search_request="Toyota Land Cruiser Prado 250 Series, 2026, новый, бензин",
         city="Москва",
     )
     async with httpx.AsyncClient(

@@ -26,7 +26,9 @@ def get_provider(
     """Возвращает провайдера по каноническому имени площадки."""
     name = PROVIDER_ALIASES.get(name, name)
     if name == "avito":
-        return ApifySearchProvider(apify) if apify else AvitoSearchProvider(avito)
+        if apify:
+            return ApifySearchProvider(apify, avito.get_listing_by_url if avito else None)
+        return AvitoSearchProvider(avito)
     if name == "avtonika":
         return AvtonikaProvider(avito.get_listing_by_url if avito else None)
     providers: dict[str, type[Provider]] = {

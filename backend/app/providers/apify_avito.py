@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
@@ -12,8 +13,9 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 
 from app.core.config import Settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters, ListingExcluded
-from app.domain.listing_data import LISTING_IN_STOCK_FIELD
-from app.domain.location import normalize_city, requested_cities
+from app.domain.fuel import allows_petrol_hybrids
+from app.domain.listing_data import LISTING_IN_STOCK_FIELD, is_out_of_stock
+from app.domain.location import AVITO_ADDRESS_FIELD, normalize_city, requested_cities
 from app.domain.publication import (
     is_recent_publication,
     parse_publication_date,
@@ -24,12 +26,19 @@ from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.parsers.avito import search_identity, validate_listing_url
 from app.parsers.base import extract_vehicle_facts, mask_contacts
 from app.providers.avito_catalog import avito_listing_model, avito_search_text
-from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected, matches
+from app.providers.base import (
+    ProviderAccessRestricted,
+    ProviderRequestRejected,
+    ProviderUnavailable,
+    matches,
+)
 from app.providers.model_identity import resolve_catalog_model
-from app.providers.omkar_avito import OmkarInput, parse_details
+from app.providers.omkar_avito import IncompleteCard, OmkarInput, avito_stock, parse_details
 from app.providers.search_variants import search_e_class_variants
 
 log = logging.getLogger(__name__)
+type ReadCard = Callable[[str], Awaitable[CarListing]]
+_DIRECT_LIMIT = 4
 _ROUTE = "actors/dami_studio~avito-listings-scraper/run-sync-get-dataset-items"
 _ROWS = TypeAdapter(list[JsonValue])
 # В общероссийской выдаче Авито встречаются и карточки из соседних стран.
@@ -59,6 +68,7 @@ class SearchInput(BaseModel):
     minPrice: int | None
     maxPrice: int | None
     postedWithinDays: int | None
+    avitoFilters: list[str] | None = None
 
 
 class DamiAd(BaseModel):
@@ -76,6 +86,7 @@ class DamiAd(BaseModel):
     description: str | None = None
     sellerName: str | None = None
     sellerType: str | None = None
+    isReserved: bool | None = None
     badges: list[str] | None = None
 
 
@@ -99,16 +110,22 @@ def _listing(ad: DamiAd) -> CarListing:
     description = mask_contacts(ad.description or "")
     labels = " ".join(ad.badges or [])
     extra: dict[str, JsonValue] = {
-        SELLER_NAME_FIELD: mask_contacts(ad.sellerName or "") if ad.sellerType == "company" else "",
+        SELLER_NAME_FIELD: (
+            mask_contacts(ad.sellerName or "") if ad.sellerType == "company" else ""
+        ),
         "apify_price": str(ad.price),
         "apify_price_text": displayed,
     }
-    if re.search(r"\b(?:под заказ|на заказ|в пути|нет в наличии)\b", labels, re.I) or re.search(
+    if ad.isReserved or re.search(
+        r"\b(?:под заказ|на заказ|в пути|нет в наличии)\b", labels, re.I,
+    ) or re.search(
         r"\b(?:только под заказ|автомобиль (?:доступен под заказ|в пути)|нет в наличии)\b",
         description,
         re.I,
     ):
         extra[LISTING_IN_STOCK_FIELD] = False
+    elif "В наличии" in (ad.badges or []):
+        extra["apify_stock_badge"] = True
     car = CarListing.model_validate(
         {
             **facts,
@@ -160,6 +177,7 @@ class ApifyBudget:
 
     searches: dict[str, list[CarListing] | None] = field(default_factory=dict)
     details: int = 0
+    direct: int = 0
 
 
 @dataclass(frozen=True)
@@ -201,14 +219,65 @@ class ApifyAvito:
         return response.content
 
 
+def _search_query(filters: CarSearchFilters) -> str:
+    """Оставляет индекс поколения Prado для сверки с характеристиками карточки."""
+    query = avito_search_text(filters)
+    if re.fullmatch(r"Toyota Land Cruiser Prado (?:250 Series|J250|V)", query, re.I):
+        query = "Toyota Land Cruiser Prado"
+    return query
+
+
+def _avito_filters(filters: CarSearchFilters, *, include_hybrids: bool) -> list[str] | None:
+    """Передаёт год и тип двигателя в форму Авито до сортировки и ограничения выдачи."""
+    fields = []
+    if filters.year_from and filters.year_to:
+        fields.append(f"Год выпуска: {filters.year_from}-{filters.year_to}")
+    if filters.fuel_type == "petrol":
+        fuel = "Бензин, Гибрид" if include_hybrids else "Бензин"
+        fields.append(f"Тип двигателя: {fuel}")
+    elif filters.fuel_type == "diesel":
+        fields.append("Тип двигателя: Дизель")
+    return fields or None
+
+
+def _verified_direct(fresh: CarListing, ad: CarListing, require_stock: bool) -> CarListing:
+    """Проверяет полную карточку без подстановки цены и наличия из выдачи."""
+    url = validate_listing_url(fresh.source_url or "")
+    if (
+        fresh.source != "avito"
+        or fresh.external_id != ad.external_id
+        or url.rsplit("_", 1)[-1] != ad.external_id
+        or (ad.year and fresh.year != ad.year)
+    ):
+        raise ListingExcluded("Карточка Авито не соответствует объявлению.")
+    if fresh.price <= 0 or fresh.currency != "RUB" or not fresh.extra.get(AVITO_ADDRESS_FIELD):
+        raise ListingExcluded("Авито не подтвердило цену или адрес.")
+    attrs = fresh.extra.get("attributes")
+    labels = str(attrs.get("Наличие", "")) if isinstance(attrs, dict) else ""
+    stock = avito_stock(fresh.description_original, labels)
+    if is_out_of_stock(fresh) or stock is False:
+        raise ListingExcluded("Автомобиль недоступен из наличия.")
+    if require_stock and stock is None and fresh.extra.get(LISTING_IN_STOCK_FIELD) is not True:
+        raise ListingExcluded("Наличие автомобиля на Авито не подтверждено.")
+    extra = fresh.extra.copy()
+    if stock is True:
+        extra[LISTING_IN_STOCK_FIELD] = True
+    if not extra.get(SELLER_NAME_FIELD) and ad.extra.get(SELLER_NAME_FIELD):
+        extra[SELLER_NAME_FIELD] = ad.extra[SELLER_NAME_FIELD]
+    return fresh.model_copy(
+        update={"extra": extra, "published_at": fresh.published_at or ad.published_at},
+    )
+
+
 class ApifySearchProvider:
-    """Ищет через Dami, проверяет карточки через Omkar без доступа к браузеру."""
+    """Ищет через Dami и дочитывает неполные карточки Omkar по ссылкам Авито."""
 
     name = "avito"
 
-    def __init__(self, api: ApifyAvito) -> None:
+    def __init__(self, api: ApifyAvito, read_card: ReadCard | None = None) -> None:
         """Заводит индекс только для объявлений этого этапа поиска."""
         self.api = api
+        self.read_card = read_card
         self.budget = ApifyBudget()
         self._ads: dict[str, CarListing] = {}
         self._require_stock = False
@@ -239,7 +308,8 @@ class ApifySearchProvider:
         """Собирает дешёвые и свежие объявления, повторно применяет локальные фильтры."""
         cities = requested_cities(filters.city)
         cheap = SearchInput(
-            query=avito_search_text(filters),
+            query=_search_query(filters),
+            avitoFilters=_avito_filters(filters, include_hybrids=False),
             region=cities or None,
             localOnly=bool(cities),
             sort="cheapest",
@@ -248,7 +318,15 @@ class ApifySearchProvider:
             maxPrice=int(filters.price_max) if filters.price_max is not None else None,
             postedWithinDays=filters.search_recent_days,
         )
-        newest = cheap.model_copy(update={"sort": "newest", "maxItems": min(filters.limit, 20)})
+        newest = cheap.model_copy(
+            update={
+                "sort": "newest",
+                "maxItems": min(filters.limit, 20),
+                "avitoFilters": _avito_filters(
+                    filters, include_hybrids=allows_petrol_hybrids(filters),
+                ),
+            },
+        )
         pages = await asyncio.gather(self._page(cheap), self._page(newest), return_exceptions=True)
         found: dict[str, CarListing] = {}
         failure = None
@@ -288,7 +366,13 @@ class ApifySearchProvider:
             found.sort(key=lambda car: car.price)
         else:
             found.sort(key=lambda car: publication_sort_key(car.published_at))
-        selected = found[: min(filters.limit, 15)]
+        limit = min(filters.limit, 15)
+        if filters.search_in_stock and len(found) > limit:
+            # Метка помогает выбрать ссылки для проверки, но не подтверждает наличие для КП.
+            ranked = sorted(found, key=lambda car: not car.extra.get("apify_stock_badge"))
+            ids = {car.external_id for car in ranked[:limit]}
+            found = [car for car in found if car.external_id in ids]
+        selected = found[:limit]
         self._ads.update({car.external_id: car for car in selected})
         self._require_stock = filters.search_in_stock
         return selected
@@ -304,13 +388,49 @@ class ApifySearchProvider:
             raise ProviderAccessRestricted("Достигнут лимит проверок Omkar для заявки")
         payload = OmkarInput(startUrls=[ad.source_url for ad in ads.values() if ad.source_url])
         self.budget.details += 1
-        data = await self.api.run(payload)
-        results = parse_details(data, ads, self._require_stock)
+        try:
+            data = await self.api.run(payload)
+            results = parse_details(data, ads, self._require_stock)
+        except ProviderUnavailable as exc:
+            if self.read_card is None:
+                raise
+            log.warning("Omkar Avito unavailable error=%s", type(exc).__name__)
+            results = {}
         log.info(
             "Omkar Avito requested=%d received=%d runs=%d",
             len(ads), len(results), self.budget.details,
         )
+        if self.read_card is not None:
+            await self._complete(ads, results)
         return results
+
+    async def _complete(
+        self,
+        ads: dict[str, CarListing],
+        results: dict[str, CarListing | ListingExcluded],
+    ) -> None:
+        """Открывает только недостающие карточки по проверенным ссылкам текущей выдачи."""
+        # Оставляем половину лимита для повторной проверки цены перед КП.
+        limit = min(_DIRECT_LIMIT, self.budget.direct + _DIRECT_LIMIT // 2)
+        for key, ad in ads.items():
+            result = results.get(key)
+            if isinstance(result, ListingExcluded) and not isinstance(result, IncompleteCard):
+                continue
+            if isinstance(result, CarListing) and result.photos and result.equipment:
+                continue
+            if self.budget.direct >= limit or self.read_card is None:
+                break
+            if not ad.source_url or is_out_of_stock(ad):
+                continue
+            self.budget.direct += 1
+            try:
+                fresh = await self.read_card(ad.source_url)
+                results[key] = _verified_direct(fresh, ad, self._require_stock)
+            except ListingExcluded as exc:
+                results[key] = exc
+            except (InvalidListing, ProviderUnavailable, TimeoutError) as exc:
+                log.warning("Avito direct id=%s error=%s", key, type(exc).__name__)
+                results.pop(key, None)
 
     async def get_listing(self, listing_id: str) -> CarListing:
         """Перепроверяет один автомобиль без кеша предыдущей цены."""

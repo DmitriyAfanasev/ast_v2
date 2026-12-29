@@ -40,6 +40,10 @@ class OmkarInput(BaseModel):
     monitoring: Literal["off"] = "off"
 
 
+class IncompleteCard(ListingExcluded):
+    """Позволяет дочитать данные по ссылке, если нет явного основания для отсева."""
+
+
 class OmkarAd(BaseModel):
     """Описывает данные, необходимые для подтверждения цены и идентичности машины."""
 
@@ -61,12 +65,12 @@ class OmkarAd(BaseModel):
     condition: str | None = None
     description: str | None = None
     city: str | None = None
-    address: str
+    address: str | None = None
     seller_type: str | None = None
     seller_is_company: bool | None = None
     seller_name: str | None = None
     listed_at: str | None = None
-    specs: str = Field(min_length=1)
+    specs: str | None = None
     equipment: str | None = None
     image_urls: str | None = None
     badges: str | None = None
@@ -97,10 +101,9 @@ def _options(groups: dict[str, str], description: str) -> list[str]:
     return list(dict.fromkeys([*options, *avito_description_equipment(description)]))
 
 
-def _stock(ad: OmkarAd, attributes: dict[str, str]) -> bool | None:
+def avito_stock(description: str | None, labels: str) -> bool | None:
     """Отличает наличие машины от рекламы доставки других машин в конце описания."""
-    labels = " ".join((ad.badges or "", ad.labels or "", attributes.get("Наличие", "")))
-    text = (ad.description or "").casefold().translate(_LETTERS)
+    text = (description or "").casefold().translate(_LETTERS).replace("\xa0", " ")
     negative = (
         r"\b(?:нет в наличии|не в наличии|в наличии (?:нет|отсутствует)|в пути|"
         r"(?:под|на) заказ|продан[ао]?)\b"
@@ -132,10 +135,6 @@ def _check(ad: OmkarAd, car: CarListing, attributes: dict[str, str]) -> None:
         raise InvalidListing("Подменён идентификатор Авито")
     if not ad.is_active or ad.is_closed or ad.is_reserved:
         raise ListingExcluded("Объявление закрыто или автомобиль забронирован.")
-    if not ad.address.strip():
-        raise ListingExcluded("Не удалось подтвердить адрес автомобиля в карточке Авито.")
-    if not ad.has_full_details:
-        raise InvalidListing("Нет полной карточки Авито")
     now = datetime.now(UTC)
     if not now - timedelta(minutes=10) <= ad.scraped_at <= now + timedelta(minutes=1):
         raise InvalidListing("Проверка цены Авито устарела")
@@ -156,9 +155,14 @@ def _detail(ad: OmkarAd, car: CarListing, require_stock: bool) -> CarListing:
     """Строит полную карточку из нового ответа, сохраняя дату публикации из поиска."""
     attrs = _groups(ad.specs)
     _check(ad, car, attrs)
-    stock = _stock(ad, attrs)
-    if stock is False or (require_stock and stock is not True):
-        raise ListingExcluded("Наличие автомобиля на Авито не подтверждено.")
+    labels = " ".join((ad.badges or "", ad.labels or "", attrs.get("Наличие", "")))
+    stock = avito_stock(ad.description, labels)
+    if stock is False:
+        raise ListingExcluded("Автомобиль недоступен из наличия.")
+    if require_stock and stock is None:
+        raise IncompleteCard("Наличие автомобиля на Авито не подтверждено.")
+    if not ad.has_full_details or not attrs or not ad.address or not ad.address.strip():
+        raise IncompleteCard("Нет полной карточки с адресом Авито.")
     if "Тип кузова" in attrs:
         attrs["Кузов"] = attrs["Тип кузова"]
     groups = _groups(ad.equipment)
@@ -243,5 +247,7 @@ def parse_details(
             except ListingExcluded as exc:
                 results[ad.listing_id] = exc
         except (InvalidListing, ValidationError) as exc:
+            if isinstance(row, dict) and (key := str(row.get("listing_id"))) in ads:
+                results[key] = ListingExcluded("Некорректная карточка Авито.")
             log.warning("Omkar Avito rejected row error=%s", type(exc).__name__)
     return results

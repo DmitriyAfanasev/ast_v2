@@ -1,0 +1,6 @@
+services:
+  leasing:
+    environment:
+      ENABLED_PROVIDERS: codex,avito
+      AVITO_MAIL_SEARCH: apify
+      APIFY_TOKEN: ${APIFY_TOKEN:?Укажите APIFY_TOKEN для поиска Авито через Apify}

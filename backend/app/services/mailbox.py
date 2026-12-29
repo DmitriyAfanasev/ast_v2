@@ -18,6 +18,7 @@ from urllib.parse import unquote
 from bs4 import BeautifulSoup
 
 from app.core.config import Settings
+from app.domain.followups import FollowupThread
 
 _ADDRESS_HEADERS = ("From", "Reply-To", "To", "Cc", "Resent-From", "Resent-To", "Resent-Cc")
 _EMAIL = re.compile(
@@ -59,24 +60,6 @@ class IncomingMail:
     delivery_failure: bool = False
     unsafe_followup: bool = False
     direct_recipients: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class FollowupThread:
-    """Идентификаторы исходной заявки и подтверждённых исходящих в одной ветке."""
-
-    uid: int
-    validity: int
-    request_id: str
-    offer_id: str
-    first_id: str | None
-    recipient: str
-    subject: str
-
-    @property
-    def chain(self) -> tuple[str, ...]:
-        """Перечисляет письма от заявки до последнего подтверждённого касания."""
-        return (self.request_id, self.offer_id) + ((self.first_id,) if self.first_id else ())
 
 
 def internal_date(parts: list) -> datetime | None:

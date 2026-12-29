@@ -10,8 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.models import MailFeedback, MailMessage, MailPendingSentCopy
-from app.mail.followups import send_followups
-from app.mail.store import MailStore
+from app.mail.followups import FollowupSender
 from app.services.mailbox import IncomingMail, Mailbox, RetryableSendError
 
 log = logging.getLogger(__name__)
@@ -45,7 +44,7 @@ async def send_feedback(
     session: AsyncSession,
     mailbox: Mailbox,
     address: str,
-    store: MailStore | None = None,
+    followups: FollowupSender | None = None,
 ) -> None:
     """Разрешает звонки и проверяет очередь касаний после сверки IMAP."""
     async with session.begin():
@@ -58,8 +57,8 @@ async def send_feedback(
             )
             .values(state="call_ready", updated_at=func.now()),
         )
-    if store is not None:
-        await send_followups(store, mailbox)
+    if followups is not None:
+        await followups.run()
     while True:
         async with session.begin():
             row = (

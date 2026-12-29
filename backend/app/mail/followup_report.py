@@ -8,9 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from app.domain.followups import SAMARA, FollowupPolicy
+from app.domain.followups import OPEN_FEEDBACK_STATES, SAMARA, FollowupPolicy
 from app.infra.models import MailFeedback, MailMessage
-from app.mail.followups import OPEN
 
 LABELS = (
     "КП отправлено",
@@ -100,7 +99,7 @@ async def followup_report(
                 events.append((when, key, label, ""))
         if (
             status == "sent"
-            and feedback.state in OPEN
+            and feedback.state in OPEN_FEEDBACK_STATES
             and not feedback.response_id
             and feedback.stop_reason in (None, "review", "mismatch")
         ):

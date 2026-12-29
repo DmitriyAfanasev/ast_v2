@@ -16,14 +16,16 @@ from app.api.schemas.mail import MailHistoryResponse
 from app.core.config import OfferPricing, Settings
 from app.documents.pdf import COMPANY_DETAILS
 from app.domain.errors import StateConflict
-from app.domain.followups import SAMARA, FollowupPolicy
+from app.domain.followups import SAMARA, FollowupCandidate, FollowupIssue, FollowupPolicy
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.markup import Markup
 from app.domain.offer_calculation import VatStatus, calculate_offer
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType
 from app.infra.database import create_engine
+from app.infra.followup_mailbox import ImapFollowupMailbox
 from app.infra.listings import DirectListingProcessor
+from app.infra.mail_followups import PostgresFollowups
 from app.infra.models import (
     MailCursor,
     MailFeedback,
@@ -33,8 +35,9 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.mail import worker
-from app.mail.followups import send_followups
+from app.mail.followups import FollowupSender
 from app.mail.history import PostgresMailHistory, history
+from app.mail.ports import FollowupMailbox, PreparedFollowup
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.review import ListingPick, ReviewGroup, ReviewGroups
 from app.mail.store import MailStore
@@ -77,8 +80,12 @@ async def stores() -> AsyncIterator[worker.StoreScope]:
         await engine.dispose()
 
 
-async def test_followup_reservation_survives_worker_loss(stores: worker.StoreScope) -> None:
-    """Два соединения и перезапуск после потери подтверждения не повторяют передачу SMTP."""
+@pytest.mark.parametrize("reply_during_check", [False, True])
+async def test_followup_reservation_survives_worker_loss(
+    stores: worker.StoreScope,
+    reply_during_check: bool,
+) -> None:
+    """Два воркера учитывают ответ за время сверки и не повторяют неподтверждённую отправку."""
     now = datetime(2026, 12, 29, 17, tzinfo=SAMARA)
     request = IncomingMail(1, "buyer@example.org", "Camry", "<start@example.org>", "Toyota")
     mailbox = Mock(spec=Mailbox)
@@ -101,15 +108,41 @@ async def test_followup_reservation_survives_worker_loss(stores: worker.StoreSco
             assert row
             row.sent_at = now - timedelta(hours=1)
 
+    transport = ImapFollowupMailbox(mailbox)
+
+    async def prepare_with_reply(
+        item: FollowupCandidate,
+        text: str,
+    ) -> PreparedFollowup | FollowupIssue:
+        """Фиксирует ответ отдельной сессией между проверкой IMAP и резервированием."""
+        prepared = await transport.prepare(item, text)
+        async with stores() as inbox:
+            inbox.followups = policy
+            reply = IncomingMail(
+                2,
+                request.sender,
+                "Re: Camry",
+                "<reply@example.org>",
+                "Спасибо",
+                references="<sent@example.org>",
+                received_at=now,
+            )
+            await inbox.ingest(7, [reply])
+        return prepared
+
+    channel: FollowupMailbox = transport
+    if reply_during_check:
+        channel = Mock(spec=FollowupMailbox, prepare=prepare_with_reply)
+
     async def run_once() -> None:
         """Открывает новую сессию так же, как при перезапуске воркера."""
         async with stores() as store:
             store.followups = policy
-            await send_followups(store, mailbox, now)
+            await FollowupSender(PostgresFollowups(store), channel).run(now)
 
     await asyncio.gather(run_once(), run_once())
     await run_once()
-    assert mailbox.send_prepared.call_count == 1
+    assert mailbox.send_prepared.call_count == (0 if reply_during_check else 1)
 
 
 async def test_cancel_reviewed_listing(stores: worker.StoreScope) -> None:

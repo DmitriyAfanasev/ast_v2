@@ -10,15 +10,16 @@ from uuid import uuid4
 
 import pytest
 from app.cli.mail_followup import set_action
-from app.domain.followups import SAMARA, FollowupPolicy
+from app.domain.followups import SAMARA, FollowupPolicy, FollowupThread
+from app.infra.followup_mailbox import ImapFollowupMailbox
+from app.infra.mail_followups import PostgresFollowups
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
 from app.mail.feedback import send_feedback
 from app.mail.followup_report import followup_report
-from app.mail.followups import send_followups
+from app.mail.followups import FollowupSender
 from app.mail.store import MailStore
 from app.mail.worker import send_queued_replies
 from app.services.mailbox import (
-    FollowupThread,
     ImapReadError,
     IncomingMail,
     Mailbox,
@@ -149,12 +150,15 @@ async def sent_offer(queued: MailStore) -> Mock:
 
 async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock) -> None:
     """Новый экземпляр воркера соблюдает расписание и общий лимит, исключает скрытые копии."""
-    await send_followups(queued, sent_offer, FRIDAY - timedelta(seconds=1))
+    mailbox = ImapFollowupMailbox(sent_offer)
+    sender = FollowupSender(PostgresFollowups(queued), mailbox)
+    await sender.run(FRIDAY - timedelta(seconds=1))
     sent_offer.send_prepared.assert_not_called()
-    await send_followups(queued, sent_offer, FRIDAY)
+    await sender.run(FRIDAY)
     restarted = MailStore(queued.session, queued.mailbox, followups=queued.followups)
+    sender = FollowupSender(PostgresFollowups(restarted), mailbox)
     for now in (FRIDAY, FRIDAY + timedelta(days=1), MONDAY, MONDAY + timedelta(days=1)):
-        await send_followups(restarted, sent_offer, now)
+        await sender.run(now)
     first, second = [call.args[0] for call in sent_offer.send_prepared.call_args_list]
     assert first["In-Reply-To"] == REPLY
     assert second["In-Reply-To"] == first["Message-ID"]
@@ -182,7 +186,8 @@ async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock)
 )
 async def test_stop_after_first(queued: MailStore, sent_offer: Mock, event: str) -> None:
     """Ответ, недоставка или решение менеджера исключают второе касание навсегда."""
-    await send_followups(queued, sent_offer, FRIDAY)
+    sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
+    await sender.run(FRIDAY)
     if event in ("answer", "bounce", "unthreaded"):
         first = sent_offer.send_prepared.call_args.args[0]
         reply = IncomingMail(
@@ -200,7 +205,7 @@ async def test_stop_after_first(queued: MailStore, sent_offer: Mock, event: str)
         await queued.ingest(VALIDITY, [reply])
     else:
         await set_action(queued, VALIDITY, 1, event)
-    await send_followups(queued, sent_offer, MONDAY)
+    await sender.run(MONDAY)
     assert sent_offer.send_prepared.call_count == 1
     async with queued.session.begin():
         report = "".join(
@@ -233,9 +238,10 @@ async def test_followup_transport_failure(
         sent_offer.verified_sent_thread.return_value = False
     else:
         sent_offer.verified_request.return_value = False
-    await send_followups(queued, sent_offer, FRIDAY)
+    sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
+    await sender.run(FRIDAY)
     sent_offer.send_prepared.side_effect = None
-    await send_followups(queued, sent_offer, FRIDAY + timedelta(minutes=1))
+    await sender.run(FRIDAY + timedelta(minutes=1))
     assert sent_offer.send_prepared.call_count == {"unknown": 1, "before": 2}.get(outcome, 0)
 
 

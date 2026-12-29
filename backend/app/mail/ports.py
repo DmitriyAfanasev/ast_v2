@@ -1,11 +1,85 @@
 """Интерфейсы чтения и управления обработкой почтовых заявок."""
 
-from datetime import date
+from datetime import date, datetime
+from enum import Enum, auto
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.followups import FollowupCandidate, FollowupIssue, FollowupThread
 from app.mail.models import MailDecision, MailHistoryPage, MailHistoryStatus, MailRetryResult
 from app.mail.review import ListingPick
+
+
+class SubmissionFailure(Enum):
+    """Отличает безопасный для повтора отказ от неизвестного результата передачи."""
+
+    NOT_SUBMITTED = auto()
+    UNKNOWN = auto()
+
+
+class PreparedFollowup(Protocol):
+    """Подготовленное письмо с неизменным идентификатором для резервирования."""
+
+    @property
+    def message_id(self) -> str:
+        """Возвращает идентификатор до обращения к почтовому серверу."""
+        ...
+
+    async def submit(self) -> bytes | SubmissionFailure:
+        """Передаёт письмо один раз и возвращает копию для архива или вид сбоя."""
+        ...
+
+
+class FollowupMailbox(Protocol):
+    """Сверяет почтовую ветку и готовит ответ без вложений и копий."""
+
+    async def prepare(
+        self,
+        item: FollowupCandidate,
+        text: str,
+    ) -> PreparedFollowup | FollowupIssue:
+        """Проверяет заявку, получателя и отсутствие ответа без отправки письма."""
+        ...
+
+
+class FollowupRepository(Protocol):
+    """Хранит состояние двух касаний одного ящика между запусками воркера."""
+
+    async def candidates(self, now: datetime) -> list[FollowupCandidate]:
+        """Возвращает готовые к сверке заявки в порядке отправки КП."""
+        ...
+
+    async def record_issue(
+        self,
+        item: FollowupCandidate,
+        issue: FollowupIssue,
+        now: datetime,
+    ) -> None:
+        """Фиксирует причину пропуска, если заявка всё ещё актуальна."""
+        ...
+
+    async def reserve(
+        self,
+        item: FollowupCandidate,
+        message_id: str,
+        now: datetime,
+    ) -> bool:
+        """Разрешает одну попытку SMTP после повторной проверки и фиксации Message-ID."""
+        ...
+
+    async def release(self, thread: FollowupThread, message_id: str) -> None:
+        """Возвращает касание в очередь только при гарантированном отказе до передачи."""
+        ...
+
+    async def confirm(
+        self,
+        thread: FollowupThread,
+        message_id: str,
+        sent_at: datetime,
+        raw: bytes,
+    ) -> None:
+        """Фиксирует время касания и ставит копию в очередь архивации атомарно."""
+        ...
 
 
 class MailHistory(Protocol):

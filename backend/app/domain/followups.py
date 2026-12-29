@@ -3,12 +3,14 @@
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from enum import StrEnum
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from app.domain.calls import WorkHours
 
 SAMARA = ZoneInfo("Europe/Samara")
+OPEN_FEEDBACK_STATES = ("claim_only", "call_pending", "call_ready", "call_open")
 type FollowupMode = Literal["off", "control", "live"]
 QUESTION = (
     "Добрый день! Подошёл ли предложенный автомобиль по вашему запросу? "
@@ -16,6 +18,60 @@ QUESTION = (
 )
 _TEST = re.compile(r"(?<!\w)(?:тест\w*|test(?:ing)?\d*|demo|рассылка)(?!\w)", re.I)
 _SERVICE = re.compile(r"^(?:no[._-]?reply|mailer-daemon|postmaster|newsletter|bounce)@", re.I)
+
+
+class FollowupIssue(StrEnum):
+    """Причины остановки или переноса касания, видимые в сводке."""
+
+    MISMATCH = "КП требует исправления"
+    SENT = "Проверьте исходящую ветку и адрес"
+    REQUEST = "Проверьте заявку и ответы"
+    HEADERS = "Ошибка заголовков"
+    IMAP = "Сбой сверки IMAP"
+
+
+@dataclass(frozen=True)
+class FollowupThread:
+    """Идентификаторы исходной заявки и подтверждённых исходящих в одной ветке."""
+
+    uid: int
+    validity: int
+    request_id: str
+    offer_id: str
+    first_id: str | None
+    recipient: str
+    subject: str
+
+    @property
+    def chain(self) -> tuple[str, ...]:
+        """Перечисляет письма от заявки до последнего подтверждённого касания."""
+        return (self.request_id, self.offer_id) + ((self.first_id,) if self.first_id else ())
+
+
+@dataclass(frozen=True)
+class FollowupCandidate:
+    """Снимок заявки и курсора для сверки без удержания транзакции во время IMAP."""
+
+    thread: FollowupThread
+    cursor: int
+    sent: datetime
+    vehicle: str
+    mismatch: bool
+
+
+def needs_correction(
+    vehicle: str,
+    processing_error: str | None,
+    summary: str | None,
+    response: str | None,
+) -> bool:
+    """Исключает неполное КП, ошибку подготовки и известное превышение бюджета."""
+    return (
+        not vehicle.strip()
+        or bool(processing_error)
+        or "выше бюджета" in (summary or "").casefold()
+        or "не удалось подготовить кп" in (response or "").casefold()
+    )
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ from app.core.logging import configure_logging
 from app.domain.errors import StateConflict
 from app.infra.container import ApplicationProvider
 from app.mail.feedback import recover_feedback, send_feedback
+from app.mail.followups import FollowupSender
 from app.mail.store import MailStore
 from app.mail.telegram import TelegramReports
 from app.mail.worker import (
@@ -54,8 +55,12 @@ async def search_pool(
             group.create_task(consume())
 
 
-async def receive_once(store: MailStore, mailbox: Mailbox) -> bool:
-    """Читает пачку писем и разрешает звонки только после полной сверки входящих."""
+async def receive_once(
+    store: MailStore,
+    mailbox: Mailbox,
+    followups: FollowupSender | None = None,
+) -> bool:
+    """Запускает звонки и сопровождение КП только после полной сверки входящих."""
     validity, cursor = await store.cursor()
     if validity is None:
         generation, uid = await asyncio.to_thread(mailbox.latest_uid)
@@ -63,7 +68,7 @@ async def receive_once(store: MailStore, mailbox: Mailbox) -> bool:
         return False
     if not await _receive_pending(store, mailbox, validity, cursor):
         return False
-    await send_feedback(store.session, mailbox, store.mailbox, store)
+    await send_feedback(store.session, mailbox, store.mailbox, followups)
     return True
 
 
@@ -90,13 +95,14 @@ async def transport_loop(
     store: MailStore,
     mailbox: Mailbox,
     interval: int,
+    followups: FollowupSender | None,
 ) -> None:
     """Повторяет временные сбои транспорта, сохраняя задания между попытками."""
     failures = 0
     while True:
         try:
             if role == "inbox":
-                delay = interval if await receive_once(store, mailbox) else 0
+                delay = interval if await receive_once(store, mailbox, followups) else 0
             else:
                 await deliver_once(store, mailbox)
                 delay = 2
@@ -117,7 +123,7 @@ async def heartbeat(session: AsyncSession) -> None:
 
 async def run_role(
     container: AsyncContainer,
-    store: MailStore,
+    work_scope: AsyncContainer,
     role: str,
     lock: AsyncSession,
 ) -> None:
@@ -129,6 +135,7 @@ async def run_role(
         async with container() as scope:
             yield await scope.get(MailStore)
 
+    store = await work_scope.get(MailStore)
     await store.ensure_cursor()
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(heartbeat(lock))
@@ -147,14 +154,18 @@ async def run_role(
             processing = await container.get(MailProcessing)
             tasks.create_task(search_pool(open_store, validity, mailbox, processing))
             return
+        followups = None
         if role == "inbox":
+            followups = await work_scope.get(FollowupSender)
             await recover_feedback(store.session, store.mailbox)
             if validity is not None:
                 tasks.create_task(_restore_on_start(open_store, mailbox, validity))
         else:
             await store.recover_sending()
         settings = await container.get(Settings)
-        tasks.create_task(transport_loop(role, store, mailbox, settings.mail_poll_interval_seconds))
+        tasks.create_task(
+            transport_loop(role, store, mailbox, settings.mail_poll_interval_seconds, followups),
+        )
 
 
 async def main(role: str) -> None:
@@ -174,7 +185,7 @@ async def main(role: str) -> None:
                     raise StateConflict(f"Уже работает почтовый процесс {role}")
                 try:
                     log.info("Запуск почтового процесса %s", role)
-                    await run_role(container, store, role, lock)
+                    await run_role(container, scope, role, lock)
                 finally:
                     if lock.is_active:
                         await lock.execute(select(func.pg_advisory_unlock(exclusive)))

@@ -29,12 +29,15 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SellerExclusions, seller_key
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
+from app.infra.followup_mailbox import ImapFollowupMailbox
 from app.infra.listings import DirectListingProcessor
+from app.infra.mail_followups import PostgresFollowups
 from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.llm.codex_cli import CodexClient, CompletionClient
 from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
 from app.llm.modification_catalog import CodexModificationCatalog
 from app.mail.feedback import recover_feedback, send_feedback
+from app.mail.followups import FollowupSender
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
 from app.mail.offers import VehicleResult, reply_text, search_summary
@@ -118,6 +121,11 @@ class MailProcessing:
 
 class MailWorkerProvider(Provider):
     """Собирает зависимости IMAP, SMTP и обработки писем при запуске воркера."""
+
+    @provide(scope=Scope.REQUEST)
+    def followups(self, store: MailStore, mailbox: Mailbox) -> FollowupSender:
+        """Использует ту же сессию и тот же ящик, что и при сверке входящих."""
+        return FollowupSender(PostgresFollowups(store), ImapFollowupMailbox(mailbox))
 
     @provide(scope=Scope.APP)
     async def reports(
@@ -781,6 +789,7 @@ async def process_pending(
     concurrency: int,
     *,
     inbox_error: ImapReadError | OSError | imaplib.IMAP4.error | None = None,
+    followups: FollowupSender | None = None,
 ) -> None:
     """Готовит ответы из БД, откладывая доставку до успешной сверки поколения ящика.
 
@@ -805,7 +814,7 @@ async def process_pending(
                 continue
             if feedback_ready.is_set():
                 feedback_ready.clear()
-                await send_feedback(store.session, mailbox, store.mailbox, store)
+                await send_feedback(store.session, mailbox, store.mailbox, followups)
             await send_queued_replies(store, mailbox)
             if maintenance.is_set():
                 maintenance.clear()
@@ -876,6 +885,7 @@ async def poll(
     processing: MailProcessing,
     open_store: StoreScope,
     concurrency: int,
+    followups: FollowupSender | None = None,
 ) -> None:
     """Сверяет поколение ящика, принимает новые письма и завершает ожидающие действия."""
     expected_validity, cursor = await store.cursor()
@@ -895,11 +905,18 @@ async def poll(
         log.warning("IMAP недоступен, обрабатываем сохранённые заявки без отправки ответов")
     else:
         if inbox_drained:
-            await send_feedback(store.session, mailbox, store.mailbox, store)
+            await send_feedback(store.session, mailbox, store.mailbox, followups)
         await send_queued_replies(store, mailbox)
         await _archive_pending(store, mailbox)
     await process_pending(
-        store, mailbox, validity, processing, open_store, concurrency, inbox_error=inbox_error,
+        store,
+        mailbox,
+        validity,
+        processing,
+        open_store,
+        concurrency,
+        inbox_error=inbox_error,
+        followups=followups,
     )
     await _mark_pending(store, mailbox, validity)
 
@@ -929,10 +946,11 @@ async def poll_with_retry_delay(
     interval: int,
     open_store: StoreScope,
     concurrency: int,
+    followups: FollowupSender | None = None,
 ) -> tuple[int, int]:
     """Выполняет цикл опроса и возвращает счётчик сбоев и задержку."""
     try:
-        await poll(store, mailbox, processing, open_store, concurrency)
+        await poll(store, mailbox, processing, open_store, concurrency, followups)
     except (SQLAlchemyError, ExceptionGroup):
         raise
     except (ImapReadError, OSError, imaplib.IMAP4.abort):
@@ -983,6 +1001,7 @@ async def main() -> None:
         async with container() as lock_scope, container() as work_scope:
             lock_session = await lock_scope.get(AsyncSession)
             store = await work_scope.get(MailStore)
+            followups = await work_scope.get(FollowupSender)
             key = "ast-mail-worker:" + store.mailbox
             if not await lock_session.scalar(
                 select(func.pg_try_advisory_lock(func.hashtextextended(key, 0)))
@@ -1016,6 +1035,7 @@ async def main() -> None:
                         settings.mail_poll_interval_seconds,
                         open_store,
                         settings.mail_processing_concurrency,
+                        followups,
                     )
                     await asyncio.sleep(delay)
             finally:

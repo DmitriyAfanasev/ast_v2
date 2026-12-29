@@ -14,6 +14,20 @@ class TelegramTarget:
 
     chat_id: str
     thread_id: int | None = None
+    general_topic: bool = False
+
+    def message_link(self, message_id: int) -> str | None:
+        """Строит ссылку на сообщение группы или темы без подстановки произвольного URL."""
+        if message_id <= 0:
+            return None
+        if re.fullmatch(r"@[a-zA-Z][a-zA-Z0-9_]{3,31}", self.chat_id):
+            path = self.chat_id[1:]
+        elif re.fullmatch(r"-100[1-9][0-9]+", self.chat_id):
+            path = f"c/{self.chat_id[4:]}"
+        else:
+            return None
+        topic = f"/{self.thread_id}" if self.thread_id else "/1" if self.general_topic else ""
+        return f"https://t.me/{path}{topic}/{message_id}"
 
 
 def telegram_target(value: str) -> TelegramTarget:
@@ -30,7 +44,7 @@ def telegram_target(value: str) -> TelegramTarget:
     chat_id = "-100" + chat[2:] if chat.startswith("c/") else "@" + chat
     topic = int(link["topic"] or 1)
     # В общую тему форума Telegram отправляет сообщения без message_thread_id.
-    return TelegramTarget(chat_id, topic if topic != 1 else None)
+    return TelegramTarget(chat_id, topic if topic != 1 else None, link["topic"] == "1")
 
 
 class TelegramUnavailable(Exception):
@@ -40,6 +54,10 @@ class TelegramUnavailable(Exception):
         """Принимает паузу, рекомендованную Telegram."""
         super().__init__("Telegram не подтвердил отправку сообщения")
         self.retry_after = retry_after
+
+
+class TelegramSubmissionUnknown(TelegramUnavailable):
+    """Запрос отправлен, но подтверждения или однозначного отказа нет."""
 
 
 class TelegramDocumentRejected(Exception):
@@ -55,6 +73,20 @@ def _call_keyboard(label: str, active: bool) -> dict[str, list[list[dict[str, st
             {"text": "Перенести", "callback_data": "postpone"},
         ])
     return {"inline_keyboard": rows}
+
+
+@dataclass(frozen=True)
+class OfferKeyboard:
+    """Кнопка ответственного и строки сопровождения непосредственно под КП."""
+
+    owner: str = "Взять в работу"
+    reminders: tuple[str, ...] = ()
+
+    def markup(self) -> dict[str, list[list[dict[str, str]]]]:
+        """Отделяет просмотр истории от принятия заявки в работу."""
+        rows = [[{"text": self.owner[:64], "callback_data": "claim"}]]
+        rows.extend([{"text": line, "callback_data": "followup"}] for line in self.reminders)
+        return {"inline_keyboard": rows}
 
 
 class TelegramBot:
@@ -79,14 +111,13 @@ class TelegramBot:
             raise TelegramUnavailable()
         return str(group_id)
 
-    async def update_call(
+    async def _update_markup(
         self,
         chat: str,
         message_id: int,
-        label: str,
-        active: bool,
+        markup: dict[str, list[list[dict[str, str]]]],
     ) -> None:
-        """Обновляет состояние звонка в группе без повторной публикации."""
+        """Заменяет только кнопки существующего КП, повтор той же разметки безопасен."""
         endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
         group = await self._group_id(endpoint, telegram_target(chat).chat_id)
         try:
@@ -95,14 +126,33 @@ class TelegramBot:
                 json={
                     "chat_id": group,
                     "message_id": message_id,
-                    "reply_markup": _call_keyboard(label, active),
+                    "reply_markup": markup,
                 },
             )
-            if response.status_code == 400 and "message is not modified" in response.text:
-                return
-            _telegram_result(response)
         except httpx.HTTPError as error:
             raise TelegramUnavailable() from error
+        if response.status_code == 400 and "message is not modified" in response.text:
+            return
+        _telegram_result(response)
+
+    async def update_offer(
+        self,
+        chat: str,
+        message_id: int,
+        keyboard: OfferKeyboard,
+    ) -> None:
+        """Обновляет сопровождение без пересылки документа или изменения подписи."""
+        await self._update_markup(chat, message_id, keyboard.markup())
+
+    async def update_call(
+        self,
+        chat: str,
+        message_id: int,
+        label: str,
+        active: bool,
+    ) -> None:
+        """Обновляет состояние звонка в группе без повторной публикации."""
+        await self._update_markup(chat, message_id, _call_keyboard(label, active))
 
     async def send(
         self,
@@ -114,6 +164,7 @@ class TelegramBot:
         reply_to: int | None = None,
         claim_button: bool = False,
         call_owner: str | None = None,
+        offer_keyboard: OfferKeyboard | None = None,
     ) -> int | None:
         """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
         target = telegram_target(chat)
@@ -126,7 +177,7 @@ class TelegramBot:
         if reply_to is not None:
             destination["reply_to_message_id"] = reply_to
             destination["allow_sending_without_reply"] = True
-        keyboard = {"inline_keyboard": [[{"text": "Взять в работу", "callback_data": "claim"}]]}
+        keyboard = (offer_keyboard or OfferKeyboard()).markup()
         if call_owner is not None:
             label = f"В работе · {call_owner}" if call_owner else "Взять в работу"
             keyboard = _call_keyboard(label, True)
@@ -161,9 +212,16 @@ class TelegramBot:
                         **({"reply_markup": keyboard} if claim_button else {}),
                     },
                 )
-        except httpx.HTTPError as error:
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as error:
             raise TelegramUnavailable() from error
-        result = _telegram_result(response)
+        except httpx.HTTPError as error:
+            raise TelegramSubmissionUnknown() from error
+        try:
+            result = _telegram_result(response)
+        except TelegramUnavailable as error:
+            if response.is_client_error:
+                raise
+            raise TelegramSubmissionUnknown() from error
         message_id = result.get("message_id") if isinstance(result, dict) else None
         return message_id if type(message_id) is int else None
 

@@ -19,13 +19,10 @@ from bs4 import BeautifulSoup
 
 from app.core.config import Settings
 from app.domain.followups import FollowupThread
+from app.domain.mail_thread import EMAIL_ADDRESS as _EMAIL
+from app.domain.mail_thread import EmailSearchRequest
 
 _ADDRESS_HEADERS = ("From", "Reply-To", "To", "Cc", "Resent-From", "Resent-To", "Resent-Cc")
-_EMAIL = re.compile(
-    r"(?<![\w.%+'@-])[\w%+'-]+(?:\.[\w%+'-]+)*@"
-    r"(?:[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?\.)+"
-    r"(?:[^\W\d_]{2,63}|xn--[a-zA-Z0-9-]{2,59})(?![\w@-]|\.\w)"
-)
 
 
 @dataclass(frozen=True)
@@ -551,7 +548,7 @@ class Mailbox:
             status, parts = client.uid(
                 "fetch",
                 sequence,
-                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES FROM TO CC)])",
+                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES FROM TO CC BCC)])",
             )
             if status != "OK" or parts is None:
                 raise ImapReadError("Unable to read Sent message headers")
@@ -601,7 +598,14 @@ class Mailbox:
                     continue
                 if not mid or expected.pop(mid, None) != parent or "Cc" in header:
                     return False
-                for key, address in (("From", self.settings.address), ("To", thread.recipient)):
+                recipient = thread.recipient
+                if mid == thread.offer_id and thread.original_sender:
+                    recipient = thread.original_sender
+                    if recipient.casefold() != thread.recipient.casefold():
+                        copies = getaddresses([str(b) for b in header.get_all("Bcc", [])])
+                        if [a.casefold() for _, a in copies].count(thread.recipient.casefold()) != 1:
+                            return False
+                for key, address in (("From", self.settings.address), ("To", recipient)):
                     targets = getaddresses([str(value) for value in header.get_all(key, [])])
                     if [a.casefold() for _, a in targets] != [address.casefold()]:
                         return False
@@ -613,17 +617,22 @@ class Mailbox:
             if generation != thread.validity:
                 raise ImapReadError("Изменилось поколение почтового ящика")
             original = _fetch_messages(client, [thread.uid], generation).get(thread.uid)
+            sender = (thread.original_sender or thread.recipient).casefold()
             if (
                 not original
                 or original.parse_error
                 or original.automated
                 or original.unsafe_followup
                 or self.settings.address.casefold() not in original.direct_recipients
-                or original.sender.casefold() != thread.recipient.casefold()
+                or original.sender.casefold() != sender
                 or original.message_id != thread.request_id
                 or original.subject != thread.subject
             ):
                 return False
+            if original.sender.casefold() != thread.recipient.casefold():
+                request = EmailSearchRequest(original.subject, original.text)
+                if request.manager_email() != thread.recipient.casefold():
+                    return False
             # Не начинаем второй цикл по ответу на уже отправленное нами предложение.
             if original.references:
                 parents = set(original.references.split())

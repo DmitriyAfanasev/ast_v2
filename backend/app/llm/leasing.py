@@ -47,9 +47,15 @@ def photo_client(settings: Settings) -> CodexClient:
     )
 
 
-async def classify_mail(subject: str, text: str, client: CompletionClient) -> MailKind:
+async def classify_mail(
+    subject: str,
+    text: str,
+    client: CompletionClient,
+    *,
+    is_reply: bool = False,
+) -> MailKind:
     """Определяет, является ли письмо заявкой на подбор."""
-    current = EmailSearchRequest(subject, text).current()
+    current = EmailSearchRequest(subject, text, is_reply=is_reply).current()
     subject, text = current.subject, current.body
     if (
         not text.strip()

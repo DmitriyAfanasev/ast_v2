@@ -2,7 +2,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app.core.config import Settings
@@ -334,13 +334,14 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         currency="RUB",
         country="RU",
         photos=["https://example.com/photo.jpg"],
-        equipment=["Подогрев сидений"],
+        equipment=[],
     )
     other = reference.model_copy(
         update={
             "external_id": "other",
             "source_url": url.replace("8533912964", "8533912965"),
             "price": Decimal(other_price),
+            "equipment": ["Подогрев сидений"],
         },
     )
     provider = AsyncMock()
@@ -360,6 +361,7 @@ async def test_bmw_x1_compares_reference_with_other_listings(
                 "source": "avito",
                 "source_url": link,
                 "external_id": link.rsplit("_", 1)[1],
+                "equipment": ["Кожаный руль", "Камера заднего вида"],
                 "extra": {
                     "avito_listing_address": actual,
                     "seller_type": "business" if link == url else "individual",
@@ -377,7 +379,9 @@ async def test_bmw_x1_compares_reference_with_other_listings(
     monkeypatch.setattr(
         "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"photo"]),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    render = Mock(return_value=b"pdf")
+    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
+    diagnostics = OfferDiagnostics()
     offer = await prepare_offer(
         text,
         Settings(enabled_providers="avtonika"),
@@ -385,9 +389,18 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         FIXED_MARKUP,
         provider_factory=lambda name: provider,
         read_avito=read_avito,
+        diagnostics=diagnostics,
     )
     reference_allowed = included and address == "Москва" and other_price == 4_550_000
     assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
+    assert render.call_args
+    equipment = render.call_args.args[0].listing.equipment
+    assert "Камера заднего вида" in equipment
+    assert ("Подогрев сидений" in equipment) is not reference_allowed
+    rows = diagnostics.comparison("BMW X1", offer.listing_url)
+    assert {row["url"] for row in rows} == {url, other.source_url}
+    assert [row["url"] for row in rows if row["selected"]] == [offer.listing_url]
+    assert all(row["offer_rub"] and not row["reason"] for row in rows if row["selected"])
     assert offer.calculation is not None
     assert offer.calculation.total_rub == offer.price_rub
     assert offer.calculation.listing_price_rub == offer.listing_price_rub

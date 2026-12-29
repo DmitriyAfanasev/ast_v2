@@ -1,4 +1,4 @@
-"""Правила двух касаний по почтовой заявке АСТ."""
+"""Правила единственного письма и утреннего списка звонков по КП."""
 
 import re
 from dataclasses import dataclass
@@ -8,16 +8,21 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from app.domain.calls import WorkHours
+from app.domain.mail_thread import EmailSearchRequest
 
 SAMARA = ZoneInfo("Europe/Samara")
-OPEN_FEEDBACK_STATES = ("claim_only", "call_pending", "call_ready", "call_open")
+OPEN_FEEDBACK_STATES = (
+    "claim_only", "call_pending", "call_ready", "call_open", "list_ready", "list_sending", "listed",
+)
 type FollowupMode = Literal["off", "control", "live"]
 QUESTION = (
-    "Добрый день! Подошёл ли предложенный автомобиль по вашему запросу? "
+    "Добрый день! Удалось ли вам посмотреть коммерческое предложение? "
+    "Подошёл ли предложенный автомобиль по вашему запросу? "
     "Если нет, подскажите, что нужно изменить — подберём другой вариант"
 )
-_TEST = re.compile(r"(?<!\w)(?:тест\w*|test(?:ing)?\d*|demo|рассылка)(?!\w)", re.I)
-_SERVICE = re.compile(r"^(?:no[._-]?reply|mailer-daemon|postmaster|newsletter|bounce)@", re.I)
+TEST_MAIL = re.compile(r"(?<!\w)(?:тест\w*|test(?:ing)?\d*|demo|рассылка)(?!\w)", re.I)
+SERVICE_MAIL = re.compile(r"^(?:no[._-]?reply|mailer-daemon|postmaster|newsletter|bounce)@", re.I)
+RECIPIENT = re.compile(r"^[a-z0-9_.%+'-]+@[a-z0-9_.-]+\.[a-z]{2,63}\Z", re.ASCII)
 
 
 class FollowupIssue(StrEnum):
@@ -27,6 +32,7 @@ class FollowupIssue(StrEnum):
     SENT = "Проверьте исходящую ветку и адрес"
     REQUEST = "Проверьте заявку и ответы"
     HEADERS = "Ошибка заголовков"
+    MANAGER = "Не удалось подтвердить адрес лизинг-менеджера"
     IMAP = "Сбой сверки IMAP"
 
 
@@ -41,6 +47,7 @@ class FollowupThread:
     first_id: str | None
     recipient: str
     subject: str
+    original_sender: str = ""
 
     @property
     def chain(self) -> tuple[str, ...]:
@@ -100,13 +107,24 @@ class FollowupPolicy:
     ) -> bool:
         """Исключает тесты и служебные адреса, никогда не перенаправляет контрольные письма."""
         target = sender.casefold()
-        if not self.enabled(mailbox) or target == mailbox or _SERVICE.match(target):
+        if not self.enabled(mailbox) or target == mailbox or SERVICE_MAIL.match(target):
             return False
-        if not re.fullmatch(r"[\w.%+'-]+@[\w.-]+\.[a-z]{2,63}", target, re.ASCII):
+        if not RECIPIENT.fullmatch(target):
             return False
         if self.control:
             return target == self.control
-        return not _TEST.search(f"{target} {subject} {body}")
+        return not TEST_MAIL.search(f"{target} {subject} {body}")
+
+    def recipient(self, sender: str, request: EmailSearchRequest) -> str | None:
+        """Для пересылки требует поле «От», контрольный режим оставляет только тестовый ящик."""
+        if not self.accepts(self.mailbox, sender, request.subject, request.body):
+            return None
+        if self.control:
+            return self.control
+        manager = request.manager_email() if request.is_forwarded() else sender.casefold()
+        if manager and self.accepts(self.mailbox, manager, request.subject, request.body):
+            return manager
+        return None
 
 
 def reminder_due(
@@ -115,7 +133,7 @@ def reminder_due(
     pause: bool,
     hours: WorkHours,
 ) -> datetime:
-    """Назначает первое касание на ближайшие 17:00, второе на рабочий день после первого."""
+    """Назначает письмо на 17:00, после отправки возвращает срок попадания в список звонков."""
     if sent.utcoffset() is None or (first is not None and first.utcoffset() is None):
         raise ValueError("Для расписания нужен часовой пояс")
     if first is None:
@@ -124,11 +142,11 @@ def reminder_due(
     day = first.astimezone(SAMARA).date() + timedelta(days=2 if pause else 1)
     while not hours.is_workday(day):
         day += timedelta(days=1)
-    return datetime.combine(day, time(17), SAMARA)
+    return datetime.combine(day, time(9), SAMARA)
 
 
 def reminder_text(vehicle: str, sent: datetime) -> str:
-    """Идентифицирует версию КП по модели и местному времени фактической отправки."""
+    """Указывает модель и время отправки КП по Самаре в единственном напоминании."""
     return f"{QUESTION}.\n\nКП от {sent.astimezone(SAMARA):%d.%m.%Y %H:%M} — {vehicle}"
 
 

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from email import policy
 from email.message import EmailMessage
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -14,9 +14,13 @@ from app.domain.followups import SAMARA, FollowupPolicy, FollowupThread
 from app.infra.followup_mailbox import ImapFollowupMailbox
 from app.infra.mail_followups import PostgresFollowups
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
+from app.infra.telegram import TelegramBot, TelegramSubmissionUnknown, TelegramUnavailable
+from app.infra.telegram_call_list import TelegramCallList
 from app.mail.feedback import send_feedback
 from app.mail.followup_report import followup_report
 from app.mail.followups import FollowupSender
+from app.mail.history import PostgresMailHistory
+from app.mail.models import FollowupStatus
 from app.mail.store import MailStore
 from app.mail.worker import send_queued_replies
 from app.services.mailbox import (
@@ -28,7 +32,7 @@ from app.services.mailbox import (
     RetryableSendError,
 )
 from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 ORIGINAL = "<request@example.org>"
 REPLY = "<reply@example.org>"
@@ -148,8 +152,43 @@ async def sent_offer(queued: MailStore) -> Mock:
     return mailbox
 
 
-async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock) -> None:
-    """Новый экземпляр воркера соблюдает расписание и общий лимит, исключает скрытые копии."""
+async def test_followup_history(queued: MailStore, sent_offer: Mock) -> None:
+    """История применяет фильтр к заявке и счётчикам, не создавая вторую запись из ответа."""
+    history = PostgresMailHistory(queued.session, queued.mailbox, queued.followups)
+    async with queued.session.begin():
+        waiting = await history.page(None, "UTC", 1, None, followup=FollowupStatus.WAITING)
+        planned = waiting["items"][0]["followup"]
+        assert planned and planned["next_at"] == FRIDAY
+
+    sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
+    await sender.run(FRIDAY)
+    async with queued.session.begin():
+        pending = await history.page(None, "UTC", 1, None, followup="unanswered")
+        first = pending["items"][0]["followup"]
+        assert first and first["first_at"] == FRIDAY and first["next_at"] == MONDAY.replace(hour=9)
+
+    reply = IncomingMail(
+        2,
+        "to@example.org",
+        "Re: КП",
+        "<replacement@example.org>",
+        "Не подходит, замените машину\n\nпт, 25 дек. 2026 г. в 17:00, <office@example.org>:\n> КП",
+        references=str(sent_offer.send_prepared.call_args.args[0]["Message-ID"]),
+        received_at=FRIDAY + timedelta(minutes=5),
+    )
+    await queued.ingest(VALIDITY, [reply])
+    async with queued.session.begin():
+        assert (await history.page(None, "UTC", 1, None, followup="unanswered"))["total"] == 0
+        page = await history.page(None, "UTC", 1, None, None, "sent", FollowupStatus.ANSWERED)
+        assert page["total"] == page["sent"] == 1 and page["next_cursor"] is None
+        info = page["items"][0]["followup"]
+        assert info and info["status"] == FollowupStatus.REPLACEMENT
+        assert info["answer"] == "Не подходит, замените машину"
+        assert info["next_at"] is None and info["second_at"] is None
+
+
+async def test_single_followup_across_restart(queued: MailStore, sent_offer: Mock) -> None:
+    """Перезапуск не создаёт второе письмо, единственное касание идёт без копий и PDF."""
     mailbox = ImapFollowupMailbox(sent_offer)
     sender = FollowupSender(PostgresFollowups(queued), mailbox)
     await sender.run(FRIDAY - timedelta(seconds=1))
@@ -159,15 +198,21 @@ async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock)
     sender = FollowupSender(PostgresFollowups(restarted), mailbox)
     for now in (FRIDAY, FRIDAY + timedelta(days=1), MONDAY, MONDAY + timedelta(days=1)):
         await sender.run(now)
-    first, second = [call.args[0] for call in sent_offer.send_prepared.call_args_list]
+    [first] = [call.args[0] for call in sent_offer.send_prepared.call_args_list]
+    assert "Подошёл ли предложенный автомобиль" in first.get_content()
+    assert "Удалось ли вам посмотреть" in first.get_content()
     assert first["In-Reply-To"] == REPLY
-    assert second["In-Reply-To"] == first["Message-ID"]
-    assert second["References"].split() == [ORIGINAL, REPLY, first["Message-ID"]]
-    for mail in (first, second):
-        assert mail["To"] == "to@example.org" and "Cc" not in mail and "Bcc" not in mail
-        assert not list(mail.iter_attachments())
-        assert "Toyota Camry" in mail.get_content() and "25.12.2026 16:00" in mail.get_content()
+    assert first["References"].split() == [ORIGINAL, REPLY]
+    assert first["To"] == "to@example.org" and "Cc" not in first and "Bcc" not in first
+    assert not list(first.iter_attachments())
+    assert "Toyota Camry" in first.get_content() and "25.12.2026 16:00" in first.get_content()
     async with queued.session.begin():
+        chat = "https://t.me/test_team/7"
+        await queued.session.execute(
+            update(MailFeedback)
+            .where(MailFeedback.mailbox == queued.mailbox)
+            .values(telegram_message_id=123, call_chat=chat),
+        )
         report = "".join(
             await followup_report(
                 queued.session,
@@ -175,17 +220,87 @@ async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock)
                 queued.followups,
                 FRIDAY - timedelta(hours=2),
                 MONDAY + timedelta(hours=1),
+                chat=chat,
             )
         )
-        assert "28.12 17:00 · #7/1 · Напоминание 2" in report
-        assert "Открытые без решения <b>1" in report and "example.org" not in report
+        assert "Заявка #7/1" in report and "25.12 17:00 · Напоминание отправлено" in report
+        assert "2/2" not in report and "1/2" not in report
+        assert "Toyota Camry" in report and 'href="https://t.me/test_team/7/123"' in report
+        assert "Открыто без решения — <b>1" in report and "example.org" not in report
+
+
+@pytest.mark.parametrize("event", ["sent", "answer", "unthreaded", "unknown", "retry", "closed"])
+async def test_morning_call_list(queued: MailStore, sent_offer: Mock, event: str) -> None:
+    """Первый рабочий опрос разрешает список один раз, поздний ответ и сбои учитываются."""
+    chat = "https://t.me/test_team/1"
+    queued.reports_chat = chat
+    queued.followups = FollowupPolicy(queued.mailbox, "live", FRIDAY.date())
+    async with queued.session.begin():
+        await queued.session.execute(
+            update(MailFeedback).where(MailFeedback.mailbox == queued.mailbox)
+            .values(telegram_message_id=42, call_chat=chat),
+        )
+        await queued.session.execute(
+            update(MailMessage).where(MailMessage.mailbox == queued.mailbox)
+            .values(
+                subject="Fwd: КП",
+                request_text="От: Иван <manager@example.org>\nКому: office@example.org\n"
+                "Тема: КП\nИщу Toyota\nМоб. 8 (927) 108-51-90",
+            ),
+        )
+    sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
+    await sender.run(FRIDAY)
+    first = sent_offer.send_prepared.call_args.args[0]
+    assert str(first["To"]) == "manager@example.org" and "Bcc" not in first
+    bot = Mock(spec=TelegramBot, send=AsyncMock(return_value=111))
+    sessions = async_sessionmaker(queued.session.bind, join_transaction_mode="create_savepoint")
+    calls = TelegramCallList(sessions, bot, queued.followups, chat, queued.work_hours)
+    morning = MONDAY.replace(hour=9)
+    for now in (morning - timedelta(days=2), morning - timedelta(minutes=1)):
+        await sender.run(now)
+        assert not await calls.deliver(now)
+    assert not await calls.deliver(morning)
+    await sender.run(morning)
+    if event in ("answer", "unthreaded"):
+        answer = IncomingMail(
+            2, "manager@example.org", "Re: Fwd: КП", "<answer@example.org>", "Спасибо",
+            references=str(first["Message-ID"]) if event == "answer" else "",
+            received_at=morning,
+        )
+        await queued.ingest(VALIDITY, [answer])
+    if event == "answer":
+        async with queued.session.begin():
+            notice = await queued.session.scalar(
+                select(TelegramOutbox).where(TelegramOutbox.reply_to_request_id == ORIGINAL),
+            )
+            assert notice and notice.parts and "<blockquote>Спасибо</blockquote>" in notice.parts[0]
+    if event == "closed":
+        await set_action(queued, VALIDITY, 1, "closed")
+    if event == "retry":
+        bot.send.side_effect = [TelegramUnavailable(), 111]
+        with pytest.raises(TelegramUnavailable):
+            await calls.deliver(morning)
+    if event == "unknown":
+        bot.send.side_effect = TelegramSubmissionUnknown()
+    omitted = event in ("answer", "closed", "unthreaded")
+    assert await calls.deliver(morning) is not omitted
+    for now in (morning + timedelta(minutes=2), MONDAY, morning + timedelta(days=1)):
+        await sender.run(now)
+        assert not await calls.deliver(now)
+    assert sent_offer.send_prepared.call_count == 1
+    assert bot.send.call_count == (0 if omitted else 2 if event == "retry" else 1)
+    if not omitted:
+        text = bot.send.call_args.args[1]
+        assert "manager@example.org" in text and "+7 927 108-51-90" in text
+        assert "№1 · Toyota Camry" in text and "https://t.me/test_team/1/42" in text
+        assert "office@example.org" not in text and "to@example.org" not in text
 
 
 @pytest.mark.parametrize(
     "event", ["answer", "bounce", "closed", "agreed", "declined", "mismatch", "unthreaded"]
 )
 async def test_stop_after_first(queued: MailStore, sent_offer: Mock, event: str) -> None:
-    """Ответ, недоставка или решение менеджера исключают второе касание навсегда."""
+    """Ответ, недоставка или решение менеджера останавливают сопровождение."""
     sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
     await sender.run(FRIDAY)
     if event in ("answer", "bounce", "unthreaded"):
@@ -218,11 +333,11 @@ async def test_stop_after_first(queued: MailStore, sent_offer: Mock, event: str)
             )
         )
         if event == "answer":
-            assert "Ответы <b>1" in report and "Запросы замены <b>1" in report
+            assert "Ответы — <b>1" in report and "Запросы замены — <b>1" in report
         if event == "bounce":
-            assert "недоставка" in report and "Ответы <b>0" in report
+            assert "недоставка" in report and "Ответы — <b>0" in report
         if event == "unthreaded":
-            assert "Возможный ответ" in report and "Ответы <b>0" in report
+            assert "Возможный ответ" in report and "Ответы — <b>0" in report
 
 
 @pytest.mark.parametrize("outcome", ["unknown", "before", "missing", "new_mail"])
@@ -256,6 +371,24 @@ def test_sent_thread_recipient(imap: MagicMock, recipient: str) -> None:
     )
     imap.uid.side_effect = [("OK", [b"24"]), ("OK", [(b"1 (UID 24 ", headers.encode())])]
     assert mailbox.verified_sent_thread(thread) == (recipient == thread.recipient)
+
+
+@pytest.mark.parametrize(
+    ("copy", "accepted"),
+    [("manager@example.org", True), ("other@example.org", False), ("", False)],
+)
+def test_manager_must_have_received_offer(imap: MagicMock, copy: str, accepted: bool) -> None:
+    """Одного адреса из текста пересылки недостаточно без подтверждения отправки менеджеру."""
+    mailbox = Mailbox(MailSettings("office@example.org", "fake"))
+    thread = FollowupThread(
+        1, VALIDITY, ORIGINAL, REPLY, None, "manager@example.org", "КП", "forwarder@example.org",
+    )
+    headers = (
+        f"From: office@example.org\r\nTo: forwarder@example.org\r\nBcc: {copy}\r\n"
+        f"Message-ID: {REPLY}\r\nIn-Reply-To: {ORIGINAL}\r\n\r\n"
+    )
+    imap.uid.side_effect = [("OK", [b"24"]), ("OK", [(b"1 (UID 24 ", headers.encode())])]
+    assert mailbox.verified_sent_thread(thread) is accepted
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,5 @@
 """Подтверждение расположения автомобиля по оригинальной карточке перед подготовкой КП."""
 
-import asyncio
 from collections.abc import Awaitable, Callable
 
 from app.domain.errors import InvalidListing, ListingExcluded
@@ -22,7 +21,7 @@ async def confirm_offer_location(
     requested_city: str | None,
     read_avito: ReadAvitoListing | None,
 ) -> CarListing:
-    """Сверяет адрес Авито даже при поиске по РФ, отклоняет неподтверждённые варианты."""
+    """Сверяет адрес и дополняет оснащение опциями только из того же объявления Авито."""
     key = _listing_key(listing.source_url)
     if listing.source not in {"avito", "avtonika"} and (not key or key[0] != "avito"):
         return listing
@@ -33,8 +32,7 @@ async def confirm_offer_location(
         if read_avito is None:
             raise ListingExcluded(_UNCONFIRMED)
         try:
-            async with asyncio.timeout(90):
-                original = await read_avito(listing.source_url)
+            original = await read_avito(listing.source_url)
         except (InvalidListing, ProviderUnavailable, TimeoutError) as exc:
             raise ListingExcluded(_UNCONFIRMED) from exc
     if original.source != "avito" or original.external_id != key[1]:
@@ -51,4 +49,5 @@ async def confirm_offer_location(
     kind = combine_seller_types(seller_type(listing), seller_type(original))
     if kind is not None:
         extra[SELLER_TYPE_FIELD] = kind.value
-    return listing.model_copy(update={"city": city, "extra": extra})
+    equipment = list(dict.fromkeys([*listing.equipment, *original.equipment]))
+    return listing.model_copy(update={"city": city, "extra": extra, "equipment": equipment})

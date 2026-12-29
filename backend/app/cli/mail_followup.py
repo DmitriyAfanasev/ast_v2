@@ -21,7 +21,7 @@ async def set_action(
     uid: int,
     action: str,
 ) -> None:
-    """Блокирует дальнейшие касания, пауза сдвигает только второе и не открывает заявку."""
+    """Блокирует сопровождение, пауза сдвигает список звонков и не открывает заявку."""
     if action not in ACTIONS:
         raise ValueError("Неизвестное действие сопровождения")
     f, m = MailFeedback, MailMessage
@@ -40,9 +40,14 @@ async def set_action(
         if (entry.first_id and not entry.first_at) or (entry.second_id and not entry.second_at):
             raise StateConflict("Отправка уже начата или не подтверждена. Проверьте ящик.")
         if action == "pause":
-            if entry.stop_reason or entry.response_id or entry.second_id:
+            if (
+                entry.stop_reason or entry.response_id or entry.second_id
+                or entry.state in ("list_sending", "listed")
+            ):
                 raise StateConflict("Продолжение сопровождения недоступно")
             entry.pause = True
+            if entry.state == "list_ready":
+                entry.state = "claim_only"
         elif action != entry.stop_reason:
             entry.stop_reason = action
             entry.stopped_at = datetime.now(UTC)

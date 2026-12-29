@@ -17,7 +17,7 @@ from app.cli.avito_verify import wait_for_listing
 from app.core.config import Settings
 from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing, ListingExcluded
-from app.domain.schemas import CarSearchFilters
+from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType, seller_type
 from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
 from app.providers.avito import (
@@ -747,6 +747,50 @@ async def test_browser_failure_releases_profile(
         async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
             factory.return_value.close.assert_called_once()
     finally:
+        await provider.aclose()
+
+
+async def test_mail_card_deadline_preserves_busy_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Поиск отклоняет медленную карточку до завершения потока и не переиспользует её ответ."""
+    factory = mock_browser_session(monkeypatch, CARD)
+    original = parse_avito_listing(Selector(CARD), page_url=URL)
+    candidate = original.model_copy(update={"source": "avtonika"})
+    started = asyncio.Event()
+    finish = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def blocked_read(url: str) -> CarListing:
+        """Имитирует синхронный браузер, который не прерывается по отмене корутины."""
+        loop.call_soon_threadsafe(started.set)
+        assert finish.wait(timeout=5)
+        return original
+
+    provider = AvitoProvider(
+        Settings(avito_browser_profile_path=tmp_path, avito_session_idle_seconds=0),
+        listing_timeout=0.2,
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(provider.browser, "fetch_listing", blocked_read)
+            async with asyncio.timeout(2):
+                with pytest.raises(ListingExcluded, match="подтвердить адрес"):
+                    await confirm_offer_location(candidate, None, provider.get_listing_by_url)
+                assert started.is_set()
+                with pytest.raises(ProviderUnavailable, match="срок чтения"):
+                    await provider.get_listing_by_url(URL)
+                with pytest.raises(ProviderUnavailable, match="занят"):
+                    async with lock_browser_profile(str(tmp_path), timeout_seconds=0):
+                        pytest.fail("Профиль занят медленной загрузкой")
+        finish.set()
+        async with lock_browser_profile(str(tmp_path), timeout_seconds=2):
+            pass
+        assert (await provider.get_listing_by_url(URL)).source_url == URL
+        factory.return_value.close.assert_called_once()
+    finally:
+        finish.set()
         await provider.aclose()
 
 

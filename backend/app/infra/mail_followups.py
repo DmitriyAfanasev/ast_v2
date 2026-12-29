@@ -18,6 +18,7 @@ from app.domain.followups import (
     needs_correction,
     reminder_due,
 )
+from app.domain.mail_thread import EmailSearchRequest
 from app.infra.models import MailFeedback, MailMessage, MailPendingSentCopy
 from app.mail.store import MailStore
 
@@ -40,8 +41,11 @@ class PostgresFollowups:
                 f.state.in_(OPEN_FEEDBACK_STATES),
                 f.stop_reason.is_(None),
                 f.response_id.is_(None),
+                f.answer_at.is_(None),
+                f.replacement_at.is_(None),
                 f.followup_id.is_(None),
                 f.second_id.is_(None),
+                f.second_at.is_(None),
                 m.status == "sent",
                 m.category == "request",
                 m.response_has_pdf.is_(True),
@@ -50,12 +54,13 @@ class PostgresFollowups:
         )
 
     @staticmethod
-    def _duplicate() -> ColumnElement[bool]:
+    def duplicate_offer() -> ColumnElement[bool]:
         """Ищет ранее отправленное КП по той же потребности в текущем поколении ящика."""
         m = MailMessage
         previous = aliased(m)
         return (
             select(previous.uid)
+            .correlate(m)
             .where(
                 previous.mailbox == m.mailbox,
                 previous.validity == m.validity,
@@ -75,13 +80,56 @@ class PostgresFollowups:
         sent: datetime,
         now: datetime,
     ) -> bool:
-        """Повторно учитывает паузу и запрещает отправку при неподтверждённом первом касании."""
-        if bool(entry.first_id) != bool(entry.first_at):
+        """Любой резерв, в том числе без подтверждения SMTP, запрещает следующее письмо."""
+        if entry.first_id is not None or entry.first_at is not None:
             return False
-        hours = self.store.work_hours
-        return reminder_due(sent, entry.first_at, entry.pause, hours) <= now and (
-            entry.first_at is None or hours.is_workday(now.astimezone(SAMARA).date())
+        return reminder_due(sent, None, False, self.store.work_hours) <= now
+
+    async def prepare_calls(self, now: datetime) -> None:
+        """Открывает утренний список только после полного чтения INBOX, без отправки писем."""
+        policy, hours = self.store.followups, self.store.work_hours
+        local = now.astimezone(SAMARA)
+        if (
+            not self.store.reports_chat
+            or not policy.since
+            or not policy.enabled(self.store.mailbox)
+            or local.hour != 9
+            or not hours.is_workday(local.date())
+        ):
+            return
+        validity, _ = await self.store.cursor()
+        if validity is None:
+            return
+        f, m = MailFeedback, MailMessage
+        query = (
+            self._open_offers()
+            .add_columns(m.sent_at, m.sender, m.subject, m.request_text)
+            .where(
+                f.call_chat == self.store.reports_chat,
+                f.state.in_(("claim_only", "call_pending", "call_ready", "list_ready")),
+                f.call_message_id.is_(None),
+                f.first_at.is_not(None),
+                f.first_id.is_not(None),
+                f.followup_error.is_(None),
+                m.validity == validity,
+                m.sent_at >= datetime.combine(policy.since, time.min, SAMARA),
+                ~self.duplicate_offer(),
+            )
+            .with_for_update(of=f)
         )
+        async with self.store.session.begin():
+            for row in await self.store.session.execute(query):
+                entry = row[0]
+                due = reminder_due(row.sent_at, entry.first_at, entry.pause, hours)
+                request = EmailSearchRequest(row.subject or "", row.request_text or "")
+                if entry.state == "list_ready" and entry.updated_at >= local.replace(
+                    minute=0, second=0, microsecond=0,
+                ):
+                    continue
+                if due <= now and policy.recipient(row.sender or "", request):
+                    entry.state = "list_ready"
+                    entry.due_at = due
+                    entry.updated_at = now
 
     async def candidates(self, now: datetime) -> list[FollowupCandidate]:
         """Возвращает снимки открытых КП без PDF и тел старых писем обратной связи."""
@@ -93,9 +141,10 @@ class PostgresFollowups:
             return []
         start = datetime.combine(policy.since, time.min, SAMARA)
         cutoff = datetime.combine(now.astimezone(SAMARA).date(), time(17), SAMARA)
-        m = MailMessage
+        m, f = MailMessage, MailFeedback
         query = (
             self._open_offers()
+            .where(f.first_id.is_(None), f.first_at.is_(None))
             .add_columns(
                 m.uid,
                 m.sender,
@@ -107,7 +156,7 @@ class PostgresFollowups:
                 m.response_text,
                 m.processing_error,
             )
-            .where(m.validity == validity, m.sent_at.between(start, cutoff), ~self._duplicate())
+            .where(m.validity == validity, m.sent_at.between(start, cutoff), ~self.duplicate_offer())
             .order_by(m.sent_at, m.uid)
         )
         async with self.store.session.begin():
@@ -120,14 +169,16 @@ class PostgresFollowups:
                     continue
                 if not self._due(entry, row.sent_at, now):
                     continue
+                request = EmailSearchRequest(subject, row.request_text or "")
                 thread = FollowupThread(
                     row.uid,
                     validity,
                     entry.request_id,
                     entry.offer_id,
                     entry.first_id,
-                    sender,
+                    policy.recipient(sender, request) or "",
                     subject,
+                    sender,
                 )
                 vehicle = row.offer_vehicle or ""
                 mismatch = needs_correction(
@@ -151,7 +202,7 @@ class PostgresFollowups:
                 f.first_id == thread.first_id,
                 m.validity == thread.validity,
                 m.uid == thread.uid,
-                m.sender == thread.recipient,
+                m.sender == (thread.original_sender or thread.recipient),
                 m.sent_at == item.sent,
                 func.coalesce(m.offer_vehicle, "") == item.vehicle,
             )
@@ -203,10 +254,7 @@ class PostgresFollowups:
                 return False
             if not message_id:
                 raise ValueError("Отсутствует Message-ID касания")
-            if item.thread.first_id:
-                entry.second_id = message_id
-            else:
-                entry.first_id = message_id
+            entry.first_id = message_id
             entry.followup_error = "SMTP не подтверждён"
             entry.error_at = now
             return True
@@ -219,7 +267,7 @@ class PostgresFollowups:
             with_for_update=True,
             populate_existing=True,
         )
-        if not entry or message_id != (entry.second_id if thread.first_id else entry.first_id):
+        if not entry or thread.first_id is not None or message_id != entry.first_id:
             raise StateConflict("Резерв касания изменился")
         return entry
 
@@ -227,10 +275,7 @@ class PostgresFollowups:
         """Освобождает резерв после гарантированного отказа до передачи письма SMTP."""
         async with self.store.session.begin():
             entry = await self._lock_reserved(thread, message_id)
-            if thread.first_id:
-                entry.second_id = None
-            else:
-                entry.first_id = None
+            entry.first_id = None
             entry.followup_error = "Нет подключения к SMTP"
 
     async def confirm(
@@ -243,10 +288,7 @@ class PostgresFollowups:
         """Записывает время и копию подтверждённого письма в одной транзакции."""
         async with self.store.session.begin():
             entry = await self._lock_reserved(thread, message_id)
-            if thread.first_id:
-                entry.second_at = sent_at
-            else:
-                entry.first_at = sent_at
+            entry.first_at = sent_at
             entry.followup_error = None
             entry.error_at = None
             await self.store.session.execute(

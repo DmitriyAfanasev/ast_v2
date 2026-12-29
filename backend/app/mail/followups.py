@@ -20,10 +20,15 @@ class FollowupSender:
     async def run(self, now: datetime | None = None) -> None:
         """Обрабатывает окно 17:00 по Самаре. Явное время фиксирует часы на весь проход."""
         current = (now or datetime.now(UTC)).astimezone(SAMARA)
+        if current.hour == 9:
+            await self.repository.prepare_calls(current)
+            return
         if current.hour != 17:
             return
 
         for item in await self.repository.candidates(current):
+            if item.thread.first_id is not None:
+                continue
             prepared = await self._prepare(item)
             if isinstance(prepared, FollowupIssue):
                 await self.repository.record_issue(item, prepared, current)
@@ -51,7 +56,10 @@ class FollowupSender:
         """Останавливает ошибочное КП до проверки почты."""
         if item.mismatch:
             return FollowupIssue.MISMATCH
-        return await self.mailbox.prepare(item, reminder_text(item.vehicle, item.sent))
+        if not item.thread.recipient:
+            return FollowupIssue.MANAGER
+        text = reminder_text(item.vehicle, item.sent)
+        return await self.mailbox.prepare(item, text)
 
     async def _confirm(
         self,
@@ -63,4 +71,4 @@ class FollowupSender:
         """Отмечает успех в журнале только после фиксации касания и копии письма."""
         thread = item.thread
         await self.repository.confirm(thread, message_id, sent_at, raw)
-        log.info("Касание %s по UID %s отправлено", 2 if thread.first_id else 1, thread.uid)
+        log.info("Единственное напоминание по UID %s отправлено", thread.uid)

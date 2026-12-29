@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from app.services.leasing_workflow import PreparedOffer
 from app.services.offer_diagnostics import OfferDiagnostics
+from app.services.offer_progress import OfferComparison
 
 
 def _rubles(amount: Decimal) -> str:
@@ -48,6 +49,23 @@ class VehicleResult:
             if self.offer.listing_url:
                 lines.append(self.offer.listing_url)
         return "\n• ".join(lines)
+
+
+def offer_comparison(results: list[VehicleResult]) -> OfferComparison | None:
+    """Сохраняет решения по позициям, считая каждое объявление один раз в общей выдаче."""
+    rows = []
+    for result in results:
+        offer = result.offer
+        items = result.diagnostics.comparison(result.name, offer.listing_url if offer else None)
+        if offer and offer.price_rub is not None:
+            for item in items:
+                if item["selected"]:
+                    item["offer_rub"] = str(offer.price_rub)
+        rows.extend(items)
+    if not rows:
+        return None
+    unique = {(entry["source"], entry["external_id"]) for entry in rows}
+    return OfferComparison(found=len(unique), partial=False, listings=rows)
 
 
 def search_summary(results: list[VehicleResult]) -> str:

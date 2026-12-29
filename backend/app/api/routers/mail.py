@@ -11,6 +11,7 @@ from app.api.dependencies import require_mail_history, same_origin
 from app.api.schemas.mail import (
     MailCancelRequest,
     MailCancelResponse,
+    MailComparison,
     MailConfirmRequest,
     MailDecisionRequest,
     MailDecisionResponse,
@@ -22,7 +23,7 @@ from app.api.schemas.mail import (
     MailRetryResponse,
 )
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
-from app.mail.models import MailDecision, MailHistoryStatus, MailRetryResult
+from app.mail.models import FollowupFilter, MailDecision, MailHistoryStatus, MailRetryResult
 from app.mail.ports import (
     MailCancellations,
     MailDecisions,
@@ -157,6 +158,21 @@ async def retry_request(
     )
 
 
+@router.get("/comparison")
+async def request_comparison(
+    history: FromDishka[MailHistory],
+    response: Response,
+    _: Annotated[SessionUser, Depends(require_mail_history)],
+    message_id: Annotated[str, Query(min_length=1, max_length=1000)],
+) -> MailComparison:
+    """Показывает сотруднику сохранённые результаты без повторного поиска."""
+    snapshot = await history.comparison(message_id)
+    if snapshot is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Детали подбора не сохранены")
+    response.headers["Cache-Control"] = "no-store"
+    return MailComparison.model_validate(snapshot)
+
+
 @router.get("/attachment", response_class=Response)
 async def response_attachment(
     history: FromDishka[MailHistory],
@@ -185,6 +201,7 @@ async def requests_history(
     day: date | None = None,
     day_to: date | None = None,
     status_filter: Annotated[MailHistoryStatus | None, Query(alias="status")] = None,
+    followup: FollowupFilter | None = None,
     tz: Annotated[str, Query(min_length=1, max_length=80)] = "UTC",
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     before: Annotated[str | None, Query(max_length=1000)] = None,
@@ -192,7 +209,7 @@ async def requests_history(
     """Возвращает страницу заявок и статистику за выбранный период."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        page = await history.page(day, tz, limit, before, day_to, status_filter)
+        page = await history.page(day, tz, limit, before, day_to, status_filter, followup)
     except InvalidInput as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from error
     return MailHistoryResponse.model_validate(page)

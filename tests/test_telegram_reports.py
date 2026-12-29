@@ -14,9 +14,10 @@ from xml.etree import ElementTree
 
 import httpx
 import pytest
+from app.domain.followups import FollowupPolicy
 from app.infra.database import create_engine
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
-from app.infra.telegram import TelegramBot, TelegramUnavailable
+from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.mail.feedback import send_feedback
 from app.mail.models import RESEND_UNCONFIRMED
 from app.mail.reports import ReportRow, daily_report, notification
@@ -47,13 +48,16 @@ def _document_caption(request: httpx.Request) -> str:
     assert document.get_content_type() == "application/pdf"
     assert document.get_filename() == "offer.pdf"
     assert document.get_payload(decode=True) == PDF
-    return fields["caption"].get_payload(decode=True).decode()
+    caption = fields["caption"].get_payload(decode=True)
+    assert isinstance(caption, bytes)
+    return caption.decode()
 
 
 @pytest.mark.parametrize(
     ("link", "chat", "topic"),
     [
         ("https://t.me/test_team/1", "@test_team", None),
+        ("https://t.me/test_team/1/95", "@test_team", None),
         ("https://t.me/test_team/7/13", "@test_team", 7),
         ("https://t.me/c/1234567890/7", "-1001234567890", 7),
     ],
@@ -79,6 +83,8 @@ async def test_bot_routes_topic_links(link: str, chat: str, topic: int | None) -
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         await TelegramBot(client, SecretStr("fake")).send(link, "Тест")
+    group = "test_team" if chat.startswith("@") else "c/1234567890"
+    assert telegram_target(link).message_link(42) == f"https://t.me/{group}/{topic or 1}/42"
 
 
 @pytest.mark.parametrize("kind", ["private", "channel", None])
@@ -193,8 +199,8 @@ def test_unconfirmed_resend_shows_created_offer_without_delivery_claim() -> None
     assert partial in notification(row, reason=partial)[0]
 
 
-def test_sent_notice_includes_partial_search_failure_and_all_recipients() -> None:
-    """Сбой одной площадки виден даже при готовом КП, длинный список почт не теряется."""
+def test_sent_notice_keeps_partial_search_failure_private_recipients() -> None:
+    """Сбой площадки виден при готовом КП, адреса получателей в группу не попадают."""
     row = ReportRow(
         12,
         "Подбор BMW",
@@ -212,8 +218,8 @@ def test_sent_notice_includes_partial_search_failure_and_all_recipients() -> Non
     assert "4 923 001 ₽" in text and "BMW X5, 2025" in text
     assert "Подбор BMW" in text and "№" not in text
     assert "avito" in text and "drom" not in text
-    assert all(text.count(address) == 1 for address in recipients)
-    assert len(pages) > 1 and all(len(page) <= 4096 for page in pages)
+    assert "Отправлено на" not in text and "example.org" not in text
+    assert len(pages) == 1
 
 
 def test_notification_separates_request_search_and_offer() -> None:
@@ -229,7 +235,7 @@ def test_notification_separates_request_search_and_offer() -> None:
     assert "<b>Обращение</b>\nПодбор автомобиля" in text
     assert "<b>Параметры поиска</b>\nПоиск по запросу «BMW X5»\n• Год" in text
     assert "\n\n<b>Предложение</b>\n" in text
-    assert "\n\n<b>Отправлено на</b>\n" in text
+    assert "Отправлено на" not in text and "client@example.org" not in text
 
 
 @pytest.fixture
@@ -316,7 +322,7 @@ async def test_confirmed_mail_and_telegram_retry(
         await reports.deliver(NOW + timedelta(seconds=16))
         await reports.deliver(NOW + timedelta(minutes=5))
         assert len(sent) == 2 and sent[0] == sent[1]
-        assert "to@example.org" in sent[0] and "copy@example.org" in sent[0]
+        assert "to@example.org" not in sent[0] and "copy@example.org" not in sent[0]
         assert "Audi Q5" in sent[0] and "5 000 000 ₽" in sent[0]
         assert "Казань" in sent[0] and "4 600 000 ₽" in sent[0]
         assert 'a=1&amp;b=2">Audi Q5</a>' in sent[0]
@@ -520,6 +526,21 @@ async def test_summary_cutoff_and_search_error(sessions: async_sessionmaker[Asyn
         assert "BMW X2" in messages[3] and "BMW X4" not in messages[3]
 
 
+def _document_buttons(request: httpx.Request) -> list[list[dict[str, str]]]:
+    """Достаёт клавиатуру из формы с PDF для проверки кнопок сопровождения."""
+    header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+    message = BytesParser(policy=policy.default).parsebytes(header + request.content)
+    part = next(
+        item
+        for item in message.iter_parts()
+        if item.get_param("name", header="content-disposition") == "reply_markup"
+    )
+    payload = part.get_payload(decode=True)
+    assert isinstance(payload, bytes)
+    buttons: list[list[dict[str, str]]] = json.loads(payload)["inline_keyboard"]
+    return buttons
+
+
 async def test_offer_claim_button_is_sent_with_pdf() -> None:
     """При отправке КП кнопка закрепления входит в сообщение с PDF."""
 
@@ -527,18 +548,94 @@ async def test_offer_claim_button_is_sent_with_pdf() -> None:
         """Проверяет разметку кнопки в multipart-запросе."""
         if request.url.path.endswith("/getChat"):
             return httpx.Response(200, json={"ok": True, "result": {"type": "group", "id": -123}})
-        header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
-        message = BytesParser(policy=policy.default).parsebytes(header + request.content)
-        fields = {
-            part.get_param("name", header="content-disposition"): part
-            for part in message.iter_parts()
-        }
-        markup = json.loads(fields["reply_markup"].get_payload(decode=True))
-        assert markup["inline_keyboard"][0][0]["callback_data"] == "claim"
+        assert _document_buttons(request)[0][0]["callback_data"] == "claim"
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         await TelegramBot(client, SecretStr("fake")).send("-123", "КП", pdf=PDF, claim_button=True)
+
+
+async def test_offer_reminders_follow_original_message(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Старое нажатие не назначает сотрудника, ответ сохраняет владельца без кнопки письма."""
+    address, chat = f"{uuid4()}@example.org", "https://t.me/test_team/1"
+    followups = FollowupPolicy(address, "control", NOW.date(), "to@example.org")
+    group = {"type": "supergroup", "id": -1001234567890, "username": "test_team"}
+    alerts: list[str] = []
+    keyboards: list[list[str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Принимает только одно КП, правки его кнопок и ответы на нажатия."""
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "getChat":
+            return httpx.Response(200, json={"ok": True, "result": group})
+        if method == "answerCallbackQuery":
+            alerts.append(json.loads(request.content)["text"])
+            return httpx.Response(200, json={"ok": True})
+        if method == "sendDocument":
+            assert not keyboards
+            buttons = _document_buttons(request)
+            assert len(buttons) == 1
+        else:
+            assert method == "editMessageReplyMarkup"
+            body = json.loads(request.content)
+            assert body["message_id"] == 101
+            buttons = body["reply_markup"]["inline_keyboard"]
+        keyboards.append([row[0]["text"] for row in buttons])
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 101}})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+        sessions() as session,
+    ):
+        reports = TelegramReports(
+            sessions, TelegramBot(client, SecretStr("fake")), address, chat, time(17),
+            "Europe/Samara", followups=followups,
+        )
+        store = MailStore(session, address, chat, followups=followups)
+        await store.ensure_cursor()
+        await store.initialize_cursor(1, 0)
+        mail = IncomingMail(1, "to@example.org", "Camry", "<1@example.org>", "Camry")
+        await store.ingest(1, [mail])
+        claim = await store.claim_message(1)
+        assert claim
+        await store.set_category(claim, "request")
+        await store.queue_reply(claim, b"mail", "КП", PDF, vehicle="Toyota Camry")
+        assert await store.claim_outgoing(mail.message_id)
+        await store.sent_outgoing(mail.message_id, 1, 1, "<kp@example.org>", None)
+        async with session.begin():
+            await session.execute(
+                update(MailMessage).where(MailMessage.mailbox == address)
+                .values(sent_at=NOW - timedelta(hours=1)),
+            )
+        await reports.deliver(NOW)
+        assert keyboards[0] == ["Взять в работу"]
+        callback: dict[str, object] = {
+            "id": "click", "from": {"id": 4, "first_name": "Иван"},
+            "message": {"chat": group, "message_id": 101},
+        }
+        await reports.handle_claim({**callback, "data": "followup"})
+        assert "Заявка №1" in alerts[-1] and "Напоминание" not in alerts[-1]
+        await reports.handle_claim({**callback, "data": "claim", "from": {"id": 5, "first_name": "Ян"}})
+        assert "Ян" in keyboards[-1][0] and len(keyboards[-1]) == 1
+        async with session.begin():
+            await session.execute(
+                update(MailFeedback).where(MailFeedback.mailbox == address)
+                .values(first_at=NOW, first_id="<first@example.org>"),
+            )
+        await reports.sync_offers(NOW)
+        assert len(keyboards[-1]) == 1
+        reply = IncomingMail(
+            2, mail.sender, "Re: Camry", "<answer@example.org>", "Спасибо",
+            references="<first@example.org>", received_at=NOW + timedelta(minutes=5),
+        )
+        await store.ingest(1, [reply])
+        await reports.sync_offers(NOW + timedelta(minutes=6))
+        assert "Ян" in keyboards[-1][0]
+        assert keyboards[-1][1:] == ["Ответ получен · 03.01 17:05"]
+        await reports.sync_offers(NOW + timedelta(minutes=7))
+        assert len(keyboards) == 4
 
 
 async def test_claim_keeps_first_employee(

@@ -125,6 +125,7 @@ def _prioritize_details(
                 diagnostics.observe(listing, reason=describe_filter_rejection(["vehicle_condition"]))
                 continue
             if listing.currency != "RUB" or listing.price <= 0:
+                diagnostics.record_skip(listing, "Нет положительной цены в рублях.")
                 continue
             if exceeds_offer_limit(listing.price, filters.budget_rub):
                 diagnostics.observe(listing, reason="Цена объявления выше бюджета на 15% или более.")
@@ -383,6 +384,7 @@ def _eligible_candidates(
             )
             continue
         total = final_price(item, vat, markup)
+        diagnostics.record_price(listing, total)
         within_budget = filters.budget_rub is None or total <= filters.budget_rub
         log.info(
             "Leasing candidate source=%s id=%s url=%s score=%s price=%s "
@@ -570,6 +572,12 @@ class _OfferCards:
                 continue
             # Площадки подмешивают другие города. Сохраняем их для поиска по России.
             if filters.city and detail.city and not matches_listing_city(detail, filters.city):
+                diagnostics.record_skip(
+                    detail,
+                    describe_filter_rejection(
+                        ["city"], listing_city=detail.city, requested_city=filters.city,
+                    ),
+                )
                 continue
             if is_out_of_stock(detail):
                 diagnostics.observe(detail, reason=OUT_OF_STOCK_REASON)
@@ -585,6 +593,7 @@ class _OfferCards:
             elif not matches_model_year(detail, filters):
                 diagnostics.observe(detail, reason=describe_filter_rejection(["model_year"]))
             elif _outside_production_year(detail, filters):
+                diagnostics.record_skip(detail, "Год выпуска не соответствует заявке.")
                 continue
             elif (
                 detail.mileage_km is not None

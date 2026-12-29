@@ -143,6 +143,7 @@ async def run_role(
             reports = await container.get(TelegramReports)
             tasks.create_task(reports.run())
             tasks.create_task(reports.poll_claims())
+            tasks.create_task(reports.sync_loop())
             return
         mailbox = await container.get(Mailbox)
         validity, _ = await store.cursor()

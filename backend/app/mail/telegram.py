@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,11 +16,14 @@ from app.domain.calls import WorkHours, apply_action
 from app.domain.followups import FollowupPolicy
 from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
 from app.infra.telegram import (
+    OfferKeyboard,
     TelegramBot,
     TelegramDocumentRejected,
     TelegramUnavailable,
     telegram_target,
 )
+from app.infra.telegram_call_list import TelegramCallList
+from app.infra.telegram_followup import TelegramOfferHistory, TelegramOfferState
 from app.mail.calls import deliver_call
 from app.mail.followup_report import followup_report
 from app.mail.reports import ReportRow, daily_report
@@ -41,6 +44,55 @@ class TelegramReports:
     work_hours: WorkHours = WorkHours()
     call_reminders_enabled: bool = False
     followups: FollowupPolicy = FollowupPolicy()
+    _shown: dict[int, OfferKeyboard] = field(default_factory=dict, init=False, compare=False)
+    _retry: dict[int, datetime] = field(default_factory=dict, init=False, compare=False)
+
+    @property
+    def offers(self) -> TelegramOfferHistory:
+        """Использует тот же календарь и область отправки, что и воркер сопровождения."""
+        return TelegramOfferHistory(self.mailbox, self.chat, self.followups, self.work_hours)
+
+    def _keyboard(self, state: TelegramOfferState) -> OfferKeyboard:
+        """Сохраняет кнопку ответственного при смене статуса сопровождения."""
+        return OfferKeyboard(
+            self._owner_label(state.owner, state.assigned_at),
+            state.progress.labels(),
+        )
+
+    def _owner_label(self, owner: str | None, assigned_at: datetime | None) -> str:
+        """Отображает время закрепления заявки в часовом поясе отчёта."""
+        if not owner:
+            return "Взять в работу"
+        if not assigned_at:
+            return f"В работе: {owner}"
+        zone: tzinfo
+        try:
+            zone = ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            zone = UTC
+        return f"В работе: {owner[:34]} · {assigned_at.astimezone(zone):%d.%m.%Y %H:%M}"
+
+    async def sync_offers(self, now: datetime) -> None:
+        """Сверяет кнопки без блокировок почты. Перезапуск лишь повторяет установку разметки."""
+        async with self.sessions() as session:
+            states = await self.offers.read(session)
+        for state in states:
+            mid = state.message_id
+            if not mid or self._retry.get(mid, now) > now:
+                continue
+            keyboard = self._keyboard(state)
+            if self._shown.get(mid) == keyboard:
+                continue
+            try:
+                await self.bot.update_offer(self.chat, mid, keyboard)
+            except TelegramUnavailable as error:
+                self._retry[mid] = now + timedelta(seconds=error.retry_after)
+                log.warning("Не удалось обновить сопровождение Telegram, сообщение %s", mid)
+            else:
+                self._shown[mid] = keyboard
+                self._retry.pop(mid, None)
+                log.info("Обновлены кнопки КП UID %s, Telegram %s", state.progress.uid, mid)
+            await asyncio.sleep(1)
 
     async def schedule(self, now: datetime) -> None:
         """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки."""
@@ -104,7 +156,11 @@ class TelegramReports:
                 for record in records
             ]
             parts = daily_report(rows, now)
-            parts.extend(await followup_report(session, self.mailbox, self.followups, start, now))
+            parts.extend(
+                await followup_report(
+                    session, self.mailbox, self.followups, start, now, chat=self.chat,
+                ),
+            )
             await session.execute(
                 insert(q)
                 .values(
@@ -122,7 +178,10 @@ class TelegramReports:
         """Прикладывает сохранённое КП только к первой части уведомления своего ящика."""
         assert entry.parts
         text = entry.parts[0]
+        keyboard = None
         if entry.pdf_message_id is not None:
+            states = await self.offers.read(session, request_id=entry.pdf_message_id)
+            keyboard = self._keyboard(states[0]) if states else None
             pdf = await session.scalar(
                 select(MailMessage.response_pdf).where(
                     MailMessage.mailbox == entry.mailbox,
@@ -131,7 +190,9 @@ class TelegramReports:
             )
             if pdf:
                 try:
-                    return await self.bot.send(self.chat, text, pdf=pdf, claim_button=True)
+                    return await self.bot.send(
+                        self.chat, text, pdf=pdf, claim_button=True, offer_keyboard=keyboard,
+                    )
                 except TelegramDocumentRejected:
                     log.warning("Telegram отклонил PDF уведомления %s", entry.id)
             else:
@@ -151,10 +212,21 @@ class TelegramReports:
             rich=entry.report_day is not None,
             reply_to=reply_to,
             claim_button=entry.pdf_message_id is not None,
+            offer_keyboard=keyboard,
         )
 
     async def deliver(self, now: datetime) -> int:
         """Отправляет одну часть и возвращает паузу до следующей попытки в секундах."""
+        if self.chat and self.followups.enabled(self.mailbox):
+            morning = TelegramCallList(
+                self.sessions, self.bot, self.followups, self.chat, self.work_hours,
+            )
+            try:
+                if await morning.deliver(now):
+                    return 4
+            except TelegramUnavailable as error:
+                log.warning("Не удалось опубликовать список звонков за %s", now.date())
+                return error.retry_after
         q = TelegramOutbox
         async with self.sessions.begin() as session:
             entry = await session.scalar(
@@ -173,7 +245,9 @@ class TelegramReports:
                 try:
                     delivered = await deliver_call(
                         session, self.bot, self.mailbox, self.chat, self.work_hours, now,
-                        reminders_enabled=self.call_reminders_enabled,
+                        reminders_enabled=(
+                            self.call_reminders_enabled and not self.followups.enabled(self.mailbox)
+                        ),
                     )
                 except TelegramUnavailable as error:
                     log.warning("Не удалось обновить задачу звонка в группе Telegram")
@@ -255,7 +329,17 @@ class TelegramReports:
             name = f"{name} (@{username})".strip()
         name = name or f"ID {user_id}"
         action = callback.get("data", "claim")
-        if not isinstance(action, str) or action not in ("claim", "called", "postpone"):
+        if not isinstance(action, str) or action not in ("claim", "called", "postpone", "followup"):
+            return
+        endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"
+        if action == "followup":
+            async with self.sessions() as session:
+                states = await self.offers.read(session, message_id=message_id)
+            detail = states[0].progress.popup() if states else "Сопровождение недоступно."
+            await self.bot.client.post(
+                f"{endpoint}/answerCallbackQuery",
+                json={"callback_query_id": callback_id, "text": detail, "show_alert": True},
+            )
             return
         async with self.sessions.begin() as session:
             f = MailFeedback
@@ -282,14 +366,10 @@ class TelegramReports:
             owner = feedback.assignee_name if feedback else None
             assigned_at = feedback.assigned_at if feedback else None
             original_id = feedback.telegram_message_id if feedback else None
-        if owner and assigned_at:
-            zone: tzinfo
-            try:
-                zone = ZoneInfo(self.timezone)
-            except (ValueError, ZoneInfoNotFoundError):
-                zone = UTC
-            owner = f"{owner[:34]} · {assigned_at.astimezone(zone):%d.%m.%Y %H:%M}"
-        endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"
+            states = (
+                await self.offers.read(session, message_id=original_id)
+                if owner and original_id else []
+            )
         await self.bot.client.post(
             f"{endpoint}/answerCallbackQuery",
             json={
@@ -299,23 +379,29 @@ class TelegramReports:
             },
         )
         if owner and original_id:
+            keyboard = OfferKeyboard(
+                self._owner_label(owner, assigned_at),
+                states[0].progress.labels() if states else (),
+            )
             await self.bot.client.post(
                 f"{endpoint}/editMessageReplyMarkup",
                 json={
                     "chat_id": chat_id,
                     "message_id": original_id,
-                    "reply_markup": {
-                        "inline_keyboard": [
-                            [
-                                {
-                                    "text": f"В работе: {owner}"[:64],
-                                    "callback_data": "claim",
-                                }
-                            ]
-                        ]
-                    },
+                    "reply_markup": keyboard.markup(),
                 },
             )
+
+    async def sync_loop(self) -> None:
+        """Обновляет статусы отдельно от доставки КП и суточных отчётов."""
+        if not self.chat or not self.followups.enabled(self.mailbox):
+            return
+        while True:
+            try:
+                await self.sync_offers(datetime.now(UTC))
+            except Exception:
+                log.exception("Сбой сверки статусов Telegram, повтор через 30 секунд")
+            await asyncio.sleep(30)
 
     async def poll_claims(self) -> None:
         """Принимает нажатия одним процессом на токен, пока доступна блокировка БД."""

@@ -9,14 +9,26 @@ from sqlalchemy import DateTime, Text, and_, cast, func, literal, or_, select, t
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql import ColumnElement, Select
+from sqlalchemy.sql import ColumnElement, Select, Subquery
 
+from app.domain.calls import WorkHours
 from app.domain.errors import InvalidInput
+from app.domain.followups import FollowupPolicy
+from app.domain.mail_thread import EmailSearchRequest
 from app.domain.offer_calculation import OfferCalculation, VatStatus
+from app.infra.followup_history import followup_details, followup_rows, matches_followup
 from app.infra.models import MailMessage, MailPendingOutgoing
-from app.mail.models import NO_OFFER_STATUS, MailHistoryEntry, MailHistoryPage, MailHistoryStatus
+from app.mail.models import (
+    NO_OFFER_STATUS,
+    FollowupFilter,
+    MailHistoryEntry,
+    MailHistoryPage,
+    MailHistoryStatus,
+)
 from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
 from app.mail.review import OfferBatch, review_groups
+from app.mail.search_parameters import saved_searches
+from app.services.offer_progress import OfferComparison
 
 
 def day_bounds(
@@ -48,6 +60,8 @@ class _HistoryTotals:
     start: datetime | None
     end: datetime | None
     status_filter: MailHistoryStatus | None
+    followup: FollowupFilter | None
+    policy: FollowupPolicy
     snapshot: str
     total: int
     requests: int
@@ -102,10 +116,12 @@ def _page_query(
     before: str | None,
     *,
     include_undated: bool,
+    followups: Subquery,
 ) -> Select:
     """Выбирает ключи по индексу до загрузки текстов страницы и состояния отправки."""
     m, p = MailMessage, MailPendingOutgoing
     join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
+    answer = aliased(m)
     minus_infinity = cast(literal("-infinity"), DateTime(timezone=True))
     received = func.coalesce(m.received_at, minus_infinity)
     keys = select(m.message_id, m.received_at, m.uid).where(*criteria)
@@ -143,6 +159,9 @@ def _page_query(
             m.processing_stage,
             m.search_providers,
             m.search_results,
+            m.extracted_parameters,
+            m.search_summary,
+            m.comparison.is_not(None).label("has_comparison"),
             m.processing_started_at,
             m.processing_finished_at,
             m.search_started_at,
@@ -165,17 +184,32 @@ def _page_query(
             m.received_at_source,
             m.sent_at,
             p.state.label("outgoing_state"),
+            *followups.c,
+            answer.subject.label("answer_subject"),
+            answer.sender.label("answer_sender"),
+            answer.request_text.label("answer_body"),
             *_snapshot_columns(),
         )
+        .select_from(m)
         .join(candidates, candidates.c.message_id == m.message_id)
         .outerjoin(p, join)
+        .outerjoin(followups, followups.c.request_id == m.message_id)
+        .outerjoin(
+            answer,
+            and_(
+                followups.c.answer_at.is_not(None),
+                answer.mailbox == m.mailbox,
+                answer.message_id == followups.c.response_id,
+                answer.incoming_automated.is_not(True),
+            ),
+        )
         .where(m.mailbox == mailbox)
         .order_by(received.desc(), *order)
         .limit(limit + 1)
     )
 
 
-def _history_entry(row: RowMapping) -> MailHistoryEntry:
+def _history_entry(row: RowMapping, hours: WorkHours) -> MailHistoryEntry:
     """Собирает сохранённый расчёт без повторного применения текущих настроек."""
     calculation = None
     if row["vat_status"] is not None:
@@ -187,9 +221,15 @@ def _history_entry(row: RowMapping) -> MailHistoryEntry:
             added_vat_rub=row["added_vat_rub"],
             total_rub=row["offer_price_rub"],
         )
-    computed = {"calculation", "review_groups", "manual_preview"}
+    computed = {
+        "calculation", "review_groups", "manual_preview", "followup", "manager_email",
+        "search_conditions",
+    }
     fields = {key: row[key] for key in MailHistoryEntry.__annotations__ if key not in computed}
-    fields.update(review_groups=[], manual_preview=None)
+    fields["search_conditions"] = saved_searches(row["search_summary"])
+    fields.update(review_groups=[], manual_preview=None, followup=followup_details(row, hours))
+    request = EmailSearchRequest(row["subject"] or "", row["request_text"] or "")
+    fields["manager_email"] = request.manager_email() if row["category"] != "other" else None
     if row["status"] in (NO_OFFER_STATUS, "cancelled"):
         fields["review_groups"] = review_groups(
             row["review_groups"], row["review_text"] or row["processing_error"] or "",
@@ -213,6 +253,10 @@ async def history(
     before: str | None,
     day_to: date | None = None,
     status_filter: MailHistoryStatus | None = None,
+    followup: FollowupFilter | None = None,
+    *,
+    policy: FollowupPolicy = FollowupPolicy(),
+    hours: WorkHours = WorkHours(),
 ) -> MailHistoryPage:
     """Читает страницу и счётчики заявок в текущей транзакции."""
     start, end = day_bounds(day, timezone, day_to)
@@ -257,7 +301,12 @@ async def history(
             criteria.extend((m.status == "failed_or_delivery_unknown", m.processing_error != ""))
         else:
             criteria.append(m.status == status_filter)
-    query = _page_query(mailbox, criteria, limit, before, include_undated=start is None)
+    followups = followup_rows(mailbox, policy)
+    if followup is not None:
+        criteria.append(matches_followup(followups, followup))
+    query = _page_query(
+        mailbox, criteria, limit, before, include_undated=start is None, followups=followups,
+    )
     rows = (await session.execute(query)).mappings().all()
     # На каждом соединении храним только последние итоги. Любое изменение видимого
     # снимка PostgreSQL, в том числе в других таблицах, требует нового подсчёта.
@@ -267,12 +316,13 @@ async def history(
         not isinstance(stats, _HistoryTotals)
         or not rows
         or rows[0]["writing"]
-        or (stats.mailbox, stats.start, stats.end, stats.status_filter, stats.snapshot)
-        != (mailbox, start, end, status_filter, rows[0]["snapshot"])
+        or (stats.mailbox, stats.start, stats.end, stats.status_filter, stats.followup, stats.policy)
+        != (mailbox, start, end, status_filter, followup, policy)
+        or stats.snapshot != rows[0]["snapshot"]
     ):
         result = (await session.execute(_totals_query(criteria))).mappings().one()
         stats = _HistoryTotals(
-            mailbox, start, end, status_filter, result["snapshot"], result["total"],
+            mailbox, start, end, status_filter, followup, policy, result["snapshot"], result["total"],
             result["requests"], result["sent"], result["needs_attention"],
         )
         if not result["writing"]:
@@ -284,7 +334,7 @@ async def history(
         "requests": stats.requests,
         "sent": stats.sent,
         "needs_attention": stats.needs_attention,
-        "items": [_history_entry(row) for row in page],
+        "items": [_history_entry(row, hours) for row in page],
         "next_cursor": page[-1]["message_id"] if has_more else None,
     }
 
@@ -292,10 +342,18 @@ async def history(
 class PostgresMailHistory:
     """Читает историю почтового ящика и вложения из PostgreSQL."""
 
-    def __init__(self, session: AsyncSession, mailbox: str) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        mailbox: str,
+        policy: FollowupPolicy = FollowupPolicy(),
+        hours: WorkHours = WorkHours(),
+    ) -> None:
         """Принимает область чтения и сессию запроса."""
         self.session = session
         self.mailbox = mailbox.strip().casefold()
+        self.policy = policy
+        self.hours = hours
 
     async def page(
         self,
@@ -305,10 +363,22 @@ class PostgresMailHistory:
         before: str | None,
         day_to: date | None = None,
         status_filter: MailHistoryStatus | None = None,
+        followup: FollowupFilter | None = None,
     ) -> MailHistoryPage:
         """Читает историю в порядке от новых сообщений к старым."""
         return await history(
             self.session, self.mailbox, day, timezone, limit, before, day_to, status_filter,
+            followup, policy=self.policy, hours=self.hours,
+        )
+
+    async def comparison(self, message_id: str) -> OfferComparison | None:
+        """Загружает детализацию отдельно от списка и только для заявок текущего ящика."""
+        return await self.session.scalar(
+            select(MailMessage.comparison).where(
+                MailMessage.mailbox == self.mailbox,
+                MailMessage.message_id == message_id,
+                MailMessage.category == "request",
+            ),
         )
 
     async def attachment(self, message_id: str) -> bytes | None:

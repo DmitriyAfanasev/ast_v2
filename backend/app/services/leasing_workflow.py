@@ -563,6 +563,7 @@ async def _select_offer(
             continue
         if request.best_price is not None and request.price(chosen) >= request.best_price:
             # Цена и НДС могли измениться при перепроверке. Равная цена не улучшает готовое КП.
+            diagnostics.record_skip(chosen.listing, "После проверки цена не ниже готового КП.")
             candidates.remove(chosen)
             continue
         if trim_review:
@@ -571,16 +572,17 @@ async def _select_offer(
                 candidates.remove(chosen)
                 continue
         had_confirmed_candidate |= bool(confirmed) and not needs_color_check
-        if not _has_proposal_equipment(chosen, diagnostics):
-            missing_equipment = True
-            had_confirmed_candidate |= bool(confirmed)
-            candidates.remove(chosen)
-            continue
         try:
             verified = await confirm_offer_location(chosen.listing, filters.city, request.read_avito)
         except ListingExcluded as exc:
             rejection = str(exc)
             diagnostics.observe(chosen.listing, reason=rejection)
+            candidates.remove(chosen)
+            continue
+        verified_candidate = replace(chosen, listing=verified)
+        if not _has_proposal_equipment(verified_candidate, diagnostics):
+            missing_equipment = True
+            had_confirmed_candidate |= bool(confirmed)
             candidates.remove(chosen)
             continue
         calculation = calculate_offer(
@@ -594,7 +596,7 @@ async def _select_offer(
             calculation.total_rub,
         )
         offer = await _render_candidate(
-            replace(chosen, listing=verified),
+            verified_candidate,
             calculation.total_rub,
             filters,
             request.report_stage,
@@ -654,10 +656,13 @@ async def _prepare_from_results(
             if (car.source, car.external_id) in refreshed
         ]
     if request.best_price is not None:
-        details = [
-            car for car in details
-            if request.price(_verified_candidate(car, filters)) < request.best_price
-        ]
+        cheaper = []
+        for car in details:
+            if request.price(_verified_candidate(car, filters)) < request.best_price:
+                cheaper.append(car)
+            else:
+                diagnostics.record_skip(car, "Предварительная цена не ниже готового КП.")
+        details = cheaper
         if not details:
             log.info("В партии нет подтверждённых цен ниже готового КП")
     if not details:

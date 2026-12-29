@@ -40,8 +40,9 @@ from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.followups import FollowupSender
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
-from app.mail.offers import VehicleResult, reply_text, search_summary
+from app.mail.offers import VehicleResult, offer_comparison, reply_text, search_summary
 from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
+from app.mail.search_parameters import extracted_parameters
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -156,7 +157,7 @@ class MailWorkerProvider(Provider):
         mail_settings = settings.model_copy(
             update={"avito_browser_profile_path": path.with_name(path.name + "-mail")},
         )
-        browser = AvitoProvider(mail_settings)
+        browser = AvitoProvider(mail_settings, listing_timeout=30)
         try:
             yield browser
         finally:
@@ -376,12 +377,13 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
 
 async def _classify_with_retry(message: IncomingMail, classifier: CompletionClient) -> MailKind:
     """Повторяет классификацию после тайм-аута и оставляет решение оператору при втором сбое."""
+    is_reply = bool(message.references.strip())
     try:
-        return await classify_mail(message.subject, message.text, classifier)
+        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
     except TimeoutError:
         log.warning("Истёк срок классификации письма, повторяем один раз")
     try:
-        return await classify_mail(message.subject, message.text, classifier)
+        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
     except TimeoutError:
         log.warning("Повторная классификация не завершилась в срок, нужна проверка")
         return MailKind.UNCERTAIN
@@ -453,6 +455,7 @@ async def _queue_offers(
         seller_type=archive.seller_type,
         calculation=archive.calculation,
         search_summary=search_summary(results),
+        comparison=offer_comparison(results),
     )
 
 
@@ -491,6 +494,7 @@ async def _finish_search(
             for result in results
         ]),
         search_summary=search_summary(results),
+        comparison=offer_comparison(results),
         notification_reason="\n".join(
             dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
         ),
@@ -693,9 +697,17 @@ async def process_message(
                     return
                 await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
                 requests = await mail_requests(
-                    EmailSearchRequest(subject=message.subject, body=message.text),
+                    EmailSearchRequest(
+                        subject=message.subject,
+                        body=message.text,
+                        is_reply=bool(message.references.strip()),
+                    ),
                     settings,
                     processing.result_cache,
+                )
+                await store.save_parameters(
+                    claim,
+                    [extracted_parameters(item) if item else None for item in requests],
                 )
             totals = OfferDiagnostics()
             results: list[VehicleResult] = []

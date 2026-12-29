@@ -8,8 +8,10 @@ from decimal import Decimal
 from html import escape, unescape
 
 from app.domain.errors import InvalidListing
+from app.domain.mail_thread import EmailSearchRequest
 from app.domain.urls import validate_public_url
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
+from app.services.mailbox import IncomingMail
 
 _STATUS = {
     "sent": "Отправлено",
@@ -22,6 +24,27 @@ _STATUS = {
     "cancelled": "Отменено",
 }
 _MARKETS = {"auto.ru", "www.auto.ru", "auto.drom.ru", "drom.ru", "www.avito.ru", "avito.ru"}
+
+
+def feedback_notification(message: IncomingMail, manager_email: str | None = None) -> list[str]:
+    """Оформляет ответ цитатой Telegram, оставляя реквизиты исходного письма за её пределами."""
+    header = (
+        "Получили обратную связь по обращению.\n\n"
+        f"<b>Тема: {escape(message.subject[:100])}</b>\n"
+        f"От: {escape(message.sender[:100])}"
+    )
+    if manager_email:
+        header += f"\nЛизинг-менеджер · <b>{_short(manager_email, 254)}</b>"
+    body = EmailSearchRequest(message.subject, message.text).customer_reply().text
+
+    parts = [
+        f"<blockquote>{escape(body[index : index + 400], quote=False)}</blockquote>"
+        for index in range(0, len(body), 400)
+    ]
+    if not parts:
+        return [header]
+    parts[0] = f"{header}\n\n{parts[0]}"
+    return parts
 
 
 @dataclass(frozen=True)
@@ -39,6 +62,7 @@ class ReportRow:
     search_summary: str | None = None
     listing_price_rub: Decimal | None = None
     listing_city: str | None = None
+    manager_email: str | None = None
 
 
 def _short(value: str | None, limit: int = 120) -> str:
@@ -106,6 +130,8 @@ def notification(
     lines = ["", f"<b>Обращение</b>\n{_short(row.subject) or 'Без темы'}"]
     if sender:
         lines.append(f"От кого · {_short(sender, 254)}")
+    if row.manager_email:
+        lines.append(f"Лизинг-менеджер · <b>{_short(row.manager_email, 254)}</b>")
     if row.vehicle or row.price_rub is not None or row.listing_url:
         lines.extend(
             [
@@ -125,9 +151,6 @@ def notification(
     failed = [name for name, state in (row.search_providers or {}).items() if state == "failed"]
     if failed:
         lines.append("Сбой поиска · " + _short(", ".join(failed)))
-    if success:
-        lines.extend(["", "<b>Отправлено на</b>"])
-        lines.extend(f"• <code>{_short(address, 320)}</code>" for address in recipients)
     return _pages(f"<b>{label}</b>", lines, with_pdf)
 
 

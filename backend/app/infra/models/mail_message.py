@@ -19,7 +19,8 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.models.base import Base
-from app.services.offer_progress import ProviderResults
+from app.mail.search_parameters import VehicleParameters
+from app.services.offer_progress import OfferComparison, ProviderResults
 
 
 class MailMessage(Base):
@@ -53,6 +54,10 @@ class MailMessage(Base):
     processing_stage: Mapped[str | None] = mapped_column(Text)
     search_providers: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
     search_results: Mapped[ProviderResults | None] = mapped_column(JSONB(none_as_null=True))
+    extracted_parameters: Mapped[list[VehicleParameters | None] | None] = mapped_column(
+        JSONB(none_as_null=True), deferred=True,
+    )
+    comparison: Mapped[OfferComparison | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     processing_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

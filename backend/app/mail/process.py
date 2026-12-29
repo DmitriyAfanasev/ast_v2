@@ -63,7 +63,7 @@ async def receive_once(store: MailStore, mailbox: Mailbox) -> bool:
         return False
     if not await _receive_pending(store, mailbox, validity, cursor):
         return False
-    await send_feedback(store.session, mailbox, store.mailbox)
+    await send_feedback(store.session, mailbox, store.mailbox, store)
     return True
 
 

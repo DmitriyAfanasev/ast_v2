@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from decimal import Decimal
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, Mock
@@ -15,6 +16,7 @@ from app.api.schemas.mail import MailHistoryResponse
 from app.core.config import OfferPricing, Settings
 from app.documents.pdf import COMPANY_DETAILS
 from app.domain.errors import StateConflict
+from app.domain.followups import SAMARA, FollowupPolicy
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.markup import Markup
 from app.domain.offer_calculation import VatStatus, calculate_offer
@@ -31,6 +33,7 @@ from app.infra.models import (
     MailPendingSentCopy,
 )
 from app.mail import worker
+from app.mail.followups import send_followups
 from app.mail.history import PostgresMailHistory, history
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.review import ListingPick, ReviewGroup, ReviewGroups
@@ -72,6 +75,41 @@ async def stores() -> AsyncIterator[worker.StoreScope]:
             ):
                 await session.execute(delete(model).where(model.mailbox == address))
         await engine.dispose()
+
+
+async def test_followup_reservation_survives_worker_loss(stores: worker.StoreScope) -> None:
+    """Два соединения и перезапуск после потери подтверждения не повторяют передачу SMTP."""
+    now = datetime(2026, 12, 29, 17, tzinfo=SAMARA)
+    request = IncomingMail(1, "buyer@example.org", "Camry", "<start@example.org>", "Toyota")
+    mailbox = Mock(spec=Mailbox)
+    mailbox.verified_request.return_value = mailbox.verified_sent_thread.return_value = True
+    mailbox.send_prepared.side_effect = TimeoutError()
+    async with stores() as store:
+        policy = FollowupPolicy(store.mailbox, "control", now.date(), request.sender)
+        mailbox.build_followup = Mailbox(MailSettings(store.mailbox, "fake")).build_followup
+        await store.ensure_cursor()
+        await store.initialize_cursor(7, 0)
+        await store.ingest(7, [request])
+        initial = await store.claim_message(7)
+        assert initial
+        await store.set_category(initial, "request")
+        await store.queue_reply(initial, b"raw", "КП", b"pdf", vehicle="Toyota Camry")
+        assert await store.claim_outgoing(request.message_id)
+        await store.sent_outgoing(request.message_id, 1, 7, "<sent@example.org>", None)
+        async with store.session.begin():
+            row = await store.session.get(MailMessage, (store.mailbox, request.message_id))
+            assert row
+            row.sent_at = now - timedelta(hours=1)
+
+    async def run_once() -> None:
+        """Открывает новую сессию так же, как при перезапуске воркера."""
+        async with stores() as store:
+            store.followups = policy
+            await send_followups(store, mailbox, now)
+
+    await asyncio.gather(run_once(), run_once())
+    await run_once()
+    assert mailbox.send_prepared.call_count == 1
 
 
 async def test_cancel_reviewed_listing(stores: worker.StoreScope) -> None:
@@ -119,7 +157,7 @@ async def test_send_reviewed_listing(
     foreign = first.replace("123456789", "323456789")
     listing = CarListing(
         source="auto_ru", external_id="223456789-abcdef", source_url=second,
-        brand="Mercedes-Benz", model="G-Class", year=2026, price=21_000_000,
+        brand="Mercedes-Benz", model="G-Class", year=2026, price=Decimal(21_000_000),
         currency="RUB", country="RU", equipment=["Обогрев руля"],
         photos=["https://example.com/cover.jpg"],
     )

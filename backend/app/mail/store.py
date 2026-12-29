@@ -17,6 +17,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.calls import WorkHours
 from app.domain.errors import EntityNotFound, InvalidListing, StateConflict
+from app.domain.followups import SAMARA, FollowupPolicy, replacement_requested
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
@@ -158,6 +159,7 @@ class MailStore:
         reports_chat: str = "",
         work_hours: WorkHours = WorkHours(),
         call_reminders_enabled: bool = False,
+        followups: FollowupPolicy = FollowupPolicy(),
     ) -> None:
         """Принимает сессию БД и нормализованный адрес ящика."""
         self.session = session
@@ -165,6 +167,7 @@ class MailStore:
         self.reports_chat = reports_chat
         self.work_hours = work_hours
         self.call_reminders_enabled = call_reminders_enabled
+        self.followups = followups
         if not self.mailbox:
             raise ValueError("Не настроен MAIL_ADDRESS")
 
@@ -232,7 +235,7 @@ class MailStore:
         if not messages:
             return
         async with self.session.begin():
-            feedback_ids = await self._receive_feedback(messages)
+            feedback_ids = await self._receive_feedback(messages, validity)
             incoming = [
                 {
                     "mailbox": self.mailbox,
@@ -261,35 +264,107 @@ class MailStore:
             if cursor is None:
                 raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
 
-    async def _receive_feedback(self, messages: Sequence[IncomingMail]) -> set[str]:
+    def _feedback_match(
+        self,
+        message: IncomingMail,
+        validity: int,
+    ) -> ColumnElement[bool] | None:
+        """Сопоставляет точные ссылки, при их отсутствии ищет возможный ответ для проверки."""
+        f, m = MailFeedback, MailMessage
+        references = message.references.split()
+        enabled = self.followups.enabled(self.mailbox)
+        if references:
+            match = or_(
+                f.offer_id.in_(references),
+                f.followup_id.in_(references),
+                f.first_id.in_(references),
+                f.second_id.in_(references),
+            )
+            return or_(match, f.request_id.in_(references)) if enabled else match
+        if enabled and message.subject and not message.delivery_failure:
+            subject = message.subject.lower()
+            return and_(
+                func.lower(m.sender) == message.sender.casefold(),
+                func.lower(m.subject).in_([subject, subject.removeprefix("re: ").strip()]),
+                m.uid < message.uid,
+                m.validity == validity,
+            )
+        return None
+
+    async def _receive_feedback(
+        self,
+        messages: Sequence[IncomingMail],
+        validity: int,
+    ) -> set[str]:
         """Связывает ответы с цепочкой КП и ставит уведомления в текущей транзакции."""
         handled: set[str] = set()
+        f, m = MailFeedback, MailMessage
         for message in messages:
-            if message.sender.strip().casefold() == self.mailbox or is_service_message(
-                message.sender, message.subject, message.automated,
-            ):
+            if message.sender.strip().casefold() == self.mailbox:
+                continue
+            service = is_service_message(
+                message.sender,
+                message.subject,
+                message.automated,
+            )
+            if service and not message.delivery_failure:
                 continue
             references = message.references.split()
-            if not references:
+            match = self._feedback_match(message, validity)
+            if match is None:
                 continue
-            entries = (await self.session.scalars(
-                select(MailFeedback).where(
-                    MailFeedback.mailbox == self.mailbox,
-                    or_(MailFeedback.offer_id.in_(references), MailFeedback.followup_id.in_(references)),
-                ).with_for_update(),
-            )).all()
-            for entry in entries:
+            entries = (
+                await self.session.execute(
+                    select(f, m.sender, m.sent_at, m.subject, m.request_text)
+                    .join(m, (m.mailbox == f.mailbox) & (m.message_id == f.request_id))
+                    .where(f.mailbox == self.mailbox, match)
+                    .with_for_update(of=f)
+                    .execution_options(populate_existing=True),
+                )
+            ).all()
+            for entry, sender, sent, original_subject, body in entries:
+                if message.message_id == entry.request_id:
+                    continue
+                tracked = entry.first_id is not None or (
+                    self.followups.since is not None
+                    and sent is not None
+                    and sent.astimezone(SAMARA).date() >= self.followups.since
+                    and self.followups.accepts(
+                        self.mailbox,
+                        sender or "",
+                        original_subject or "",
+                        body or "",
+                    )
+                )
+                if tracked:
+                    if not references:
+                        # Одинаковая тема без заголовков ветки недостаточна для пересылки ответа.
+                        if not entry.stop_reason:
+                            entry.stop_reason = "review"
+                            entry.stopped_at = message.received_at or datetime.now(UTC)
+                            entry.followup_error = "Возможный ответ без номера ветки"
+                            entry.error_at = entry.stopped_at
+                        continue
+                    self._record_answer(entry, message, sender or "")
+                    if entry.first_id in references or entry.second_id in references:
+                        handled.add(message.message_id)
+                elif entry.offer_id not in references and entry.followup_id not in references:
+                    continue
+                if message.delivery_failure:
+                    continue
                 if entry.followup_id and entry.followup_id in references:
                     handled.add(message.message_id)
                     if entry.response_id is None:
                         entry.response_id = message.message_id
                         if self.reports_chat:
-                            self.session.add(TelegramOutbox(
-                                mailbox=self.mailbox,
-                                chat_id=self.reports_chat,
-                                parts=feedback_notification(message),
-                                reply_to_request_id=entry.request_id,
-                            ))
+                            self.session.add(
+                                TelegramOutbox(
+                                    mailbox=self.mailbox,
+                                    chat_id=self.reports_chat,
+                                    parts=feedback_notification(message),
+                                    reply_to_request_id=entry.request_id,
+                                )
+                            )
                 elif entry.state == "pending":
                     entry.state = "cancelled"
                 elif entry.state in ("call_pending", "call_ready", "call_open", "claim_only"):
@@ -298,6 +373,37 @@ class MailStore:
                     entry.call_dirty = entry.call_message_id is not None
                     entry.updated_at = datetime.now(UTC)
         return handled
+
+    def _record_answer(self, entry: MailFeedback, message: IncomingMail, sender: str) -> None:
+        """Останавливает касания, отдельно учитывает недоставку и ответы исходного получателя."""
+        now = message.received_at or datetime.now(UTC)
+        if message.delivery_failure:
+            entry.stop_reason = "bounce"
+            entry.stopped_at = now
+            return
+        if message.sender.casefold() != sender.casefold():
+            if not entry.stop_reason:
+                entry.stop_reason = "foreign"
+                entry.stopped_at = now
+            return
+        body = EmailSearchRequest(message.subject, message.text).current().body
+        if replacement_requested(body) and not entry.replacement_at:
+            entry.replacement_at = now
+        if entry.answer_at:
+            return
+        entry.answer_at = now
+        if not entry.stop_reason:
+            entry.stop_reason = "answered"
+            entry.stopped_at = now
+        if self.reports_chat and entry.first_id and not entry.followup_id:
+            self.session.add(
+                TelegramOutbox(
+                    mailbox=self.mailbox,
+                    chat_id=self.reports_chat,
+                    parts=feedback_notification(message),
+                    reply_to_request_id=entry.request_id,
+                )
+            )
 
     def _missing_content(self, validity: int) -> ColumnElement[bool]:
         """Находит старые записи, очищенные до появления ручного пересмотра."""

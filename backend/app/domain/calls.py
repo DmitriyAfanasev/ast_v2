@@ -23,6 +23,10 @@ class WorkHours:
         if self.days_off & self.working_days:
             raise ValueError("Дата одновременно указана рабочей и выходной")
 
+    def is_workday(self, day: date) -> bool:
+        """Учитывает явно перенесённые рабочие и выходные дни."""
+        return day in self.working_days or (day.weekday() < 5 and day not in self.days_off)
+
     def due(self, sent_at: datetime) -> datetime:
         """Отсчитывает два рабочих часа, перенося остаток на следующую смену."""
         if sent_at.utcoffset() is None:
@@ -31,7 +35,7 @@ class WorkHours:
         day = current.date()
         left = timedelta(hours=2)
         while True:
-            if day in self.working_days or (day.weekday() < 5 and day not in self.days_off):
+            if self.is_workday(day):
                 start = max(current, datetime.combine(day, self.start, self.zone))
                 end = datetime.combine(day, self.end, self.zone)
                 if start + left <= end:

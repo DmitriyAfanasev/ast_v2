@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.calls import WorkHours, apply_action
+from app.domain.followups import FollowupPolicy
 from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
 from app.infra.telegram import (
     TelegramBot,
@@ -21,6 +22,7 @@ from app.infra.telegram import (
     telegram_target,
 )
 from app.mail.calls import deliver_call
+from app.mail.followup_report import followup_report
 from app.mail.reports import ReportRow, daily_report
 
 log = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ class TelegramReports:
     timezone: str
     work_hours: WorkHours = WorkHours()
     call_reminders_enabled: bool = False
+    followups: FollowupPolicy = FollowupPolicy()
 
     async def schedule(self, now: datetime) -> None:
         """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки."""
@@ -100,6 +103,8 @@ class TelegramReports:
                 )
                 for record in records
             ]
+            parts = daily_report(rows, now)
+            parts.extend(await followup_report(session, self.mailbox, self.followups, start, now))
             await session.execute(
                 insert(q)
                 .values(
@@ -107,7 +112,7 @@ class TelegramReports:
                     chat_id=self.chat,
                     report_day=day,
                     created_at=now,
-                    parts=daily_report(rows, now),
+                    parts=parts,
                 )
                 .on_conflict_do_nothing(),
             )

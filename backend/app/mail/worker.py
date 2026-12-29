@@ -138,6 +138,7 @@ class MailWorkerProvider(Provider):
                 settings.telegram_report_timezone,
                 settings.work_hours,
                 call_reminders_enabled=settings.telegram_call_reminders_enabled,
+                followups=settings.followups,
             )
 
     @provide(scope=Scope.APP)
@@ -804,7 +805,7 @@ async def process_pending(
                 continue
             if feedback_ready.is_set():
                 feedback_ready.clear()
-                await send_feedback(store.session, mailbox, store.mailbox)
+                await send_feedback(store.session, mailbox, store.mailbox, store)
             await send_queued_replies(store, mailbox)
             if maintenance.is_set():
                 maintenance.clear()
@@ -894,7 +895,7 @@ async def poll(
         log.warning("IMAP недоступен, обрабатываем сохранённые заявки без отправки ответов")
     else:
         if inbox_drained:
-            await send_feedback(store.session, mailbox, store.mailbox)
+            await send_feedback(store.session, mailbox, store.mailbox, store)
         await send_queued_replies(store, mailbox)
         await _archive_pending(store, mailbox)
     await process_pending(

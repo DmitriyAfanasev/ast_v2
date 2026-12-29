@@ -118,6 +118,7 @@ class ApplicationProvider(Provider):
             session=session,
             mailbox=settings.mail_address,
             work_hours=settings.work_hours,
+            followups=settings.followups,
             call_reminders_enabled=settings.telegram_call_reminders_enabled,
             reports_chat=settings.telegram_reports_chat_id.strip()
             if settings.telegram_bot_token.get_secret_value()

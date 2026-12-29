@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email import policy
-from email.message import EmailMessage, MIMEPart
+from email.message import EmailMessage, Message, MIMEPart
 from email.parser import BytesHeaderParser, BytesParser
 from email.utils import getaddresses, make_msgid, parsedate_to_datetime
 from urllib.parse import unquote
@@ -56,6 +56,27 @@ class IncomingMail:
     references: str = ""
     received_at: datetime | None = None
     participants: tuple[str, ...] = ()
+    delivery_failure: bool = False
+    unsafe_followup: bool = False
+    direct_recipients: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FollowupThread:
+    """Идентификаторы исходной заявки и подтверждённых исходящих в одной ветке."""
+
+    uid: int
+    validity: int
+    request_id: str
+    offer_id: str
+    first_id: str | None
+    recipient: str
+    subject: str
+
+    @property
+    def chain(self) -> tuple[str, ...]:
+        """Перечисляет письма от заявки до последнего подтверждённого касания."""
+        return (self.request_id, self.offer_id) + ((self.first_id,) if self.first_id else ())
 
 
 def internal_date(parts: list) -> datetime | None:
@@ -154,27 +175,51 @@ def _reply_copies(original: IncomingMail, mailbox: str) -> list[str]:
     return copies
 
 
+def _failure_references(message: EmailMessage) -> list[str]:
+    """Извлекает Message-ID недоставленного письма из отчёта DSN и вложенных заголовков."""
+    identifiers = []
+    for part in message.walk():
+        if part is not message and part.get("Message-ID"):
+            identifiers.append(str(part["Message-ID"]))
+        if part.get("Original-Message-ID"):
+            identifiers.append(str(part["Original-Message-ID"]))
+        if part.get_content_type() == "text/rfc822-headers":
+            raw = part.get_payload(decode=True)
+            if not isinstance(raw, bytes):
+                continue
+            header = BytesHeaderParser().parsebytes(raw)
+            identifiers.append(str(header.get("Message-ID", "")))
+    return identifiers
+
+
 def parse_message(uid: int, data: bytes) -> IncomingMail:
     """Разбирает письмо, текст запроса и служебные заголовки."""
     message = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(data)
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
         raise ValueError("Message must have one sender and a Message-ID")
+    failure = (
+        message.get_content_type() == "multipart/report"
+        and message.get_param("report-type") == "delivery-status"
+    ) or bool(re.match(r"^(mailer-daemon|postmaster)@", addresses[0][1], re.I))
     references = " ".join(
-        str(header) for name in ("References", "In-Reply-To")
+        str(header)
+        for name in ("References", "In-Reply-To")
         for header in message.get_all(name, [])
     )[:4000]
+    if failure:
+        references = " ".join([*_failure_references(message), references]).strip()[:4000]
     headers = (addresses[0][1], message["Message-ID"], message.get("Subject", ""), references)
     if any("\x00" in str(value) for value in headers):
         raise ValueError("Message headers contain a null character")
     body = message.get_body(preferencelist=("plain", "html"))
-    if body is None:
+    if body is None and not failure:
         raise ValueError("Message has no text or HTML body")
-    content = body.get_content()
+    content = body.get_content() if body else ""
     if not isinstance(content, str):
         raise ValueError("Message body is not text")
-    sources = list(_address_sources(message, body))
-    if body.get_content_type() == "text/html":
+    sources = list(_address_sources(message, body)) if body else []
+    if body and body.get_content_type() == "text/html":
         soup = _html_body(content)
         sources.extend(_mailto_links(soup))
         content = soup.get_text("\n", strip=True)
@@ -188,11 +233,24 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
         str(message["Message-ID"]),
         content.replace("\x00", "\ufffd"),
         (
-            str(message.get("Auto-Submitted", "no")).strip().lower() != "no"
+            failure
+            or str(message.get("Auto-Submitted", "no")).strip().lower() != "no"
             or str(message.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
         ),
         references=references,
         participants=tuple(participants),
+        delivery_failure=failure,
+        direct_recipients=tuple(a.casefold() for _, a in getaddresses(message.get_all("To", []))),
+        unsafe_followup=(
+            "List-ID" in message
+            or "List-Unsubscribe" in message
+            or "List-Post" in message
+            or (
+                "Reply-To" in message
+                and [a.casefold() for _, a in getaddresses(message.get_all("Reply-To", []))]
+                != [addresses[0][1].casefold()]
+            )
+        ),
     )
 
 
@@ -417,6 +475,19 @@ class Mailbox:
             message.add_attachment(pdf, maintype="application", subtype="pdf", filename="offer.pdf")
         return message
 
+    def build_followup(self, thread: FollowupThread, text: str) -> EmailMessage:
+        """Отвечает единственному проверенному получателю без вложений и копий из переписки."""
+        message = EmailMessage()
+        message["From"] = self.settings.address
+        message["To"] = thread.recipient
+        subject = thread.subject
+        message["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+        message["In-Reply-To"] = thread.chain[-1]
+        message["References"] = " ".join(thread.chain)
+        message["Message-ID"] = make_msgid()
+        message.set_content(text)
+        return message
+
     def send_prepared(self, message: EmailMessage) -> None:
         """Отправляет уже собранное письмо и различает отказ до передачи."""
         s = self.settings
@@ -477,6 +548,19 @@ class Mailbox:
         criteria = f"HEADER Message-ID {_quoted_id(message_id)}"
         if original_id is not None:
             criteria = f"OR {criteria} HEADER In-Reply-To {_quoted_id(original_id)}"
+        for header in cls._sent_headers(client, criteria):
+            if str(header.get("Message-ID", "")).strip() == message_id:
+                return True
+            if (
+                original_id is not None
+                and original_id in str(header.get("In-Reply-To", "")).split()
+            ):
+                return True
+        return False
+
+    @classmethod
+    def _sent_headers(cls, client: imaplib.IMAP4_SSL, criteria: str) -> Iterator[Message]:
+        """Выдаёт заголовки только после проверки полноты всей пачки IMAP."""
         uids = cls._sent_candidates(client, criteria)
         for offset in range(0, len(uids), 100):
             batch = uids[offset : offset + 100]
@@ -484,12 +568,12 @@ class Mailbox:
             status, parts = client.uid(
                 "fetch",
                 sequence,
-                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO)])",
+                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES FROM TO CC)])",
             )
             if status != "OK" or parts is None:
                 raise ImapReadError("Unable to read Sent message headers")
             seen = set()
-            found = False
+            headers = []
             for index, part in enumerate(parts):
                 if not isinstance(part, tuple):
                     continue
@@ -509,14 +593,84 @@ class Mailbox:
                 header = BytesHeaderParser(policy=policy.default).parsebytes(part[1])
                 if header.defects or not part[1].strip():
                     raise ImapReadError("Invalid Sent message headers")
-                found |= str(header.get("Message-ID", "")).strip() == message_id
-                if original_id is not None:
-                    found |= original_id in str(header.get("In-Reply-To", "")).split()
+                headers.append(header)
             if seen != set(batch):
                 raise ImapReadError("Incomplete Sent message header response")
-            if found:
-                return True
-        return False
+            yield from headers
+
+    def verified_sent_thread(self, thread: FollowupThread) -> bool:
+        """Требует точный адрес и цепочку исходящих без дублей и ручных продолжений."""
+        expected = dict(zip(thread.chain[1:], thread.chain[:-1], strict=True))
+        criteria = [f"HEADER References {_quoted_id(thread.request_id)}"]
+        criteria.extend(f"HEADER In-Reply-To {_quoted_id(mid)}" for mid in thread.chain)
+        criteria.extend(f"HEADER Message-ID {_quoted_id(mid)}" for mid in expected)
+        query = "OR " * (len(criteria) - 1) + " ".join(criteria)
+        with self._sent_folder() as (client, _):
+            for header in self._sent_headers(client, query):
+                mid = str(header.get("Message-ID", "")).strip()
+                parent = str(header.get("In-Reply-To", "")).strip()
+                refs = str(header.get("References", "")).split()
+                if (
+                    mid not in thread.chain
+                    and parent not in thread.chain
+                    and not set(refs).intersection(thread.chain)
+                ):
+                    continue
+                if not mid or expected.pop(mid, None) != parent or "Cc" in header:
+                    return False
+                for key, address in (("From", self.settings.address), ("To", thread.recipient)):
+                    targets = getaddresses([str(value) for value in header.get_all(key, [])])
+                    if [a.casefold() for _, a in targets] != [address.casefold()]:
+                        return False
+        return not expected
+
+    def verified_request(self, thread: FollowupThread, cursor: int) -> bool:
+        """Сверяет оригинал и останавливает отправку, если в INBOX есть ответ или новые UID."""
+        with self._inbox() as (client, generation):
+            if generation != thread.validity:
+                raise ImapReadError("Изменилось поколение почтового ящика")
+            original = _fetch_messages(client, [thread.uid], generation).get(thread.uid)
+            if (
+                not original
+                or original.parse_error
+                or original.automated
+                or original.unsafe_followup
+                or self.settings.address.casefold() not in original.direct_recipients
+                or original.sender.casefold() != thread.recipient.casefold()
+                or original.message_id != thread.request_id
+                or original.subject != thread.subject
+            ):
+                return False
+            # Не начинаем второй цикл по ответу на уже отправленное нами предложение.
+            if original.references:
+                parents = set(original.references.split())
+                if len(parents) > 30:
+                    return False
+                criteria = [f"HEADER Message-ID {_quoted_id(mid)}" for mid in parents]
+                query = "OR " * (len(criteria) - 1) + " ".join(criteria)
+                with self._sent_folder() as (sent, _):
+                    if any(
+                        str(header.get("Message-ID", "")).strip() in parents
+                        for header in self._sent_headers(sent, query)
+                    ):
+                        return False
+            criteria = [
+                f"HEADER {name} {_quoted_id(mid)}"
+                for mid in thread.chain
+                for name in ("In-Reply-To", "References", "Original-Message-ID")
+            ]
+            query = f"UID {cursor + 1}:*"
+            status, result = client.uid("search", None, query)  # type: ignore[arg-type]
+            if status != "OK" or not result or not isinstance(result[0], bytes):
+                raise ImapReadError("Не удалось проверить ответы в INBOX")
+            # IMAP трактует UID n:* как диапазон с последним письмом даже при n > max.
+            if any(not uid.isdigit() or int(uid) > cursor for uid in result[0].split()):
+                raise ImapReadError("Есть необработанные входящие")
+            query = "OR " * (len(criteria) - 1) + " ".join(criteria)
+            status, result = client.uid("search", None, query)  # type: ignore[arg-type]
+            if status != "OK" or not result or not isinstance(result[0], bytes):
+                raise ImapReadError("Не удалось проверить ветку в INBOX")
+            return not result[0]
 
     @contextmanager
     def _sent_folder(self) -> Iterator[tuple[imaplib.IMAP4_SSL, str]]:

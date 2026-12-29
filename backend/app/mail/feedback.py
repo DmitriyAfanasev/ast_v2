@@ -10,6 +10,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.models import MailFeedback, MailMessage, MailPendingSentCopy
+from app.mail.followups import send_followups
+from app.mail.store import MailStore
 from app.services.mailbox import IncomingMail, Mailbox, RetryableSendError
 
 log = logging.getLogger(__name__)
@@ -39,8 +41,13 @@ async def recover_feedback(session: AsyncSession, mailbox: str) -> None:
             log.error("Не подтверждена отправка запросов обратной связи: %s", count)
 
 
-async def send_feedback(session: AsyncSession, mailbox: Mailbox, address: str) -> None:
-    """Разрешает звонки после сверки IMAP и завершает старые задания отправки писем."""
+async def send_feedback(
+    session: AsyncSession,
+    mailbox: Mailbox,
+    address: str,
+    store: MailStore | None = None,
+) -> None:
+    """Разрешает звонки и проверяет очередь касаний после сверки IMAP."""
     async with session.begin():
         await session.execute(
             update(MailFeedback)
@@ -51,6 +58,8 @@ async def send_feedback(session: AsyncSession, mailbox: Mailbox, address: str) -
             )
             .values(state="call_ready", updated_at=func.now()),
         )
+    if store is not None:
+        await send_followups(store, mailbox)
     while True:
         async with session.begin():
             row = (

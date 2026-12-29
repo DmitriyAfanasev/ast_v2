@@ -5,9 +5,72 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 import pytest
+from app.core.config import Settings
 from app.domain.calls import WorkHours
+from app.domain.followups import SAMARA, FollowupPolicy, reminder_due
 from app.mail.store import feedback_notification
 from app.services.mailbox import IncomingMail, parse_message
+
+
+@pytest.mark.parametrize(
+    ("sent", "first", "pause", "expected"),
+    [
+        ("25 17:00", None, False, 25),
+        ("25 17:01", None, False, 26),
+        ("25 14:30", "25 17:01", False, 29),
+        ("29 14:30", "29 17:10", True, 31),
+        ("24 14:30", "25 17:10", True, 29),
+    ],
+)
+def test_samara_schedule(
+    sent: str,
+    first: str | None,
+    pause: bool,
+    expected: int,
+) -> None:
+    """Первое письмо возможно в выходной, второе учитывает дату реального первого и праздники."""
+
+    def instant(value: str) -> datetime:
+        """Передаёт воркеру UTC независимо от зоны ОС."""
+        return datetime.fromisoformat("2026-12-" + value).replace(tzinfo=SAMARA).astimezone(UTC)
+
+    hours = WorkHours(days_off=frozenset({date(2026, 12, 28)}))
+    due = reminder_due(instant(sent), instant(first) if first else None, pause, hours)
+    assert due == instant(f"{expected} 17:00")
+
+
+def test_followup_recipient_scope() -> None:
+    """Запуск по умолчанию закрыт, контрольный адрес не подменяет исходного получателя."""
+    start = date(2026, 12, 25)
+    target = "buyer@example.org"
+    address = "leasing@example.org"
+    assert not FollowupPolicy().enabled(address)
+    live = Settings.model_construct(
+        mail_address=address.upper(),
+        mail_followups_from=start,
+        mail_followups_mode="live",
+    ).followups
+    assert live.accepts(address, target, "Camry", "")
+    assert not live.accepts("other@example.org", target, "Camry", "")
+    assert not live.accepts(address, target, "Тестовое письмо", "")
+    assert not live.accepts(address, "no-reply@example.org", "КП", "")
+    assert not FollowupPolicy(address, "control", start).enabled(address)
+    control = FollowupPolicy(address, "control", start, target)
+    assert not control.accepts(address, "client@example.org", "КП", "")
+
+
+def test_delivery_failure_links_original_message() -> None:
+    """Отчёт без References связывается по вложенным заголовкам исходящего письма."""
+    original = EmailMessage()
+    original["Message-ID"] = "<offer@example.org>"
+    original.set_content("КП")
+    failure = EmailMessage()
+    failure["From"] = "mailer-daemon@example.org"
+    failure["Message-ID"] = "<bounce@example.org>"
+    failure.set_content("Delivery failed")
+    failure.add_attachment(original)
+    parsed = parse_message(2, failure.as_bytes())
+    assert parsed.delivery_failure and "<offer@example.org>" in parsed.references
 
 
 @pytest.mark.parametrize(

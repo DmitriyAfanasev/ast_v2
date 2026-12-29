@@ -2,17 +2,23 @@
 
 import os
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
+from app.cli.mail_followup import set_action
+from app.domain.followups import SAMARA, FollowupPolicy
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
 from app.mail.feedback import send_feedback
+from app.mail.followup_report import followup_report
+from app.mail.followups import send_followups
 from app.mail.store import MailStore
 from app.mail.worker import send_queued_replies
 from app.services.mailbox import (
+    FollowupThread,
     ImapReadError,
     IncomingMail,
     Mailbox,
@@ -26,6 +32,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 ORIGINAL = "<request@example.org>"
 REPLY = "<reply@example.org>"
 VALIDITY = 7
+FRIDAY = datetime(2026, 12, 25, 17, tzinfo=SAMARA)
+MONDAY = FRIDAY + timedelta(days=3)
 
 
 @pytest.fixture
@@ -113,6 +121,166 @@ async def queued() -> AsyncIterator[MailStore]:
                 yield store
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+async def sent_offer(queued: MailStore) -> Mock:
+    """Готовит фактически отправленное КП, подменяя только почтовый сервер."""
+    queued.followups = FollowupPolicy(queued.mailbox, "control", FRIDAY.date(), "to@example.org")
+    assert await queued.claim_outgoing(ORIGINAL)
+    await queued.sent_outgoing(ORIGINAL, 1, VALIDITY, REPLY, None)
+    async with queued.session.begin():
+        await queued.session.execute(
+            update(MailMessage)
+            .where(MailMessage.mailbox == queued.mailbox)
+            .values(
+                category="request",
+                offer_vehicle="Toyota Camry",
+                sent_at=FRIDAY - timedelta(hours=1),
+                subject="КП для copy@example.org",
+            ),
+        )
+    mailbox = Mock(spec=Mailbox)
+    mailbox.build_followup = Mailbox(MailSettings(queued.mailbox, "fake")).build_followup
+    mailbox.verified_request.return_value = True
+    mailbox.verified_sent_thread.return_value = True
+    return mailbox
+
+
+async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock) -> None:
+    """Новый экземпляр воркера соблюдает расписание и общий лимит, исключает скрытые копии."""
+    await send_followups(queued, sent_offer, FRIDAY - timedelta(seconds=1))
+    sent_offer.send_prepared.assert_not_called()
+    await send_followups(queued, sent_offer, FRIDAY)
+    restarted = MailStore(queued.session, queued.mailbox, followups=queued.followups)
+    for now in (FRIDAY, FRIDAY + timedelta(days=1), MONDAY, MONDAY + timedelta(days=1)):
+        await send_followups(restarted, sent_offer, now)
+    first, second = [call.args[0] for call in sent_offer.send_prepared.call_args_list]
+    assert first["In-Reply-To"] == REPLY
+    assert second["In-Reply-To"] == first["Message-ID"]
+    assert second["References"].split() == [ORIGINAL, REPLY, first["Message-ID"]]
+    for mail in (first, second):
+        assert mail["To"] == "to@example.org" and "Cc" not in mail and "Bcc" not in mail
+        assert not list(mail.iter_attachments())
+        assert "Toyota Camry" in mail.get_content() and "25.12.2026 16:00" in mail.get_content()
+    async with queued.session.begin():
+        report = "".join(
+            await followup_report(
+                queued.session,
+                queued.mailbox,
+                queued.followups,
+                FRIDAY - timedelta(hours=2),
+                MONDAY + timedelta(hours=1),
+            )
+        )
+        assert "28.12 17:00 · #7/1 · Напоминание 2" in report
+        assert "Открытые без решения <b>1" in report and "example.org" not in report
+
+
+@pytest.mark.parametrize(
+    "event", ["answer", "bounce", "closed", "agreed", "declined", "mismatch", "unthreaded"]
+)
+async def test_stop_after_first(queued: MailStore, sent_offer: Mock, event: str) -> None:
+    """Ответ, недоставка или решение менеджера исключают второе касание навсегда."""
+    await send_followups(queued, sent_offer, FRIDAY)
+    if event in ("answer", "bounce", "unthreaded"):
+        first = sent_offer.send_prepared.call_args.args[0]
+        reply = IncomingMail(
+            2,
+            "postmaster@example.org" if event == "bounce" else "to@example.org",
+            "Re: КП для copy@example.org",
+            "<answer@example.org>",
+            "Не подходит, замените машину",
+            references="" if event == "unthreaded" else str(first["Message-ID"]),
+            received_at=FRIDAY + timedelta(minutes=1),
+            automated=event == "bounce",
+            delivery_failure=event == "bounce",
+        )
+        await queued.ingest(VALIDITY, [reply])
+        await queued.ingest(VALIDITY, [reply])
+    else:
+        await set_action(queued, VALIDITY, 1, event)
+    await send_followups(queued, sent_offer, MONDAY)
+    assert sent_offer.send_prepared.call_count == 1
+    async with queued.session.begin():
+        report = "".join(
+            await followup_report(
+                queued.session,
+                queued.mailbox,
+                queued.followups,
+                FRIDAY,
+                MONDAY,
+            )
+        )
+        if event == "answer":
+            assert "Ответы <b>1" in report and "Запросы замены <b>1" in report
+        if event == "bounce":
+            assert "недоставка" in report and "Ответы <b>0" in report
+        if event == "unthreaded":
+            assert "Возможный ответ" in report and "Ответы <b>0" in report
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "before", "missing", "new_mail"])
+async def test_followup_transport_failure(
+    queued: MailStore, sent_offer: Mock, outcome: str
+) -> None:
+    """Только подтверждённый сбой до передачи допускает новую попытку SMTP."""
+    if outcome == "unknown":
+        sent_offer.send_prepared.side_effect = TimeoutError()
+    elif outcome == "before":
+        sent_offer.send_prepared.side_effect = RetryableSendError()
+    elif outcome == "missing":
+        sent_offer.verified_sent_thread.return_value = False
+    else:
+        sent_offer.verified_request.return_value = False
+    await send_followups(queued, sent_offer, FRIDAY)
+    sent_offer.send_prepared.side_effect = None
+    await send_followups(queued, sent_offer, FRIDAY + timedelta(minutes=1))
+    assert sent_offer.send_prepared.call_count == {"unknown": 1, "before": 2}.get(outcome, 0)
+
+
+@pytest.mark.parametrize("recipient", ["to@example.org", "foreign@example.org"])
+def test_sent_thread_recipient(imap: MagicMock, recipient: str) -> None:
+    """Совпадение ID в Sent не разрешает напоминание при другом получателе."""
+    mailbox = Mailbox(MailSettings("office@example.org", "fake"))
+    thread = FollowupThread(1, VALIDITY, ORIGINAL, REPLY, None, "to@example.org", "КП")
+    headers = (
+        f"From: office@example.org\r\nTo: {recipient}\r\n"
+        f"Message-ID: {REPLY}\r\nIn-Reply-To: {ORIGINAL}\r\n\r\n"
+    )
+    imap.uid.side_effect = [("OK", [b"24"]), ("OK", [(b"1 (UID 24 ", headers.encode())])]
+    assert mailbox.verified_sent_thread(thread) == (recipient == thread.recipient)
+
+
+@pytest.mark.parametrize(
+    ("extra", "answers", "safe"),
+    [
+        ("", b"", True),
+        ("List-ID: promo.example.org", b"", False),
+        ("Reply-To: other@example.org", b"", False),
+        ("", b"2", False),
+    ],
+)
+def test_inbox_verification(
+    imap: MagicMock,
+    extra: str,
+    answers: bytes,
+    safe: bool,
+) -> None:
+    """Запрещает новые касания по рассылке, подменённому каналу и при ответе в INBOX."""
+    mailbox = Mailbox(MailSettings("office@example.org", "fake"))
+    thread = FollowupThread(1, VALIDITY, ORIGINAL, REPLY, None, "to@example.org", "Camry")
+    raw = (
+        f"From: to@example.org\r\nTo: office@example.org\r\nMessage-ID: {ORIGINAL}\r\n"
+        f"Subject: Camry\r\n{extra}\r\n\r\nCamry"
+    )
+    imap.response.return_value = ("UIDVALIDITY", [b"7"])
+    imap.uid.side_effect = [
+        ("OK", [(b"1 (UID 1 ", raw.encode())]),
+        ("OK", [b"1"]),
+        ("OK", [answers]),
+    ]
+    assert mailbox.verified_request(thread, 1) == safe
 
 
 async def make_due(store: MailStore) -> None:

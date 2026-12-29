@@ -12,6 +12,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.calls import WorkHours
+from app.domain.followups import FollowupMode, FollowupPolicy
 from app.domain.markup import Markup
 
 
@@ -85,6 +86,9 @@ class Settings(BaseSettings):
     mail_smtp_host: str = "smtp.yandex.ru"
     mail_smtp_port: int = 465
     mail_sent_folder: str = ""
+    mail_followups_mode: FollowupMode = "off"
+    mail_followups_from: date | None = None
+    mail_followups_control_recipient: str = ""
     mail_poll_interval_seconds: int = Field(default=60, gt=0)
     mail_processing_concurrency: int = Field(default=10, ge=1, le=10)
     mail_work_start: time = time(9)
@@ -100,6 +104,22 @@ class Settings(BaseSettings):
     telegram_report_timezone: str = "Europe/Samara"
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
+
+    @property
+    def followups(self) -> FollowupPolicy:
+        """Без даты запуска клиентские напоминания отключены."""
+        return FollowupPolicy(
+            mailbox=self.mail_address.strip().casefold(),
+            mode=self.mail_followups_mode,
+            since=self.mail_followups_from,
+            control=self.mail_followups_control_recipient.strip().casefold(),
+        )
+
+    @field_validator("mail_followups_from", mode="before")
+    @classmethod
+    def empty_followups_date(cls, value: object) -> object:
+        """Считает пустую переменную окружения выключателем."""
+        return None if value == "" else value
 
     @property
     def work_hours(self) -> WorkHours:

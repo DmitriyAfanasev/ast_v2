@@ -387,6 +387,11 @@ def _name(value: JsonValue) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def search_identity(title: str) -> tuple[str, str]:
+    """Определяет марку и модель по заголовку без подсказок из заявки."""
+    return _identity({}, {}, title)
+
+
 def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) -> tuple[str, str]:
     """Отделяет название автомобиля от объёма двигателя, коробки, года и пробега."""
     brand = attrs.get("Марка") or _name(product.get("brand"))
@@ -453,7 +458,7 @@ def _listing_address(page: Selector) -> str:
     return " ".join((address or "").split())
 
 
-def _image_url(raw: str) -> str | None:
+def avito_image_url(raw: str) -> str | None:
     """Приводит адрес кадра или обложки видео к единому виду для сравнения."""
     try:
         url = validate_public_url("https:" + raw if raw.startswith("//") else raw)
@@ -514,10 +519,10 @@ def _photos(
     for tag in [*slides, *other_images]:
         attrs = tag.attrib
         urls.append(str(attrs.get("content") or attrs.get("data-src") or attrs.get("src") or ""))
-    excluded = {_image_url(raw) for raw in posters}
+    excluded = {avito_image_url(raw) for raw in posters}
     photos: list[str] = []
     for raw in urls:
-        url = _image_url(raw)
+        url = avito_image_url(raw)
         if url and url not in excluded and url not in photos:
             photos.append(url)
             if len(photos) == MAX_PHOTOS:

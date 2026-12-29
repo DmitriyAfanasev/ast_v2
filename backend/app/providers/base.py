@@ -2,7 +2,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from app.domain.enums import CalculationMode
-from app.domain.errors import InvalidProviderFilters
+from app.domain.errors import InvalidProviderFilters, ListingExcluded
 from app.domain.fuel import matches_fuel
 from app.domain.generations import matches_generation
 from app.domain.listing_data import is_out_of_stock
@@ -68,6 +68,15 @@ class Provider(Protocol):
 
     async def get_listing(self, listing_id: str) -> CarListing:
         """Возвращает подробности объявления по идентификатору."""
+        ...
+
+
+@runtime_checkable
+class BatchDetailProvider(Protocol):
+    """Читает выбранные карточки одной площадки за один запрос."""
+
+    async def get_listings(self, ids: list[str]) -> dict[str, CarListing | ListingExcluded]:
+        """Заново проверяет объявления, пропущенные ID считаются сбоем загрузки."""
         ...
 
 

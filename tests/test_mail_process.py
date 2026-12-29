@@ -227,6 +227,9 @@ async def test_send_reviewed_listing(
         await store.finish_message(
             initial, "no_offer", processing_error=diagnostics.summary(),
             review_urls=None if legacy else diagnostics.review_urls(),
+            comparison=None if legacy else worker.offer_comparison([
+                worker.VehicleResult("G 450 d", diagnostics),
+            ]),
         )
         with pytest.raises(StateConflict):
             await store.select_listing(message.message_id, foreign)
@@ -261,6 +264,19 @@ async def test_send_reviewed_listing(
             item = (await history(store.session, store.mailbox, None, "UTC", 5, None))["items"][0]
             assert item["status"] == "sent" and item["listing_url"] == second
             assert item["calculation"] and item["calculation"].total_rub > listing.price
+            assert item["has_comparison"] is not legacy
+            archive = PostgresMailHistory(store.session, store.mailbox)
+            snapshot = await archive.comparison(message.message_id)
+            if legacy:
+                assert snapshot is None
+                return
+            assert snapshot and snapshot["found"] == 2
+            rejected, chosen = snapshot["listings"]
+            assert rejected["reason"] and not rejected["selected"]
+            assert chosen["selected"] and chosen["url"] == second and not chosen["reason"]
+            assert chosen["offer_rub"] == str(item["calculation"].total_rub)
+            other = PostgresMailHistory(store.session, "other@example.org")
+            assert await other.comparison(message.message_id) is None
 
 
 @pytest.mark.parametrize(("both", "failed"), [(True, False), (False, False), (True, True)])
@@ -365,8 +381,8 @@ async def test_multiple_offers_survive_delivery_restart(
         1, "buyer@example.org", "Два КП", "<two@example.org>", "Audi Q7 и BMW X5",
     )
     filters = [
-        CarSearchFilters(brand="Audi", model="Q7"),
-        CarSearchFilters(brand="BMW", model="X5"),
+        CarSearchFilters(brand="Audi", model="Q7", city="Самара", max_mileage_km=0),
+        CarSearchFilters(brand="BMW", model="X5", preferences="китайская сборка"),
     ]
     monkeypatch.setattr(worker, "mail_requests", AsyncMock(return_value=filters))
     pdf = COMPANY_DETAILS.read_bytes()
@@ -406,6 +422,14 @@ async def test_multiple_offers_survive_delivery_restart(
                 assert len(document) == 2
             page = await history(store.session, store.mailbox, None, "UTC", 5, None)
             assert page["total"] == page["sent"] == 1
+            entry = MailHistoryResponse.model_validate(page).items[0]
+            assert entry.extracted_parameters
+            audi, bmw = entry.extracted_parameters
+            assert audi and audi.vehicle == "Audi Q7"
+            assert {p.value for p in audi.fields} == {"Самара", "до 0 км"}
+            assert bmw and bmw.vehicle == "BMW X5"
+            assert [p.value for p in bmw.fields] == ["китайская сборка"]
+            assert not entry.search_conditions
 
 
 @pytest.mark.usefixtures("single_mail_request")

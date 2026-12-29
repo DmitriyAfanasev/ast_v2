@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from html import escape
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,12 +31,18 @@ from app.infra.models import (
 )
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.notifications import is_service_message
-from app.mail.reports import ReportRow, notification
+from app.mail.reports import ReportRow, feedback_notification, notification
 from app.mail.review import ListingPick, OfferBatch, ReviewGroups, review_groups
+from app.mail.search_parameters import VehicleParameters
 from app.quotes.links import resolve_link
 from app.services.mailbox import IncomingMail
 from app.services.offer_diagnostics import legacy_review_urls
-from app.services.offer_progress import OfferStage, ProviderProgress, ProviderResults
+from app.services.offer_progress import (
+    OfferComparison,
+    OfferStage,
+    ProviderProgress,
+    ProviderResults,
+)
 
 DELIVERY_UNKNOWN = "Отправка не подтверждена. Система проверит папку «Отправленные»."
 SENT_CHECK_DELAY = timedelta(minutes=1)
@@ -59,7 +64,9 @@ def pending_request() -> dict[str, object]:
         "processing_stage": None,
         "search_providers": None,
         "search_results": None,
+        "comparison": None,
         "search_summary": None,
+        "extracted_parameters": None,
         "processing_started_at": None,
         "processing_finished_at": None,
         "search_started_at": None,
@@ -80,18 +87,6 @@ def incoming_fields(message: IncomingMail) -> dict[str, object]:
         "incoming_automated": message.automated,
         "incoming_parse_error": message.parse_error,
     }
-
-
-def feedback_notification(message: IncomingMail) -> list[str]:
-    """Готовит безопасные для Telegram части ответа без цитат предыдущих писем."""
-    body = EmailSearchRequest(message.subject, message.text).current().body
-    header = (
-        "Получили обратную связь по обращению.\n"
-        f"Тема: {escape(message.subject[:100])}\n"
-        f"От: {escape(message.sender[:100])}\n\n"
-    )
-    chunks = [escape(body[index:index + 400]) for index in range(0, len(body), 400)]
-    return [header + chunks[0], *chunks[1:]] if chunks else [header]
 
 
 def ignored_fields(message: IncomingMail) -> dict[str, object]:
@@ -325,6 +320,7 @@ class MailStore:
             for entry, sender, sent, original_subject, body in entries:
                 if message.message_id == entry.request_id:
                     continue
+                original = EmailSearchRequest(original_subject or "", body or "")
                 tracked = entry.first_id is not None or (
                     self.followups.since is not None
                     and sent is not None
@@ -345,7 +341,7 @@ class MailStore:
                             entry.followup_error = "Возможный ответ без номера ветки"
                             entry.error_at = entry.stopped_at
                         continue
-                    self._record_answer(entry, message, sender or "")
+                    self._record_answer(entry, message, sender or "", original)
                     if entry.first_id in references or entry.second_id in references:
                         handled.add(message.message_id)
                 elif entry.offer_id not in references and entry.followup_id not in references:
@@ -361,7 +357,7 @@ class MailStore:
                                 TelegramOutbox(
                                     mailbox=self.mailbox,
                                     chat_id=self.reports_chat,
-                                    parts=feedback_notification(message),
+                                    parts=feedback_notification(message, original.manager_email()),
                                     reply_to_request_id=entry.request_id,
                                 )
                             )
@@ -374,7 +370,13 @@ class MailStore:
                     entry.updated_at = datetime.now(UTC)
         return handled
 
-    def _record_answer(self, entry: MailFeedback, message: IncomingMail, sender: str) -> None:
+    def _record_answer(
+        self,
+        entry: MailFeedback,
+        message: IncomingMail,
+        sender: str,
+        original: EmailSearchRequest,
+    ) -> None:
         """Останавливает касания, отдельно учитывает недоставку и ответы исходного получателя."""
         now = message.received_at or datetime.now(UTC)
         if message.delivery_failure:
@@ -386,7 +388,7 @@ class MailStore:
                 entry.stop_reason = "foreign"
                 entry.stopped_at = now
             return
-        body = EmailSearchRequest(message.subject, message.text).current().body
+        body = EmailSearchRequest(message.subject, message.text).customer_reply().text
         if replacement_requested(body) and not entry.replacement_at:
             entry.replacement_at = now
         if entry.answer_at:
@@ -400,7 +402,7 @@ class MailStore:
                 TelegramOutbox(
                     mailbox=self.mailbox,
                     chat_id=self.reports_chat,
-                    parts=feedback_notification(message),
+                    parts=feedback_notification(message, original.manager_email()),
                     reply_to_request_id=entry.request_id,
                 )
             )
@@ -812,6 +814,17 @@ class MailStore:
                 self.processing_update(claim).values(category=category, updated_at=func.now())
             )
 
+    async def save_parameters(
+        self,
+        claim: ClaimedMail,
+        parameters: list[VehicleParameters | None],
+    ) -> None:
+        """Заменяет параметры только текущей попытки до начала поиска на площадках."""
+        async with self.session.begin():
+            await self.session.execute(
+                self.processing_update(claim).values(extracted_parameters=parameters),
+            )
+
     async def set_progress(
         self,
         claim: ClaimedMail,
@@ -823,6 +836,8 @@ class MailStore:
     ) -> None:
         """Сохраняет этап обработки и статусы площадок."""
         values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
+        if stage == OfferStage.EXTRACTING_REQUEST:
+            values["extracted_parameters"] = None
         if providers is not None:
             values["search_providers"] = providers
         if search_results is not None:
@@ -846,6 +861,7 @@ class MailStore:
         notification_reason: str | None = None,
         review_urls: list[str] | None = None,
         groups: ReviewGroups | None = None,
+        comparison: OfferComparison | None = None,
     ) -> None:
         """Завершает обработку письма, сохраняя статус и уведомление при необходимости."""
         async with self.session.begin():
@@ -860,6 +876,8 @@ class MailStore:
                 "updated_at": func.now(),
                 **finish_timing(),
             }
+            if comparison is not None:
+                values["comparison"] = comparison
             if review_urls is not None:
                 values["review_urls"] = review_urls
             if groups is not None:
@@ -893,6 +911,7 @@ class MailStore:
                         status,
                         search_providers=updated[0],
                         search_summary=search_summary,
+                        manager_email=EmailSearchRequest(message.subject, message.text).manager_email(),
                     ),
                     reason=notification_reason or processing_error,
                     sender=message.sender,
@@ -913,13 +932,17 @@ class MailStore:
         seller_type: SellerType | None = None,
         calculation: OfferCalculation | None = None,
         search_summary: str = "",
+        comparison: OfferComparison | None = None,
     ) -> None:
         """Атомарно сохраняет ответ и исходящее письмо для отправки."""
         async with self.session.begin():
+            if claim.batch or claim.selected_listing_url:
+                comparison = await self._manual_comparison(claim, listing_url, price_rub)
             message_id = await self.session.scalar(
                 self.processing_update(claim)
                 .values(
                     status="queued",
+                    comparison=comparison,
                     processing_error=None,
                     selected_listing_url=None,
                     review_urls=None,
@@ -967,6 +990,36 @@ class MailStore:
                         state="queued",
                     )
                 )
+
+    async def _manual_comparison(
+        self,
+        claim: ClaimedMail,
+        listing_url: str | None,
+        price_rub: Decimal | None,
+    ) -> OfferComparison | None:
+        """Отмечает подтверждённые вручную КП в сохранённой выдаче той же заявки."""
+        snapshot = await self.session.scalar(
+            select(MailMessage.comparison).where(
+                *self.message_filter(MailMessage, claim.message.message_id),
+                MailMessage.processing_claim == claim.token,
+            ),
+        )
+        if not snapshot:
+            return None
+        prices = {listing_url: price_rub} if listing_url else {}
+        if claim.batch:
+            prices.update(
+                (pick.url, price.calculation.total_rub)
+                for pick, price in zip(claim.batch.picks, claim.batch.prices, strict=True)
+            )
+        for item in snapshot["listings"]:
+            url = item["url"]
+            if url and url in prices:
+                item["selected"] = True
+                item["reason"] = None
+                if prices[url] is not None:
+                    item["offer_rub"] = str(prices[url])
+        return snapshot
 
     def _outgoing_due(self) -> ColumnElement[bool]:
         """Разрешает сверку только для сохранённых КП текущего поколения без отметки отправки."""
@@ -1128,6 +1181,7 @@ class MailStore:
                 .returning(
                     MailMessage.uid,
                     MailMessage.subject,
+                    MailMessage.request_text,
                     MailMessage.response_has_pdf,
                     MailMessage.offer_vehicle,
                     MailMessage.offer_price_rub,
@@ -1147,6 +1201,9 @@ class MailStore:
                         row.listing_url,
                         listing_price_rub=row.listing_price_rub,
                         listing_city=row.listing_city,
+                        manager_email=EmailSearchRequest(
+                            row.subject or "", row.request_text or "",
+                        ).manager_email(),
                     ),
                     reason=manual_reason,
                     pdf_message_id=message_id if row.response_has_pdf else None,
@@ -1184,6 +1241,7 @@ class MailStore:
                 )
                 .returning(
                     MailMessage.subject,
+                    MailMessage.request_text,
                     MailMessage.offer_vehicle,
                     MailMessage.offer_price_rub,
                     MailMessage.listing_url,
@@ -1220,6 +1278,9 @@ class MailStore:
                         listing_city=sent.listing_city,
                         search_providers=sent.search_providers,
                         search_summary=sent.search_summary,
+                        manager_email=EmailSearchRequest(
+                            sent.subject or "", sent.request_text or "",
+                        ).manager_email(),
                     ),
                     recipients=recipients,
                     pdf_message_id=message_id,

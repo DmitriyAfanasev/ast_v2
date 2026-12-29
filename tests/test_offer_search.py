@@ -3,6 +3,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from app.core.config import Settings
@@ -10,6 +11,7 @@ from app.core.logging import JsonFormatter, log_context
 from app.domain.markup import Markup
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.seller_exclusions import SellerExclusion, SellerMatchType, SellerRules
 from app.domain.seller_type import SellerType
 from app.mail.worker import poll_with_retry_delay
 from app.providers.base import Provider as MarketplaceProvider
@@ -378,6 +380,7 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         "app.services.leasing_workflow.prepare_reviewed_photos", AsyncMock(return_value=[b"photo"]),
     )
     monkeypatch.setattr("app.services.leasing_workflow.render_offer", lambda *args: b"pdf")
+    diagnostics = OfferDiagnostics()
     offer = await prepare_offer(
         text,
         Settings(enabled_providers="avtonika"),
@@ -385,9 +388,14 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         FIXED_MARKUP,
         provider_factory=lambda name: provider,
         read_avito=read_avito,
+        diagnostics=diagnostics,
     )
     reference_allowed = included and address == "Москва" and other_price == 4_550_000
     assert offer == PreparedOffer(b"pdf", url if reference_allowed else other.source_url)
+    rows = diagnostics.comparison("BMW X1", offer.listing_url)
+    assert {row["url"] for row in rows} == {url, other.source_url}
+    assert [row["url"] for row in rows if row["selected"]] == [offer.listing_url]
+    assert all(row["offer_rub"] and not row["reason"] for row in rows if row["selected"])
     assert offer.calculation is not None
     assert offer.calculation.total_rub == offer.price_rub
     assert offer.calculation.listing_price_rub == offer.listing_price_rub
@@ -476,11 +484,49 @@ async def test_search_does_not_repeat_http_429() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Атлас", SellerMatchType.WORD_PREFIX),
+        ("  АТЛАС   Краснодар", SellerMatchType.WORD_PREFIX),
+        ("Атлас-Сочи", SellerMatchType.WORD_PREFIX),
+        ("Атласный", None),
+        ("Атлас24", None),
+        ("АвтоАтлас", None),
+        ("Тест Авто Сочи", None),
+        ("  ТЕСТ   Авто ", SellerMatchType.EXACT),
+        (None, None),
+    ],
+)
+def test_seller_name_boundaries(name: str | None, expected: SellerMatchType | None) -> None:
+    """Расширяет только выбранную запись и не ищет название продавца в заголовке авто."""
+    rules = SellerRules.from_entries(
+        [
+            SellerExclusion(uuid4(), "Атлас", SellerMatchType.WORD_PREFIX),
+            SellerExclusion(uuid4(), "Тест Авто"),
+        ],
+    )
+    listing = CarListing(
+        source="avito",
+        external_id="1",
+        brand="Geely",
+        model="Atlas",
+        title="Атлас Сочи",
+        price=4_000_000,
+        currency="RUB",
+        country="RU",
+        extra={"seller_organization": name} if name else {},
+    )
+    assert rules.match(listing) == expected
+
+
 @pytest.mark.parametrize(("known_in_search", "fetches"), [(True, []), (False, ["1"])])
+@pytest.mark.parametrize("match_type", list(SellerMatchType))
 async def test_offer_skips_excluded_seller(
     monkeypatch: pytest.MonkeyPatch,
     known_in_search: bool,
     fetches: list[str],
+    match_type: SellerMatchType,
 ) -> None:
     """Исключает продавца по данным выдачи или карточки до анализа объявления."""
     listing = CarListing(
@@ -492,7 +538,8 @@ async def test_offer_skips_excluded_seller(
         currency="RUB",
         country="RU",
     )
-    detail = listing.model_copy(update={"extra": {"seller_organization": "  ТЕСТ   Авто "}})
+    seller = "  ТЕСТ   Авто " if match_type == SellerMatchType.EXACT else "Тест Авто Сочи"
+    detail = listing.model_copy(update={"extra": {"seller_organization": seller}})
     fetched: list[str] = []
 
     class Marketplace:
@@ -519,12 +566,16 @@ async def test_offer_skips_excluded_seller(
         Settings(enabled_providers="auto_ru"),
         Decimal(0),
         NO_MARKUP,
-        excluded_sellers=frozenset({"тест авто"}),
+        excluded_sellers=SellerRules.from_entries(
+            [SellerExclusion(uuid4(), "Тест Авто", match_type)],
+        ),
         diagnostics=diagnostics,
     )
     assert result is None
     assert fetched == fetches
     assert "Организация продавца исключена из подбора." in diagnostics.summary()
+    if match_type == SellerMatchType.WORD_PREFIX:
+        assert "Совпало начало названия." in diagnostics.summary()
 
 
 @pytest.mark.parametrize(("model", "modification"), [("RX350", None), ("RX", "350")])

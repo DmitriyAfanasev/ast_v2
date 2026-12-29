@@ -6,8 +6,15 @@ from typing import Protocol
 from uuid import UUID
 
 from app.domain.followups import FollowupCandidate, FollowupIssue, FollowupThread
-from app.mail.models import MailDecision, MailHistoryPage, MailHistoryStatus, MailRetryResult
+from app.mail.models import (
+    FollowupFilter,
+    MailDecision,
+    MailHistoryPage,
+    MailHistoryStatus,
+    MailRetryResult,
+)
 from app.mail.review import ListingPick
+from app.services.offer_progress import OfferComparison
 
 
 class SubmissionFailure(Enum):
@@ -93,8 +100,13 @@ class MailHistory(Protocol):
         before: str | None,
         day_to: date | None = None,
         status_filter: MailHistoryStatus | None = None,
+        followup: FollowupFilter | None = None,
     ) -> MailHistoryPage:
         """Возвращает страницу с учётом дат и статуса."""
+        ...
+
+    async def comparison(self, message_id: str) -> OfferComparison | None:
+        """Возвращает сохранённый отбор по заявке из текущего ящика."""
         ...
 
     async def attachment(self, message_id: str) -> bytes | None:

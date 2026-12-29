@@ -17,7 +17,7 @@ from app.domain.photo_colors import (
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import catalog_model_year
-from app.services.offer_progress import ProviderResults
+from app.services.offer_progress import ComparedListing, ProviderResults
 
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром", "avito": "Авито", "avtonika": "Авито"}
 log = logging.getLogger(__name__)
@@ -171,6 +171,8 @@ class ListingDecision:
     manual_review: bool = False
     preliminary_match: bool = False
     url: str | None = None
+    title: str = ""
+    price_rub: str | None = None
 
 
 @dataclass
@@ -178,6 +180,8 @@ class OfferDiagnostics:
     """Собирает решения по объявлениям одного поиска без записи в базу."""
 
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
+    _prices: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    _skipped: dict[tuple[str, str], str] = field(default_factory=dict)
     _search_lines: tuple[str, ...] = ()
     _requested_options: bool = False
 
@@ -341,6 +345,16 @@ class OfferDiagnostics:
                 preliminary_match,
                 reason,
             )
+        self._entries[key] = self._decision(listing, reason, manual_review, preliminary_match)
+
+    @staticmethod
+    def _decision(
+        listing: CarListing,
+        reason: str | None = None,
+        manual_review: bool = False,
+        preliminary_match: bool = False,
+    ) -> ListingDecision:
+        """Фиксирует проверенную версию объявления без произвольных внешних ссылок."""
         vehicle = " ".join((listing.title or f"{listing.brand} {listing.model}").split())[:140]
         source = _SOURCES.get(listing.source, listing.source)
         reference = f"№ {listing.external_id}"
@@ -354,7 +368,42 @@ class OfferDiagnostics:
         if listing.price > 0 and listing.currency == "RUB":
             price = f"{listing.price:,.0f}".replace(",", " ")
             caption += f", {price} ₽"
-        self._entries[key] = ListingDecision(caption, reason, manual_review, preliminary_match, url)
+        return ListingDecision(
+            caption, reason, manual_review, preliminary_match, url, vehicle,
+            str(listing.price) if listing.price > 0 and listing.currency == "RUB" else None,
+        )
+
+    def record_skip(self, listing: CarListing, reason: str) -> None:
+        """Объясняет пропуск, не затирая отказ по проверенной карточке при расширении поиска."""
+        self._skipped[(listing.source, listing.external_id)] = reason
+
+    def record_price(self, listing: CarListing, total: Decimal) -> None:
+        """Отмечает только карточки с рассчитанной ценой КП, исключая дубли проверок."""
+        key = (listing.source, listing.external_id)
+        self._prices[key] = total
+        self._skipped.pop(key, None)
+        if key not in self._entries or not self._entries[key].reason:
+            self._entries[key] = self._decision(listing)
+
+    def comparison(self, vehicle: str, selected_url: str | None) -> list[ComparedListing]:
+        """Возвращает объявления с проверенными ссылками без текста исходного письма."""
+        rows: list[ComparedListing] = []
+        for key, entry in self._entries.items():
+            selected = bool(selected_url and entry.url == selected_url)
+            rows.append(
+                ComparedListing(
+                    vehicle=vehicle,
+                    source=key[0],
+                    external_id=key[1],
+                    title=entry.title,
+                    url=entry.url,
+                    price_rub=entry.price_rub,
+                    offer_rub=str(self._prices[key]) if key in self._prices else None,
+                    reason=None if selected else entry.reason or self._skipped.get(key),
+                    selected=selected,
+                ),
+            )
+        return rows
 
     def review_urls(self) -> list[str]:
         """Возвращает только ссылки показанных карточек, без ссылок в названиях и причинах."""

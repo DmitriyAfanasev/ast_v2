@@ -18,7 +18,7 @@ from app.domain.offer_calculation import OfferCalculation, calculate_offer, exce
 from app.domain.photo_colors import PaintFinish, photo_color_requirements
 from app.domain.request_fallbacks import restore_listing_reference, restore_request_color_and_year
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import is_excluded_seller
+from app.domain.seller_exclusions import SellerRules
 from app.domain.seller_type import SellerType, seller_type
 from app.domain.vehicle_request import normalize_search_constraints
 from app.llm.engine_lookup import lookup_engine
@@ -61,7 +61,6 @@ from app.services.marketplace_search import (
 )
 from app.services.modification_review import ModificationCatalog, ModificationReview
 from app.services.offer_cards import (
-    EXCLUDED_SELLER_REASON,
     OUT_OF_STOCK_REASON,
     _analysis_batches,
     _detail_batches,
@@ -74,6 +73,7 @@ from app.services.offer_cards import (
     _prioritize_details,
     _rejection_reasons,
     _verified_candidate,
+    seller_exclusion_reason,
 )
 from app.services.offer_diagnostics import (
     OfferDiagnostics,
@@ -417,7 +417,7 @@ class _OfferRequest:
     markup: Markup
     report_stage: ReportStage
     diagnostics: OfferDiagnostics
-    excluded_sellers: frozenset[str]
+    excluded_sellers: SellerRules
     result_cache: Cache | None
     modifications: ModificationReview
     read_avito: ReadAvitoListing | None = None
@@ -457,8 +457,8 @@ async def _refresh_candidate(
     if _outside_publication_period(fresh, filters):
         diagnostics.observe(fresh, reason="Объявление опубликовано раньше заданного периода.")
         return None
-    if is_excluded_seller(fresh, request.excluded_sellers):
-        diagnostics.observe(fresh, reason=EXCLUDED_SELLER_REASON)
+    if seller_reason := seller_exclusion_reason(fresh, request.excluded_sellers):
+        diagnostics.observe(fresh, reason=seller_reason)
         return None
     fresh = await analyze_detail(fresh)
     if _excluded_location(fresh):
@@ -563,6 +563,7 @@ async def _select_offer(
             continue
         if request.best_price is not None and request.price(chosen) >= request.best_price:
             # Цена и НДС могли измениться при перепроверке. Равная цена не улучшает готовое КП.
+            diagnostics.record_skip(chosen.listing, "После проверки цена не ниже готового КП.")
             candidates.remove(chosen)
             continue
         if trim_review:
@@ -654,10 +655,13 @@ async def _prepare_from_results(
             if (car.source, car.external_id) in refreshed
         ]
     if request.best_price is not None:
-        details = [
-            car for car in details
-            if request.price(_verified_candidate(car, filters)) < request.best_price
-        ]
+        cheaper = []
+        for car in details:
+            if request.price(_verified_candidate(car, filters)) < request.best_price:
+                cheaper.append(car)
+            else:
+                diagnostics.record_skip(car, "Предварительная цена не ниже готового КП.")
+        details = cheaper
         if not details:
             log.info("В партии нет подтверждённых цен ниже готового КП")
     if not details:
@@ -672,14 +676,14 @@ async def prepare_selected_offer(
     markup: Markup,
     *,
     report_stage: ReportStage,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     result_cache: Cache | None,
 ) -> PreparedOffer:
     """Готовит КП по свежей карточке, пропуская поиск и сверку с критериями письма."""
     if is_out_of_stock(listing):
         raise NoPreparedOffer(OUT_OF_STOCK_REASON)
-    if is_excluded_seller(listing, excluded_sellers):
-        raise NoPreparedOffer(EXCLUDED_SELLER_REASON)
+    if seller_reason := seller_exclusion_reason(listing, excluded_sellers):
+        raise NoPreparedOffer(seller_reason)
     if _excluded_location(listing):
         raise NoPreparedOffer("Местоположение исключено из подбора.")
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
@@ -878,7 +882,7 @@ async def prepare_offer(
     report_progress: ReportProgress | None = None,
     on_prepared: Callable[[PreparedOffer], None] | None = None,
     diagnostics: OfferDiagnostics | None = None,
-    excluded_sellers: frozenset[str] = frozenset(),
+    excluded_sellers: SellerRules = SellerRules(),
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,

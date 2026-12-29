@@ -51,7 +51,8 @@ class FollowupSender:
         """Останавливает ошибочное КП до проверки почты."""
         if item.mismatch:
             return FollowupIssue.MISMATCH
-        return await self.mailbox.prepare(item, reminder_text(item.vehicle, item.sent))
+        text = reminder_text(item.vehicle, item.sent, second=item.thread.first_id is not None)
+        return await self.mailbox.prepare(item, text)
 
     async def _confirm(
         self,

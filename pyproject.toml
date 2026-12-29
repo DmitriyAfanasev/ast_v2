@@ -22,6 +22,7 @@ dependencies = [
     "alembic>=1.14,<2",
     "dishka>=1.6,<2",
     "pymupdf>=1.25,<2",
+    "confluent-kafka>=2.8,<3",
 ]
 
 [dependency-groups]

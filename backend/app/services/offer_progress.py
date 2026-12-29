@@ -33,6 +33,28 @@ class ProviderResult(TypedDict):
     failure: str | None
 
 
+class ComparedListing(TypedDict):
+    """Снимок объявления и фактического решения для одной позиции заявки."""
+
+    vehicle: str
+    source: str
+    external_id: str
+    title: str
+    url: str | None
+    price_rub: str | None
+    offer_rub: str | None
+    reason: str | None
+    selected: bool
+
+
+class OfferComparison(TypedDict):
+    """Результаты отбора, включая частично восстановленные сведения старых заявок."""
+
+    found: int
+    partial: bool
+    listings: list[ComparedListing]
+
+
 ProviderResults = dict[str, ProviderResult]
 ProviderProgress = dict[str, ProviderSearchStatus]
 ReportProgress = Callable[[OfferStage, ProviderProgress | None], Awaitable[None]]

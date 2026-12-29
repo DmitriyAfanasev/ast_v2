@@ -16,8 +16,14 @@ QUESTION = (
     "Добрый день! Подошёл ли предложенный автомобиль по вашему запросу? "
     "Если нет, подскажите, что нужно изменить — подберём другой вариант"
 )
-_TEST = re.compile(r"(?<!\w)(?:тест\w*|test(?:ing)?\d*|demo|рассылка)(?!\w)", re.I)
-_SERVICE = re.compile(r"^(?:no[._-]?reply|mailer-daemon|postmaster|newsletter|bounce)@", re.I)
+SECOND_QUESTION = (
+    "Добрый день! Удалось ли вам посмотреть предложение? "
+    "Если запрос ещё актуален, подскажите, подходит ли автомобиль "
+    "или стоит подобрать другой вариант"
+)
+TEST_MAIL = re.compile(r"(?<!\w)(?:тест\w*|test(?:ing)?\d*|demo|рассылка)(?!\w)", re.I)
+SERVICE_MAIL = re.compile(r"^(?:no[._-]?reply|mailer-daemon|postmaster|newsletter|bounce)@", re.I)
+RECIPIENT = re.compile(r"^[a-z0-9_.%+'-]+@[a-z0-9_.-]+\.[a-z]{2,63}\Z", re.ASCII)
 
 
 class FollowupIssue(StrEnum):
@@ -100,13 +106,13 @@ class FollowupPolicy:
     ) -> bool:
         """Исключает тесты и служебные адреса, никогда не перенаправляет контрольные письма."""
         target = sender.casefold()
-        if not self.enabled(mailbox) or target == mailbox or _SERVICE.match(target):
+        if not self.enabled(mailbox) or target == mailbox or SERVICE_MAIL.match(target):
             return False
-        if not re.fullmatch(r"[\w.%+'-]+@[\w.-]+\.[a-z]{2,63}", target, re.ASCII):
+        if not RECIPIENT.fullmatch(target):
             return False
         if self.control:
             return target == self.control
-        return not _TEST.search(f"{target} {subject} {body}")
+        return not TEST_MAIL.search(f"{target} {subject} {body}")
 
 
 def reminder_due(
@@ -127,9 +133,10 @@ def reminder_due(
     return datetime.combine(day, time(17), SAMARA)
 
 
-def reminder_text(vehicle: str, sent: datetime) -> str:
-    """Идентифицирует версию КП по модели и местному времени фактической отправки."""
-    return f"{QUESTION}.\n\nКП от {sent.astimezone(SAMARA):%d.%m.%Y %H:%M} — {vehicle}"
+def reminder_text(vehicle: str, sent: datetime, *, second: bool = False) -> str:
+    """Выбирает вопрос для касания и указывает модель и время отправки КП по Самаре."""
+    question = SECOND_QUESTION if second else QUESTION
+    return f"{question}.\n\nКП от {sent.astimezone(SAMARA):%d.%m.%Y %H:%M} — {vehicle}"
 
 
 def replacement_requested(body: str) -> bool:

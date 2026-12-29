@@ -17,6 +17,8 @@ from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, Tel
 from app.mail.feedback import send_feedback
 from app.mail.followup_report import followup_report
 from app.mail.followups import FollowupSender
+from app.mail.history import PostgresMailHistory
+from app.mail.models import FollowupStatus
 from app.mail.store import MailStore
 from app.mail.worker import send_queued_replies
 from app.services.mailbox import (
@@ -148,6 +150,41 @@ async def sent_offer(queued: MailStore) -> Mock:
     return mailbox
 
 
+async def test_followup_history(queued: MailStore, sent_offer: Mock) -> None:
+    """История применяет фильтр к заявке и счётчикам, не создавая вторую запись из ответа."""
+    history = PostgresMailHistory(queued.session, queued.mailbox, queued.followups)
+    async with queued.session.begin():
+        waiting = await history.page(None, "UTC", 1, None, followup=FollowupStatus.WAITING)
+        planned = waiting["items"][0]["followup"]
+        assert planned and planned["next_at"] == FRIDAY
+
+    sender = FollowupSender(PostgresFollowups(queued), ImapFollowupMailbox(sent_offer))
+    await sender.run(FRIDAY)
+    async with queued.session.begin():
+        pending = await history.page(None, "UTC", 1, None, followup="unanswered")
+        first = pending["items"][0]["followup"]
+        assert first and first["first_at"] == FRIDAY and first["next_at"] == MONDAY
+
+    reply = IncomingMail(
+        2,
+        "to@example.org",
+        "Re: КП",
+        "<replacement@example.org>",
+        "Не подходит, замените машину\n\nпт, 25 дек. 2026 г. в 17:00, <office@example.org>:\n> КП",
+        references=str(sent_offer.send_prepared.call_args.args[0]["Message-ID"]),
+        received_at=FRIDAY + timedelta(minutes=5),
+    )
+    await queued.ingest(VALIDITY, [reply])
+    async with queued.session.begin():
+        assert (await history.page(None, "UTC", 1, None, followup="unanswered"))["total"] == 0
+        page = await history.page(None, "UTC", 1, None, None, "sent", FollowupStatus.ANSWERED)
+        assert page["total"] == page["sent"] == 1 and page["next_cursor"] is None
+        info = page["items"][0]["followup"]
+        assert info and info["status"] == FollowupStatus.REPLACEMENT
+        assert info["answer"] == "Не подходит, замените машину"
+        assert info["next_at"] is None and info["second_at"] is None
+
+
 async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock) -> None:
     """Новый экземпляр воркера соблюдает расписание и общий лимит, исключает скрытые копии."""
     mailbox = ImapFollowupMailbox(sent_offer)
@@ -160,6 +197,8 @@ async def test_two_followups_across_restart(queued: MailStore, sent_offer: Mock)
     for now in (FRIDAY, FRIDAY + timedelta(days=1), MONDAY, MONDAY + timedelta(days=1)):
         await sender.run(now)
     first, second = [call.args[0] for call in sent_offer.send_prepared.call_args_list]
+    assert "Подошёл ли предложенный автомобиль" in first.get_content()
+    assert "Удалось ли вам посмотреть предложение" in second.get_content()
     assert first["In-Reply-To"] == REPLY
     assert second["In-Reply-To"] == first["Message-ID"]
     assert second["References"].split() == [ORIGINAL, REPLY, first["Message-ID"]]

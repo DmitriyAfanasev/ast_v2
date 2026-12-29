@@ -19,13 +19,9 @@ from bs4 import BeautifulSoup
 
 from app.core.config import Settings
 from app.domain.followups import FollowupThread
+from app.domain.mail_thread import EMAIL_ADDRESS as _EMAIL
 
 _ADDRESS_HEADERS = ("From", "Reply-To", "To", "Cc", "Resent-From", "Resent-To", "Resent-Cc")
-_EMAIL = re.compile(
-    r"(?<![\w.%+'@-])[\w%+'-]+(?:\.[\w%+'-]+)*@"
-    r"(?:[^\W_](?:(?:[^\W_]|-){0,61}[^\W_])?\.)+"
-    r"(?:[^\W\d_]{2,63}|xn--[a-zA-Z0-9-]{2,59})(?![\w@-]|\.\w)"
-)
 
 
 @dataclass(frozen=True)

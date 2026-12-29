@@ -128,7 +128,9 @@ class ApplicationProvider(Provider):
     @provide(scope=Scope.REQUEST)
     def mail_history(self, session: AsyncSession, settings: Settings) -> MailHistory:
         """Создаёт адаптер чтения истории настроенного почтового ящика."""
-        return PostgresMailHistory(session, settings.mail_address)
+        return PostgresMailHistory(
+            session, settings.mail_address, settings.followups, settings.work_hours,
+        )
 
     @provide(scope=Scope.APP)
     def settings(self) -> Settings:

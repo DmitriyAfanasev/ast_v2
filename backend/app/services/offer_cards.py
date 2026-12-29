@@ -17,7 +17,7 @@ from app.domain.markup import Markup
 from app.domain.offer_calculation import exceeds_offer_limit
 from app.domain.publication import RECENT_DAYS, is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import is_excluded_seller
+from app.domain.seller_exclusions import SellerMatchType, SellerRules
 from app.domain.vehicle_request import matches_model_year
 from app.providers.base import Provider, ProviderUnavailable
 from app.providers.browser_profile import detail_timeout
@@ -45,9 +45,18 @@ from app.services.provider_retry import retry_delay
 log = logging.getLogger(__name__)
 
 
-EXCLUDED_SELLER_REASON = "Организация продавца исключена из подбора."
 OUT_OF_STOCK_REASON = "Автомобиль снят с продажи или недоступен из наличия."
 MAX_DETAIL_CANDIDATES = 15
+
+
+def seller_exclusion_reason(listing: CarListing, rules: SellerRules) -> str | None:
+    """Поясняет срабатывание правила без публикации имени продавца."""
+    match_type = rules.match(listing)
+    if match_type == SellerMatchType.WORD_PREFIX:
+        return "Организация продавца исключена из подбора. Совпало начало названия."
+    if match_type == SellerMatchType.EXACT:
+        return "Организация продавца исключена из подбора."
+    return None
 
 
 def _excluded_location(listing: CarListing) -> bool:
@@ -79,7 +88,7 @@ def _prioritize_details(
     results: dict[str, SearchResult],
     filters: CarSearchFilters,
     diagnostics: OfferDiagnostics,
-    excluded_sellers: frozenset[str] = frozenset(),
+    excluded_sellers: SellerRules = SellerRules(),
     *,
     vat: Decimal = Decimal(0),
     markup: Markup = Markup(),
@@ -93,8 +102,8 @@ def _prioritize_details(
             key = listing.source, listing.external_id
             if key in excluded_keys or key in available:
                 continue
-            if is_excluded_seller(listing, excluded_sellers):
-                diagnostics.observe(listing, reason=EXCLUDED_SELLER_REASON)
+            if seller_reason := seller_exclusion_reason(listing, excluded_sellers):
+                diagnostics.observe(listing, reason=seller_reason)
                 continue
             if _excluded_location(listing):
                 diagnostics.observe(listing, reason="Местоположение исключено из подбора.")
@@ -125,6 +134,7 @@ def _prioritize_details(
                 diagnostics.observe(listing, reason=describe_filter_rejection(["vehicle_condition"]))
                 continue
             if listing.currency != "RUB" or listing.price <= 0:
+                diagnostics.record_skip(listing, "Нет положительной цены в рублях.")
                 continue
             if exceeds_offer_limit(listing.price, filters.budget_rub):
                 diagnostics.observe(listing, reason="Цена объявления выше бюджета на 15% или более.")
@@ -383,6 +393,7 @@ def _eligible_candidates(
             )
             continue
         total = final_price(item, vat, markup)
+        diagnostics.record_price(listing, total)
         within_budget = filters.budget_rub is None or total <= filters.budget_rub
         log.info(
             "Leasing candidate source=%s id=%s url=%s score=%s price=%s "
@@ -561,7 +572,7 @@ class _OfferCards:
         self,
         filters: CarSearchFilters,
         diagnostics: OfferDiagnostics,
-        excluded_sellers: frozenset[str],
+        excluded_sellers: SellerRules,
     ) -> list[CarListing]:
         """Повторно допускает карточку при расширении периода, пробега или снятии пожеланий."""
         details = []
@@ -570,11 +581,17 @@ class _OfferCards:
                 continue
             # Площадки подмешивают другие города. Сохраняем их для поиска по России.
             if filters.city and detail.city and not matches_listing_city(detail, filters.city):
+                diagnostics.record_skip(
+                    detail,
+                    describe_filter_rejection(
+                        ["city"], listing_city=detail.city, requested_city=filters.city,
+                    ),
+                )
                 continue
             if is_out_of_stock(detail):
                 diagnostics.observe(detail, reason=OUT_OF_STOCK_REASON)
-            elif is_excluded_seller(detail, excluded_sellers):
-                diagnostics.observe(detail, reason=EXCLUDED_SELLER_REASON)
+            elif seller_reason := seller_exclusion_reason(detail, excluded_sellers):
+                diagnostics.observe(detail, reason=seller_reason)
             elif _outside_publication_period(detail, filters):
                 diagnostics.observe(
                     detail,
@@ -585,6 +602,7 @@ class _OfferCards:
             elif not matches_model_year(detail, filters):
                 diagnostics.observe(detail, reason=describe_filter_rejection(["model_year"]))
             elif _outside_production_year(detail, filters):
+                diagnostics.record_skip(detail, "Год выпуска не соответствует заявке.")
                 continue
             elif (
                 detail.mileage_km is not None

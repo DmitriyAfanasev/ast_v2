@@ -1,6 +1,5 @@
 """Подтверждение расположения автомобиля по оригинальной карточке перед подготовкой КП."""
 
-import asyncio
 from collections.abc import Awaitable, Callable
 
 from app.domain.errors import InvalidListing, ListingExcluded
@@ -33,8 +32,7 @@ async def confirm_offer_location(
         if read_avito is None:
             raise ListingExcluded(_UNCONFIRMED)
         try:
-            async with asyncio.timeout(90):
-                original = await read_avito(listing.source_url)
+            original = await read_avito(listing.source_url)
         except (InvalidListing, ProviderUnavailable, TimeoutError) as exc:
             raise ListingExcluded(_UNCONFIRMED) from exc
     if original.source != "avito" or original.external_id != key[1]:

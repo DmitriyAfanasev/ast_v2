@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import HistoryPagination from './HistoryPagination';
 import MailCalculation, { type OfferCalculation } from './MailCalculation';
+import MailComparison from './MailComparison';
+import MailFollowup, { FollowupBadge, followupFilters, type Followup } from './MailFollowup';
 import MailOfferReview, { type ListingPick, type OfferBatch, type ReviewGroup } from './MailOfferReview';
+import MailSearchParameters, { type SearchParameters } from './MailSearchParameters';
 import { elapsed, pollVisible, useHistoryClock } from './historyTiming';
 import Icon from './WorkspaceIcon';
 import './mail.css';
@@ -18,7 +21,7 @@ const sellerTypes = {
 } as const;
 
 type SearchResult = { count: number | null; failure: string | null };
-type MailItem = {
+type MailItem = SearchParameters & {
   message_id: string; uid: number; status: string; category: string | null;
   sender: string | null; subject: string | null; request_text: string | null;
   response_text: string | null; response_has_pdf: boolean | null;
@@ -31,12 +34,15 @@ type MailItem = {
   processing_stage: MailStage | null;
   search_providers: Record<string, ProviderState> | null;
   search_results?: Record<string, SearchResult> | null;
+  has_comparison?: boolean;
   processing_started_at: string | null;
   processing_finished_at: string | null;
   search_started_at: string | null;
   search_finished_at: string | null;
   received_at: string | null; received_at_source: string | null; sent_at: string | null;
   outgoing_state: string | null;
+  followup?: Followup | null;
+  manager_email?: string | null;
 };
 type MailPage = { items: MailItem[]; total: number; requests: number; sent: number; needs_attention: number; next_cursor: string | null };
 const initialDate = () => {
@@ -67,12 +73,19 @@ const providerLabels: Record<string, string> = { auto_ru: 'Авто.ру', drom:
 const providerStates: Record<ProviderState, string> = {
   searching: 'идёт поиск', done: 'поиск завершён', failed: 'ошибка поиска',
 };
-type HistoryFilters = { day: string; dayTo: string; status: string };
-function mailHistoryUrl({day, dayTo, status}: HistoryFilters, before?: string | null) {
+type HistoryFilters = { day: string; dayTo: string; status: string; followup: string };
+function initialFilters(): HistoryFilters {
+  const selected = new URLSearchParams(window.location.search).get('followup');
+  const followup = selected && Object.hasOwn(followupFilters, selected) ? selected : '';
+  return {day: followup ? '' : initialDate(), dayTo: '', status: '', followup};
+}
+
+function mailHistoryUrl({day, dayTo, status, followup}: HistoryFilters, before?: string | null) {
   const params = new URLSearchParams({ tz: timeZone, limit: '20' });
   if (day) params.set('day', day);
   if (dayTo) params.set('day_to', dayTo);
   if (status) params.set('status', status);
+  if (followup) params.set('followup', followup);
   if (before) params.set('before', before);
   return `/api/mail/requests?${params}`;
 }
@@ -106,6 +119,8 @@ function MailProgress({ item, now }: { item: MailItem; now: number }) {
   const active = item.status === 'processing';
   const preparing = item.processing_started_at && (active || item.processing_finished_at);
   const searching = item.search_started_at && (active || item.search_finished_at);
+  const earlierSearch = item.search_started_at && item.processing_started_at
+    && Date.parse(item.search_started_at) < Date.parse(item.processing_started_at);
   const providers = active ? providerProgress(item) : '';
   if (!preparing && !searching && !(active && item.processing_stage)) return null;
 
@@ -113,8 +128,12 @@ function MailProgress({ item, now }: { item: MailItem; now: number }) {
     {active && item.processing_stage && <strong>{stageLabels[item.processing_stage]}</strong>}
     {providers && <span>{providers}</span>}
     <span className="mail-timing">
-      {searching && item.search_started_at && <span>Поиск: {elapsed(item.search_started_at, item.search_finished_at, now)}</span>}
-      {preparing && item.processing_started_at && <span>Подготовка: {elapsed(item.processing_started_at, item.processing_finished_at, now)}</span>}
+      {preparing && item.processing_started_at && <span title="С начала обработки заявки до подготовки ответа или завершения работы. Включает поиск, проверку карточек, фото и PDF.">
+        {earlierSearch ? 'Последняя обработка' : 'Вся обработка'}: {elapsed(item.processing_started_at, item.processing_finished_at, now)}
+      </span>}
+      {searching && item.search_started_at && <span title="От начала поиска до перехода к подготовке фото или ответа. Повторные проверки после этого входят в общее время.">
+        {earlierSearch ? 'Предыдущий поиск' : preparing ? 'Из неё поиск' : 'Поиск'}: {elapsed(item.search_started_at, item.search_finished_at, now)}
+      </span>}
     </span>
   </div>;
 }
@@ -156,7 +175,7 @@ function linkedText(reason: string) {
 type ReviewAction = { picks: ListingPick[] } | { preview_id: string };
 
 export default function MailWorkspace() {
-  const [filters, setFilters] = useState(() => ({day: initialDate(), dayTo: '', status: ''}));
+  const [filters, setFilters] = useState(initialFilters);
   const {day, dayTo} = filters;
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<MailPage | null>(null);
@@ -332,9 +351,17 @@ export default function MailWorkspace() {
           <h2 id="mail-history-title">История писем{page && ` · ${page.total}`}</h2>
           <p>{day ? 'Часовой пояс' : 'Все записи, включая письма без даты'} · {timeZone}</p>
         </div>
-        <button className="history-refresh" disabled={controlsDisabled} onClick={() => setRevision(value => value + 1)}>
-          <Icon name="refresh"/> Обновить
-        </button>
+        <div className="mail-history-controls">
+          <label>Сопровождение КП
+            <select aria-label="Статус сопровождения" value={filters.followup} onChange={event => changeFilters({followup: event.target.value})}>
+              <option value="">Все статусы</option>
+              {Object.entries(followupFilters).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+            </select>
+          </label>
+          <button className="history-refresh" disabled={controlsDisabled} onClick={() => setRevision(value => value + 1)}>
+            <Icon name="refresh"/> Обновить
+          </button>
+        </div>
       </div>
       {error && <div className="workspace-notice workspace-notice-error" role="alert">{error}</div>}
       {actionError && <div className="workspace-notice workspace-notice-error" role="alert">{actionError}</div>}
@@ -352,7 +379,8 @@ export default function MailWorkspace() {
           const noOffer = status === 'no_offer';
           const cancelled = status === 'cancelled';
           const canCancel = (status === 'pending_processing' || status === 'processing') && !item.outgoing_state;
-          const statusLabel = item.manual_preview ? 'Проверьте цены КП'
+          const statusLabel = status === 'sent' && item.followup ? 'КП отправлено'
+            : item.manual_preview ? 'Проверьте цены КП'
             : item.outgoing_state === 'unknown' ? 'Доставка не подтверждена'
             : status === 'failed_or_delivery_unknown' && item.processing_error ? 'Ошибка обработки'
             : statuses[status] ?? status;
@@ -393,12 +421,16 @@ export default function MailWorkspace() {
                   <div>
                     <strong>{item.subject || `Старая запись · UID ${item.uid}`}</strong>
                     <p>{item.sender || 'Отправитель не сохранён'}</p>
+                    {item.manager_email && <p className="mail-manager">Лизинг-менеджер · <b>{item.manager_email}</b></p>}
                     <MailProgress item={item} now={now}/>
                   </div>
                 </div>
                 <div className="mail-entry-meta">
                   <span className="mail-date">{displayDate(item)}</span>
-                  <span className={`status-badge status-${statusClass}`}><span/>{statusLabel}</span>
+                  <span className="mail-statuses">
+                    <span className={`status-badge status-${statusClass}`}><span/>{statusLabel}</span>
+                    {item.followup && <FollowupBadge value={item.followup}/>}
+                  </span>
                   <span className="mail-chevron" aria-hidden="true"><Icon name="down"/></span>
                 </div>
               </summary>
@@ -406,9 +438,14 @@ export default function MailWorkspace() {
                 {showResults && review}
                 <div>
                   {!showResults && !canDecide && review}
-                  {providers && <p className="mail-provider-result">{providers}</p>}
+                  {(providers || item.has_comparison) && <div className="mail-provider-result">
+                    {providers && <span>{providers}</span>}
+                    {item.has_comparison && <MailComparison messageId={item.message_id} uid={item.uid}/>}
+                  </div>}
                   <h3>Текст обращения</h3>
                   <p className="mail-message">{item.request_text || 'Текст для этой записи не сохранён.'}</p>
+                  <MailSearchParameters item={item}/>
+                  {item.followup && item.sent_at && <MailFollowup value={item.followup} sentAt={item.sent_at}/>}
                 </div>
                 {canDecide ? <div className="mail-decision" aria-busy={busyMessageId === item.message_id}>
                   <h3>{ignored ? 'Изменить статус на «Заявка»?' : 'Как обработать письмо?'}</h3>
@@ -428,22 +465,22 @@ export default function MailWorkspace() {
                   {canCancel && <button className="mail-retry" onClick={() => void runAction(item, 'cancel')} disabled={controlsDisabled}>
                     <Icon name="exclude"/>{busyMessageId === item.message_id ? 'Отменяем…' : status === 'processing' ? 'Остановить поиск' : 'Убрать из очереди'}
                   </button>}
-                  {item.response_has_pdf && (
-                    <p className="mail-attachment">
-                      <a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">
+                  {(item.response_has_pdf || listing) && (
+                    <div className="mail-attachment">
+                      {item.response_has_pdf && <a href={`/api/mail/attachment?${new URLSearchParams({ message_id: item.message_id })}`} target="_blank" rel="noopener noreferrer">
                         <Icon name="document"/> {status === 'sent' ? 'Открыть отправленное КП (PDF)' : 'Открыть подготовленное КП (PDF)'}
-                      </a>
-                    </p>
+                      </a>}
+                      {listing && <a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a>}
+                    </div>
                   )}
-                  {item.seller_type && <p>Тип продавца · <strong>{sellerTypes[item.seller_type]}</strong></p>}
+                  {item.seller_type && <p className="mail-seller">Тип продавца · <strong>{sellerTypes[item.seller_type]}</strong></p>}
                   {item.calculation && <MailCalculation value={item.calculation}/>}
-                  {listing && <p className="mail-attachment"><a href={listing} target="_blank" rel="noopener noreferrer"><Icon name="external"/> Открыть объявление</a></p>}
                   {item.sent_at && <p className="mail-sent">Отправлено: {dateFormatter.format(new Date(item.sent_at))}</p>}
                 </div>}
               </div>
             </details>
           );
-        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true"><Icon name="mail"/></div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{filters.status || day ? 'Измените статус или период поиска.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
+        })}</div> : <div className="history-empty"><div className="empty-icon" aria-hidden="true"><Icon name="mail"/></div><h3>{error ? 'Не удалось загрузить историю' : pageCursors.length > 1 ? 'На этой странице нет записей' : 'За этот период записей нет'}</h3><p>{filters.followup ? 'Проверьте статус письма и дату получения исходной заявки.' : filters.status || day ? 'Измените статус или период поиска.' : 'Новые обращения появятся здесь после обработки почты.'}</p></div>}
         <HistoryPagination page={pageCursors.length} hasNext={Boolean(page?.next_cursor)} disabled={controlsDisabled} onPrevious={() => void loadPage(pageCursors.slice(0, -1))} onNext={() => { if (page?.next_cursor) void loadPage([...pageCursors, page.next_cursor]); }}/>
       </div>
       <p className="history-footnote">Старые записи без даты и классификации не учитываются в количестве заявок за день.</p>

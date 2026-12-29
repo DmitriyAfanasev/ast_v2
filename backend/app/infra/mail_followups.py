@@ -50,12 +50,13 @@ class PostgresFollowups:
         )
 
     @staticmethod
-    def _duplicate() -> ColumnElement[bool]:
+    def duplicate_offer() -> ColumnElement[bool]:
         """Ищет ранее отправленное КП по той же потребности в текущем поколении ящика."""
         m = MailMessage
         previous = aliased(m)
         return (
             select(previous.uid)
+            .correlate(m)
             .where(
                 previous.mailbox == m.mailbox,
                 previous.validity == m.validity,
@@ -107,7 +108,7 @@ class PostgresFollowups:
                 m.response_text,
                 m.processing_error,
             )
-            .where(m.validity == validity, m.sent_at.between(start, cutoff), ~self._duplicate())
+            .where(m.validity == validity, m.sent_at.between(start, cutoff), ~self.duplicate_offer())
             .order_by(m.sent_at, m.uid)
         )
         async with self.store.session.begin():

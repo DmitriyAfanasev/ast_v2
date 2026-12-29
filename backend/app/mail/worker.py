@@ -26,7 +26,7 @@ from app.core.logging import configure_logging, log_context
 from app.documents.pdf import combine_offers
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import SellerExclusions, seller_key
+from app.domain.seller_exclusions import SellerExclusions, SellerRules
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
 from app.infra.followup_mailbox import ImapFollowupMailbox
@@ -40,8 +40,9 @@ from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.followups import FollowupSender
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
 from app.mail.notifications import is_service_message
-from app.mail.offers import VehicleResult, reply_text, search_summary
+from app.mail.offers import VehicleResult, offer_comparison, reply_text, search_summary
 from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
+from app.mail.search_parameters import extracted_parameters
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
 from app.providers.avito import AvitoProvider
@@ -156,7 +157,7 @@ class MailWorkerProvider(Provider):
         mail_settings = settings.model_copy(
             update={"avito_browser_profile_path": path.with_name(path.name + "-mail")},
         )
-        browser = AvitoProvider(mail_settings)
+        browser = AvitoProvider(mail_settings, listing_timeout=30)
         try:
             yield browser
         finally:
@@ -376,12 +377,13 @@ async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
 
 async def _classify_with_retry(message: IncomingMail, classifier: CompletionClient) -> MailKind:
     """Повторяет классификацию после тайм-аута и оставляет решение оператору при втором сбое."""
+    is_reply = bool(message.references.strip())
     try:
-        return await classify_mail(message.subject, message.text, classifier)
+        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
     except TimeoutError:
         log.warning("Истёк срок классификации письма, повторяем один раз")
     try:
-        return await classify_mail(message.subject, message.text, classifier)
+        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
     except TimeoutError:
         log.warning("Повторная классификация не завершилась в срок, нужна проверка")
         return MailKind.UNCERTAIN
@@ -453,6 +455,7 @@ async def _queue_offers(
         seller_type=archive.seller_type,
         calculation=archive.calculation,
         search_summary=search_summary(results),
+        comparison=offer_comparison(results),
     )
 
 
@@ -491,6 +494,7 @@ async def _finish_search(
             for result in results
         ]),
         search_summary=search_summary(results),
+        comparison=offer_comparison(results),
         notification_reason="\n".join(
             dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
         ),
@@ -502,7 +506,7 @@ async def _search_vehicle(
     claim: ClaimedMail,
     processing: MailProcessing,
     filters: CarSearchFilters,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     totals: OfferDiagnostics,
     deadline: float,
     *,
@@ -586,7 +590,7 @@ async def _prepare_choice(
     store: MailStore,
     claim: ClaimedMail,
     processing: MailProcessing,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     url: str,
 ) -> PreparedOffer:
     """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
@@ -614,7 +618,7 @@ async def _prepare_preview(
     store: MailStore,
     claim: ClaimedMail,
     processing: MailProcessing,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     batch: OfferBatch,
 ) -> None:
     """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа."""
@@ -673,12 +677,9 @@ async def process_message(
                     await _queue_offers(store, mailbox, claim, confirmed)
                     return
                 excluded_sellers = (
-                    frozenset(
-                        seller_key(entry.name)
-                        for entry in await processing.seller_exclusions.list()
-                    )
+                    SellerRules.from_entries(await processing.seller_exclusions.list())
                     if processing.seller_exclusions is not None
-                    else frozenset()
+                    else SellerRules()
                 )
                 if claim.batch:
                     await _prepare_preview(store, claim, processing, excluded_sellers, claim.batch)
@@ -693,9 +694,17 @@ async def process_message(
                     return
                 await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
                 requests = await mail_requests(
-                    EmailSearchRequest(subject=message.subject, body=message.text),
+                    EmailSearchRequest(
+                        subject=message.subject,
+                        body=message.text,
+                        is_reply=bool(message.references.strip()),
+                    ),
                     settings,
                     processing.result_cache,
+                )
+                await store.save_parameters(
+                    claim,
+                    [extracted_parameters(item) if item else None for item in requests],
                 )
             totals = OfferDiagnostics()
             results: list[VehicleResult] = []

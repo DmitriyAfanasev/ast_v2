@@ -343,16 +343,24 @@ async def test_history_excludes_login_codes_before_pagination_and_counts() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("offline_engine_catalog")
-@pytest.mark.parametrize("timeout_first", [False, True])
+@pytest.mark.parametrize(
+    ("timeout_first", "quoted"),
+    [(False, False), (True, False), (False, True)],
+)
 async def test_mail_search_uses_subject_and_body(
     monkeypatch: pytest.MonkeyPatch,
     timeout_first: bool,
+    quoted: bool,
 ) -> None:
     """Проверяет запуск поиска, когда марка и модель указаны в теме письма."""
     message = replace(
         incoming(11),
         subject="поиск Aston Martin DBX",
-        text="Добрый день!\n\nНовый или небольшой пробег. НДС.",
+        text=(
+            "> Добрый день! > Ищу новый или с небольшим пробегом. > Чёрный,\r\nс НДС.\r\n"
+            if quoted else "Добрый день!\n\nНовый или небольшой пробег. НДС."
+        ),
+        references="",
     )
     claim = ClaimedMail(message, VALIDITY, uuid4())
     classifier = AsyncMock()
@@ -382,7 +390,9 @@ async def test_mail_search_uses_subject_and_body(
     extractor.complete.assert_awaited_once()
     prompt = extractor.complete.await_args.args[0][-1]["content"]
     assert message.subject in prompt
-    assert message.text in prompt
+    expected = message.text.lstrip("> ").strip().replace("\r\n", "\n")
+    assert json.loads(classifier.complete.await_args.args[0][-1]["content"])["body"] == expected
+    assert expected in prompt
     filters: CarSearchFilters = provider.search.await_args_list[0].args[0]
     assert (filters.brand, filters.model) == ("Aston Martin", "DBX")
     assert filters.vat_required
@@ -433,6 +443,22 @@ async def test_latest_vehicle_replaces_quoted_offer(monkeypatch: pytest.MonkeyPa
     assert not filters.vat_required and filters.color is None and filters.power_hp is None
     assert filters.search_request == extractor.complete.await_args.args[0][-1]["content"]
     assert filters.search_request.endswith(question)
+
+
+async def test_reply_headers_prevent_search_from_old_quote() -> None:
+    """Не запускает поиск из истории ответа даже при удалённом префиксе Re в теме."""
+    message = replace(incoming(11), subject="Камри", text="> Ищу новую Камри")
+    store = Mock(spec=MailStore)
+    classifier = AsyncMock()
+    classifier.complete.return_value = '{"kind":"request"}'
+    processing = worker.MailProcessing(Settings(_env_file=None), worker.OfferPricing(), classifier)
+    await worker.process_message(
+        store,
+        Mock(spec=Mailbox),
+        ClaimedMail(message, VALIDITY, uuid4()),
+        processing,
+    )
+    assert store.finish_message.await_args.args[1] == "classification_uncertain"
 
 
 async def test_classifier_deadlines_allow_manual_decision() -> None:

@@ -606,9 +606,11 @@ class AvitoBrowser:
 class AvitoProvider:
     """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
 
-    def __init__(self, settings: Settings) -> None:
-        """Создаёт выделенный поток. Браузер запускается при первой заявке."""
+    def __init__(self, settings: Settings, *, listing_timeout: float | None = None) -> None:
+        """Задаёт срок автоматического чтения карточки в секундах вместе с ожиданием профиля."""
         self.browser = AvitoBrowser(settings)
+        self.listing_timeout = listing_timeout
+        self._finishing: set[asyncio.Task[CarListing]] = set()
         self.profile_path = str(settings.avito_browser_profile_path.expanduser())
         self.idle_seconds = settings.avito_session_idle_seconds
         self.max_pages = settings.browser_session_max_pages
@@ -664,7 +666,40 @@ class AvitoProvider:
             return await self._execute(
                 partial(self.browser.fetch_with_manual_check, canonical, manual_check),
             )
-        return await self._execute(partial(self.browser.fetch_listing, canonical))
+        operation = partial(self.browser.fetch_listing, canonical)
+        if self.listing_timeout is None:
+            return await self._execute(operation)
+        return await self._read_with_deadline(operation, self.listing_timeout)
+
+    async def _read_with_deadline(
+        self,
+        operation: Callable[[], CarListing],
+        seconds: float,
+    ) -> CarListing:
+        """Ограничивает ожидание, оставляя блокировку профиля у работающего потока Chromium."""
+        task = asyncio.create_task(self._execute(operation))
+        try:
+            async with asyncio.timeout(seconds):
+                return await asyncio.shield(task)
+        except TimeoutError as error:
+            log.warning("Истёк срок чтения карточки Авито: %s с", seconds)
+            raise ProviderUnavailable(
+                "Истёк срок чтения карточки Авито",
+                reason=ProviderFailure.BROWSER,
+            ) from error
+        finally:
+            if not task.done():
+                # Отменяем и ожидание в очереди. Активный поток закончит работу под тем же
+                # замком, а его поздний результат уже не попадёт в подбор.
+                self._finishing.add(task)
+                task.add_done_callback(self._finish_read)
+                task.cancel()
+
+    def _finish_read(self, task: asyncio.Task[CarListing]) -> None:
+        """Освобождает ссылку на отменённое чтение и фиксирует сбой при завершении."""
+        self._finishing.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.error("Ошибка завершения чтения карточки Авито", exc_info=error)
 
     async def search_page(
         self,

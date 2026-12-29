@@ -5,6 +5,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from decimal import Decimal
 
 from app.domain.schemas import CarListing
+from app.providers.apify_avito import ApifyAvito, ApifyBudget, ApifySearchProvider
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoProvider
 from app.providers.avito_search import AvitoSearchProvider
@@ -16,11 +17,16 @@ from app.providers.drom import DromProvider
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 
 
-def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
+def get_provider(
+    name: str,
+    *,
+    avito: AvitoProvider | None = None,
+    apify: ApifyAvito | None = None,
+) -> Provider:
     """Возвращает провайдера по каноническому имени площадки."""
     name = PROVIDER_ALIASES.get(name, name)
     if name == "avito":
-        return AvitoSearchProvider(avito)
+        return ApifySearchProvider(apify) if apify else AvitoSearchProvider(avito)
     if name == "avtonika":
         return AvtonikaProvider(avito.get_listing_by_url if avito else None)
     providers: dict[str, type[Provider]] = {
@@ -41,12 +47,15 @@ def detail_batch(provider: Provider) -> AbstractAsyncContextManager[None]:
 
 def request_providers(factory: Callable[[str], Provider]) -> Callable[[str], Provider]:
     """Делит успешные страницы выдачи только между попытками одного письма."""
+    budget = ApifyBudget()
     pages: dict[str, str] = {}
     details: dict[str, tuple[Decimal, CarListing]] = {}
 
     def create(name: str) -> Provider:
         """Сохраняет независимые индексы карточек каждого этапа."""
         provider = factory(name)
+        if isinstance(provider, ApifySearchProvider):
+            provider.budget = budget
         if isinstance(provider, (AutoRuProvider, DromProvider)):
             provider.search_pages = pages
         if isinstance(provider, DromProvider):

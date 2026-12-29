@@ -19,7 +19,7 @@ from app.domain.publication import RECENT_DAYS, is_recent_publication
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import is_excluded_seller
 from app.domain.vehicle_request import matches_model_year
-from app.providers.base import Provider, ProviderUnavailable
+from app.providers.base import BatchDetailProvider, Provider, ProviderUnavailable
 from app.providers.browser_profile import detail_timeout
 from app.providers.registry import detail_batch
 from app.quotes.links import resolve_link
@@ -173,6 +173,33 @@ class _ExcludedDetail:
     reason: str
 
 
+async def _load_group(
+    provider: BatchDetailProvider,
+    listings: list[CarListing],
+    limit: asyncio.Semaphore,
+) -> dict[str, CarListing | _ExcludedDetail]:
+    """Загружает одним запросом до 15 машин без повтора при частичном ответе."""
+    loaded: dict[str, CarListing | _ExcludedDetail] = {}
+    for start in range(0, len(listings), MAX_DETAIL_CANDIDATES):
+        batch = listings[start:start + MAX_DETAIL_CANDIDATES]
+        try:
+            async with limit, asyncio.timeout(270):
+                details = await provider.get_listings([car.external_id for car in batch])
+        except (ProviderUnavailable, TimeoutError) as exc:
+            log.warning(
+                "Leasing batch unavailable source=%s count=%d error=%s",
+                batch[0].source, len(batch), type(exc).__name__,
+            )
+            continue
+        for car in batch:
+            result = details.get(car.external_id)
+            if isinstance(result, ListingExcluded):
+                loaded[car.external_id] = _ExcludedDetail(str(result))
+            elif result and (result.source, result.external_id) == (car.source, car.external_id):
+                loaded[car.external_id] = result
+    return loaded
+
+
 async def _load_detail(
     provider: Provider,
     listing: CarListing,
@@ -181,6 +208,8 @@ async def _load_detail(
     fresh_only: bool = False,
 ) -> CarListing | _ExcludedDetail | None:
     """Загружает карточку с повтором и сверяет её идентичность перед объединением."""
+    if isinstance(provider, BatchDetailProvider):
+        return (await _load_group(provider, [listing], semaphore)).get(listing.external_id)
     try:
         for attempt in range(3):
             try:
@@ -468,14 +497,22 @@ class _OfferCards:
         provider, listings = result
         if not listings:
             return []
+        grouped = (
+            await _load_group(provider, listings, limit)
+            if isinstance(provider, BatchDetailProvider)
+            else None
+        )
         local = asyncio.Semaphore(1 if name in {"auto_ru", "avito"} else 2)
 
         async def fetch_one(listing: CarListing) -> CarListing | None:
             """Использует уже сверенную подробную карточку до финального обновления."""
             if name == "drom" and listing.source == name and listing.extra.get("details_fetched_at"):
                 return listing
-            async with local:
-                detail = await _load_detail(provider, listing, limit)
+            if grouped is not None:
+                detail = grouped.get(listing.external_id)
+            else:
+                async with local:
+                    detail = await _load_detail(provider, listing, limit)
             if isinstance(detail, _ExcludedDetail):
                 diagnostics.observe(listing, reason=detail.reason)
                 return None
@@ -520,13 +557,21 @@ class _OfferCards:
             for batch in batches.values():
                 first = batch[0]
                 provider = self.providers[first.source, first.external_id]
+                grouped = (
+                    await _load_group(provider, batch, limit)
+                    if isinstance(provider, BatchDetailProvider)
+                    else None
+                )
                 width = 1 if first.source in {"auto_ru", "avito"} else 2
                 async with detail_batch(provider):
                     for start in range(0, len(batch), width):
                         chunk = batch[start:start + width]
-                        loaded = await asyncio.gather(*(
-                            _load_detail(provider, car, limit, fresh_only=True) for car in chunk
-                        ))
+                        if grouped is not None:
+                            loaded = [grouped.get(car.external_id) for car in chunk]
+                        else:
+                            loaded = await asyncio.gather(*(
+                                _load_detail(provider, car, limit, fresh_only=True) for car in chunk
+                            ))
                         for car, fresh in zip(chunk, loaded, strict=True):
                             if isinstance(fresh, _ExcludedDetail):
                                 diagnostics.observe(car, reason=fresh.reason)

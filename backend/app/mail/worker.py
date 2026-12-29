@@ -44,6 +44,7 @@ from app.mail.offers import VehicleResult, reply_text, search_summary
 from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
 from app.mail.telegram import TelegramReports
+from app.providers.apify_avito import ApifyAvito
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
@@ -150,6 +151,12 @@ class MailWorkerProvider(Provider):
             )
 
     @provide(scope=Scope.APP)
+    async def apify(self, settings: Settings) -> AsyncIterator[ApifyAvito]:
+        """Закрывает пул Apify при остановке воркера, не делая запросов при создании."""
+        async with httpx.AsyncClient(base_url=str(settings.apify_api_url)) as client:
+            yield ApifyAvito(settings, client)
+
+    @provide(scope=Scope.APP)
     async def avito(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
         """Держит отдельный профиль почтового поиска до остановки воркера."""
         path = settings.avito_browser_profile_path
@@ -191,6 +198,7 @@ class MailWorkerProvider(Provider):
         result_cache: Cache,
         reference_search: ReferenceSearch,
         avito: AvitoProvider,
+        apify: ApifyAvito,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
@@ -213,7 +221,11 @@ class MailWorkerProvider(Provider):
                 interpretation_client=leasing_client(settings),
             ),
             result_cache,
-            provider_factory=partial(get_provider, avito=avito),
+            provider_factory=partial(
+                get_provider,
+                avito=avito,
+                apify=apify if settings.avito_mail_search == "apify" else None,
+            ),
             read_avito=avito.get_listing_by_url,
             modification_catalog=CodexModificationCatalog(leasing_client(settings, web_search=True)),
             read_listing=DirectListingProcessor(avito=avito).read_listing,

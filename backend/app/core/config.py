@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     enabled_providers: str = "auto_ru,drom,avtonika"
     avtonika_api_url: str = "https://api.avtonika.su"
     avtonika_device_id: str = ""
+    avito_mail_search: Literal["browser", "apify"] = "browser"
+    apify_token: SecretStr = SecretStr("")
+    apify_api_url: AnyHttpUrl = AnyHttpUrl("https://api.apify.com/v2/")
+    apify_avito_max_runs: int = Field(default=4, ge=1, le=20)
+    apify_omkar_max_runs: int = Field(default=4, ge=2, le=20)
+    apify_avito_max_charge_usd: float = Field(default=0.04, gt=0, le=1)
     browser_headless: bool = True
     browser_disk_cache_mib: int = Field(default=256, ge=1, le=4096)
     browser_session_max_pages: int = Field(default=200, ge=1, le=10000)
@@ -114,6 +120,22 @@ class Settings(BaseSettings):
             since=self.mail_followups_from,
             control=self.mail_followups_control_recipient.strip().casefold(),
         )
+
+    @field_validator("apify_api_url")
+    @classmethod
+    def apify_endpoint(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        """Разрешает отправку токена только по HTTPS на API Apify."""
+        if (
+            value.scheme != "https"
+            or value.host != "api.apify.com"
+            or value.port != 443
+            or value.username
+            or value.password
+            or value.query
+            or value.fragment
+        ):
+            raise ValueError("APIFY_API_URL должен вести на https://api.apify.com")
+        return value
 
     @field_validator("mail_followups_from", mode="before")
     @classmethod

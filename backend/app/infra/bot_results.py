@@ -49,6 +49,8 @@ async def send_document(
         pdf = await files.read(q.result_key)
     elif q.status != Status.FAILED:
         return
+    if not delivery.allowed(item.chat):
+        return
     if not delivery.credentials(item.chat.provider)[1]:
         raise DeliveryFailed
     await asyncio.to_thread(delivery.send, item.chat, card(q, pdf))

@@ -664,7 +664,7 @@ async def test_offer_reminders_follow_original_message(
             "id": "click", "from": {"id": 4, "first_name": "Иван"},
             "message": {"chat": group, "message_id": 101},
         }
-        await reports.handle_claim({**callback, "data": "followup"})
+        await reports.handle_update({"callback_query": {**callback, "data": "followup"}})
         assert "Заявка №1" in alerts[-1] and "Напоминание" not in alerts[-1]
         await reports.handle_claim({**callback, "data": "claim", "from": {"id": 5, "first_name": "Ян"}})
         assert "Ян" in keyboards[-1][0] and len(keyboards[-1]) == 1

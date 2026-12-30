@@ -44,7 +44,7 @@ from app.mail.offers import VehicleResult, offer_comparison, reply_text, search_
 from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
 from app.mail.search_parameters import extracted_parameters
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
-from app.mail.telegram import TelegramReports
+from app.mail.telegram import CabinetRelay, TelegramReports
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
@@ -148,6 +148,13 @@ class MailWorkerProvider(Provider):
                 settings.work_hours,
                 call_reminders_enabled=settings.telegram_call_reminders_enabled,
                 followups=settings.followups,
+                cabinet=CabinetRelay(
+                    str(settings.telegram_cabinet_api).rstrip("/"),
+                    settings.channel_telegram_secret,
+                    settings.telegram_cabinet_user_id,
+                )
+                if settings.shared_telegram
+                else None,
             )
 
     @provide(scope=Scope.APP)

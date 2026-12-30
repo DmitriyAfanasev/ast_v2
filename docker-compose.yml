@@ -123,7 +123,12 @@ services:
 
   leasing-reports:
     <<: *mail-process
-    environment: *mail-environment
+    environment:
+      <<: *mail-environment
+      CHANNEL_TELEGRAM_TOKEN:
+      CHANNEL_TELEGRAM_SECRET:
+      TELEGRAM_CABINET_API: ${TELEGRAM_CABINET_API:-http://api:8000}
+      TELEGRAM_CABINET_USER_ID:
     command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "reports"]
 
   postgres:
@@ -161,6 +166,8 @@ services:
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
+      TELEGRAM_CABINET_USER_ID:
+      TELEGRAM_BOT_TOKEN:
       CHANNEL_TELEGRAM_TOKEN:
       CHANNEL_TELEGRAM_SECRET:
       CHANNEL_MAX_TOKEN:

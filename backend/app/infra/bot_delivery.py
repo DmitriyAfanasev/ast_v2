@@ -24,13 +24,22 @@ class BotDelivery:
         """Принимает параметры развёртывания."""
         self.settings = settings
 
+    def allowed(self, chat: Chat) -> bool:
+        """Ограничивает доступ к пилотному кабинету, не затрагивая группу и MAX."""
+        return chat.provider != "telegram" or self.settings.telegram_cabinet_user_id in (
+            None,
+            chat.subject,
+        )
+
     def credentials(self, provider: Provider) -> tuple[str, str]:
         """Отключает вебхук без токена или секрета."""
         s = self.settings
         if provider == "telegram":
             return (
                 "X-Telegram-Bot-Api-Secret-Token",
-                s.channel_telegram_secret.get_secret_value() if s.channel_telegram_token else "",
+                s.channel_telegram_secret.get_secret_value()
+                if s.channel_telegram_token or s.shared_telegram
+                else "",
             )
         return (
             "X-Max-Bot-Api-Secret",
@@ -68,7 +77,8 @@ class BotDelivery:
     def telegram(self, method: str) -> str:
         """Собирает адрес метода бота для личного кабинета."""
         base = str(self.settings.channel_telegram_url).rstrip("/")
-        return f"{base}/bot{self.settings.channel_telegram_token.get_secret_value()}/{method}"
+        token = self.settings.channel_telegram_token or self.settings.telegram_bot_token
+        return f"{base}/bot{token.get_secret_value()}/{method}"
 
     def maximum(self, path: str, data: dict[str, object]) -> dict[str, object]:
         """Ограничивает передачу заголовка авторизации адресом API MAX."""

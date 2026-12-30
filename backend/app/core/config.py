@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     telegram_call_reminders_enabled: bool = False
     telegram_report_time: time = time(17)
     telegram_report_timezone: str = "Europe/Samara"
+    telegram_cabinet_api: AnyHttpUrl = AnyHttpUrl("http://api:8000")
+    telegram_cabinet_user_id: int | None = Field(default=None, gt=0)
     channel_telegram_token: SecretStr = SecretStr("")
     channel_telegram_secret: SecretStr = SecretStr("")
     channel_max_token: SecretStr = SecretStr("")
@@ -110,6 +112,21 @@ class Settings(BaseSettings):
     channel_max_url: AnyHttpUrl = AnyHttpUrl("https://platform-api2.max.ru")
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
+
+    @field_validator("telegram_cabinet_user_id", mode="before")
+    @classmethod
+    def empty_cabinet_id(cls, value: object) -> object:
+        """Пустой идентификатор снимает ограничение пилотного запуска."""
+        return None if value == "" else value
+
+    @property
+    def shared_telegram(self) -> bool:
+        """Включает общий polling только при явной настройке секрета и отсутствии другого бота."""
+        return bool(
+            self.telegram_bot_token
+            and self.channel_telegram_secret
+            and not self.channel_telegram_token
+        )
 
     @property
     def followups(self) -> FollowupPolicy:

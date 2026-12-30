@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import time
 from decimal import Decimal
 from pathlib import Path
 from secrets import randbits
@@ -11,23 +12,27 @@ import pytest
 from app.accounts.bot_views import MAIN, Screen, price
 from app.accounts.cabinet import Cabinet
 from app.accounts.channels import Chat
-from app.api.routers.channels import Update, router
+from app.api.routers.channels import router
 from app.core.config import Settings
 from app.infra.auth import AuthStore
 from app.infra.bot_delivery import BotDelivery
 from app.infra.bot_results import send_document
 from app.infra.bot_state import BotState
+from app.infra.bot_updates import Update
 from app.infra.channels import ChannelStore
 from app.infra.container import ApplicationProvider
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
 from app.infra.postgres import PostgresQuotes
+from app.infra.telegram import TelegramBot
+from app.mail.telegram import CabinetRelay, TelegramReports
 from app.quotes.models import Status, VehicleInfo
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI, status
 from httpx import ASGITransport, AsyncClient, Request
-from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 URL = "https://auto.ru/cars/used/sale/bmw/x5/1160474816-cdb175de/"
 
@@ -78,7 +83,8 @@ class Capture(BotDelivery):
         super().__init__(
             Settings.model_validate(
                 {
-                    "channel_telegram_token": "test",
+                    "channel_telegram_token": "",
+                    "telegram_bot_token": "shared-test",
                     "channel_telegram_secret": "test",
                     "channel_max_token": "test",
                     "channel_max_secret": "test",
@@ -102,7 +108,7 @@ def test_platform_documents() -> None:
     screen = Screen("КП", MAIN, b"%PDF-1.7")
     sender.send(Chat("telegram", 42), screen)
     doc = sender.requests[-1]
-    assert doc.url.path.endswith("/sendDocument")
+    assert doc.url.path == "/botshared-test/sendDocument"
     assert b"%PDF-1.7" in doc.content and b"callback_data" in doc.content
     sender.send(Chat("max", 42), screen)
     upload, post = sender.requests[-2:]
@@ -253,7 +259,7 @@ async def check_webhook(db: AsyncSession, tmp_path: Path) -> None:
     app.include_router(router)
     setup_dishka(container, app)
     uid = randbits(52)
-    event = {
+    event: dict[str, object] = {
         "update_id": uid,
         "callback_query": {
             "id": str(uid),
@@ -271,12 +277,43 @@ async def check_webhook(db: AsyncSession, tmp_path: Path) -> None:
             response = await client.post(path, json=event)
             assert response.status_code == status.HTTP_403_FORBIDDEN
             assert not provider.sender.requests
-            client.headers["X-Telegram-Bot-Api-Secret-Token"] = "test"
+            reports = TelegramReports(
+                async_sessionmaker(),
+                TelegramBot(client, SecretStr("fake")),
+                "test@example.org",
+                "-123",
+                time(17),
+                "Europe/Samara",
+                cabinet=CabinetRelay("https://example.org", SecretStr("test"), uid),
+            )
+            await reports.handle_update(
+                {
+                    "update_id": uid + 1,
+                    "message": {
+                        "chat": {"type": "private", "id": uid + 1},
+                        "from": {"id": uid + 1},
+                        "text": "/start",
+                    },
+                }
+            )
+            assert not provider.sender.requests
             for _ in range(2):
-                response = await client.post(path, json=event)
-                assert response.status_code == status.HTTP_204_NO_CONTENT
+                await reports.handle_update(event)
             replies = [r for r in provider.sender.requests if r.url.path.endswith("/sendMessage")]
             (reply,) = replies
             assert b"/history" in reply.content
+            await reports.handle_update(
+                {
+                    "update_id": uid + 2,
+                    "message": {
+                        "chat": {"type": "private", "id": uid},
+                        "from": {"id": uid},
+                        "text": "/limits",
+                    },
+                }
+            )
+            assert (
+                "Сегодня использовано" in json.loads(provider.sender.requests[-1].content)["text"]
+            )
     finally:
         await container.close()

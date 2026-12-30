@@ -9,10 +9,10 @@ from uuid import uuid4
 import pytest
 from app.accounts.cabinet import Cabinet
 from app.accounts.channels import Chat
-from app.api.routers.channels import Update
 from app.core.config import Settings
 from app.infra.auth import AuthStore
 from app.infra.bot_state import BotState
+from app.infra.bot_updates import Update
 from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles

@@ -222,8 +222,8 @@ def test_sent_notice_keeps_partial_search_failure_private_recipients() -> None:
     assert len(pages) == 1
 
 
-def test_notification_separates_request_search_and_offer() -> None:
-    """Разделяет параметры заявки и предложение вместо одной сплошной строки."""
+def test_search_parameters_only_for_unsent_offers() -> None:
+    """Убирает фильтры из отправленного КП и сохраняет их для ручного поиска."""
     row = ReportRow(
         1,
         "Подбор автомобиля",
@@ -233,7 +233,9 @@ def test_notification_separates_request_search_and_offer() -> None:
     )
     (text,) = notification(row, recipients=("client@example.org",))
     assert "<b>Обращение</b>\nПодбор автомобиля" in text
-    assert "<b>Параметры поиска</b>\nПоиск по запросу «BMW X5»\n• Год" in text
+    assert "Параметры поиска" not in text and "Год выпуска" not in text
+    (failed,) = notification(replace(row, status="failed"))
+    assert "<b>Параметры поиска</b>\nПоиск по запросу «BMW X5»\n• Год" in failed
     assert "\n\n<b>Предложение</b>\n" in text
     assert "Отправлено на" not in text and "client@example.org" not in text
 
@@ -326,7 +328,7 @@ async def test_confirmed_mail_and_telegram_retry(
         assert "Audi Q5" in sent[0] and "5 000 000 ₽" in sent[0]
         assert "Казань" in sent[0] and "4 600 000 ₽" in sent[0]
         assert 'a=1&amp;b=2">Audi Q5</a>' in sent[0]
-        assert "Год выпуска — от 2023" in sent[0]
+        assert "Год выпуска — от 2023" not in sent[0]
         assert mailbox.send_prepared.call_count == (0 if reconcile else 1)
 
 

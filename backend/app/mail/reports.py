@@ -142,7 +142,7 @@ def notification(
                 f"Цена в КП · <b>{_price(row.price_rub)}</b>",
             ],
         )
-    if row.search_summary:
+    if row.search_summary and not success:
         summary = re.split(r"\s*•\s*", row.search_summary.strip())
         lines.extend(["", "<b>Параметры поиска</b>", _short(summary[0], 200)])
         lines.extend(f"• {_short(item, 200)}" for item in summary[1:] if item.strip())

@@ -202,3 +202,28 @@ def test_call_list_without_ambiguous_numbers() -> None:
     assert page.text.count("m@example.org") == 1 and "other@example.org" in page.text
     assert "+7" not in page.text and "A &amp; B" in page.text
     assert "https://t.me/team/1" in page.text and "№3 · Camry" in page.text
+    assert "КП без ответа — <b>3</b> · Менеджеров — <b>2</b>" in page.text
+    assert page.text.count("<blockquote>") == 2
+    assert "№3 · Camry\n<i>Напомнили 28.12 в 09:00</i>" in page.text
+
+
+def test_call_list_continuation_keeps_contact_and_complete_offers() -> None:
+    """Сохраняет контакт и целые ссылки на каждой странице без потери и повторов заявок."""
+    now = datetime(2026, 12, 28, 9, tzinfo=SAMARA)
+    pending = [
+        CallItem(
+            str(uid), uid, "🚗 BMW X3 & X5", "m@example.org", "+7 000 000-14-25",
+            now, f"https://t.me/team/{uid}",
+        )
+        for uid in range(1, 61)
+    ]
+    while pending:
+        page = call_page(pending, now)
+        assert page and page.requests and len(page.requests) < 60
+        assert len(page.text.encode("utf-16-le")) <= 8192
+        assert page.requests == tuple(item.request_id for item in pending[:len(page.requests)])
+        assert page.text.count("+7 000 000-14-25") == 1
+        assert page.text.endswith("</blockquote>")
+        assert page.text.count("</a>") == len(page.requests)
+        assert f"КП без ответа — <b>{len(page.requests)}</b> · Менеджеров — <b>1</b>" in page.text
+        pending = pending[len(page.requests):]

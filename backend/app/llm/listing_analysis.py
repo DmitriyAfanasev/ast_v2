@@ -7,8 +7,9 @@ from typing import Any, Literal, Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing
-from app.services.leasing_selection import VatStatus, explicit_price_vat
+from app.offers.selection.vat import explicit_price_vat
 from app.services.result_cache import AnalysisCache, read_result, save_result
 
 

@@ -18,9 +18,9 @@ from app.providers.base import (
     ProviderRequestRejected,
     ProviderUnavailable,
 )
-from app.services.leasing_workflow import PreparedOffer, prepare_offer
 from app.services.mailbox import IncomingMail
 from app.services.offer_progress import OfferStage, ProviderProgress, ProviderSearchStatus
+from app.services.offer_workflow import PreparedOffer, prepare_offer
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -107,15 +107,15 @@ async def test_parallel_provider_search_reports_each_completion(
     providers["auto_ru"].get_listing.return_value = auto
     providers["drom"].get_listing.return_value = drom
     monkeypatch.setattr(
-        "app.services.leasing_workflow.extract_request",
+        "app.services.offer_workflow.extract_request",
         AsyncMock(return_value=filters),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("app.services.offer_workflow.asyncio.sleep", AsyncMock())
     monkeypatch.setattr(
-        "app.services.leasing_workflow.prepare_reviewed_photos",
+        "app.services.offer_workflow.prepare_reviewed_photos",
         AsyncMock(return_value=[b"photo"]),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", Mock(return_value=b"pdf"))
+    monkeypatch.setattr("app.services.offer_workflow.render_offer", Mock(return_value=b"pdf"))
     offer = await asyncio.wait_for(
         prepare_offer(
             "Текст",

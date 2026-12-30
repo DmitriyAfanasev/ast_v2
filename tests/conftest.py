@@ -12,13 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 def single_mail_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """Изолирует тесты очереди с подменённым подбором от вызова модели разбора."""
     filters = CarSearchFilters(brand="Audi", model="Q7")
-    monkeypatch.setattr("app.mail.worker.mail_requests", AsyncMock(return_value=[filters]))
+    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", AsyncMock(return_value=[filters]))
 
 
 @pytest.fixture
 def offline_engine_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """Изолирует сценарии обработки писем от веб-поиска заводских характеристик."""
-    monkeypatch.setattr("app.services.leasing_workflow.lookup_engine", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.services.offer_workflow.lookup_engine", AsyncMock(return_value=None))
 
 
 @pytest_asyncio.fixture

@@ -10,8 +10,8 @@ from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment
 from app.quotes.models import QuoteBranding
-from app.services.leasing_selection import LeasingCandidate, VatStatus
-from app.services.leasing_workflow import prepare_offer
+from app.services.offer_selection import OfferCandidate, VatStatus
+from app.services.offer_workflow import prepare_offer
 from PIL import Image
 from pypdf import PdfReader
 
@@ -86,7 +86,7 @@ def test_generated_offer_shows_seller_features_on_one_page() -> None:
         ]
     )
     pdf = render_offer(
-        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
+        OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
@@ -103,7 +103,7 @@ def test_option_count_is_not_shown_as_trim():
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(equipment=["Подогрев сидений"], extra={"equipment_display": "13 опций"})
     pdf = render_offer(
-        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
+        OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     cover = PdfReader(BytesIO(pdf)).pages[0].extract_text()
     assert "13 опций" not in cover
@@ -116,7 +116,7 @@ def test_catalog_equipment_has_no_label_or_duplicate_appendix():
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     car = listing(extra={"catalog_equipment": ["Подогрев сидений", "Климат-контроль"]})
     pdf = render_offer(
-        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
+        OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [image.getvalue()]
     )
     pages = PdfReader(BytesIO(pdf)).pages
     assert "по каталогу" not in pages[0].extract_text()
@@ -140,7 +140,7 @@ def test_long_equipment_list_prints_only_key_options() -> None:
     pages = PdfReader(
         BytesIO(
             render_offer(
-                LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
+                OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
                 Decimal(100),
                 photos,
             )
@@ -181,8 +181,8 @@ async def test_offer_is_not_created_without_actual_equipment(monkeypatch):
     async def extract(text, client):
         return CarSearchFilters(brand="Mazda", model="CX-5")
 
-    monkeypatch.setattr("app.services.leasing_workflow.extract_request", extract)
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: Provider())
+    monkeypatch.setattr("app.services.offer_workflow.extract_request", extract)
+    monkeypatch.setattr("app.services.offer_workflow.get_provider", lambda name: Provider())
     with pytest.raises(RuntimeError, match="Не удалось получить оснащение"):
         await prepare_offer("text", Settings(enabled_providers="auto_ru"), Decimal(0), NO_MARKUP)
 
@@ -201,7 +201,7 @@ def test_manual_equipment_is_not_duplicated_across_pdf_pages():
         ]
     )
     pdf = render_offer(
-        LeasingCandidate(listing(equipment=options), VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing(equipment=options), VatStatus.UNKNOWN, Decimal(0)),
         Decimal(100),
         [image.getvalue()],
     )
@@ -229,7 +229,7 @@ def test_drive_is_only_in_vehicle_details_not_equipment():
     pages = PdfReader(
         BytesIO(
             render_offer(
-                LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
+                OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
                 Decimal(100),
                 [image.getvalue()],
             )
@@ -248,7 +248,7 @@ def test_offer_branding_in_pdf(branding: QuoteBranding) -> None:
     image = BytesIO()
     Image.new("RGB", (40, 40), "gray").save(image, "JPEG")
     pdf = render_offer(
-        LeasingCandidate(listing(), VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing(), VatStatus.UNKNOWN, Decimal(0)),
         Decimal(100),
         [image.getvalue()],
         branding=branding,
@@ -308,7 +308,7 @@ def test_offer_has_clickable_contacts_below_equipment(
     car = listing(equipment=options)
     contacts = QuoteContacts(manager_name=name, manager_phone=phone, manager_email=email)
     pdf = render_offer(
-        LeasingCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(car, VatStatus.UNKNOWN, Decimal(0)),
         Decimal(100),
         images,
         branding=branding,

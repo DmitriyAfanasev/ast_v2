@@ -17,6 +17,7 @@ from app.core.security import COOKIE_NAME
 from app.domain.errors import EntityNotFound, StateConflict
 from app.domain.permissions import MAIL_HISTORY_READ
 from app.infra.models import MailCursor, MailMessage, MailPendingOutgoing
+from app.llm.vehicle_request import MailKind
 from app.mail import worker
 from app.mail.history import history
 from app.mail.ports import MailCancellations
@@ -108,11 +109,10 @@ async def test_cancel_interrupts_search_and_worker_continues(
 
     store.is_cancelled.side_effect = cancelled
     monkeypatch.setattr(worker, "CANCELLATION_CHECK_SECONDS", 0.01)
-    monkeypatch.setattr(worker, "prepare_offer", search)
+    monkeypatch.setattr("app.mail.scenarios.search.prepare_offer", search)
     monkeypatch.setattr(
-        worker,
-        "classify_mail",
-        AsyncMock(side_effect=[worker.MailKind.REQUEST, worker.MailKind.OTHER]),
+        "app.mail.scenarios.classify.classify_mail",
+        AsyncMock(side_effect=[MailKind.REQUEST, MailKind.OTHER]),
     )
     processing = worker.MailProcessing(
         Settings(),

@@ -17,7 +17,7 @@ from app.domain.errors import InvalidListing
 from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.container import ApplicationProvider
-from app.llm.leasing import EmailSearchRequest
+from app.llm.vehicle_request import EmailSearchRequest
 from app.mail.worker import MailProcessing, MailWorkerProvider
 from app.parsers.avito import build_search_url, is_search_destination
 from app.providers.avito import AvitoAccessRestricted, AvitoBrowser, AvitoProvider
@@ -26,15 +26,15 @@ from app.providers.avito_check.solver import AvitoCheck
 from app.providers.avito_filters import avito_form_fields
 from app.providers.base import ProviderRequestRejected, ProviderUnavailable
 from app.providers.registry import get_provider
-from app.services.leasing_selection import LeasingCandidate, VatStatus
-from app.services.leasing_workflow import PreparedOffer, prepare_offer
 from app.services.offer_progress import OfferStage, ProviderProgress
+from app.services.offer_selection import OfferCandidate, VatStatus
+from app.services.offer_workflow import PreparedOffer, prepare_offer
 from dishka import make_async_container
 from patchright.sync_api import Page, Route
 from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
-from test_avito import CARD, URL, mock_browser_session
+from support.avito import CARD, URL, mock_browser_session
 
 ITEM = f"""
 <div data-marker="item" data-item-id="8219686430">
@@ -207,24 +207,24 @@ async def test_mail_offer_refreshes_avito_price(
         """Оставляет подтверждённые в карточке данные без изменений."""
         return listing, VatStatus.UNKNOWN
 
-    def render(candidate: LeasingCandidate, total: Decimal, images: list[bytes]) -> bytes:
+    def render(candidate: OfferCandidate, total: Decimal, images: list[bytes]) -> bytes:
         """Возвращает в документе цену выбранной карточки."""
         return str(candidate.listing.price).encode()
 
     mock_browser_session(monkeypatch, ITEM).return_value.fetch.side_effect = fetch
     monkeypatch.setattr(
-        "app.services.leasing_workflow.extract_request",
+        "app.services.offer_workflow.extract_request",
         AsyncMock(return_value=filters),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.analyze_listing", analyze)
+    monkeypatch.setattr("app.services.offer_workflow.analyze_listing", analyze)
     monkeypatch.setattr(
-        "app.services.leasing_workflow.prepare_reviewed_photos",
+        "app.services.offer_workflow.prepare_reviewed_photos",
         AsyncMock(return_value=[b"photo"]),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
+    monkeypatch.setattr("app.services.offer_workflow.render_offer", render)
     monkeypatch.setattr("app.infra.container.get_settings", lambda: settings)
     monkeypatch.setenv("QUOTE_DATABASE_URL", "postgresql://localhost/test")
-    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "0")
+    monkeypatch.setenv("OFFER_MARKUP_MIN_RUB", "0")
     async with make_async_container(ApplicationProvider(), MailWorkerProvider()) as scope:
         processing = await scope.get(MailProcessing)
         offer = await prepare_offer(

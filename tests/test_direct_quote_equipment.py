@@ -14,7 +14,7 @@ from app.infra.listings import DirectListingProcessor
 from app.quotes.models import QuoteError
 from app.services.equipment_enrichment import matching_equipment_listing
 from app.services.equipment_reference_cache import save_equipment_reference
-from app.services.leasing_selection import LeasingCandidate, VatStatus
+from app.services.offer_selection import OfferCandidate, VatStatus
 from PIL import Image
 from pypdf import PdfReader
 
@@ -142,7 +142,7 @@ def test_borrowed_equipment_is_labeled_in_pdf() -> None:
         },
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
         Decimal(8_052_000),
         [photo.getvalue()],
     )

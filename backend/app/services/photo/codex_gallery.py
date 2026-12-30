@@ -6,15 +6,11 @@ from time import monotonic
 
 from app.domain.photo_colors import PhotoColorRequirements
 from app.services.offer_diagnostics import describe_photo_color_rejection
-from app.services.photo.gallery import ReviewedPhotos, _gallery_candidates, _review_result
+from app.services.photo.gallery import ReviewedPhotos, gallery_candidates, review_result
 from app.services.photo.gallery_edits import Edit, GalleryClient, edit_selected
-from app.services.photo_review import (
-    _catalog_seats,
-    _load_photo_batch,
-    _needs_text_retouch,
-    review_images,
-    review_in_batches,
-)
+from app.services.photo.inspection import review_images, review_in_batches
+from app.services.photo.retouch import needs_text_retouch
+from app.services.photo_review import catalog_seats, load_photo_batch
 from app.services.photo_rules import (
     PhotoReview,
     select_photo_indexes,
@@ -42,12 +38,12 @@ async def _screen(
 
 def _needs_edit(review: PhotoReview) -> bool:
     """Выделяет номера, рекламные надписи и знаки площадок на отобранном фото."""
-    return bool(review.regions or review.drom_watermark_only or _needs_text_retouch(review))
+    return bool(review.regions or review.drom_watermark_only or needs_text_retouch(review))
 
 
 def _choose(reviews: list[PhotoReview], processed: dict[int, bytes | None]) -> list[int]:
     """Предпочитает чистые кадры и исключает снимки без подтверждения отсутствия рекламы."""
-    indexes, _ = _gallery_candidates(reviews, processed)
+    indexes, _ = gallery_candidates(reviews, processed)
     eligible = [
         i
         for i in indexes
@@ -95,7 +91,7 @@ async def prepare_reviewed_photos(
     cache: AnalysisCache | None = None,
 ) -> ReviewedPhotos:
     """Проверяет оригиналы до выбора кадров, исключая ретушь неподходящих машин."""
-    images = await _load_photo_batch(urls[:30], set(), originals=True)
+    images = await load_photo_batch(urls[:30], set(), originals=True)
     start = monotonic()
     batches = await asyncio.gather(
         *(_screen(images[i : i + 16], client, cache) for i in range(0, len(images), 16))
@@ -105,7 +101,7 @@ async def prepare_reviewed_photos(
     paint = verified_body_color(reviews) if colors.body.requested else None
     seats = verified_seat_color(reviews) if colors.interior.requested else None
     finish = verified_finish(reviews, paint)
-    catalog = _catalog_seats(colors, reviews) if not seats and colors.catalog_interior else None
+    catalog = catalog_seats(colors, reviews) if not seats and colors.catalog_interior else None
     if colors.requested and describe_photo_color_rejection(colors, paint, seats or catalog, finish):
         return ReviewedPhotos(
             [],
@@ -116,6 +112,6 @@ async def prepare_reviewed_photos(
     processed = await _prepare_selected(images, reviews, client, cache)
     ready = [i for i, image in processed.items() if image is not None]
     chosen = select_photo_indexes(sorted(ready), reviews)
-    result = _review_result(len(urls), reviews, chosen, processed, paint, seats, finish)
+    result = review_result(len(urls), reviews, chosen, processed, paint, seats, finish)
     result.catalog_interior_color = catalog
     return result

@@ -3,15 +3,12 @@
 import asyncio
 import imaplib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
-from email.utils import getaddresses
 from functools import partial
-from html import escape
 from pathlib import Path
 from time import monotonic
 
@@ -22,102 +19,47 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import OfferPricing, Settings
-from app.core.logging import configure_logging, log_context
-from app.documents.pdf import combine_offers
-from app.domain.errors import InvalidInput, StateConflict
-from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import SellerExclusions, SellerRules
+from app.core.logging import configure_logging
+from app.domain.errors import StateConflict
+from app.domain.seller_exclusions import SellerExclusions
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
 from app.infra.followup_mailbox import ImapFollowupMailbox
 from app.infra.listings import DirectListingProcessor
 from app.infra.mail_followups import PostgresFollowups
-from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
-from app.llm.codex_cli import CodexClient, CompletionClient
-from app.llm.leasing import EmailSearchRequest, MailKind, classify_mail, leasing_client
+from app.infra.telegram import TelegramBot
+from app.llm.codex_cli import CodexClient
 from app.llm.modification_catalog import CodexModificationCatalog
+from app.llm.vehicle_request import offer_client
 from app.mail.feedback import recover_feedback, send_feedback
 from app.mail.followups import FollowupSender
-from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
-from app.mail.notifications import is_service_message
-from app.mail.offers import VehicleResult, offer_comparison, reply_text, search_summary
-from app.mail.review import DraftPrice, OfferBatch, ReviewGroup, ReviewGroups
-from app.mail.search_parameters import extracted_parameters
-from app.mail.store import ClaimedMail, MailStore, OutgoingMail
+from app.mail.scenarios.delivery import (
+    archive_reply,
+    mark_processed_read,
+    retry_delay,
+    send_queued_replies,
+)
+from app.mail.scenarios.dependencies import MailProcessing
+from app.mail.scenarios.process_message import process_message
+from app.mail.store import ClaimedMail, MailStore
 from app.mail.telegram import TelegramReports
+from app.offers.ports import OfferAdapters
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
-from app.quotes.models import QuoteError
 from app.quotes.ports import Cache
-from app.services.leasing_workflow import (
-    NoPreparedOffer,
-    PreparedOffer,
-    mail_requests,
-    prepare_offer,
-    prepare_selected_offer,
-)
 from app.services.mailbox import (
     ImapReadError,
-    IncomingMail,
     Mailbox,
-    PartialDeliveryError,
-    RetryableSendError,
 )
-from app.services.marketplace_search import OfferPreparationError, ProviderFactory
-from app.services.modification_review import ModificationCatalog
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_location import ReadAvitoListing
-from app.services.offer_progress import OfferStage, ProviderProgress
+from app.services.offer_workflow import (
+    offer_adapters,
+)
 from app.services.reference_search import ReferenceSearch
-from app.services.trim_review import TrimCatalog
 
 log = logging.getLogger("app.mail.worker")
-MAX_TRANSIENT_RETRY_SECONDS = 300
 CANCELLATION_CHECK_SECONDS = 2
-
-
-async def _notify_manual_search(
-    settings: Settings,
-    message: IncomingMail,
-    summary: str,
-) -> None:
-    """Сообщает в служебный Telegram-чат о заявке без подходящего предложения."""
-    token = settings.telegram_bot_token.get_secret_value()
-    chat_id = settings.telegram_manual_search_chat_id
-    if not token or not chat_id:
-        log.info("Telegram manual-search notification is not configured")
-        return
-    if telegram_target(chat_id) == telegram_target(settings.telegram_reports_chat_id):
-        return
-    text = (
-        "<b>Нужен ручной поиск автомобиля</b>\n"
-        f"Заявка: {escape(message.subject or '(без темы)')}\n\n"
-        f"{escape(summary)}\n\n"
-        "Подходящего автомобиля в наличии не нашлось. Проверьте вручную."
-    )
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            await TelegramBot(client, settings.telegram_bot_token).send(chat_id, text)
-    except TelegramUnavailable:
-        log.warning("Telegram manual-search notification failed for UID %s", message.uid)
-
-
-@dataclass(frozen=True)
-class MailProcessing:
-    """Общие для обработки писем параметры и клиент классификации."""
-
-    settings: Settings
-    pricing: OfferPricing
-    classifier: CompletionClient
-    seller_exclusions: SellerExclusions | None = None
-    trim_catalog: TrimCatalog | None = None
-    result_cache: Cache | None = None
-    provider_factory: ProviderFactory | None = None
-    read_avito: ReadAvitoListing | None = None
-    modification_catalog: ModificationCatalog | None = None
-    read_listing: Callable[[str], Awaitable[CarListing]] | None = None
 
 
 class MailWorkerProvider(Provider):
@@ -184,6 +126,11 @@ class MailWorkerProvider(Provider):
         )
 
     @provide(scope=Scope.APP)
+    def adapters(self) -> OfferAdapters:
+        """Предоставляет операции подбора для почтового процесса."""
+        return offer_adapters()
+
+    @provide(scope=Scope.APP)
     def processing(
         self,
         settings: Settings,
@@ -192,12 +139,13 @@ class MailWorkerProvider(Provider):
         result_cache: Cache,
         reference_search: ReferenceSearch,
         avito: AvitoProvider,
+        adapters: OfferAdapters,
     ) -> MailProcessing:
         """Загружает тарифы из окружения и готовит клиент классификации."""
         return MailProcessing(
             settings,
             pricing,
-            leasing_client(settings),
+            offer_client(settings),
             seller_exclusions,
             DromTrimCatalog(
                 CodexClient(
@@ -211,548 +159,18 @@ class MailWorkerProvider(Provider):
                 browser=reference_search
                 if settings.reference_search_engine != "disabled"
                 else None,
-                interpretation_client=leasing_client(settings),
+                interpretation_client=offer_client(settings),
             ),
             result_cache,
             provider_factory=partial(get_provider, avito=avito),
             read_avito=avito.get_listing_by_url,
-            modification_catalog=CodexModificationCatalog(leasing_client(settings, web_search=True)),
+            modification_catalog=CodexModificationCatalog(offer_client(settings, web_search=True)),
             read_listing=DirectListingProcessor(avito=avito).read_listing,
+            adapters=adapters,
         )
 
 
 type StoreScope = Callable[[], AbstractAsyncContextManager[MailStore]]
-
-
-def retry_delay(failures: int) -> int:
-    """Рассчитывает задержку повторной попытки в секундах."""
-    return min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
-
-
-async def mark_processed_read(
-    store: MailStore,
-    mailbox: Mailbox,
-    uid: int,
-    validity: int,
-) -> bool:
-    """Выставляет флаг прочтения и удаляет отложенное действие после успеха."""
-    try:
-        await asyncio.to_thread(mailbox.mark_read, uid, validity)
-    except Exception:
-        log.warning("Unable to mark processed mail UID %s as read; will retry", uid, exc_info=True)
-        return False
-    await store.delete_flag(validity, uid)
-    return True
-
-
-async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing: EmailMessage) -> bool:
-    """Архивирует уже отправленный ответ с возможностью отдельного повтора."""
-    try:
-        await asyncio.to_thread(mailbox.archive_sent, outgoing)
-    except Exception:
-        log.warning(
-            "Unable to save sent reply to Sent; will retry without resending", exc_info=True
-        )
-        return False
-    await store.delete_copy(str(outgoing["Message-ID"]))
-    return True
-
-
-async def _reconcile_reply(
-    store: MailStore,
-    mailbox: Mailbox,
-    entry: OutgoingMail,
-    outgoing_id: str,
-    recipients: tuple[str, ...],
-) -> bool:
-    """Разрешает один повтор только после успешной сверки без найденного ответа."""
-    try:
-        found = await asyncio.to_thread(mailbox.has_sent_reply, outgoing_id, entry.message_id)
-    except (ImapReadError, OSError, imaplib.IMAP4.error, ValueError):
-        await store.unknown_outgoing(entry.message_id)
-        log.warning("Не удалось проверить отправленные письма для UID %s, повторим", entry.uid)
-        return False
-    except Exception:
-        await store.unknown_outgoing(entry.message_id)
-        log.exception("Сбой сверки UID %s, отправка отложена", entry.uid)
-        return False
-    if found:
-        await store.sent_outgoing(
-            entry.message_id,
-            entry.uid,
-            entry.validity,
-            outgoing_id,
-            None,
-            recipients,
-        )
-        log.info("В отправленных найден ответ на UID %s", entry.uid)
-        await mark_processed_read(store, mailbox, entry.uid, entry.validity)
-        return False
-    if entry.resend_attempted:
-        await store.unknown_outgoing(
-            entry.message_id,
-            manual_reason=RESEND_UNCONFIRMED,
-        )
-        log.error("Повторная отправка ответа на UID %s не подтверждена", entry.uid)
-        return False
-    if not await store.reserve_resend(entry.message_id):
-        return False
-    log.info("Ответ на UID %s не найден, повторяем отправку", entry.uid)
-    return True
-
-
-async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
-    """Отправляет готовые ответы, сверяя неизвестный результат с почтой до повтора."""
-    for due in await store.due_outgoing():
-        entry = await store.claim_outgoing(due["message_id"])
-        if entry is None:
-            continue
-        message_id, uid, validity = entry.message_id, entry.uid, entry.validity
-        with log_context(mail_uid=uid):
-            try:
-                parser = BytesParser(_class=EmailMessage, policy=policy.default)
-                outgoing = parser.parsebytes(entry.message)
-                if not outgoing["Message-ID"]:
-                    raise InvalidInput("Prepared mail has no Message-ID")
-                outgoing_id = str(outgoing["Message-ID"])
-                addresses = [
-                    str(value) for key in ("To", "Cc", "Bcc") for value in outgoing.get_all(key, [])
-                ]
-                recipients = tuple(address for _, address in getaddresses(addresses) if address)
-            except Exception:
-                await store.unknown_outgoing(
-                    message_id,
-                    manual_reason="Не удалось прочитать ответ. Проверьте его вручную.",
-                )
-                log.exception("Повреждено исходящее письмо для UID %s", uid)
-                continue
-            if entry.check_sent and not await _reconcile_reply(
-                store,
-                mailbox,
-                entry,
-                outgoing_id,
-                recipients,
-            ):
-                continue
-            try:
-                await asyncio.to_thread(mailbox.send_prepared, outgoing)
-            except RetryableSendError:
-                delay = retry_delay(entry.attempts + 1)
-                await store.retry_outgoing(entry, delay)
-                log.warning(
-                    "SMTP unavailable before submission for UID %s; retry in %s seconds",
-                    uid,
-                    delay,
-                )
-                continue
-            except PartialDeliveryError:
-                await store.unknown_outgoing(
-                    message_id,
-                    manual_reason="SMTP принял письмо для части адресатов. Проверьте вручную.",
-                )
-                log.error("Частичная отправка ответа на UID %s, автоповтор отключён", uid)
-                continue
-            except OSError:
-                await store.unknown_outgoing(message_id)
-                log.warning("Нет подтверждения SMTP для UID %s, проверим отправленные письма", uid)
-                continue
-            except Exception:
-                await store.unknown_outgoing(
-                    message_id,
-                    manual_reason="Ошибка отправки ответа. Проверьте доставку вручную.",
-                )
-                log.exception("Ошибка отправки ответа на UID %s", uid)
-                continue
-            await store.sent_outgoing(
-                message_id,
-                uid,
-                validity,
-                outgoing_id,
-                entry.message,
-                recipients,
-            )
-            await archive_reply(store, mailbox, outgoing)
-            await mark_processed_read(store, mailbox, uid, validity)
-
-
-async def _classify_with_retry(message: IncomingMail, classifier: CompletionClient) -> MailKind:
-    """Повторяет классификацию после тайм-аута и оставляет решение оператору при втором сбое."""
-    is_reply = bool(message.references.strip())
-    try:
-        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
-    except TimeoutError:
-        log.warning("Истёк срок классификации письма, повторяем один раз")
-    try:
-        return await classify_mail(message.subject, message.text, classifier, is_reply=is_reply)
-    except TimeoutError:
-        log.warning("Повторная классификация не завершилась в срок, нужна проверка")
-        return MailKind.UNCERTAIN
-
-
-async def _needs_offer(store: MailStore, claim: ClaimedMail, processing: MailProcessing) -> bool:
-    """Классифицирует письмо и завершает обращения, не требующие поиска."""
-    message = claim.message
-    if message.parse_error:
-        await store.set_category(claim, "uncertain")
-        await store.finish_message(
-            claim, "invalid_message", processing_error="Не удалось прочитать письмо."
-        )
-        return False
-    if is_service_message(message.sender, message.subject, message.automated):
-        kind = MailKind.OTHER
-    elif claim.confirmed_request:
-        kind = MailKind.REQUEST
-    else:
-        kind = await _classify_with_retry(message, processing.classifier)
-    if not claim.confirmed_request or kind != MailKind.REQUEST:
-        await store.set_category(claim, kind.value)
-    if kind != MailKind.REQUEST:
-        status = "ignored_other" if kind == MailKind.OTHER else "classification_uncertain"
-        await store.finish_message(
-            claim,
-            status,
-            processing_error=(
-                "Не удалось определить тип обращения." if kind == MailKind.UNCERTAIN else None
-            ),
-        )
-        return False
-    return True
-
-
-async def _queue_offers(
-    store: MailStore,
-    mailbox: Mailbox,
-    claim: ClaimedMail,
-    results: list[VehicleResult],
-) -> None:
-    """Ставит в очередь один ответ со всеми готовыми КП и сохраняет их в истории."""
-    await store.set_progress(claim, OfferStage.PREPARING_REPLY)
-    offers = [result.offer for result in results if result.offer is not None]
-    documents = [offer.pdf for offer in offers]
-    body = reply_text(results)
-    # Поля одной сделки не должны выдавать цену первого автомобиля за общую стоимость.
-    if len(offers) == 1:
-        archive = offers[0]
-        outgoing = mailbox.build_reply(claim.message, body, archive.pdf)
-    else:
-        archive = PreparedOffer(
-            pdf=await asyncio.to_thread(combine_offers, documents),
-            listing_url=None,
-            vehicle=", ".join(result.name for result in results if result.offer),
-        )
-        outgoing = mailbox.build_reply(claim.message, body, documents)
-    part = outgoing.get_body(preferencelist=("plain",))
-    await store.queue_reply(
-        claim,
-        outgoing.as_bytes(policy=policy.SMTP),
-        part.get_content() if part else body,
-        archive.pdf,
-        listing_url=archive.listing_url,
-        vehicle=archive.vehicle,
-        price_rub=archive.price_rub,
-        listing_price_rub=archive.listing_price_rub,
-        listing_city=archive.listing_city,
-        seller_type=archive.seller_type,
-        calculation=archive.calculation,
-        search_summary=search_summary(results),
-        comparison=offer_comparison(results),
-    )
-
-
-async def _finish_search(
-    store: MailStore,
-    mailbox: Mailbox,
-    claim: ClaimedMail,
-    settings: Settings,
-    results: list[VehicleResult],
-) -> None:
-    """Отправляет готовые КП даже при частичном отказе и не создаёт пустого ответа."""
-    for result in results:
-        if result.offer is None and not result.failed:
-            await _notify_manual_search(
-                settings, claim.message, result.diagnostics.request_summary() or result.name,
-            )
-    if any(result.offer for result in results):
-        await _queue_offers(store, mailbox, claim, results)
-        return
-    failed = any(result.failed for result in results)
-    details = []
-    for result in results:
-        summary = result.diagnostics.summary(result.reason)
-        details.append(f"{result.name}\n{summary}" if len(results) > 1 else summary)
-    await store.finish_message(
-        claim,
-        "failed_or_delivery_unknown" if failed else NO_OFFER_STATUS,
-        processing_error="\n\n".join(details),
-        review_urls=[url for result in results for url in result.diagnostics.review_urls()],
-        groups=ReviewGroups(groups=[
-            ReviewGroup(
-                name=result.name,
-                urls=result.diagnostics.review_urls(),
-                budget_rub=result.diagnostics.budget_rub,
-            )
-            for result in results
-        ]),
-        search_summary=search_summary(results),
-        comparison=offer_comparison(results),
-        notification_reason="\n".join(
-            dict.fromkeys(r.reason or "Поиск завершён без подходящих вариантов." for r in results),
-        ),
-    )
-
-
-async def _search_vehicle(
-    store: MailStore,
-    claim: ClaimedMail,
-    processing: MailProcessing,
-    filters: CarSearchFilters,
-    excluded_sellers: SellerRules,
-    totals: OfferDiagnostics,
-    deadline: float,
-    *,
-    next_vehicle: bool,
-) -> VehicleResult:
-    """Изолирует таймер, диагностику и промежуточное КП одной машины от остальных."""
-    name = f"{filters.brand} {filters.model}"
-    diagnostics = OfferDiagnostics(budget_rub=filters.budget_rub)
-    prepared: PreparedOffer | None = None
-    budget = asyncio.timeout_at(deadline)
-    remaining: float | None = None
-
-    def remember_offer(candidate: PreparedOffer) -> None:
-        """Сохраняет готовое КП на случай истечения срока в следующей партии."""
-        nonlocal prepared
-        prepared = candidate
-
-    async def report_progress(stage: OfferStage, providers: ProviderProgress | None) -> None:
-        """Исключает фото и PDF из срока поиска и суммирует выдачу площадок по письму."""
-        nonlocal remaining, next_vehicle
-        end = budget.when()
-        now = asyncio.get_running_loop().time()
-        if stage in (OfferStage.PREPARING_PHOTOS, OfferStage.CREATING_PDF):
-            if end is not None:
-                remaining = max(0.0, end - now)
-                budget.reschedule(None)
-        elif remaining is not None:
-            budget.reschedule(now + remaining)
-            remaining = None
-        results = None
-        if stage == OfferStage.SEARCHING:
-            totals.include_results(diagnostics)
-            results = totals.search_results()
-        await store.set_progress(
-            claim, stage, providers, search_results=results or None, next_vehicle=next_vehicle,
-        )
-        if stage == OfferStage.SEARCHING:
-            next_vehicle = False
-        log.info("Этап обработки заявки: %s", stage.value)
-
-    try:
-        async with budget:
-            offer = await prepare_offer(
-                filters,
-                processing.settings,
-                processing.pricing.leasing_vat_rate,
-                processing.pricing.markup,
-                report_progress=report_progress,
-                on_prepared=remember_offer,
-                diagnostics=diagnostics,
-                excluded_sellers=excluded_sellers,
-                trim_catalog=processing.trim_catalog,
-                result_cache=processing.result_cache,
-                provider_factory=processing.provider_factory,
-                read_avito=processing.read_avito,
-                modification_catalog=processing.modification_catalog,
-            )
-    except SQLAlchemyError:
-        raise
-    except NoPreparedOffer as exc:
-        return VehicleResult(name, diagnostics, reason=str(exc))
-    except OfferPreparationError as exc:
-        log.warning("Не удалось подготовить КП: %s", type(exc).__name__)
-        return VehicleResult(name, diagnostics, reason=str(exc), failed=True)
-    except TimeoutError:
-        if not budget.expired() or prepared is None:
-            return VehicleResult(
-                name, diagnostics, reason="Превышено время обработки заявки.", failed=True,
-            )
-        log.warning("Срок поиска истёк, используем лучшее проверенное КП")
-        offer = prepared
-    except Exception:
-        log.exception("Ошибка подбора автомобиля")
-        return VehicleResult(
-            name, diagnostics, reason="Не удалось обработать заявку и подготовить КП.", failed=True,
-        )
-    return VehicleResult(name, diagnostics, offer if offer and offer.pdf else None)
-
-
-async def _prepare_choice(
-    store: MailStore,
-    claim: ClaimedMail,
-    processing: MailProcessing,
-    excluded_sellers: SellerRules,
-    url: str,
-) -> PreparedOffer:
-    """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
-    if not processing.read_listing:
-        raise NoPreparedOffer("Загрузка выбранной карточки недоступна.")
-
-    async def report_stage(stage: OfferStage) -> None:
-        """Передаёт этап подготовки с сохранением результатов исходного поиска."""
-        await store.set_progress(claim, stage)
-
-    await report_stage(OfferStage.LOADING_LISTINGS)
-    listing = await processing.read_listing(url)
-    return await prepare_selected_offer(
-        listing,
-        processing.settings,
-        processing.pricing.leasing_vat_rate,
-        processing.pricing.markup,
-        report_stage=report_stage,
-        excluded_sellers=excluded_sellers,
-        result_cache=processing.result_cache,
-    )
-
-
-async def _prepare_preview(
-    store: MailStore,
-    claim: ClaimedMail,
-    processing: MailProcessing,
-    excluded_sellers: SellerRules,
-    batch: OfferBatch,
-) -> None:
-    """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа."""
-    documents = []
-    prices = []
-    for pick in batch.picks:
-        try:
-            offer = await _prepare_choice(store, claim, processing, excluded_sellers, pick.url)
-        except (OfferPreparationError, QuoteError) as exc:
-            raise NoPreparedOffer(f"Автомобиль №{pick.position + 1}. {exc}") from exc
-        if not offer.calculation or not offer.vehicle:
-            raise NoPreparedOffer("Не удалось подтвердить цену выбранного автомобиля.")
-        documents.append(offer.pdf)
-        prices.append(DraftPrice(
-            vehicle=offer.vehicle, calculation=offer.calculation,
-            listing_city=offer.listing_city, seller_type=offer.seller_type,
-        ))
-    await store.save_preview(claim, batch.model_copy(update={"prices": prices}), documents)
-
-
-def _confirmed_results(batch: OfferBatch, documents: tuple[bytes, ...]) -> list[VehicleResult]:
-    """Восстанавливает подтверждённые предложения без новых запросов и пересчёта цены."""
-    results = []
-    for pick, price, pdf in zip(batch.picks, batch.prices, documents, strict=True):
-        offer = PreparedOffer(
-            pdf=pdf, listing_url=pick.url, vehicle=price.vehicle,
-            price_rub=price.calculation.total_rub,
-            listing_price_rub=price.calculation.listing_price_rub,
-            listing_city=price.listing_city, seller_type=price.seller_type,
-            calculation=price.calculation,
-        )
-        results.append(VehicleResult(price.vehicle, OfferDiagnostics(), offer))
-    return results
-
-
-async def process_message(
-    store: MailStore,
-    mailbox: Mailbox,
-    claim: ClaimedMail,
-    processing: MailProcessing,
-) -> None:
-    """Классифицирует письмо один раз и выполняет подбор по каждой позиции по порядку."""
-    message = claim.message
-    settings = processing.settings
-    failure_reason = "Не удалось определить тип обращения."
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + settings.leasing_search_timeout_seconds
-    with log_context(mail_uid=message.uid):
-        try:
-            async with asyncio.timeout_at(deadline):
-                if not await _needs_offer(store, claim, processing):
-                    return
-                failure_reason = "Не удалось обработать заявку и подготовить КП."
-                if claim.batch and claim.documents:
-                    confirmed = _confirmed_results(claim.batch, claim.documents)
-                    await _queue_offers(store, mailbox, claim, confirmed)
-                    return
-                excluded_sellers = (
-                    SellerRules.from_entries(await processing.seller_exclusions.list())
-                    if processing.seller_exclusions is not None
-                    else SellerRules()
-                )
-                if claim.batch:
-                    await _prepare_preview(store, claim, processing, excluded_sellers, claim.batch)
-                    return
-                if claim.selected_listing_url:
-                    offer = await _prepare_choice(
-                        store, claim, processing, excluded_sellers, claim.selected_listing_url,
-                    )
-                    choice = VehicleResult(offer.vehicle or "Автомобиль", OfferDiagnostics(), offer)
-                    failure_reason = "Не удалось подготовить ответ к отправке."
-                    await _queue_offers(store, mailbox, claim, [choice])
-                    return
-                await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
-                requests = await mail_requests(
-                    EmailSearchRequest(
-                        subject=message.subject,
-                        body=message.text,
-                        is_reply=bool(message.references.strip()),
-                    ),
-                    settings,
-                    processing.result_cache,
-                )
-                await store.save_parameters(
-                    claim,
-                    [extracted_parameters(item) if item else None for item in requests],
-                )
-            totals = OfferDiagnostics()
-            results: list[VehicleResult] = []
-            for index, filters in enumerate(requests, 1):
-                if filters is None:
-                    results.append(
-                        VehicleResult(
-                            f"Позиция №{index}",
-                            OfferDiagnostics(),
-                            reason="Не удалось извлечь параметры автомобиля из письма.",
-                            failed=True,
-                        ),
-                    )
-                    continue
-                if index > 1:
-                    deadline = loop.time() + settings.leasing_search_timeout_seconds
-                with log_context(vehicle_index=index):
-                    started = monotonic()
-                    result = await _search_vehicle(
-                        store, claim, processing, filters, excluded_sellers, totals, deadline,
-                        next_vehicle=index > 1,
-                    )
-                    results.append(result)
-                    log.info(
-                        "Поиск завершён: КП=%s duration_seconds=%.1f",
-                        bool(result.offer), monotonic() - started,
-                    )
-            failure_reason = "Не удалось подготовить ответ к отправке."
-            await _finish_search(store, mailbox, claim, settings, results)
-            return
-        except SQLAlchemyError:
-            # Восстановление после неопределённого коммита требует блокировки ящика.
-            raise
-        except (OfferPreparationError, QuoteError) as exc:
-            failure_reason = str(exc)
-            log.warning("Ошибка подготовки КП: %s", type(exc).__name__)
-        except TimeoutError:
-            failure_reason = "Превышено время обработки заявки."
-            log.warning("Истёк срок обработки заявки")
-        except Exception:
-            log.exception("Mail processing failed")
-        await store.finish_message(
-            claim,
-            NO_OFFER_STATUS if claim.selected_listing_url or claim.batch
-            else "failed_or_delivery_unknown",
-            processing_error=failure_reason,
-            notification_reason=failure_reason,
-        )
 
 
 async def monitor_cancellation(
@@ -1060,5 +478,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    configure_logging("leasing")
+    configure_logging("mail-worker")
     asyncio.run(main())

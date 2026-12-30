@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from app.core.config import Settings
 from app.llm.codex_cli import CodexClient
-from app.llm.leasing import leasing_client, photo_client
+from app.llm.vehicle_request import offer_client, photo_client
 
 
 @pytest.mark.parametrize(
@@ -48,7 +48,7 @@ async def test_codex_text_and_photo_use_separate_settings(
     launch = AsyncMock(side_effect=create_process)
     monkeypatch.setattr("app.llm.codex_cli.asyncio.create_subprocess_exec", launch)
     settings = Settings(_env_file=None)
-    for client in (leasing_client(settings), photo_client(settings)):
+    for client in (offer_client(settings), photo_client(settings)):
         assert await client.run([{"role": "user", "content": "test"}], []) == "ok"
     for invocation, (model, effort) in zip(launch.await_args_list, expected, strict=True):
         assert invocation.kwargs["start_new_session"] is True

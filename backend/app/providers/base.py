@@ -95,6 +95,19 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         allow_missing=allow_missing,
     ):
         return False
+    return (
+        _matches_identity(listing, filters, allow_missing)
+        and _matches_specs(listing, filters, allow_missing)
+        and _matches_ranges(listing, filters, allow_missing)
+    )
+
+
+def _matches_identity(
+    listing: CarListing,
+    filters: CarSearchFilters,
+    allow_missing: bool,
+) -> bool:
+    """Проверяет марку, модель и цвет по доступным данным выдачи."""
     for field, wanted, actual in (
         ("brand", filters.brand, listing.brand),
         ("model", filters.model, listing.model),
@@ -127,6 +140,11 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
             return False
         if wanted and (actual is None or str(wanted).casefold() != str(actual).casefold()):
             return False
+    return True
+
+
+def _matches_specs(listing: CarListing, filters: CarSearchFilters, allow_missing: bool) -> bool:
+    """Сверяет город, трансмиссию и минимальные параметры двигателя."""
     if filters.city and not (
         (not listing.city and allow_missing) or matches_listing_city(listing, filters.city)
     ):
@@ -149,6 +167,11 @@ def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bo
         )
     ):
         return False
+    return True
+
+
+def _matches_ranges(listing: CarListing, filters: CarSearchFilters, allow_missing: bool) -> bool:
+    """Проверяет рынок, диапазоны и бюджет, требуя валюту для сравнения цен."""
     if filters.countries and listing.country not in filters.countries:
         return False
     if filters.currency and listing.currency != filters.currency:

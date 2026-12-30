@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.documents.drom_watermark import remove_drom_watermark, watermark_templates
+from app.services.photo.image_ops import mask_photo
 from app.services.photo_review import (
-    mask_photo,
     prepare_reviewed_photos,
 )
 from app.services.photo_rules import (
@@ -13,7 +13,7 @@ from app.services.photo_rules import (
     covered_by_existing_mask,
 )
 from PIL import Image, ImageDraw
-from test_photo_review import photo, rgb_pixel
+from support.photos import photo, rgb_pixel
 
 
 def test_mask_is_opaque_and_keeps_unrelated_pixels() -> None:

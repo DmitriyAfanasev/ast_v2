@@ -12,8 +12,8 @@ ssh user@server
 cd /путь/к/ast-leasing
 docker volume create ast-auto_documents
 docker volume create ast-auto_codex_auth
-docker compose build leasing
-docker compose run --rm --no-deps leasing codex login --device-auth
+docker compose build mail-search
+docker compose run --rm --no-deps mail-search codex login --device-auth
 ```
 
 Команда выведет ссылку и одноразовый код в SSH-терминал. Откройте ссылку в

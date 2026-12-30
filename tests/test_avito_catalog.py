@@ -12,7 +12,7 @@ from app.providers.avito_catalog import AVITO_MODELS, avito_search_text
 from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
 from app.providers.base import matches
 from app.providers.model_identity import resolve_catalog_model
-from app.services.leasing_selection import score_listing
+from app.services.offer_selection import score_listing
 from scrapling import Selector
 
 

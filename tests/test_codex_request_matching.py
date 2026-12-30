@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.llm.leasing import extract_request
-from app.services.leasing_selection import (
+from app.llm.vehicle_request import extract_request
+from app.services.offer_selection import (
     VatStatus,
     listing_vat,
     matches_required_evidence,

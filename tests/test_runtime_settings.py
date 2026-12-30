@@ -1,7 +1,7 @@
-"""Проверки источников и экранирования параметров PostgreSQL."""
+"""Проверки источников и экранирования параметров окружения."""
 
 import pytest
-from app.core.config import RuntimeSettings
+from app.core.config import OfferPricing, RuntimeSettings, Settings
 from app.infra.database import create_engine
 
 
@@ -37,3 +37,18 @@ def test_postgres_override_and_missing_secret(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("QUOTE_DATABASE_URL", "")
     with pytest.raises(RuntimeError, match="QUOTE_DATABASE_URL или QUOTE_POSTGRES_PASSWORD"):
         RuntimeSettings().database_url
+
+
+def test_offer_settings_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Старый .env сохраняет расчёт и таймаут до явного перехода на новые ключи."""
+    monkeypatch.delenv("OFFER_MARKUP_MIN_RUB", raising=False)
+    monkeypatch.delenv("OFFER_SEARCH_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "175000")
+    monkeypatch.setenv("LEASING_SEARCH_TIMEOUT_SECONDS", "420")
+    assert OfferPricing(_env_file=None).markup.minimum == 175000
+    assert Settings(_env_file=None).offer_search_timeout_seconds == 420
+
+    monkeypatch.setenv("OFFER_MARKUP_MIN_RUB", "200000")
+    monkeypatch.setenv("OFFER_SEARCH_TIMEOUT_SECONDS", "600")
+    assert OfferPricing(_env_file=None).markup.minimum == 200000
+    assert Settings(_env_file=None).offer_search_timeout_seconds == 600

@@ -1,9 +1,8 @@
 """Запуск площадок, преобразование фильтров и диагностика отказов."""
-
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import httpx
 
@@ -16,6 +15,9 @@ from app.domain.photo_colors import base_body_colors
 from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant
+from app.offers.search.contracts import OfferPreparationError as OfferPreparationError
+from app.offers.search.contracts import ProviderFactory as ProviderFactory
+from app.offers.search.contracts import SearchResult as SearchResult
 from app.providers.base import (
     Provider,
     ProviderAccessRestricted,
@@ -42,15 +44,7 @@ PROVIDER_LABELS = {
 }
 
 
-class OfferPreparationError(RuntimeError):
-    """Причина сбоя подготовки КП, пригодная для отображения в истории писем."""
-
-
-type SearchResult = tuple[Provider, list[CarListing]]
-type ProviderFactory = Callable[[str], Provider]
-
-
-def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
+def marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     """Строит запрос площадки с учётом частично заполненных карточек."""
     filters = resolve_catalog_model(filters)
     if filters.sort_by_price:
@@ -116,7 +110,7 @@ def _marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
     )
 
 
-def _provider_names(settings: Settings) -> list[str]:
+def provider_names(settings: Settings) -> list[str]:
     """Определяет включённые площадки в порядке отправки запросов."""
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     unsupported = list(
@@ -127,7 +121,7 @@ def _provider_names(settings: Settings) -> list[str]:
         )
     )
     if unsupported:
-        log.warning("Unsupported leasing providers in configuration: %s", unsupported)
+        log.warning("Unsupported offer providers in configuration: %s", unsupported)
     names = list(
         dict.fromkeys(
             canonical
@@ -137,7 +131,7 @@ def _provider_names(settings: Settings) -> list[str]:
     )
     if not names:
         raise OfferPreparationError("Поиск недоступен. Ни одна площадка объявлений не настроена.")
-    log.info("Leasing Russian providers: %s", names)
+    log.info("Offer Russian providers: %s", names)
     return names
 
 
@@ -147,6 +141,7 @@ async def _search_alternative_models(
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
     diagnostics: OfferDiagnostics | None,
+    codex_timeout: int | None,
 ) -> SearchResult:
     """Объединяет самостоятельные поиски допустимых моделей одной площадки."""
     alternatives = model_alternatives(search_filters.model)
@@ -161,14 +156,15 @@ async def _search_alternative_models(
                 filters.model_copy(update={"model": model}),
                 search_filters.model_copy(update={"model": model}),
                 diagnostics,
+                codex_timeout,
             )
         except Exception as exc:
             last_error = exc
             if diagnostics is not None:
-                diagnostics.record_failure(name, _provider_failure_reason(exc))
+                diagnostics.record_failure(name, provider_failure_reason(exc))
             if isinstance(exc, ProviderAccessRestricted):
                 break
-            log.warning("Leasing provider %s failed for model %s", name, model)
+            log.warning("Offer provider %s failed for model %s", name, model)
             continue
         succeeded = True
         for listing in listings:
@@ -178,19 +174,8 @@ async def _search_alternative_models(
     return provider, list(merged.values())
 
 
-async def _search_provider(
-    name: str,
-    provider: Provider,
-    filters: CarSearchFilters,
-    search_filters: CarSearchFilters,
-    diagnostics: OfferDiagnostics | None,
-) -> SearchResult:
-    """Ищет объявления на одной площадке с повтором временного сбоя."""
-    if len(model_alternatives(search_filters.model)) > 1:
-        return await _search_alternative_models(
-            name, provider, filters, search_filters, diagnostics,
-        )
-    provider_filters = _provider_filters(name, filters, search_filters)
+def _log_filters(name: str, provider_filters: CarSearchFilters) -> None:
+    """Записывает только разрешённые поля, исключая исходный текст письма."""
     logged_fields = {
         "brand",
         "model",
@@ -217,29 +202,40 @@ async def _search_provider(
         "countries",
     }
     log.info(
-        "Leasing search filters provider=%s filters=%s",
+        "Offer search filters provider=%s filters=%s",
         name,
         provider_filters.model_dump(mode="json", include=logged_fields, exclude_none=True),
     )
+
+
+def _search_timeout(
+    name: str,
+    provider_filters: CarSearchFilters,
+    codex_timeout: int | None,
+) -> int:
+    """Определяет общий бюджет в секундах для вариантов модели и маршрутов."""
     variants = max(1, len(e_class_search_indexes(provider_filters)))
     cities = max(1, len(requested_cities(provider_filters.city)))
     routes = len(auto_ru_generation_paths(provider_filters)) if name == "auto_ru" else 1
     # Ограничиваем суммарный бюджет, поскольку число направлений во входящем письме произвольно.
     batches = min(4, cities * max(1, routes))
-    timeout = (
-        codex_search_timeout(get_settings().codex_timeout_seconds, variants=variants)
-        if name == "codex"
-        else 130 * variants * batches
-    )
-    deadline = asyncio.get_running_loop().time() + timeout
+    if name != "codex":
+        return 130 * variants * batches
+    if codex_timeout is None:
+        codex_timeout = get_settings().codex_timeout_seconds
+    return codex_search_timeout(codex_timeout, variants=variants)
 
-    async def search(criteria: CarSearchFilters) -> list[CarListing]:
-        """Делит срок между первой попыткой, повтором и альтернативным названием."""
-        if asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError
-        async with asyncio.timeout_at(deadline):
-            return await provider.search(criteria)
 
+type Search = Callable[[CarSearchFilters], Awaitable[list[CarListing]]]
+
+
+async def _search_with_retry(
+    name: str,
+    search: Search,
+    provider_filters: CarSearchFilters,
+    deadline: float,
+) -> list[CarListing]:
+    """Повторяет временный отказ, не выходя за общий срок запроса."""
     first_codex_error: CodexSearchError | None = None
     for attempt in range(3):
         try:
@@ -263,40 +259,80 @@ async def _search_provider(
             fields = _failure_fields(name, exc, "retry")
             fields.update(attempt=attempt + 1, delay_seconds=delay)
             log.warning(
-                "Leasing provider %s failed temporarily; retrying search",
+                "Offer provider %s failed temporarily; retrying search",
                 name,
                 extra={"event_fields": fields},
             )
             await asyncio.sleep(delay)
+    return found
+
+
+async def _append_drom_alternative(
+    search: Search,
+    alternate: CarSearchFilters,
+    found: list[CarListing],
+    diagnostics: OfferDiagnostics | None,
+) -> None:
+    """Дополняет выдачу Дрома исходным именем, сохраняя уже найденные машины."""
+    try:
+        more = await search(alternate)
+        seen = {(item.source, item.external_id) for item in found}
+        found.extend(item for item in more if (item.source, item.external_id) not in seen)
+    except Exception as exc:
+        if not found:
+            raise
+        if diagnostics is not None:
+            diagnostics.record_failure("drom", provider_failure_reason(exc))
+        log.warning("Additional model search failed for %s", "drom")
+
+
+async def _search_provider(
+    name: str,
+    provider: Provider,
+    filters: CarSearchFilters,
+    search_filters: CarSearchFilters,
+    diagnostics: OfferDiagnostics | None,
+    codex_timeout: int | None,
+) -> SearchResult:
+    """Ищет объявления на одной площадке с повтором временного сбоя."""
+    if len(model_alternatives(search_filters.model)) > 1:
+        return await _search_alternative_models(
+            name, provider, filters, search_filters, diagnostics, codex_timeout,
+        )
+    provider_filters = _provider_filters(name, filters, search_filters)
+    _log_filters(name, provider_filters)
+    timeout = _search_timeout(name, provider_filters, codex_timeout)
+    deadline = asyncio.get_running_loop().time() + timeout
+
+    async def search(criteria: CarSearchFilters) -> list[CarListing]:
+        """Делит срок между первой попыткой, повтором и альтернативным названием."""
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            return await provider.search(criteria)
+
+    found = await _search_with_retry(name, search, provider_filters, deadline)
     if name == "drom" and provider_filters.model != search_filters.model:
         alternate = provider_filters.model_copy(update={"model": search_filters.model})
-        try:
-            more = await search(alternate)
-            seen = {(item.source, item.external_id) for item in found}
-            found.extend(item for item in more if (item.source, item.external_id) not in seen)
-        except Exception as exc:
-            if not found:
-                raise
-            if diagnostics is not None:
-                diagnostics.record_failure(name, _provider_failure_reason(exc))
-            log.warning("Additional model search failed for %s", name)
+        await _append_drom_alternative(search, alternate, found, diagnostics)
     return provider, found
 
 
-async def _search_marketplaces(
+async def search_marketplaces(
     names: list[str],
     filters: CarSearchFilters,
     report_progress: ReportProgress | None,
     *,
     diagnostics: OfferDiagnostics | None = None,
     provider_factory: ProviderFactory | None = None,
+    codex_timeout: int | None = None,
 ) -> dict[str, SearchResult]:
     """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
-    search_filters = _marketplace_filters(filters)
+    search_filters = marketplace_filters(filters)
     if diagnostics is not None:
         diagnostics.record_search(search_filters.model_copy(update={"color": filters.color}))
     log.info(
-        "Leasing marketplace filters: recent_days=%s no_damage=%s in_stock=%s; "
+        "Offer marketplace filters: recent_days=%s no_damage=%s in_stock=%s; "
         "listings filtered by the marketplace are not individually visible",
         search_filters.search_recent_days,
         search_filters.search_no_damage,
@@ -318,12 +354,13 @@ async def _search_marketplaces(
                 filters,
                 search_filters,
                 diagnostics,
+                codex_timeout,
             )
         except Exception as exc:
             result = exc
         if diagnostics is not None:
             if isinstance(result, Exception):
-                diagnostics.record_failure(name, _provider_failure_reason(result))
+                diagnostics.record_failure(name, provider_failure_reason(result))
             else:
                 diagnostics.record_listings(name, result[1])
         _log_search_result(name, result, round((time.monotonic() - started) * 1000))
@@ -377,8 +414,8 @@ def _failure_fields(name: str, error: BaseException, outcome: str) -> dict[str, 
         "event": "marketplace_search",
         "provider": name,
         "outcome": outcome,
-        "reason": _provider_failure_reason(error),
-        "exceptions": _exception_types(error),
+        "reason": provider_failure_reason(error),
+        "exceptions": exception_types(error),
     }
     if isinstance(error, ProviderUnavailable) and error.status_code is not None:
         fields["http_status"] = error.status_code
@@ -391,7 +428,7 @@ def _log_search_result(name: str, result: SearchResult | Exception, duration_ms:
         fields = _failure_fields(name, result, "failed")
         fields["duration_ms"] = duration_ms
         log.warning(
-            "Leasing provider %s failed: reason=%s exceptions=%s",
+            "Offer provider %s failed: reason=%s exceptions=%s",
             name,
             fields["reason"],
             fields["exceptions"],
@@ -400,7 +437,7 @@ def _log_search_result(name: str, result: SearchResult | Exception, duration_ms:
         return
     count = len(result[1])
     log.info(
-        "Leasing provider %s returned %s listings",
+        "Offer provider %s returned %s listings",
         name,
         count,
         extra={
@@ -415,7 +452,7 @@ def _log_search_result(name: str, result: SearchResult | Exception, duration_ms:
     )
 
 
-def _provider_failure_reason(error: BaseException) -> str:
+def provider_failure_reason(error: BaseException) -> str:
     """Возвращает безопасную категорию отказа без текста исключения и данных запроса."""
     if isinstance(error, ProviderAccessRestricted):
         return "access_restricted"
@@ -429,7 +466,7 @@ def _provider_failure_reason(error: BaseException) -> str:
     return "unexpected_error"
 
 
-def _exception_types(error: BaseException) -> str:
+def exception_types(error: BaseException) -> str:
     """Возвращает типы цепочки причин без потенциально закрытых сообщений."""
     types: list[str] = []
     current: BaseException | None = error

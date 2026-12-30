@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from app.llm.leasing import extract_request
+from app.llm.vehicle_request import extract_request
 from app.providers.codex_search import CodexSearchProvider
 from app.providers.drom import DromProvider
-from app.services.leasing_selection import score_listing
+from app.services.offer_selection import score_listing
 
 URL = "https://auto.drom.ru/moscow/mercedes-benz/e-class/849430688.html"
 REQUEST = "Mercedes-Benz Е 300 или Е 350 черный на белом, бензин, новый в наличии"

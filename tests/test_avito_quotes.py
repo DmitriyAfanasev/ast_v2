@@ -22,8 +22,8 @@ from patchright.sync_api import Page
 from PIL import Image
 from pypdf import PdfReader
 from scrapling.engines.toolbelt.custom import Response
-from test_avito import CARD, PHOTO, URL, mock_browser_session
-from test_quotes import MemoryQuotes
+from support.avito import CARD, PHOTO, URL, mock_browser_session
+from support.quotes import MemoryQuotes
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -39,10 +39,10 @@ async def test_avito_quote_pdf(
     dishka_overrides({UserQuotes: repo, Files: files})
     settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path / "profile")
     monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
-    monkeypatch.setenv("LEASING_MARKUP_MIN_RUB", "300000")
-    monkeypatch.setenv("LEASING_MARKUP_RATE", "0.03")
-    monkeypatch.setenv("LEASING_VAT_RATE", "0.22")
-    monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
+    monkeypatch.setenv("OFFER_MARKUP_MIN_RUB", "300000")
+    monkeypatch.setenv("OFFER_MARKUP_RATE", "0.03")
+    monkeypatch.setenv("OFFER_VAT_RATE", "0.22")
+    monkeypatch.setattr("app.infra.listings.offer_client", Mock())
     monkeypatch.setattr("app.infra.listings.photo_client", Mock())
     monkeypatch.setattr("app.infra.listings.analyze_listing", AsyncMock(side_effect=TimeoutError))
     image = BytesIO()
@@ -133,7 +133,7 @@ async def test_avito_options_panel_supplies_pdf_equipment(
     """Доводит опции из браузерной панели до PDF при пустом описании оснащения."""
     settings = Settings(avito_proxy_server="", avito_browser_profile_path=tmp_path)
     monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
-    monkeypatch.setattr("app.infra.listings.leasing_client", Mock())
+    monkeypatch.setattr("app.infra.listings.offer_client", Mock())
     monkeypatch.setattr("app.infra.listings.photo_client", Mock())
     monkeypatch.setattr("app.infra.listings.analyze_listing", AsyncMock(side_effect=TimeoutError))
     image = BytesIO()

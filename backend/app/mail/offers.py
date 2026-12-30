@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.services.leasing_workflow import PreparedOffer
 from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_progress import OfferComparison
+from app.services.offer_workflow import PreparedOffer
 
 
 def _rubles(amount: Decimal) -> str:

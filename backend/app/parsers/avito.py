@@ -525,6 +525,78 @@ def _photos(
     return photos
 
 
+def _vehicle_facts(
+    attrs: dict[str, str],
+    title: str,
+    product: dict[str, JsonValue],
+) -> dict[str, int | str]:
+    """Уточняет год и пробег, отличая пробег электромобиля от запаса хода."""
+    facts = extract_vehicle_facts("\n".join(f"{key} {value}" for key, value in attrs.items()))
+    # В характеристиках электромобиля километры также указывают запас хода.
+    facts.pop("mileage_km", None)
+    distance_km = re.fullmatch(r"(\d[\d ]{0,12})\s*км", attrs.get("Пробег", ""), re.I)
+    if not distance_km:
+        distance_km = re.search(r",\s*(\d[\d ]{0,12})\s*км\b", title)
+    if distance_km:
+        facts["mileage_km"] = int(distance_km[1].replace(" ", ""))
+    year = re.search(r",\s*((?:19|20)\d{2})\b", title)
+    if year:
+        facts.setdefault("year", int(year[1]))
+    model_date = str(product.get("vehicleModelDate") or product.get("productionDate") or "")
+    if re.fullmatch(r"(?:19|20)\d{2}(?:-\d{2}-\d{2})?", model_date):
+        facts.setdefault("year", int(model_date[:4]))
+    mileage = product.get("mileageFromOdometer")
+    if isinstance(mileage, dict) and mileage.get("unitCode") == "KMT":
+        distance = str(mileage.get("value"))
+        if re.fullmatch(r"\d{1,9}", distance):
+            facts.setdefault("mileage_km", int(distance))
+    return facts
+
+
+def _seller_and_stock(
+    page: Selector,
+    offer: dict[str, JsonValue],
+    attrs: dict[str, str],
+) -> dict[str, JsonValue]:
+    """Дополняет характеристики сведениями о продавце и доступности машины."""
+    extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
+    record_seller_type(extra, offer.get("seller"), _value(page, '[data-marker="seller-info/type"]'))
+    record_seller_type(extra, label=_value(page, '[data-marker="seller-info/badge"]'))
+    seller = _name(offer.get("seller")) or _value(
+        page,
+        '[data-marker="seller-info/name"], [data-marker="seller-info/link"]',
+    )
+    if seller:
+        extra[SELLER_NAME_FIELD] = mask_contacts(seller)
+    availability = _name(offer.get("availability")).rsplit("/", 1)[-1].casefold()
+    if availability in {"outofstock", "preorder", "soldout", "discontinued", "backorder"} or (
+        attrs.get("Наличие", "").casefold() in {"под заказ", "на заказ", "нет в наличии", "в пути"}
+    ):
+        extra[LISTING_IN_STOCK_FIELD] = False
+    return extra
+
+
+def _listing_city(page: Selector, title: str, extra: dict[str, JsonValue]) -> str | None:
+    """Сохраняет адрес и состояние из подписи, возвращает город объявления."""
+    caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
+    caption = " ".join(caption.split())
+    address = _listing_address(page)
+    if address:
+        extra[AVITO_ADDRESS_FIELD] = address
+    city = (
+        parse_city(address)
+        or parse_city(_value(page, '[itemprop="addressLocality"]'))
+        or parse_city(_value(page, '[data-marker="delivery/location"]'))
+    )
+    vehicle_title = title.removesuffix(" Новый")
+    if vehicle_title and vehicle_title in caption:
+        if caption.startswith("Новый "):
+            extra["vehicle_condition"] = "new"
+        if not city and (location := re.search(r"руб\.,\s*(.+)$", caption)):
+            city = parse_city(location[1])
+    return city
+
+
 def parse_avito_listing(
     page: Selector,
     *,
@@ -560,59 +632,13 @@ def parse_avito_listing(
         if description
         else _name(product.get("description")),
     )
-    facts = extract_vehicle_facts("\n".join(f"{key} {value}" for key, value in attrs.items()))
-    # В характеристиках электромобиля километры также указывают запас хода.
-    facts.pop("mileage_km", None)
-    distance_km = re.fullmatch(r"(\d[\d ]{0,12})\s*км", attrs.get("Пробег", ""), re.I)
-    if not distance_km:
-        distance_km = re.search(r",\s*(\d[\d ]{0,12})\s*км\b", title)
-    if distance_km:
-        facts["mileage_km"] = int(distance_km[1].replace(" ", ""))
-    year = re.search(r",\s*((?:19|20)\d{2})\b", title)
-    if year:
-        facts.setdefault("year", int(year[1]))
-    model_date = str(product.get("vehicleModelDate") or product.get("productionDate") or "")
-    if re.fullmatch(r"(?:19|20)\d{2}(?:-\d{2}-\d{2})?", model_date):
-        facts.setdefault("year", int(model_date[:4]))
-    mileage = product.get("mileageFromOdometer")
-    if isinstance(mileage, dict) and mileage.get("unitCode") == "KMT":
-        distance = str(mileage.get("value"))
-        if re.fullmatch(r"\d{1,9}", distance):
-            facts.setdefault("mileage_km", int(distance))
-    extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
-    record_seller_type(extra, offer.get("seller"), _value(page, '[data-marker="seller-info/type"]'))
-    record_seller_type(extra, label=_value(page, '[data-marker="seller-info/badge"]'))
-    seller = _name(offer.get("seller")) or _value(
-        page,
-        '[data-marker="seller-info/name"], [data-marker="seller-info/link"]',
-    )
-    if seller:
-        extra[SELLER_NAME_FIELD] = mask_contacts(seller)
-    availability = _name(offer.get("availability")).rsplit("/", 1)[-1].casefold()
-    if availability in {"outofstock", "preorder", "soldout", "discontinued", "backorder"} or (
-        attrs.get("Наличие", "").casefold() in {"под заказ", "на заказ", "нет в наличии", "в пути"}
-    ):
-        extra[LISTING_IN_STOCK_FIELD] = False
+    facts = _vehicle_facts(attrs, title, product)
+    extra = _seller_and_stock(page, offer, attrs)
     date = _name(product.get("datePosted")) or _value(
         page,
         '[data-marker="item-view/item-date"], [itemprop="datePosted"]',
     )
-    caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
-    caption = " ".join(caption.split())
-    address = _listing_address(page)
-    if address:
-        extra[AVITO_ADDRESS_FIELD] = address
-    city = (
-        parse_city(address)
-        or parse_city(_value(page, '[itemprop="addressLocality"]'))
-        or parse_city(_value(page, '[data-marker="delivery/location"]'))
-    )
-    vehicle_title = title.removesuffix(" Новый")
-    if vehicle_title and vehicle_title in caption:
-        if caption.startswith("Новый "):
-            extra["vehicle_condition"] = "new"
-        if not city and (location := re.search(r"руб\.,\s*(.+)$", caption)):
-            city = parse_city(location[1])
+    city = _listing_city(page, title, extra)
     if trim := attrs.get("Комплектация"):
         extra["equipment_display"] = trim
     liters = attrs.get("Объём двигателя") or attrs.get("Объем двигателя", "")

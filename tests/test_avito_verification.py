@@ -19,7 +19,7 @@ from patchright.sync_api import BrowserContext, Page, Route
 from patchright.sync_api import TimeoutError as BrowserTimeout
 from scrapling.engines.toolbelt.custom import Response
 from scrapling.fetchers import StealthySession
-from test_avito import CARD, URL, mock_browser_session
+from support.avito import CARD, URL, mock_browser_session
 
 
 def simulate_check(

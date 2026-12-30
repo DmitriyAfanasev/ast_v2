@@ -18,8 +18,9 @@ from app.providers.drom import DromProvider
 from app.providers.drom_catalog import DROM_MODELS
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import Marketplace, catalog_search_path
-from app.services import leasing_workflow as workflow
-from app.services.leasing_selection import score_listing
+from app.services import offer_workflow as workflow
+from app.services.marketplace_search import search_marketplaces
+from app.services.offer_selection import score_listing
 
 
 def test_catalog_names_round_trip() -> None:
@@ -151,7 +152,7 @@ async def test_email_resolves_longest_model_before_engine_lookup(
         {"brand": "Chery", "model": "Tiggo 7", "modification": "1.6T"},
     )
     engine = AsyncMock(return_value=None)
-    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", engine)
     filters = await workflow._extract_filters("Подберите Чери Тигго 7 Про Макс 1.6T", Settings())
     assert engine.await_args is not None
@@ -165,7 +166,7 @@ async def test_engine_badge_does_not_replace_catalog_model(monkeypatch: pytest.M
     for provider in providers.values():
         provider.search.return_value = []
     filters = CarSearchFilters(brand="VW", model="Terramont Pro", modification="380 TSI")
-    await workflow._search_marketplaces(
+    await search_marketplaces(
         list(providers), filters, None, provider_factory=providers.__getitem__,
     )
     for provider in providers.values():

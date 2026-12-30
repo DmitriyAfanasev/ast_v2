@@ -14,12 +14,14 @@ from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import TrimRank, TrimScope
 from app.domain.trim_equipment import TrimEquipment
-from app.llm.leasing import EmailSearchRequest, extract_request
+from app.llm.vehicle_request import EmailSearchRequest, extract_request
+from app.offers.cards.rules import rejection_reasons
 from app.providers.codex_search import _search_pages
 from app.providers.trim_catalog import DromTrimCatalog, _download_pages, parse_trim_table
-from app.services import leasing_workflow as workflow
-from app.services.leasing_selection import score_listing
+from app.services import offer_workflow as workflow
+from app.services.marketplace_search import marketplace_filters
 from app.services.offer_diagnostics import OfferDiagnostics
+from app.services.offer_selection import score_listing
 from app.services.trim_review import TrimBenchmark, TrimReview
 
 REQUEST = EmailSearchRequest(
@@ -131,7 +133,7 @@ async def test_web_benchmark_does_not_override_known_lower_trim() -> None:
 async def test_camry_request_and_generation() -> None:
     """Сохраняет поколение отдельно от модели и отсеивает неверные двигатель и рестайлинг."""
     filters = await _filters()
-    search = workflow._marketplace_filters(filters)
+    search = marketplace_filters(filters)
     assert (search.brand, search.model, search.generation_code) == ("Toyota", "Camry", "XV80")
     assert search.restyling == "any" and search.trim_level == "maximum"
     assert filters.trim is filters.body_type is filters.modification is None
@@ -150,7 +152,7 @@ async def test_camry_request_and_generation() -> None:
     ):
         wrong = car.model_copy(update=changes)
         assert score_listing(wrong, filters) is None
-        assert workflow._rejection_reasons(wrong, filters) == [reason]
+        assert rejection_reasons(wrong, filters) == [reason]
 
 
 @pytest.mark.parametrize(
@@ -286,7 +288,7 @@ async def test_confirmed_trim_in_next_batch(monkeypatch: pytest.MonkeyPatch) -> 
     provider.get_listing.side_effect = [*cards, cards[-1]]
     monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
-    monkeypatch.setattr(workflow, "proposal_features", lambda _: ["Климат-контроль"])
+    monkeypatch.setattr("app.offers.scenarios.evaluate_candidate.proposal_features", lambda _: ["Климат-контроль"])
     render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))
     monkeypatch.setattr(workflow, "_render_candidate", render)
     result = await workflow.prepare_offer(

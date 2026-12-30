@@ -12,7 +12,7 @@ def test_library_noise_filter_keeps_application_events_and_external_warnings() -
     """Скрывает бесполезные INFO библиотеки, сохраняя события приложения и отказы."""
     stream = StringIO()
     handler = logging.StreamHandler(stream)
-    handler.setFormatter(JsonFormatter("leasing"))
+    handler.setFormatter(JsonFormatter("mail-search"))
     handler.addFilter(LibraryNoiseFilter())
     for name, level, message in (
         ("httpx", logging.INFO, "request-secret"),
@@ -37,7 +37,7 @@ def test_text_format_keeps_context_and_safe_exception_on_one_line(caplog) -> Non
             logging.getLogger("app.test").exception(
                 "Проверка\nкарточки https://name:password@example.org/?token=query-secret"
             )
-        line = TextFormatter("leasing").format(caplog.records[-1])
+        line = TextFormatter("mail-search").format(caplog.records[-1])
     assert len(line.splitlines()) == 1
     assert "ERROR" in line
     assert "mail_uid=347" in line

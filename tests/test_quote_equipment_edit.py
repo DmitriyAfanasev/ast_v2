@@ -22,9 +22,9 @@ from app.infra.files import LocalFiles
 from app.quotes.models import EquipmentVersionConflict, QuoteBranding, Status
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
-from app.services.leasing_selection import LeasingCandidate, VatStatus
-from test_offer_pdf import sample_photo
-from test_quotes import MemoryQuotes
+from app.services.offer_selection import OfferCandidate, VatStatus
+from support.pdf import sample_photo
+from support.quotes import MemoryQuotes
 
 
 def original_pdf(
@@ -45,7 +45,7 @@ def original_pdf(
         equipment=list(equipment),
     )
     return render_offer(
-        LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
+        OfferCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(120),
         [sample_photo()],
         branding=branding,

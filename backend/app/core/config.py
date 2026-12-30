@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.calls import WorkHours
@@ -21,14 +21,29 @@ class OfferPricing(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    leasing_vat_rate: Decimal = Field(default=Decimal("0.22"), ge=0, allow_inf_nan=False)
-    leasing_markup_min_rub: Decimal = Field(default=Markup.minimum, ge=0, allow_inf_nan=False)
-    leasing_markup_rate: Decimal = Field(default=Markup.rate, ge=0, allow_inf_nan=False)
+    offer_vat_rate: Decimal = Field(
+        default=Decimal("0.22"),
+        ge=0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("offer_vat_rate", "leasing_vat_rate"),
+    )
+    offer_markup_min_rub: Decimal = Field(
+        default=Markup.minimum,
+        ge=0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("offer_markup_min_rub", "leasing_markup_min_rub"),
+    )
+    offer_markup_rate: Decimal = Field(
+        default=Markup.rate,
+        ge=0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("offer_markup_rate", "leasing_markup_rate"),
+    )
 
     @property
     def markup(self) -> Markup:
         """Возвращает правило наценки для всех этапов одного расчёта."""
-        return Markup(self.leasing_markup_min_rub, self.leasing_markup_rate)
+        return Markup(self.offer_markup_min_rub, self.offer_markup_rate)
 
 
 class Settings(BaseSettings):
@@ -71,10 +86,31 @@ class Settings(BaseSettings):
     codex_photo_reasoning_effort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = (
         "medium"
     )
-    leasing_search_timeout_seconds: int = Field(default=1800, gt=0)
-    leasing_photo_mode: Literal["codex", "hybrid"] = "codex"
-    leasing_gallery_timeout_seconds: int = Field(default=120, gt=0)
-    leasing_retouch_timeout_seconds: int = Field(default=600, gt=0)
+    offer_search_timeout_seconds: int = Field(
+        default=1800,
+        gt=0,
+        validation_alias=AliasChoices(
+            "offer_search_timeout_seconds", "leasing_search_timeout_seconds"
+        ),
+    )
+    offer_photo_mode: Literal["codex", "hybrid"] = Field(
+        default="codex",
+        validation_alias=AliasChoices("offer_photo_mode", "leasing_photo_mode"),
+    )
+    offer_gallery_timeout_seconds: int = Field(
+        default=120,
+        gt=0,
+        validation_alias=AliasChoices(
+            "offer_gallery_timeout_seconds", "leasing_gallery_timeout_seconds"
+        ),
+    )
+    offer_retouch_timeout_seconds: int = Field(
+        default=600,
+        gt=0,
+        validation_alias=AliasChoices(
+            "offer_retouch_timeout_seconds", "leasing_retouch_timeout_seconds"
+        ),
+    )
     codex_timeout_seconds: int = Field(default=60, gt=0)
     codex_photo_timeout_seconds: int = Field(default=120, gt=0)
     reference_search_engine: Literal["disabled", "bing", "google", "yandex"] = "bing"

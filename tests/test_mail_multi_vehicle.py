@@ -12,13 +12,13 @@ import pymupdf
 import pytest
 from app.core.config import OfferPricing, Settings
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.llm.leasing import extract_requests
+from app.llm.vehicle_request import extract_requests
 from app.mail.store import ClaimedMail, MailStore
 from app.mail.worker import MailProcessing, process_message
 from app.providers.base import ProviderRequestRejected
-from app.services import leasing_workflow
-from app.services.leasing_selection import LeasingCandidate
+from app.services import offer_workflow
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
+from app.services.offer_selection import OfferCandidate
 from app.services.photo_review import ReviewedPhotos
 
 GLE = "Mercedes-Benz GLE Coupe от 2024 года, от 300 л.с., до 13 млн с НДС"
@@ -58,7 +58,7 @@ def _extraction() -> str:
     )
 
 
-def _render(candidate: LeasingCandidate, total: Decimal, images: ReviewedPhotos) -> bytes:
+def _render(candidate: OfferCandidate, total: Decimal, images: ReviewedPhotos) -> bytes:
     """Печатает марку найденного автомобиля на странице для проверки порядка документов."""
     with pymupdf.open() as document:
         document.new_page().insert_text((50, 50), candidate.listing.brand)
@@ -83,10 +83,10 @@ async def test_independent_offers_in_one_reply(
         '{"brand":"Mercedes-Benz или Porsche","model":"GLE Coupe или Cayenne Coupe"}',
         _extraction(),
     ]
-    monkeypatch.setattr(leasing_workflow, "leasing_client", Mock(return_value=extractor))
-    monkeypatch.setattr(leasing_workflow, "render_offer", _render)
+    monkeypatch.setattr(offer_workflow, "offer_client", Mock(return_value=extractor))
+    monkeypatch.setattr(offer_workflow, "render_offer", _render)
     monkeypatch.setattr(
-        leasing_workflow,
+        offer_workflow,
         "prepare_reviewed_photos",
         AsyncMock(return_value=ReviewedPhotos([b"x"])),
     )

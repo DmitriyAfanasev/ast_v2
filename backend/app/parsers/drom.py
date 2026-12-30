@@ -267,6 +267,44 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup, sale_notice: Tag | 
         record["photos"] = gallery
 
 
+def _summary_cards(soup: BeautifulSoup) -> dict[str, Tag]:
+    """Индексирует видимые объявления с корректными ссылками."""
+    cards = {}
+    for card in soup.select('[data-ftid="bulls-list_bull"]'):
+        link = card.select_one('a[data-ftid="bull_title"][href]')
+        if link is not None:
+            try:
+                cards[validate_listing_url(str(link["href"]))] = card
+            except ValueError:
+                continue
+    return cards
+
+
+def _add_summary(record: dict[str, Any], summary_card: Tag) -> None:
+    """Дополняет запись видимыми характеристиками из краткой выдачи."""
+    if any(
+        line.strip().casefold() == "новый"
+        for line in summary_card.get_text("\n", strip=True).splitlines()
+    ):
+        record["extra"]["vehicle_condition"] = "new"
+    subtitle = _text(summary_card.select_one('[data-ftid="bull_subtitle"]'))
+    if subtitle:
+        record["extra"]["equipment_display"] = subtitle
+    record["city"] = parse_city(
+        _text(summary_card.select_one('[data-ftid="bull_location"]'))
+    )
+    record["source_updated_at"] = (
+        publication_date_iso(_text(summary_card.select_one('[data-ftid="bull_date"]')))
+        or record["source_updated_at"]
+    )
+    _add_visible_facts(
+        record,
+        _text(
+            summary_card.select_one('[data-ftid="component_inline-bull-description"]')
+        ),
+    )
+
+
 def parse_drom_html(
     html: str,
     *,
@@ -292,14 +330,7 @@ def parse_drom_html(
             re.IGNORECASE,
         )
         raise DromListingClosed(sold=sold is not None)
-    cards = {}
-    for card in soup.select('[data-ftid="bulls-list_bull"]'):
-        link = card.select_one('a[data-ftid="bull_title"][href]')
-        if link is not None:
-            try:
-                cards[validate_listing_url(str(link["href"]))] = card
-            except ValueError:
-                continue
+    cards = _summary_cards(soup)
     listings: dict[str, CarListing] = {}
     for node in cars + offers:
         try:
@@ -318,27 +349,7 @@ def parse_drom_html(
                 record["extra"][SELLER_NAME_FIELD] = seller
             summary_card = cards.get(record["source_url"])
             if summary_card is not None:
-                if any(
-                    line.strip().casefold() == "новый"
-                    for line in summary_card.get_text("\n", strip=True).splitlines()
-                ):
-                    record["extra"]["vehicle_condition"] = "new"
-                subtitle = _text(summary_card.select_one('[data-ftid="bull_subtitle"]'))
-                if subtitle:
-                    record["extra"]["equipment_display"] = subtitle
-                record["city"] = parse_city(
-                    _text(summary_card.select_one('[data-ftid="bull_location"]'))
-                )
-                record["source_updated_at"] = (
-                    publication_date_iso(_text(summary_card.select_one('[data-ftid="bull_date"]')))
-                    or record["source_updated_at"]
-                )
-                _add_visible_facts(
-                    record,
-                    _text(
-                        summary_card.select_one('[data-ftid="component_inline-bull-description"]')
-                    ),
-                )
+                _add_summary(record, summary_card)
             if record["source_url"] == primary_url:
                 _add_detail(record, soup, sale_notice)
             listings[record["external_id"]] = normalize_listing(record, source="drom")

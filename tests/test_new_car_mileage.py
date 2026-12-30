@@ -10,12 +10,12 @@ from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
-from app.services.leasing_selection import (
+from app.services.offer_selection import (
     apply_mileage_default,
     offer_search_attempts,
     score_listing,
 )
-from app.services.leasing_workflow import prepare_offer
+from app.services.offer_workflow import prepare_offer
 
 
 @pytest.mark.parametrize(
@@ -158,11 +158,11 @@ async def test_empty_fortuner_search_expands_auto_ru_url(monkeypatch: pytest.Mon
         brand="Toyota", model="Fortuner", year_from=2026, interior_colors=["white"],
     )
     monkeypatch.setattr(
-        "app.services.leasing_workflow.extract_request",
+        "app.services.offer_workflow.extract_request",
         AsyncMock(return_value=filters),
     )
     monkeypatch.setattr(
-        "app.services.leasing_workflow.get_provider",
+        "app.services.offer_workflow.get_provider",
         lambda _: AutoRuProvider(transport=httpx.MockTransport(empty_page)),
     )
     offer = await prepare_offer(
@@ -215,15 +215,15 @@ async def test_workflow_marks_new_only_for_known_low_mileage(
     provider.get_listing.side_effect = [summary, listing]
     render = Mock(return_value=b"pdf")
     monkeypatch.setattr(
-        "app.services.leasing_workflow.extract_request",
+        "app.services.offer_workflow.extract_request",
         AsyncMock(return_value=filters),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda name: provider)
+    monkeypatch.setattr("app.services.offer_workflow.get_provider", lambda name: provider)
     monkeypatch.setattr(
-        "app.services.leasing_workflow.prepare_reviewed_photos",
+        "app.services.offer_workflow.prepare_reviewed_photos",
         AsyncMock(return_value=[b"photo"]),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
+    monkeypatch.setattr("app.services.offer_workflow.render_offer", render)
     offer = await prepare_offer(
         "Новая Audi A8",
         Settings(enabled_providers="auto_ru"),

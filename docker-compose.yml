@@ -1,9 +1,11 @@
 name: ast-leasing
+
 x-log-rotation: &log-rotation
   driver: json-file
   options:
     max-size: "10m"
     max-file: "5"
+
 x-database-environment: &database-environment
   QUOTE_DATABASE_URL: ${QUOTE_DATABASE_URL:-}
   QUOTE_POSTGRES_PASSWORD: ${QUOTE_POSTGRES_PASSWORD:?Укажите непустой QUOTE_POSTGRES_PASSWORD}
@@ -11,6 +13,7 @@ x-database-environment: &database-environment
   QUOTE_POSTGRES_DB: ${QUOTE_POSTGRES_DB:-ast}
   QUOTE_POSTGRES_HOST: ${QUOTE_POSTGRES_HOST:-postgres}
   QUOTE_POSTGRES_PORT: ${QUOTE_POSTGRES_PORT:-5432}
+
 x-worker-environment: &worker-environment
   CODEX_HOME: /home/ast/.codex
   CODEX_EXECUTABLE:
@@ -18,10 +21,10 @@ x-worker-environment: &worker-environment
   CODEX_TEXT_REASONING_EFFORT:
   CODEX_PHOTO_MODEL:
   CODEX_PHOTO_REASONING_EFFORT:
-  LEASING_SEARCH_TIMEOUT_SECONDS: ${LEASING_SEARCH_TIMEOUT_SECONDS:-1800}
-  LEASING_PHOTO_MODE: ${LEASING_PHOTO_MODE:-codex}
-  LEASING_GALLERY_TIMEOUT_SECONDS: ${LEASING_GALLERY_TIMEOUT_SECONDS:-120}
-  LEASING_RETOUCH_TIMEOUT_SECONDS: ${LEASING_RETOUCH_TIMEOUT_SECONDS:-600}
+  OFFER_SEARCH_TIMEOUT_SECONDS: ${OFFER_SEARCH_TIMEOUT_SECONDS:-${LEASING_SEARCH_TIMEOUT_SECONDS:-1800}}
+  OFFER_PHOTO_MODE: ${OFFER_PHOTO_MODE:-${LEASING_PHOTO_MODE:-codex}}
+  OFFER_GALLERY_TIMEOUT_SECONDS: ${OFFER_GALLERY_TIMEOUT_SECONDS:-${LEASING_GALLERY_TIMEOUT_SECONDS:-120}}
+  OFFER_RETOUCH_TIMEOUT_SECONDS: ${OFFER_RETOUCH_TIMEOUT_SECONDS:-${LEASING_RETOUCH_TIMEOUT_SECONDS:-600}}
   CODEX_TIMEOUT_SECONDS:
   CODEX_PHOTO_TIMEOUT_SECONDS:
   MARKETPLACE_INTERVAL_SECONDS: ${MARKETPLACE_INTERVAL_SECONDS:-2}
@@ -44,13 +47,14 @@ x-worker-environment: &worker-environment
   BROWSER_HEADLESS:
   BROWSER_EXECUTABLE_PATH:
   BROWSER_ERROR_SCREENSHOT_DIR: /data/browser-errors
-  LEASING_MARKUP_MIN_RUB:
-  LEASING_MARKUP_RATE:
-  LEASING_VAT_RATE:
+  OFFER_MARKUP_MIN_RUB: ${OFFER_MARKUP_MIN_RUB:-${LEASING_MARKUP_MIN_RUB:-300000}}
+  OFFER_MARKUP_RATE: ${OFFER_MARKUP_RATE:-${LEASING_MARKUP_RATE:-0.03}}
+  OFFER_VAT_RATE: ${OFFER_VAT_RATE:-${LEASING_VAT_RATE:-0.22}}
   HTTP_PROXY:
   HTTPS_PROXY:
   ALL_PROXY:
   NO_PROXY:
+
 x-mail-environment: &mail-environment
   <<: *database-environment
   LOG_FORMAT: ${LOG_FORMAT:-text}
@@ -68,6 +72,7 @@ x-mail-environment: &mail-environment
   TELEGRAM_CALL_REMINDERS_ENABLED: ${TELEGRAM_CALL_REMINDERS_ENABLED:-false}
   TELEGRAM_REPORT_TIME:
   TELEGRAM_REPORT_TIMEZONE:
+
 x-mail-transport: &mail-transport
   <<: *mail-environment
   MAIL_APP_PASSWORD:
@@ -77,21 +82,31 @@ x-mail-transport: &mail-transport
   MAIL_SMTP_PORT:
   MAIL_SENT_FOLDER:
   MAIL_POLL_INTERVAL_SECONDS:
-x-mail-process: &mail-process
-  logging: *log-rotation
-  build: .
+
+x-service: &service
+  image: ${COMPOSE_PROJECT_NAME}-service:local
+  pull_policy: never
+  build:
+    context: .
+    target: service
   init: true
+  logging: *log-rotation
   depends_on:
     postgres: {condition: service_healthy}
   restart: on-failure
+
+x-browser-worker: &browser-worker
+  <<: *service
+  image: ${COMPOSE_PROJECT_NAME}-worker:local
+  build:
+    context: .
+    target: worker
+  shm_size: "2gb"
+
 services:
-  leasing:
-    logging: *log-rotation
-    build: .
-    init: true
-    shm_size: "2gb"
-    mem_limit: ${LEASING_MEMORY_LIMIT:-3g}
-    command: ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24", "uv", "run", "--no-sync", "python", "-m", "app.mail.process", "search"]
+  mail-search:
+    <<: *browser-worker
+    mem_limit: ${MAIL_SEARCH_MEMORY_LIMIT:-${LEASING_MEMORY_LIMIT:-3g}}
     environment:
       <<: [*mail-transport, *worker-environment]
       REFERENCE_SEARCH_ENGINE: ${REFERENCE_SEARCH_ENGINE:-bing}
@@ -107,24 +122,21 @@ services:
       - codex_auth:/home/ast/.codex
       - auto_ru_browser_profile:/data/browser-profiles
       - ./artifacts/browser-errors:/data/browser-errors
-    depends_on:
-      postgres: {condition: service_healthy}
-    restart: on-failure
 
-  leasing-inbox:
-    <<: *mail-process
+  mail-inbox:
+    <<: *service
     environment: *mail-transport
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "inbox"]
+    command: ["python", "-m", "app.mail.process", "inbox"]
 
-  leasing-delivery:
-    <<: *mail-process
+  mail-delivery:
+    <<: *service
     environment: *mail-transport
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "delivery"]
+    command: ["python", "-m", "app.mail.process", "delivery"]
 
-  leasing-reports:
-    <<: *mail-process
+  mail-reports:
+    <<: *service
     environment: *mail-environment
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.mail.process", "reports"]
+    command: ["python", "-m", "app.mail.process", "reports"]
 
   postgres:
     logging: *log-rotation
@@ -156,8 +168,7 @@ services:
     restart: unless-stopped
 
   api:
-    logging: *log-rotation
-    build: .
+    <<: *service
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
@@ -176,11 +187,8 @@ services:
       MAIL_SMTP_HOST:
       MAIL_SMTP_PORT:
       QUOTE_FILES_PATH: ${QUOTE_FILES_PATH:-/data/quotes}
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.api"]
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
-    depends_on:
-      postgres: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
@@ -188,11 +196,8 @@ services:
       retries: 10
     restart: unless-stopped
 
-  quote_worker:
-    logging: *log-rotation
-    build: .
-    init: true
-    shm_size: "2gb"
+  quote-worker:
+    <<: *browser-worker
     mem_limit: ${QUOTE_WORKER_MEMORY_LIMIT:-6g}
     environment:
       <<: [*database-environment, *worker-environment]
@@ -203,7 +208,13 @@ services:
       STORAGE_PATH: ${STORAGE_PATH:-/data/documents}
       QUOTE_WORKER_CONCURRENCY:
       QUOTE_PENDING_IDLE_MS:
-    command: ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24", "uv", "run", "--no-sync", "python", "-m", "app.quote_worker"]
+    command:
+      - xvfb-run
+      - --auto-servernum
+      - --server-args=-screen 0 1920x1080x24
+      - python
+      - -m
+      - app.quote_worker
     volumes:
       - quote_pdf_data:${QUOTE_FILES_PATH:-/data/quotes}
       - documents:${STORAGE_PATH:-/data/documents}:ro
@@ -218,6 +229,11 @@ services:
   frontend:
     logging: *log-rotation
     build: ./frontend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     ports:
       - "127.0.0.1:${QUOTE_WEB_PORT:-8080}:80"
     depends_on:
@@ -229,7 +245,7 @@ services:
     logging: *log-rotation
     environment:
       DOZZLE_BASE: ${DOZZLE_BASE:-/}
-      DOZZLE_FILTER: label=com.docker.compose.project=ast-leasing
+      DOZZLE_FILTER: label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}
       DOZZLE_DISABLE_SETUP_WIZARD: "true"
       DOZZLE_ENABLE_ACTIONS: "false"
       DOZZLE_ENABLE_SHELL: "false"

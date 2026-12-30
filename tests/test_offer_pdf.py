@@ -15,10 +15,11 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.model_routes import catalog_search_path
 from app.quotes.models import QuoteBranding
-from app.services.leasing_selection import LeasingCandidate, VatStatus
+from app.services.offer_selection import OfferCandidate, VatStatus
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
+from support.pdf import sample_photo
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
 
@@ -34,7 +35,7 @@ def test_offer_renders_exact_manual_price_without_seller_vat():
         country="RU",
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.EXCLUDED, Decimal(0)),
+        OfferCandidate(listing, VatStatus.EXCLUDED, Decimal(0)),
         Decimal("6212345.57"),
         [sample_photo()],
         fixed_price=True,
@@ -44,12 +45,6 @@ def test_offer_renders_exact_manual_price_without_seller_vat():
     assert "предварительная" in cover.casefold()
     assert "предварительная цена" not in cover.casefold()
     assert "НДС" not in cover
-
-
-def sample_photo() -> bytes:
-    image = BytesIO()
-    Image.new("RGB", (40, 40), "red").save(image, "JPEG")
-    return image.getvalue()
 
 
 def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,7 +69,7 @@ def test_offer_uses_listing_photos(monkeypatch: pytest.MonkeyPatch) -> None:
         photos=["https://example.com/one.jpg", "https://example.com/two.jpg"],
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
         Decimal(1420000),
         proposal_photos(listing.photos),
     )
@@ -117,7 +112,7 @@ def test_offer_has_key_vehicle_fields_on_one_page() -> None:
         },
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
+        OfferCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(9190000),
         [sample_photo()],
     )
@@ -151,7 +146,7 @@ def test_offer_shows_only_country_with_new_condition_and_equipment(branding: Quo
         "Камера кругового обзора 360°",
     ]
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
+        OfferCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(9190000),
         [sample_photo()],
         branding=branding,
@@ -190,7 +185,7 @@ def test_offer_uses_reported_or_photo_colors_and_omits_unknown_colors(listed, in
     )
     photos = ReviewedPhotos([sample_photo()], body_color=inferred[0], interior_color=inferred[1])
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(120), photos
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(120), photos
     )
     cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     if expected[0]:
@@ -243,7 +238,7 @@ def test_offer_omits_unknown_trim_and_does_not_repeat_photos(monkeypatch) -> Non
         extra={"attributes": {"Привод": "4WD"}},
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
         Decimal(14150000),
         [image.getvalue(), None, image.getvalue(), second.getvalue()],
     )
@@ -283,7 +278,7 @@ def test_offer_rejects_missing_cover() -> None:
     )
     with pytest.raises(ValueError, match="без основного фото"):
         render_offer(
-            LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+            OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
             Decimal(100),
             [None, sample_photo()],
         )
@@ -339,7 +334,7 @@ def test_auto_ru_group_name_on_cover_and_in_specs() -> None:
     assert (listing.brand, listing.model) == ("Aston Martin", "dbx")
     listing.extra["equipment_display"] = "DBX S"
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
+        OfferCandidate(listing, VatStatus.INCLUDED, Decimal(0)),
         Decimal(43246600),
         [sample_photo()],
     )
@@ -371,7 +366,7 @@ def test_model_slug_and_empty_equipment_are_presentable():
         country="RU",
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [sample_photo()]
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(100), [sample_photo()]
     )
     page = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     assert "CX-5" in page and "cx_5" not in page
@@ -391,7 +386,7 @@ def test_bmw_xm_model_and_trim_are_not_repeated_in_hero() -> None:
         extra={"equipment_display": "XM 50e", "attributes": {"Привод": "полный"}},
     )
     pdf = render_offer(
-        LeasingCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
         Decimal(100),
         [sample_photo()],
     )

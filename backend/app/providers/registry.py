@@ -1,4 +1,4 @@
-"""Providers available to the standalone leasing worker."""
+"""Площадки для поиска автомобилей по заявке."""
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext

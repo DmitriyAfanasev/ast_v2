@@ -34,7 +34,7 @@ class ReviewedPhotos(list[bytes | None]):
         self.diagnostics = diagnostics or {}
 
 
-def _gallery_candidates(
+def gallery_candidates(
     reviews: list[PhotoReview],
     processed: dict[int, bytes | None],
 ) -> tuple[list[int], bool]:
@@ -56,7 +56,7 @@ def _gallery_candidates(
     return safe_indexes, enough_photos
 
 
-def _fill_gallery(
+def fill_gallery(
     chosen: list[int | None],
     processed: dict[int, bytes | None],
     watermark_backups: dict[int, bytes],
@@ -78,7 +78,7 @@ def _fill_gallery(
             log.info("Using photo %s with only the Drom watermark in the gallery", index)
 
 
-def _review_result(
+def review_result(
     url_count: int,
     reviews: list[PhotoReview],
     chosen: list[int | None],

@@ -11,7 +11,8 @@ from app.domain.photo_colors import photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.file_cache import FileCache
 from app.llm.engine_lookup import lookup_engine
-from app.services import leasing_workflow as workflow
+from app.offers.selection.ranking import score_listing
+from app.services import offer_workflow as workflow
 from app.services.photo_review import review_images
 from app.services.result_cache import AnalysisCache, read_result, result_key
 
@@ -57,7 +58,7 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     assert second.modification == "740d xDrive"
     assert second.year_from is None
     assert second.nominal_displacement_bounds == (2950, 3049)
-    assert workflow.score_listing(wrong_engine, second) is None
+    assert score_listing(wrong_engine, second) is None
     assert photo_color_requirements(second) == photo_color_requirements(first)
     assert second.search_request == "private-mail-body"
     extract.assert_awaited_once()

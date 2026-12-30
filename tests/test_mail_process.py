@@ -34,16 +34,20 @@ from app.infra.models import (
     MailPendingReadFlag,
     MailPendingSentCopy,
 )
+from app.llm.vehicle_request import MailKind
 from app.mail import worker
 from app.mail.followups import FollowupSender
 from app.mail.history import PostgresMailHistory, history
+from app.mail.offers import VehicleResult, offer_comparison
 from app.mail.ports import FollowupMailbox, PreparedFollowup
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.review import ListingPick, ReviewGroup, ReviewGroups
 from app.mail.store import MailStore
-from app.services import leasing_workflow
-from app.services.leasing_workflow import PreparedOffer
+from app.offers.contracts import NoPreparedOffer
+from app.services import offer_workflow
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
+from app.services.offer_diagnostics import OfferDiagnostics
+from app.services.offer_workflow import PreparedOffer
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -198,7 +202,7 @@ async def test_send_reviewed_listing(
         "external_id": "123456789-abcdef", "source_url": first,
         "extra": {LISTING_IN_STOCK_FIELD: False},
     })
-    diagnostics = worker.OfferDiagnostics()
+    diagnostics = OfferDiagnostics()
     diagnostics.observe(sold, reason=f"Другая версия. См. {foreign}")
     diagnostics.observe(listing, reason="Не подтверждён модельный год.")
     reader = DirectListingProcessor()
@@ -210,12 +214,12 @@ async def test_send_reviewed_listing(
     mailbox = Mock(spec=Mailbox)
     mailbox.current_validity.return_value = 7
     extract = AsyncMock(side_effect=AssertionError("Нельзя повторно разбирать письмо"))
-    monkeypatch.setattr(worker, "mail_requests", extract)
+    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", extract)
     monkeypatch.setattr(
-        leasing_workflow, "prepare_reviewed_photos", AsyncMock(return_value=[b"x"]),
+        offer_workflow, "prepare_reviewed_photos", AsyncMock(return_value=[b"x"]),
     )
     pdf = COMPANY_DETAILS.read_bytes()
-    monkeypatch.setattr(leasing_workflow, "render_offer", Mock(return_value=pdf))
+    monkeypatch.setattr(offer_workflow, "render_offer", Mock(return_value=pdf))
     async with stores() as store:
         mailbox.build_reply = Mailbox(MailSettings(store.mailbox, "fake")).build_reply
         await store.ensure_cursor()
@@ -227,8 +231,8 @@ async def test_send_reviewed_listing(
         await store.finish_message(
             initial, "no_offer", processing_error=diagnostics.summary(),
             review_urls=None if legacy else diagnostics.review_urls(),
-            comparison=None if legacy else worker.offer_comparison([
-                worker.VehicleResult("G 450 d", diagnostics),
+            comparison=None if legacy else offer_comparison([
+                VehicleResult("G 450 d", diagnostics),
             ]),
         )
         with pytest.raises(StateConflict):
@@ -316,9 +320,9 @@ async def test_confirm_manual_prices_before_sending(
     ]
     expected = offers if both else offers[1:]
     preparation = AsyncMock(
-        side_effect=[offers[0], worker.NoPreparedOffer("Снято с продажи")] if failed else expected,
+        side_effect=[offers[0], NoPreparedOffer("Снято с продажи")] if failed else expected,
     )
-    monkeypatch.setattr(worker, "prepare_selected_offer", preparation)
+    monkeypatch.setattr("app.mail.scenarios.review.prepare_selected_offer", preparation)
     processing = worker.MailProcessing(
         Settings.model_construct(), OfferPricing.model_construct(), AsyncMock(),
         read_listing=AsyncMock(),
@@ -384,10 +388,10 @@ async def test_multiple_offers_survive_delivery_restart(
         CarSearchFilters(brand="Audi", model="Q7", city="Самара", max_mileage_km=0),
         CarSearchFilters(brand="BMW", model="X5", preferences="китайская сборка"),
     ]
-    monkeypatch.setattr(worker, "mail_requests", AsyncMock(return_value=filters))
+    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", AsyncMock(return_value=filters))
     pdf = COMPANY_DETAILS.read_bytes()
     monkeypatch.setattr(
-        worker, "prepare_offer", AsyncMock(return_value=PreparedOffer(pdf, None)),
+        "app.mail.scenarios.search.prepare_offer", AsyncMock(return_value=PreparedOffer(pdf, None)),
     )
     classifier = AsyncMock()
     classifier.complete.return_value = '{"kind":"request"}'
@@ -462,8 +466,8 @@ async def test_parallel_queue_and_delivery(
         """Фиксирует цепочку доставленного ответа без отправки по сети."""
         sent.append(str(message["In-Reply-To"]))
 
-    monkeypatch.setattr(worker, "prepare_offer", offer)
-    monkeypatch.setattr(worker, "classify_mail", AsyncMock(return_value=worker.MailKind.REQUEST))
+    monkeypatch.setattr("app.mail.scenarios.search.prepare_offer", offer)
+    monkeypatch.setattr("app.mail.scenarios.classify.classify_mail", AsyncMock(return_value=MailKind.REQUEST))
     settings = Settings.model_construct(mail_processing_concurrency=10)
     processing = worker.MailProcessing(settings, OfferPricing(), AsyncMock())
     async with stores() as store:

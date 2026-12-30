@@ -7,7 +7,7 @@ import pytest
 from app.domain.schemas import CarListing
 from app.infra.file_cache import FileCache
 from app.llm.listing_analysis import analyze_listing, explicit_price_vat
-from app.services.leasing_selection import VatStatus
+from app.services.offer_selection import VatStatus
 from app.services.result_cache import AnalysisCache
 
 

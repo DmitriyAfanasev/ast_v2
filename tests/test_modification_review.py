@@ -9,9 +9,9 @@ from app.core.config import Settings
 from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.modification_catalog import CodexModificationCatalog
-from app.services import leasing_workflow as workflow
-from app.services.leasing_selection import offer_search_attempts
+from app.services import offer_workflow as workflow
 from app.services.modification_review import ModificationDecision, ModificationReview
+from app.services.offer_selection import offer_search_attempts
 
 
 @pytest.fixture

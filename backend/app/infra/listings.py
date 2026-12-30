@@ -14,8 +14,11 @@ from app.domain.errors import InvalidListing
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.equipment import clean_equipment, normalize_equipment
-from app.llm.leasing import leasing_client, photo_client
 from app.llm.listing_analysis import analyze_listing
+from app.llm.vehicle_request import offer_client, photo_client
+from app.offers.models import OfferCandidate
+from app.offers.selection.pricing import final_price
+from app.offers.selection.vat import listing_vat
 from app.parsers.auto_ru import AutoRuListingSold
 from app.parsers.drom import DromListingClosed
 from app.providers.auto_ru import AutoRuProvider
@@ -33,7 +36,6 @@ from app.quotes.ports import Cache, ReportStage
 from app.services.cover_cache import CoverCache
 from app.services.equipment_enrichment import MIN_PROPOSAL_FEATURES, matching_equipment_listing
 from app.services.equipment_reference_cache import read_equipment_reference
-from app.services.leasing_selection import LeasingCandidate, final_price, listing_vat
 from app.services.photo_review import prepare_reviewed_photos
 from app.services.result_cache import AnalysisCache
 
@@ -297,7 +299,7 @@ class DirectListingProcessor:
                 self.analysis_cache, settings.codex_photo_model, settings.codex_photo_reasoning_effort,
             )
         try:
-            listing, _ = await analyze_listing(listing, leasing_client(settings), text_cache)
+            listing, _ = await analyze_listing(listing, offer_client(settings), text_cache)
         except Exception:
             log.warning(
                 "Codex listing analysis failed for %s; using parsed details",
@@ -308,7 +310,7 @@ class DirectListingProcessor:
             combined = clean_equipment([*equipment, *listing.equipment])
             try:
                 combined = clean_equipment(
-                    await normalize_equipment(combined, leasing_client(get_settings()))
+                    await normalize_equipment(combined, offer_client(get_settings()))
                 )
             except Exception:
                 log.warning(
@@ -319,11 +321,11 @@ class DirectListingProcessor:
             listing = listing.model_copy(update={"equipment": combined})
         if report_stage is not None:
             await report_stage(QuoteStage.PREPARING_PHOTOS)
-        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
+        candidate = OfferCandidate(listing, listing_vat(listing), Decimal(0))
         price = manual_price_rub
         if price is None:
             pricing = self._pricing or OfferPricing()
-            price = final_price(candidate, pricing.leasing_vat_rate, pricing.markup)
+            price = final_price(candidate, pricing.offer_vat_rate, pricing.markup)
         photos = await prepare_reviewed_photos(
             listing.photos,
             photo_client(get_settings()),
@@ -333,7 +335,7 @@ class DirectListingProcessor:
         if not photos or not photos[0]:
             raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")
         listing = await self._supplement_equipment(listing)
-        candidate = LeasingCandidate(listing, listing_vat(listing), Decimal(0))
+        candidate = OfferCandidate(listing, listing_vat(listing), Decimal(0))
         if report_stage is not None:
             await report_stage(QuoteStage.CREATING_PDF)
         content = await asyncio.to_thread(

@@ -7,7 +7,7 @@ import socket
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,8 +41,18 @@ if __name__ == "__main__":
 
 log = logging.getLogger("app.quote_worker")
 consumer_group = "ast-quote-workers"
-consumer = f"{socket.gethostname()}-{uuid4().hex}"
-concurrency = max(1, min(4, int(os.getenv("QUOTE_WORKER_CONCURRENCY", "1"))))
+
+
+class WorkerSettings(RuntimeSettings):
+    """Настройки очереди, читаемые при запуске воркера."""
+
+    quote_worker_concurrency: int = 1
+    quote_pending_idle_ms: int = 300_000
+
+    @property
+    def concurrency(self) -> int:
+        """Ограничивает число одновременных обработчиков диапазоном от одного до четырёх."""
+        return max(1, min(4, self.quote_worker_concurrency))
 
 
 @dataclass(frozen=True)
@@ -187,7 +197,7 @@ class QuoteWorker:
     files: Files
     redis: Redis
     group: str = consumer_group
-    limit: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(concurrency))
+    limit: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(WorkerSettings().concurrency))
 
     async def handle(self, body: Mapping[str, Any], message: RedisMessage) -> None:
         """Обрабатывает одну доставку и подтверждает её только после фиксации результата."""
@@ -245,7 +255,7 @@ class WorkerProvider(Provider):
 
 
 @asynccontextmanager
-async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterator[None]:
+async def lifespan(runtime: WorkerSettings, broker: RedisBroker) -> AsyncIterator[None]:
     """Создаёт общие ресурсы воркера и освобождает их при остановке."""
     container = make_async_container(ApplicationProvider(), WorkerProvider())
     try:
@@ -274,6 +284,7 @@ async def lifespan(runtime: RuntimeSettings, broker: RedisBroker) -> AsyncIterat
                     ),
                     files=files,
                     redis=redis,
+                    limit=asyncio.Semaphore(runtime.concurrency),
                 )
                 state.worker = worker
                 tasks = [asyncio.create_task(publish_outbox_forever(container, queue))]
@@ -298,7 +309,8 @@ async def handle_quote(body: dict[str, Any], message: RedisMessage) -> None:
 
 def create_app() -> FastStream:
     """Создаёт приложение и обе подписки с настройками очереди из текущего окружения."""
-    runtime = RuntimeSettings()
+    runtime = WorkerSettings()
+    consumer = f"{socket.gethostname()}-{uuid4().hex}"
     broker = RedisBroker(runtime.queue_url, logger=logging.getLogger("faststream.ast.redis"))
     application = FastStream(broker, lifespan=partial(lifespan, runtime, broker), logger=log)
     streams = (
@@ -307,20 +319,30 @@ def create_app() -> FastStream:
             runtime.queue_stream,
             group=consumer_group,
             consumer=consumer + "-recovery",
-            min_idle_time=int(os.getenv("QUOTE_PENDING_IDLE_MS", "300000")),
+            min_idle_time=runtime.quote_pending_idle_ms,
         ),
     )
     for stream in streams:
         broker.subscriber(
             stream=stream,
             ack_policy=AckPolicy.MANUAL,
-            max_workers=concurrency,
+            max_workers=runtime.concurrency,
         )(handle_quote)
     return application
 
 
-app = create_app()
+@cache
+def _default_app() -> FastStream:
+    """Сохраняет единственный экземпляр для прежней точки входа FastStream."""
+    return create_app()
+
+
+def __getattr__(name: str) -> FastStream:
+    """Поддерживает импорт app без создания подписок при загрузке модуля."""
+    if name == "app":
+        return _default_app()
+    raise AttributeError(name)
 
 
 if __name__ == "__main__":
-    asyncio.run(app.run())
+    asyncio.run(create_app().run())

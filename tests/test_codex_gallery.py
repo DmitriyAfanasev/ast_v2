@@ -7,7 +7,7 @@ from io import BytesIO
 import pytest
 from app.services.photo.codex_gallery import prepare_reviewed_photos
 from PIL import Image
-from test_photo_review import photo, rgb_pixel
+from support.photos import photo, rgb_pixel
 
 
 @pytest.mark.asyncio

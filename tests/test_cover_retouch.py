@@ -14,7 +14,7 @@ from app.services.photo_review import prepare_reviewed_photos
 from app.services.photo_rules import PhotoReview
 from app.services.result_cache import AnalysisCache
 from PIL import Image
-from test_photo_review import photo
+from support.photos import photo
 
 
 @pytest.mark.parametrize("retry_accepted", [True, False])
@@ -43,7 +43,7 @@ async def test_first_front_before_side_and_cache(
     if not retry_accepted:
         reviews.append([replace(clean, view="exterior", cover=False)])
     review = AsyncMock(side_effect=reviews)
-    monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
+    monkeypatch.setattr("app.services.photo.inspection.review_in_batches", review)
     client = AsyncMock(spec=CodexClient)
     client.edit_image.return_value = photo("green")
     client.run.return_value = '{"vehicle_unchanged":true,"same_framing":true}'
@@ -112,7 +112,7 @@ async def test_retry_sign_before_editing_details(
             [final],
         ],
     )
-    monkeypatch.setattr("app.services.photo_review.review_in_batches", reviews)
+    monkeypatch.setattr("app.services.photo.inspection.review_in_batches", reviews)
 
     client = AsyncMock()
     client.edit_image = AsyncMock(side_effect=[photo("blue"), photo("green")])
@@ -160,7 +160,7 @@ async def test_alternative_exterior_before_interior(monkeypatch: pytest.MonkeyPa
     exterior = replace(front, view="exterior", cover=False)
     clean = replace(exterior, text_unsafe=False, dealer_brand_visible=False)
     monkeypatch.setattr(
-        "app.services.photo_review.review_in_batches",
+        "app.services.photo.inspection.review_in_batches",
         AsyncMock(side_effect=[[front, seats, exterior], [], [front], [clean]]),
     )
     client = AsyncMock()
@@ -184,7 +184,7 @@ async def test_cached_mail_retouch_requires_verified_image(
     )
     clean = replace(front, text_unsafe=False, dealer_brand_visible=False)
     reviews = AsyncMock(side_effect=[[front], [], [clean]] * 3 + [[front], []])
-    monkeypatch.setattr("app.services.photo_review.review_in_batches", reviews)
+    monkeypatch.setattr("app.services.photo.inspection.review_in_batches", reviews)
     client = AsyncMock(spec=CodexClient)
     client.edit_image.return_value = photo("green")
     client.run.side_effect = [

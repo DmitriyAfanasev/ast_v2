@@ -1,5 +1,7 @@
 # AST Leasing
 
+[Подбор и подготовка КП](docs/offers.md) · [Сервисы Docker и обновление](#docker)
+
 ## Поиск по заявкам из почты
 
 Если клиент просит предложения по нескольким автомобилям, воркер разбирает
@@ -61,9 +63,9 @@ Codex различает опечатку, другое обозначение �
 к автомобилю. Без указания города поиск сразу идёт по России. Владивосток
 исключён из подбора на всех этапах, даже если он указан в заявке.
 
-По умолчанию воркер `leasing` ищет на Авто.ру, Дроме и Авито. В существующем
+По умолчанию воркер `mail-search` ищет на Авто.ру, Дроме и Авито. В существующем
 `.env` добавьте `avito` к списку `ENABLED_PROVIDERS`, сохранив нужные источники.
-Чтобы применить изменения, выполните `docker compose up -d --build leasing frontend`.
+Чтобы применить изменения, выполните `docker compose up -d --build mail-search frontend`.
 
 Перед запуском можно выполнить `./scripts/check-parsers.sh` из корня проекта.
 Проверка использует сохранённую разметку Авито, Авто.ру и Дрома. Изменения на
@@ -114,7 +116,7 @@ Codex различает опечатку, другое обозначение �
 
 ## Уведомления о почтовых КП в Telegram
 
-Воркер `leasing-reports` публикует результаты обработки корпоративной почты в **закрытой группе
+Воркер `mail-reports` публикует результаты обработки корпоративной почты в **закрытой группе
 сотрудников**. В сообщениях есть тема заявки, параметры поиска, адреса получателей,
 включая скрытые копии, и ссылки на объявления. По ссылке можно узнать город машины.
 Перед отправкой бот проверяет тип чата через [getChat](https://core.telegram.org/bots/api#getchat).
@@ -141,8 +143,8 @@ Codex различает опечатку, другое обозначение �
 4. При работающем PostgreSQL примените миграции и обновите воркер.
 
 ```sh
-docker compose run --rm --no-deps --build api uv run --no-sync alembic upgrade head
-docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-reports
+docker compose run --rm --no-deps --build api alembic upgrade head
+docker compose up -d --build mail-search mail-inbox mail-delivery mail-reports
 ```
 
 После подтверждения отправки через SMTP или сверки с «Отправленными» бот показывает
@@ -158,7 +160,7 @@ docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-repo
 
 ### Сопровождение отправленных КП
 
-По умолчанию `MAIL_FOLLOWUPS_MODE=off`. Почтовый процесс `leasing-inbox` использует
+По умолчанию `MAIL_FOLLOWUPS_MODE=off`. Почтовый процесс `mail-inbox` использует
 ящик `MAIL_ADDRESS`, существующие IMAP, SMTP и PostgreSQL. После миграции
 `a89d86c987f1` обновите почтовые процессы командами из раздела выше.
 Перед включением задайте `MAIL_FOLLOWUPS_FROM` в формате `ГГГГ-ММ-ДД`. Это первая
@@ -171,15 +173,15 @@ docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-repo
    задания и уведомления продолжают работать по прежним правилам.
 2. Отправьте с контрольного адреса две разные заявки. Дождитесь двух КП до
    17:00. После напоминания ответьте в одной ветке и перезапустите
-   `leasing-inbox`. В 09:00 следующего рабочего дня в Telegram должна появиться
+   `mail-inbox`. В 09:00 следующего рабочего дня в Telegram должна появиться
    только заявка без ответа. Проверьте отсутствие повторных писем, PDF в напоминании
-   и дублей списка после перезапуска `leasing-reports`.
+   и дублей списка после перезапуска `mail-reports`.
 3. В группе «АСТ | Мониторинг заявок» (`TELEGRAM_REPORTS_CHAT_ID`) сводка
    включает время по Самаре и ID вида `UIDVALIDITY/UID`. Чтобы видеть вечерние
    отправки в тот же день, задайте `TELEGRAM_REPORT_TIME=18:05` и
    `TELEGRAM_REPORT_TIMEZONE=Europe/Samara`. События после среза попадут
    в следующую сводку. Для подтверждения сохраните сводку и строки журнала
-   `docker compose logs --since 48h leasing-inbox` по проверенным UID.
+   `docker compose logs --since 48h mail-inbox` по проверенным UID.
 4. Для рабочего ящика явно установите `MAIL_FOLLOWUPS_MODE=live`, очистите
    контрольный адрес и пересоздайте процессы. Режим `control` без получателя
    и `live` с непустым контрольным адресом блокируют отправку.
@@ -208,7 +210,7 @@ docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-repo
 вне почты примените действие по ID из отчёта, например для `7/123`
 
 ```sh
-docker compose exec leasing-inbox uv run --no-sync python -m app.cli.mail_followup 7 123 pause
+docker compose exec mail-inbox python -m app.cli.mail_followup 7 123 pause
 ```
 
 `pause` сдвигает срок списка звонков минимум на два календарных дня после письма.
@@ -225,8 +227,8 @@ docker compose exec leasing-inbox uv run --no-sync python -m app.cli.mail_follow
 Во время сопровождения КП действует утренний список. Этот флаг относится только
 к прежним индивидуальным задачам при отключённом сопровождении.
 Уведомления с КП, кнопка «Взять в работу» и сводки остаются. Для включения задайте
-`TELEGRAM_CALL_REMINDERS_ENABLED=true` и пересоздайте `leasing-delivery` и
-`leasing-reports`. КП, отправленные во время паузы, не создадут задач задним числом.
+`TELEGRAM_CALL_REMINDERS_ENABLED=true` и пересоздайте `mail-delivery` и
+`mail-reports`. КП, отправленные во время паузы, не создадут задач задним числом.
 
 При включённой настройке после отправки нового КП начинается отсчёт двух рабочих часов.
 Если за это время в цепочке КП нет ответа, после полной сверки входящих бот
@@ -268,7 +270,7 @@ docker compose exec leasing-inbox uv run --no-sync python -m app.cli.mail_follow
 ## Экспериментальный поиск через Codex
 
 Для эксперимента задайте в `.env` `ENABLED_PROVIDERS=codex` и пересоздайте
-контейнер `leasing`. По умолчанию остаются включены обычные провайдеры. Codex CLI
+контейнер `mail-search`. По умолчанию остаются включены обычные провайдеры. Codex CLI
 с включённым интернет-поиском ищет прямые ссылки Auto.ru и Дрома; приложение
 загружает найденные карточки через существующие адаптеры и использует в расчёте
 проверенные данные площадки. Поиск обрабатывает до 20 уникальных ссылок за запрос.
@@ -480,13 +482,13 @@ cd ~/ast
 docker compose stop leasing
 cd ../ast-leasing
 docker compose up -d --wait postgres
-docker compose run --rm --no-deps --build api uv run --no-sync alembic upgrade head
+docker compose run --rm --no-deps --build api alembic upgrade head
 docker compose up -d --build
-docker compose logs -f leasing leasing-inbox leasing-delivery leasing-reports
+docker compose logs -f mail-search mail-inbox mail-delivery mail-reports
 ```
 
-Проверьте в `.env` значения `MAIL_ADDRESS`, `MAIL_APP_PASSWORD`, `LEASING_MARKUP_MIN_RUB`,
-`LEASING_MARKUP_RATE`, `LEASING_VAT_RATE` и `BROWSER_EXECUTABLE_PATH`.
+Проверьте в `.env` значения `MAIL_ADDRESS`, `MAIL_APP_PASSWORD`, `OFFER_MARKUP_MIN_RUB`,
+`OFFER_MARKUP_RATE`, `OFFER_VAT_RATE` и `BROWSER_EXECUTABLE_PATH`.
 Файл содержит секреты, не публикуйте его. Пример настроек находится в `.env.example`. На новой установке без
 указанных выше внешних томов создайте их самостоятельно или укажите их имена в
 `AST_DOCUMENTS_VOLUME` и `AST_CODEX_AUTH_VOLUME`. При новом пустом состоянии первый запуск пропускает
@@ -566,13 +568,13 @@ IMAP `\\Sent`. Если папка не определяется автомат�
 для фотографий — `gpt-6.1-terra`; уровень рассуждений для обеих моделей — `medium`.
 В `.env` их можно изменить независимо: `CODEX_TEXT_MODEL`, `CODEX_TEXT_REASONING_EFFORT`,
 `CODEX_PHOTO_MODEL` и `CODEX_PHOTO_REASONING_EFFORT`. После изменения `.env`
-пересоздайте контейнеры `leasing` и `quote_worker`. Модели должны быть доступны
+пересоздайте контейнеры `mail-search` и `quote-worker`. Модели должны быть доступны
 учётной записи Codex.
 
 Авторизацию Codex при необходимости можно выполнить в отдельном контейнере:
 
 ```sh
-docker compose run --rm --no-deps leasing codex login --device-auth
+docker compose run --rm --no-deps mail-search codex login --device-auth
 ```
 
 Поиск Auto.ru по умолчанию использует Playwright и виртуальный экран Xvfb внутри
@@ -585,7 +587,7 @@ docker compose run --rm --no-deps leasing codex login --device-auth
 используйте `docker run --init`, чтобы Xvfb мог сообщить об успешном старте.
 В рабочем образе используется Chromium без отдельного ChromeDriver.
 
-Лимиты памяти Compose задаются через `LEASING_MEMORY_LIMIT` (по умолчанию 3 ГиБ)
+Лимиты памяти Compose задаются через `MAIL_SEARCH_MEMORY_LIMIT` (по умолчанию 3 ГиБ)
 и `QUOTE_WORKER_MEMORY_LIMIT` (6 ГиБ). Они действуют на весь контейнер. При
 увеличении числа одновременных заданий проверьте пиковое потребление памяти
 на обработке фотографий и PDF. Превышение лимита может завершить процесс.
@@ -626,7 +628,7 @@ docker compose run --rm --no-deps leasing codex login --device-auth
 ## Веб-заявки по ссылке
 
 Для локального запуска скопируйте `.env.example` в `.env`. Задайте
-`LEASING_MARKUP_MIN_RUB`, `LEASING_MARKUP_RATE`, `LEASING_VAT_RATE` и обязательный для Compose
+`OFFER_MARKUP_MIN_RUB`, `OFFER_MARKUP_RATE`, `OFFER_VAT_RATE` и обязательный для Compose
 `QUOTE_POSTGRES_PASSWORD`. Для новой базы сгенерируйте пароль командой
 `openssl rand -hex 32`. Для существующего тома PostgreSQL укажите текущие пароль,
 имя пользователя и базы. Переменные `QUOTE_POSTGRES_*` задают реквизиты при
@@ -644,7 +646,7 @@ docker compose run --rm --no-deps leasing codex login --device-auth
 веб-сценария выполните:
 
 ```sh
-docker compose up -d --build frontend quote_worker
+docker compose up -d --build frontend quote-worker
 ```
 
 Интерфейс доступен на http://127.0.0.1:8080, документация OpenAPI —
@@ -737,7 +739,7 @@ docker compose up -d --build frontend quote_worker
 адрес объявления без параметров.
 
 ```powershell
-docker compose build quote_worker
+docker compose build quote-worker
 docker compose -f docker-compose.yml -f docker-compose.avito-desktop.yml run --rm --no-deps avito_verify "https://www.avito.ru/<город>/avtomobili/<название>_<id>"
 ```
 
@@ -763,7 +765,7 @@ docker compose -f docker-compose.yml -f docker-compose.avito-desktop.yml run --r
 недоступен, используются данные парсера; явные формулировки о НДС в цене определяются
 и без Codex. При автоматическом расчёте почтового и веб-КП к цене объявления
 сначала прибавляется наценка. Если включение НДС не подтверждено, налог
-начисляется на цену с наценкой по ставке `LEASING_VAT_RATE` (по умолчанию 22%).
+начисляется на цену с наценкой по ставке `OFFER_VAT_RATE` (по умолчанию 22%).
 Для цены с подтверждённым НДС итог равен цене объявления плюс наценка.
 На первой странице PDF указаны основные характеристики и до шестнадцати
 ключевых позиций оснащения.
@@ -795,6 +797,45 @@ pending-сообщений; при нескольких процессах су�
 Воркер может выполнять повторную работу после аварийного завершения до сохранения
 результата. Наличие, цена и налоговые условия требуют проверки.
 
+### Docker
+
+Compose использует два общих Python-образа. Вариант `service` запускает API,
+приём, доставку и отчёты. Вариант `worker` добавляет Chromium, Xvfb и Codex
+для `mail-search` и `quote-worker`. Внутри обоих образов `python` и `alembic`
+уже находятся в PATH. Интерфейс собирается отдельно и раздаётся nginx.
+
+Для сборки всех вариантов по одному разу и проверки конфигурации выполните
+
+```sh
+docker compose config -q
+docker compose build api mail-search frontend
+```
+
+При первом ручном переходе **до обновления файлов** сохраните результат
+`docker compose ps --status running --services`, сделайте резервную копию БД
+и остановите запущенные старые воркеры в прежней конфигурации. После сборки
+и миграций запускайте только нужные роли. Серверный `scripts/deploy.sh`
+сопоставляет их автоматически.
+
+| Прежний сервис | Новый сервис |
+| --- | --- |
+| `leasing` с командой `app.mail.process search` | `mail-search` |
+| `leasing` с командой `app.mail.worker` | Все четыре почтовые роли |
+| `leasing-inbox` | `mail-inbox` |
+| `leasing-delivery` | `mail-delivery` |
+| `leasing-reports` | `mail-reports` |
+| `quote_worker` | `quote-worker` |
+
+Имя проекта `ast-leasing` сохраняет привязку к томам PostgreSQL, Redis,
+PDF и профилям браузеров. Не запускайте старые и новые воркеры параллельно.
+После обновления проверьте `docker compose ps -a`. Остановленные контейнеры
+старых ролей могут остаться в списке.
+
+В существующем `.env` можно заменить префикс `LEASING_` у настроек расчёта,
+таймаутов и обработки фото на `OFFER_`. Вместо `LEASING_MEMORY_LIMIT`
+используйте `MAIL_SEARCH_MEMORY_LIMIT`. Старые ключи поддерживаются,
+при одновременном указании приоритет имеют новые.
+
 ### Почтовая очередь и процессы (Т-44)
 
 В Compose работают четыре процесса. Общая очередь в PostgreSQL сохраняет
@@ -802,10 +843,10 @@ pending-сообщений; при нескольких процессах су�
 
 | Сервис | Работа |
 | --- | --- |
-| `leasing-inbox` | Сохраняет входящие и курсор IMAP в одной транзакции. Проверяет ответы и сроки звонков. |
-| `leasing` | Берёт заявки с блокировкой строк, подбирает автомобиль, формирует PDF и сохраняет ответ для SMTP. |
-| `leasing-delivery` | Сверяет поколение ящика, последовательно отправляет ответы, восстанавливает неизвестные результаты через «Отправленные». |
-| `leasing-reports` | Публикует уведомления и задачи на звонок в группе, обрабатывает кнопки. |
+| `mail-inbox` | Сохраняет входящие и курсор IMAP в одной транзакции. Проверяет ответы и сроки звонков. |
+| `mail-search` | Берёт заявки с блокировкой строк, подбирает автомобиль, формирует PDF и сохраняет ответ для SMTP. |
+| `mail-delivery` | Сверяет поколение ящика, последовательно отправляет ответы, восстанавливает неизвестные результаты через «Отправленные». |
+| `mail-reports` | Публикует уведомления и задачи на звонок в группе, обрабатывает кнопки. |
 
 `MAIL_PROCESSING_CONCURRENCY` задаёт от 1 до 10 параллельных обработчиков,
 по умолчанию 10. У каждого своя сессия БД. Лимиты браузерных профилей и
@@ -813,9 +854,9 @@ pending-сообщений; при нескольких процессах су�
 старый почтовый процесс, примените миграции и запустите все четыре сервиса.
 
 ```sh
-docker compose stop leasing
-docker compose run --rm --no-deps --build api uv run --no-sync alembic upgrade head
-docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-reports
+docker compose stop mail-search mail-inbox mail-delivery mail-reports
+docker compose run --rm --no-deps --build api alembic upgrade head
+docker compose up -d --build mail-search mail-inbox mail-delivery mail-reports
 ```
 
 Без Compose можно оставить прежний единый процесс `python -m app.mail.worker`.
@@ -845,7 +886,7 @@ docker compose up -d --build leasing leasing-inbox leasing-delivery leasing-repo
 запись после одобрения пользователя командой (пароль вводится скрыто, минимум 12 символов):
 
 ```bash
-docker compose exec api uv run --no-sync python -m app.cli.create_user user@example.com
+docker compose exec api python -m app.cli.create_user user@example.com
 ```
 
 Сессии хранятся в PostgreSQL, действуют 12 часов и удаляются при выходе. Каждый
@@ -962,10 +1003,10 @@ API запоминает число напечатанных опций по в�
 
 ### Просмотр логов Dozzle
 
-Почтовый воркер `leasing` по умолчанию пишет компактный текст: время UTC, уровень,
+Почтовый воркер `mail-search` по умолчанию пишет компактный текст: время UTC, уровень,
 сервис, модуль, `mail_uid` и сообщение. В логах видны этапы, решения по объявлениям
 и итог поиска с длительностью в секундах. Смотрите их через
-`docker compose logs -f --tail 100 leasing` или Dozzle. Для структурированного
+`docker compose logs -f --tail 100 mail-search` или Dozzle. Для структурированного
 сборщика задайте `LOG_FORMAT=json` в `.env` и пересоздайте воркер.
 Сторонние INFO/DEBUG скрыты; предупреждения и ошибки сохраняются без исходного
 текста библиотеки, который может содержать секреты. `CODEX_TIMEOUT_SECONDS=60`
@@ -1080,8 +1121,8 @@ UID и Message-ID. Оно не меняет отметки прочтения и
 После создания пользователя выдайте или отзовите роль командой:
 
 ```sh
-docker compose exec api uv run --no-sync python -m app.cli.manage_role grant user@example.com admin
-docker compose exec api uv run --no-sync python -m app.cli.manage_role revoke user@example.com admin
+docker compose exec api python -m app.cli.manage_role grant user@example.com admin
+docker compose exec api python -m app.cli.manage_role revoke user@example.com admin
 ```
 
 Администратору доступен раздел «Пользователи» (`/users`): поиск по email,
@@ -1104,7 +1145,7 @@ API раздела: `GET /api/admin/users?query=&offset=0&limit=20` (необя�
 
 ```sh
 docker compose up -d --wait postgres
-docker compose run --rm --no-deps --build api uv run --no-sync alembic upgrade head
+docker compose run --rm --no-deps --build api alembic upgrade head
 docker compose up -d
 ```
 
@@ -1120,8 +1161,8 @@ docker compose up -d
 ## Расчёт цены КП
 
 В почтовых заявках и КП по ссылке наценка равна большей из двух сумм (Т-18).
-По умолчанию это 3% от закупки (`LEASING_MARKUP_RATE=0.03`) или минимум
-300 000 ₽ (`LEASING_MARKUP_MIN_RUB=300000`). Наценка округляется до копеек
+По умолчанию это 3% от закупки (`OFFER_MARKUP_RATE=0.03`) или минимум
+300 000 ₽ (`OFFER_MARKUP_MIN_RUB=300000`). Наценка округляется до копеек
 до расчёта НДС. При закупке за 15 млн ₽ наценка составит 450 000 ₽.
 Старый параметр фиксированной наценки `LEASING_MARKUP_RUB` больше не используется.
 Цена, введённая вручную для КП по ссылке, сохраняется без пересчёта.
@@ -1131,7 +1172,7 @@ docker compose up -d
 Почтовый воркер извлекает параметры из темы и текста письма. Поле `vat_required`
 фиксирует просьбу клиента о НДС и учитывается при поиске подтверждений.
 Отсутствие отметки в объявлении само по себе допускается. Если включение НДС
-в цену не подтверждено, к цене с наценкой применяется `LEASING_VAT_RATE`.
+в цену не подтверждено, к цене с наценкой применяется `OFFER_VAT_RATE`.
 
 Источники начинают загружать карточки по мере готовности выдачи. Для HTTP
 допускается поиск по двум городам одновременно. Запросы одного браузерного
@@ -1201,22 +1242,22 @@ API: `GET /api/quotes/{id}/equipment` возвращает `equipment` и `versi
 
 ### Предел времени для почтового подбора
 
-`LEASING_SEARCH_TIMEOUT_SECONDS` задаёт общий срок классификации и подбора
+`OFFER_SEARCH_TIMEOUT_SECONDS` задаёт общий срок классификации и подбора
 в секундах (по умолчанию 1800). На время подготовки фотографий и PDF отсчёт
 приостанавливается. Если срок истёк при сравнении следующих партий, воркер
 использует самое дешёвое готовое КП. Если КП ещё нет, он сохраняет ошибку.
 Отправка SMTP в этот срок не входит.
 
 В почтовом подборе Codex проверяет до 30 фотографий одной машины. На каждое
-редактирование выделяется `LEASING_RETOUCH_TIMEOUT_SECONDS` (600 секунд).
+редактирование выделяется `OFFER_RETOUCH_TIMEOUT_SECONDS` (600 секунд).
 Если обложка не прошла проверку, воркер повторяет её обработку один раз,
 затем пробует другие подходящие ракурсы той же машины. Только после отказа
 всех обложек или ошибки формирования PDF он переходит к следующей машине.
-`LEASING_GALLERY_TIMEOUT_SECONDS` (120 секунд) действует только в режиме
+`OFFER_GALLERY_TIMEOUT_SECONDS` (120 секунд) действует только в режиме
 `hybrid`. Если в следующей партии цена после перепроверки не ниже уже готового
 КП, её галерею не обрабатываем.
 
-В режиме `LEASING_PHOTO_MODE=codex` (по умолчанию для почты) Codex сначала
+В режиме `OFFER_PHOTO_MODE=codex` (по умолчанию для почты) Codex сначала
 оценивает до 16 оригиналов одним запросом, до 30 — двумя параллельными.
 При сбое повторяет проверку малыми группами и выбирает до шести кадров. Без подходящей обложки
 ретушь не запускается. Чистые снимки сохраняются как есть. На выбранных
@@ -1224,4 +1265,4 @@ API: `GET /api/quotes/{id}/equipment` возвращает `equipment` и `versi
 обрабатывается до трёх кадров. При наличии разметки программа переносит
 изменения только в указанные области. За один запрос Codex сравнивает пары
 оригиналов и результатов, проверяя номера, рекламу, автомобиль и ракурс. Непроверенные результаты исключаются. Для возврата к обработке
-с локальными масками задайте `LEASING_PHOTO_MODE=hybrid`.
+с локальными масками задайте `OFFER_PHOTO_MODE=hybrid`.

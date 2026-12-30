@@ -6,9 +6,9 @@ from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.location import AVITO_ADDRESS_FIELD, is_excluded_location, matches_city
 from app.domain.schemas import CarListing
 from app.domain.seller_type import SELLER_TYPE_FIELD, combine_seller_types, seller_type
+from app.offers.cards.rules import listing_key
 from app.parsers.location import parse_city
 from app.providers.base import ProviderUnavailable
-from app.services.offer_cards import _listing_key
 
 type ReadAvitoListing = Callable[[str], Awaitable[CarListing]]
 
@@ -22,7 +22,7 @@ async def confirm_offer_location(
     read_avito: ReadAvitoListing | None,
 ) -> CarListing:
     """Сверяет адрес и дополняет оснащение опциями только из того же объявления Авито."""
-    key = _listing_key(listing.source_url)
+    key = listing_key(listing.source_url)
     if listing.source not in {"avito", "avtonika"} and (not key or key[0] != "avito"):
         return listing
     if not listing.source_url or not key or key[0] != "avito":

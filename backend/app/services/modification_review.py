@@ -14,7 +14,7 @@ from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.domain.vehicle_request import engine_volume
-from app.services.leasing_selection import listing_rejections
+from app.offers.selection.eligibility import listing_rejections
 
 log = logging.getLogger(__name__)
 

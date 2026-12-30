@@ -15,12 +15,12 @@ from app.domain.photo_colors import (
     photo_color_requirements,
 )
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.llm.leasing import extract_request
+from app.llm.vehicle_request import extract_request
 from app.providers.codex_search import CodexSearchProvider
-from app.services.leasing_selection import listing_rejections, offer_search_attempts
-from app.services.leasing_workflow import prepare_offer
-from app.services.marketplace_search import _marketplace_filters
+from app.services.marketplace_search import marketplace_filters
 from app.services.offer_diagnostics import OfferDiagnostics, describe_photo_color_rejection
+from app.services.offer_selection import listing_rejections, offer_search_attempts
+from app.services.offer_workflow import prepare_offer
 from app.services.photo_review import ProcessedPhotos, ReviewedPhotos, prepare_reviewed_photos
 from app.services.photo_rules import (
     PhotoReview,
@@ -103,7 +103,7 @@ async def test_finish_is_checked_after_base_color(
     client = AsyncMock()
     client.complete.return_value = json.dumps({"brand": brand, "model": model, "color": parsed})
     filters = await extract_request(f"{brand} {model}, {request_color}", client)
-    assert _marketplace_filters(filters).search_colors == [base]
+    assert marketplace_filters(filters).search_colors == [base]
     listing = CarListing(
         source="auto_ru",
         external_id="1134080536-826619fc",
@@ -252,10 +252,10 @@ async def test_matte_sample(
     review = AsyncMock(side_effect=[sample, [replace(side, view="door")] * (9 - len(sample))])
     retouch = AsyncMock(return_value=ProcessedPhotos(dict(enumerate(images)), {}, {}))
     monkeypatch.setattr(
-        "app.services.photo_review._load_photo_batch",
+        "app.services.photo_review.load_photo_batch",
         AsyncMock(return_value=images),
     )
-    monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
+    monkeypatch.setattr("app.services.photo.inspection.review_in_batches", review)
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
     filters = CarSearchFilters(color="серый матовый", interior_colors=["black"])
     car = CarListing(
@@ -322,7 +322,7 @@ async def test_gallery_continues_until_both_colors_can_be_checked(
     retouch = AsyncMock()
     monkeypatch.setattr("app.services.photo_review.proposal_photo", lambda urls, *_: urls[0].encode())
     monkeypatch.setattr("app.services.photo_review.remove_drom_watermark", lambda url, image: image)
-    monkeypatch.setattr("app.services.photo_review.review_in_batches", review)
+    monkeypatch.setattr("app.services.photo.inspection.review_in_batches", review)
     monkeypatch.setattr("app.services.photo_review.process_selected_photos", retouch)
     colors = photo_color_requirements(
         CarSearchFilters(
@@ -400,13 +400,13 @@ async def test_only_photo_confirmed_car_reaches_pdf(
         ],
     )
     render = Mock(return_value=b"offer")
-    monkeypatch.setattr("app.services.leasing_workflow.get_provider", lambda _: provider)
+    monkeypatch.setattr("app.services.offer_workflow.get_provider", lambda _: provider)
     monkeypatch.setattr(
-        "app.services.leasing_workflow.extract_request",
+        "app.services.offer_workflow.extract_request",
         AsyncMock(return_value=filters),
     )
-    monkeypatch.setattr("app.services.leasing_workflow.prepare_reviewed_photos", review)
-    monkeypatch.setattr("app.services.leasing_workflow.render_offer", render)
+    monkeypatch.setattr("app.services.offer_workflow.prepare_reviewed_photos", review)
+    monkeypatch.setattr("app.services.offer_workflow.render_offer", render)
     diagnostics = OfferDiagnostics()
     offer = await prepare_offer(
         "Mercedes-Benz чёрный на белом",

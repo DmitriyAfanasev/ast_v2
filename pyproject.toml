@@ -53,5 +53,23 @@ ignore_missing_imports = true
 check_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies", "app.mail.store"]
+module = [
+    "app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies",
+    "app.mail.store", "app.infra.mail.*", "app.mail.scenarios.*", "app.offers.*",
+]
 disallow_untyped_defs = true
+
+# CI включает TID251 только для доменных правил и чистых функций подбора.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"app.infra".msg = "Вынесите работу с инфраструктурой в адаптер."
+"app.api".msg = "Вынесите HTTP-контракт на границу приложения."
+"app.services".msg = "Передайте доменному правилу данные вместо вызова сервиса."
+"app.mail".msg = "Выделите общую модель в доменном слое."
+"app.llm".msg = "Передайте результат анализа в доменное правило."
+"fastapi".msg = "Домен не зависит от HTTP."
+"sqlalchemy".msg = "Домен не зависит от ORM."
+"dishka".msg = "Собирайте зависимости в точке входа."
+"faststream".msg = "Очередь относится к транспортному слою."
+"httpx".msg = "Вынесите HTTP-запрос в адаптер."
+"redis".msg = "Вынесите работу с Redis в адаптер."
+"playwright".msg = "Вынесите работу с браузером в адаптер."

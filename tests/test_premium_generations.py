@@ -10,6 +10,7 @@ from app.core.config import Settings
 from app.domain.generation_catalog import model_generations
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.cards.rules import rejection_reasons
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.auto_ru_catalog import AUTO_RU_MODELS
@@ -18,8 +19,9 @@ from app.providers.base import matches
 from app.providers.drom import DromProvider
 from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths, catalog_search_path
-from app.services import leasing_workflow as workflow
-from app.services.leasing_selection import offer_search_attempts, score_listing
+from app.services import offer_workflow as workflow
+from app.services.marketplace_search import marketplace_filters
+from app.services.offer_selection import offer_search_attempts, score_listing
 from pydantic import JsonValue
 
 
@@ -140,14 +142,14 @@ async def test_old_generation_from_email(monkeypatch: pytest.MonkeyPatch) -> Non
     client = AsyncMock()
     client.complete.return_value = json.dumps({"brand": "BMW", "model": "X5"})
     engine = AsyncMock(return_value=None)
-    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", engine)
     filters = await workflow._extract_filters("Подберите BMW X5 F15", Settings())
     assert filters.year_from is None and filters.generation is not None
     assert engine.await_args is not None
     assert engine.await_args.args[0].generation == filters.generation
     assert "generation" not in filters.model_dump()
-    search = workflow._marketplace_filters(filters)
+    search = marketplace_filters(filters)
     assert catalog_search_path(search, "auto_ru") == "bmw/x5/10382710"
     assert catalog_search_path(search, "drom") == "bmw/x5/generation3"
 
@@ -168,7 +170,7 @@ async def test_rav4_xa60_from_forwarded_mail(monkeypatch: pytest.MonkeyPatch, ca
             "budget_rub": 5400000,
         },
     )
-    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", AsyncMock(return_value=None))
     message = EmailSearchRequest(
         "FW: Toyota RAV4 Luxury Edition 2.0 CVT AWD XA60 БЕЛЫЙ цвет",
@@ -185,7 +187,7 @@ async def test_rav4_xa60_from_forwarded_mail(monkeypatch: pytest.MonkeyPatch, ca
     filters = await workflow._extract_filters(request, settings)
     attempts = list(offer_search_attempts(filters))
     assert all(item.city == "ЦФО" and item.body_code == "XA60" for item in attempts)
-    search = workflow._marketplace_filters(attempts[0])
+    search = marketplace_filters(attempts[0])
     assert search.model == "RAV4" and search.search_colors == ["white"]
     assert catalog_search_path(search, "auto_ru") == "toyota/rav_4/24084866"
     assert catalog_search_path(search, "drom") == "toyota/rav4/generation6"
@@ -278,7 +280,7 @@ def test_s_class_long_routes(model: str, modification: str | None, text: str) ->
         "Long",
         "W223",
     )
-    search = workflow._marketplace_filters(resolved)
+    search = marketplace_filters(resolved)
     assert auto_ru_generation_paths(search) == (
         "mercedes/s_klasse/24988866",
         "mercedes/s_klasse/22491729",
@@ -300,7 +302,7 @@ async def test_s_class_long_from_mail(monkeypatch: pytest.MonkeyPatch) -> None:
             "excluded_interior_colors": ["black"],
         }
     )
-    monkeypatch.setattr(workflow, "leasing_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", AsyncMock(return_value=None))
     filters = await workflow._extract_filters(
         "Mercedes - Benz S -Класс Long 223 > дизель, полный привод, салон не черный > новый",
@@ -416,9 +418,9 @@ def test_lc300_premium_detail() -> None:
     assert filters.model == "Land Cruiser 300" and filters.trim == "премиум"
     (car,) = parse_auto_ru_html(html, page_url=url)
     assert car.price == 14_490_000 and car.extra["equipment_display"] == "Премиум"
-    assert matches(car, workflow._marketplace_filters(filters), allow_missing=True)
+    assert matches(car, marketplace_filters(filters), allow_missing=True)
     assert score_listing(car, filters) is not None
-    assert not workflow._rejection_reasons(car, filters)
+    assert not rejection_reasons(car, filters)
     (wrong,) = parse_auto_ru_html(html.replace("Премиум", "Комфорт"), page_url=url)
     assert score_listing(wrong, filters) is None
     for attempt in offer_search_attempts(filters):

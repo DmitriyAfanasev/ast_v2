@@ -168,7 +168,7 @@ async def test_decision_queue_and_ignore(monkeypatch: pytest.MonkeyPatch) -> Non
         classifier,
     )
     search = AsyncMock(return_value=None)
-    monkeypatch.setattr(worker, "prepare_offer", search)
+    monkeypatch.setattr("app.mail.scenarios.search.prepare_offer", search)
     mailbox = Mock(spec=Mailbox)
     try:
         async with sessions() as session, sessions() as another:

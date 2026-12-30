@@ -1,1 +1,1 @@
-"""Command-line utilities for the leasing application."""
+"""Команды администрирования приложения."""

@@ -1,4 +1,4 @@
-"""IMAP and SMTP transport for leasing requests, independent of job processing."""
+"""Получение и отправка писем через IMAP и SMTP."""
 
 import imaplib
 import logging

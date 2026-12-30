@@ -13,6 +13,8 @@ from app.accounts.registration import Registration
 from app.core.config import OfferPricing, Settings, get_settings
 from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
+from app.infra.bot_delivery import BotDelivery
+from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
 from app.infra.managed_accounts import PostgresManagedAccounts
@@ -37,6 +39,9 @@ from app.quotes.user_ports import UserQuotes
 class ApplicationProvider(Provider):
     """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов."""
 
+    bot_delivery = provide(BotDelivery, scope=Scope.REQUEST)
+    channels = provide(ChannelStore, scope=Scope.REQUEST)
+    channel_mail = provide(SmtpVerificationMail, scope=Scope.REQUEST)
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)
     account_profiles = alias(source=AuthStore, provides=AccountProfiles)

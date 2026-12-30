@@ -2,12 +2,14 @@ import { useState, type FormEvent } from 'react';
 import {
   confirmEmail, login, profileSetupHash, register, requestPasswordReset, resendVerification, resetPassword,
 } from './auth';
+import { request } from './api';
 import PasswordField from './PasswordField';
 import './entry.css';
 
-type Mode = 'login' | 'register' | 'resend' | 'verify' | 'forgot' | 'reset';
+type Mode = 'bot' | 'login' | 'register' | 'resend' | 'verify' | 'forgot' | 'reset';
 
 const copy: Record<Mode, { title: string; description?: string; action: string }> = {
+  bot: { title: 'Вход через Telegram или MAX', description: 'В личном чате с ботом AST отправьте /login. Введите полученный код в течение 5 минут.', action: 'Войти' },
   login: { title: 'Вход в аккаунт', action: 'Войти' },
   register: { title: 'Создать аккаунт', description: 'Отправим ссылку для подтверждения почты и создания пароля.', action: 'Отправить письмо' },
   resend: { title: 'Новое письмо', description: 'Запросите новую ссылку на адрес, указанный при регистрации.', action: 'Отправить ссылку' },
@@ -49,7 +51,14 @@ export default function LoginSection() {
     setNotice('');
     setBusy(true);
     try {
-      if (settingPassword) {
+      if (mode === 'bot') {
+        await request('/api/auth/bot-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: String(data.get('code')).trim() }),
+        });
+        window.location.assign('/quote');
+      } else if (settingPassword) {
         if (password !== data.get('password_confirmation')) {
           setError('Пароли не совпадают');
           return;
@@ -92,7 +101,12 @@ export default function LoginSection() {
             <p className="auth-message auth-message-error" role="alert">Ссылка неполная. Запросите новую ссылку.</p>
           ) : (
             <form key={mode} onSubmit={submit}>
-              {!settingPassword && (
+              {mode === 'bot' && (
+                <label>Одноразовый код
+                  <input name="code" required autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} minLength={24} maxLength={24}/>
+                </label>
+              )}
+              {!settingPassword && mode !== 'bot' && (
                 <label className="auth-field">
                   Электронная почта
                   <input name="email" type="email" autoComplete="username" placeholder="name@example.ru" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} required disabled={busy}/>
@@ -111,6 +125,9 @@ export default function LoginSection() {
             </form>
           )}
           <div className="auth-options">
+            {mode === 'login' && (
+              <button type="button" className="auth-link" disabled={busy} onClick={() => switchMode('bot')}>Войти через Telegram или MAX</button>
+            )}
             {(mode === 'login' || mode === 'resend') && (
               <div className="auth-option-row">
                 <span>Нет аккаунта?</span>

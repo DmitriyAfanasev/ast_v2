@@ -125,7 +125,7 @@ class AuthStore:
                         Session.session_hash == session_hash(session),
                         Session.expires_at > func.now(),
                         User.active.is_(True),
-                        User.email_confirmed.is_(True),
+                        User.email_confirmed.is_(True) | (User.password_hash == "!"),
                     ),
                 )
             ).all()

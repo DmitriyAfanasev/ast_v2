@@ -102,6 +102,12 @@ class Settings(BaseSettings):
     telegram_call_reminders_enabled: bool = False
     telegram_report_time: time = time(17)
     telegram_report_timezone: str = "Europe/Samara"
+    channel_telegram_token: SecretStr = SecretStr("")
+    channel_telegram_secret: SecretStr = SecretStr("")
+    channel_max_token: SecretStr = SecretStr("")
+    channel_max_secret: SecretStr = SecretStr("")
+    channel_telegram_url: AnyHttpUrl = AnyHttpUrl("https://api.telegram.org")
+    channel_max_url: AnyHttpUrl = AnyHttpUrl("https://platform-api2.max.ru")
     auth_public_url: AnyHttpUrl | None = None
     auth_verification_daily_limit: int = Field(default=80, ge=1, le=200)
 

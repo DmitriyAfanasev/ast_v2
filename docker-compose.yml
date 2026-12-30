@@ -161,6 +161,12 @@ services:
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
+      CHANNEL_TELEGRAM_TOKEN:
+      CHANNEL_TELEGRAM_SECRET:
+      CHANNEL_MAX_TOKEN:
+      CHANNEL_MAX_SECRET:
+      CHANNEL_TELEGRAM_URL:
+      CHANNEL_MAX_URL:
       AUTH_PUBLIC_URL:
       AUTH_VERIFICATION_DAILY_LIMIT:
       MAIL_ADDRESS:

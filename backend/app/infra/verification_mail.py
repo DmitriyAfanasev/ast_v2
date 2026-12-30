@@ -31,6 +31,33 @@ class SmtpVerificationMail:
         ):
             raise VerificationUnavailable
 
+    async def send_channel_code(
+        self,
+        email: str,
+        provider: str,
+        token: str,
+        *,
+        merge: bool = False,
+    ) -> None:
+        """Подтверждает подключение бота без передачи пароля."""
+        self.ensure_available()
+        if merge:
+            await self._send(
+                email,
+                f"Объединение аккаунтов AST Leasing и {provider}",
+                f"Бот {provider} получит доступ к этому аккаунту. В него перенесутся КП "
+                "и расход лимита. Профиль почтового аккаунта сохранится, дубль отключится. "
+                "Только если оба аккаунта ваши, в течение 5 минут отправьте в свой бот команду"
+                f"\n\n/merge_confirm {token}",
+            )
+            return
+        await self._send(
+            email,
+            f"Подключение {provider} к AST Leasing",
+            f"Только если вы сами подключаете {provider}, отправьте своему боту "
+            f"в течение 5 минут команду ниже. Никому не передавайте код.\n\n/confirm {token}",
+        )
+
     async def send_verification(self, email: str, token: str) -> None:
         """Отправляет письмо подтверждения со ссылкой на 24 часа."""
         url = self._link("verify", token)

@@ -2,17 +2,23 @@
 
 import asyncio
 import os
+from pathlib import Path
 from secrets import randbits
 from uuid import uuid4
 
 import pytest
-from app.accounts.channels import Chat, answer
+from app.accounts.cabinet import Cabinet
+from app.accounts.channels import Chat
 from app.api.routers.channels import Update
+from app.core.config import Settings
 from app.infra.auth import AuthStore
+from app.infra.bot_state import BotState
 from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
+from app.infra.files import LocalFiles
 from app.infra.models import QuoteOutbox, QuoteRecord, User
 from app.infra.postgres import PostgresQuotes
+from app.infra.verification_mail import SmtpVerificationMail
 from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -27,7 +33,7 @@ def test_private_messages_only() -> None:
                 "from": {"id": 42},
                 "text": "/login",
             },
-        }
+        },
     )
     assert telegram.parse("telegram") == (Chat("telegram", 42), "7", "/login")
     assert telegram.message and telegram.message.chat
@@ -41,7 +47,7 @@ def test_private_messages_only() -> None:
                 "sender": {"user_id": 42},
                 "body": {"mid": "abc", "text": "/login"},
             },
-        }
+        },
     )
     assert other.parse("max") == (Chat("max", 42), "abc", "/login")
     assert other.message and other.message.recipient
@@ -49,7 +55,7 @@ def test_private_messages_only() -> None:
     assert other.parse("max") is None
 
 
-async def test_channel_identity_and_single_use() -> None:
+async def test_channel_identity_and_single_use(tmp_path: Path) -> None:
     """Проверяет вход без почты, конкуренцию, срок, повтор и привязку существующей почты."""
     url = os.getenv("TEST_AUTH_DATABASE_URL")
     if not url:
@@ -64,7 +70,16 @@ async def test_channel_identity_and_single_use() -> None:
         second = ChannelStore(db2)
         auth = AuthStore(db)
         quotes = PostgresQuotes(db)
-        await answer(tg, "/start", accounts, quotes)
+        cabinet = Cabinet(
+            accounts,
+            BotState(db),
+            auth,
+            quotes,
+            LocalFiles(str(tmp_path)),
+            SmtpVerificationMail(Settings()),
+        )
+        welcome = await cabinet.respond(tg, "/start")
+        assert any(b.action == "/register" for row in welcome.rows for b in row)
         assert await accounts.member(tg) is None
         registered = await asyncio.gather(accounts.register(tg), second.register(tg))
         assert sorted(registered) == [False, True]
@@ -83,7 +98,7 @@ async def test_channel_identity_and_single_use() -> None:
             async with db.begin():
                 await db.execute(
                     text(
-                        "UPDATE auth_channel_codes SET created=now()-interval '6 minutes' WHERE user_id=:uid"
+                        "UPDATE auth_channel_codes SET created=now()-interval '6 minutes' WHERE user_id=:uid",
                     ),
                     {"uid": member.id},
                 )

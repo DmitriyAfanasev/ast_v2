@@ -22,6 +22,7 @@ from app.api.routers import (
     users,
 )
 from app.infra.auth import expire_login_attempts
+from app.infra.bot_results import send_results
 from app.infra.container import ApplicationProvider
 
 
@@ -47,11 +48,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
         async with asyncio.TaskGroup() as tasks:
+            results = tasks.create_task(send_results(app.state.dishka_container))
             cleanup = tasks.create_task(expire_login_attempts(engine))
             try:
                 yield
             finally:
                 cleanup.cancel()
+                results.cancel()
     finally:
         await app.state.dishka_container.close()
 

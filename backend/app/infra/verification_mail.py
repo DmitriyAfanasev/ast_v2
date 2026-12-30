@@ -6,6 +6,7 @@ from email.message import EmailMessage
 from email.utils import make_msgid
 from typing import Literal
 
+from app.accounts.bot_views import Screen
 from app.accounts.errors import VerificationUnavailable
 from app.accounts.password_recovery import RESET_TTL_MINUTES
 from app.accounts.registration import LINK_TTL_HOURS
@@ -85,11 +86,17 @@ class SmtpVerificationMail:
         self.ensure_available()
         return f"{str(self.settings.auth_public_url).rstrip('/')}/auth?mode={mode}#token={token}"
 
+    async def send_offer(self, email: str, screen: Screen) -> None:
+        """Прикладывает готовый PDF к письму подтверждённому владельцу."""
+        self.ensure_available()
+        await self._send(email, "Коммерческое предложение AST Leasing", screen.text, screen)
+
     async def _send(
         self,
         email: str,
         subject: str,
         body: str,
+        document: Screen | None = None,
     ) -> None:
         """Формирует письмо и переводит отказ SMTP в ошибку отправки аккаунта."""
         mailbox = Mailbox.from_settings(self.settings)
@@ -99,6 +106,13 @@ class SmtpVerificationMail:
         message["Subject"] = subject
         message["Message-ID"] = make_msgid()
         message.set_content(body)
+        if document and document.pdf:
+            message.add_attachment(
+                document.pdf,
+                maintype="application",
+                subtype="pdf",
+                filename=document.filename,
+            )
         try:
             await asyncio.to_thread(mailbox.send_prepared, message)
         except (OSError, RetryableSendError) as exc:

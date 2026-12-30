@@ -8,16 +8,18 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, ValidationError
 
-from app.accounts.channels import Chat, Provider, answer
+from app.accounts.bot_views import CANCEL, Screen, Step
+from app.accounts.cabinet import Cabinet
+from app.accounts.channels import Chat, Provider
 from app.accounts.errors import VerificationUnavailable
 from app.api.dependencies import same_origin
 from app.api.routers.auth import _set_session_cookie
 from app.api.schemas.auth import VerificationAddress, VerificationResponse
 from app.core.security import COOKIE_NAME
 from app.infra.bot_delivery import BotDelivery, DeliveryFailed
+from app.infra.bot_state import BotState
 from app.infra.channels import ChannelStore
 from app.infra.verification_mail import SmtpVerificationMail
-from app.quotes.user_ports import UserQuotes
 
 router = APIRouter(prefix="/api/auth", route_class=DishkaRoute)
 
@@ -71,9 +73,23 @@ class Message(BaseModel):
     body: Content | None = None
 
 
+class Callback(BaseModel):
+    """Объединяет данные кнопки и отправителя двух платформ."""
+
+    id: str | None = None
+    callback_id: str | None = None
+    author: Peer | None = Field(default=None, alias="from")
+    user: Peer | None = None
+    message: Message | None = None
+    data: str | None = None
+    payload: str | None = None
+
+
 class Update(BaseModel):
     """Отбрасывает группы, ботов и события без отправителя."""
 
+    callback_query: Callback | None = None
+    callback: Callback | None = None
     update_id: int | None = None
     update_type: str | None = None
     message: Message | None = None
@@ -83,6 +99,35 @@ class Update(BaseModel):
     def parse(self, provider: Provider) -> tuple[Chat, str, str] | None:
         """Возвращает только личную команду и устойчивый ключ доставки."""
         m = self.message
+        if provider == "telegram" and self.callback_query:
+            cb = self.callback_query
+            if (
+                cb.id
+                and cb.author
+                and cb.author.id
+                and not cb.author.is_bot
+                and cb.message
+                and cb.message.chat
+                and cb.message.chat.type == "private"
+                and cb.message.chat.id == cb.author.id
+                and cb.data
+            ):
+                return Chat(provider, cb.author.id), "cb:" + cb.id, cb.data
+            return None
+        if provider == "max" and self.update_type == "message_callback" and self.callback:
+            cb = self.callback
+            if (
+                cb.callback_id
+                and cb.user
+                and cb.user.user_id
+                and not cb.user.is_bot
+                and m
+                and m.recipient
+                and m.recipient.chat_type == "dialog"
+                and cb.payload
+            ):
+                return Chat(provider, cb.user.user_id), "cb:" + cb.callback_id, cb.payload
+            return None
         if provider == "telegram":
             if (
                 m
@@ -124,21 +169,32 @@ async def send_code(
     message: str,
     accounts: ChannelStore,
     mail: SmtpVerificationMail,
-) -> str:
+    state: BotState,
+) -> Screen:
     """Отправляет код, не раскрывая наличие адреса в системе."""
     try:
         command, _, value = message.partition(" ")
         merge = command == "/merge"
         address = VerificationAddress(email=value.strip()).email
     except ValidationError:
-        return "Укажите адрес после /email."
+        return Screen("Проверьте адрес электронной почты и повторите подключение.")
     try:
         mail.ensure_available()
         if token := await accounts.email(chat, address, merge=merge):
             await mail.send_channel_code(address, chat.provider, token, merge=merge)
     except VerificationUnavailable:
-        return "Почта временно недоступна."
-    return "Если адрес доступен для привязки, отправьте команду из письма в течение 5 минут."
+        return Screen("Почта временно недоступна.")
+    member = await accounts.member(chat)
+    await state.wait(
+        chat,
+        member.id if member else None,
+        Step("/merge_confirm" if merge else "/confirm"),
+    )
+    return Screen(
+        "Если адрес доступен, на него придёт письмо. Вставьте код или команду "
+        "из письма в этот чат в течение 5 минут.",
+        CANCEL,
+    )
 
 
 @router.post("/bots/{provider}", status_code=status.HTTP_204_NO_CONTENT)
@@ -148,7 +204,8 @@ async def webhook(
     body: Update,
     accounts: FromDishka[ChannelStore],
     mail: FromDishka[SmtpVerificationMail],
-    quotes: FromDishka[UserQuotes],
+    cabinet: FromDishka[Cabinet],
+    state: FromDishka[BotState],
     delivery: FromDishka[BotDelivery],
 ) -> None:
     """Проверяет секрет до обработки и подавляет дубли обновлений."""
@@ -162,15 +219,23 @@ async def webhook(
     chat, event, message = parsed
     if not await accounts.accept(provider, event):
         return
+    if event.startswith("cb:"):
+        await asyncio.to_thread(delivery.ack, chat, event[3:])
+    message = message.strip()
+    if not message.startswith("/"):
+        member = await accounts.member(chat)
+        command = await state.email_input(chat, member.id if member else None)
+        if command:
+            message = f"{command} {message}"
     if message.startswith("/merge_confirm "):
         if await accounts.merge(chat, message.partition(" ")[2].strip()):
-            reply = "Чат и история КП перенесены в почтовый аккаунт. Войдите заново."
+            reply = Screen("Чат и история КП перенесены в почтовый аккаунт.")
         else:
-            reply = "Перенос невозможен. Проверьте код и привязки."
+            reply = Screen("Перенос невозможен. Проверьте код и привязки.")
     elif message.startswith(("/email ", "/merge ")):
-        reply = await send_code(chat, message, accounts, mail)
+        reply = await send_code(chat, message, accounts, mail, state)
     else:
-        reply = await answer(chat, message, accounts, quotes)
+        reply = await cabinet.respond(chat, message)
     try:
         await asyncio.to_thread(delivery.send, chat, reply)
     except DeliveryFailed:

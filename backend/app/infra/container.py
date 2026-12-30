@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.accounts.cabinet import Cabinet, Dialog, Mail
+from app.accounts.channels import Accounts
 from app.accounts.management import ManagedAccounts
 from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
@@ -14,6 +16,7 @@ from app.core.config import OfferPricing, Settings, get_settings
 from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
 from app.infra.bot_delivery import BotDelivery
+from app.infra.bot_state import BotState
 from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
@@ -39,6 +42,11 @@ from app.quotes.user_ports import UserQuotes
 class ApplicationProvider(Provider):
     """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов."""
 
+    bot_state = provide(BotState, scope=Scope.REQUEST)
+    cabinet = provide(Cabinet, scope=Scope.REQUEST)
+    dialog = alias(source=BotState, provides=Dialog)
+    bot_accounts = alias(source=ChannelStore, provides=Accounts)
+    bot_mail = alias(source=SmtpVerificationMail, provides=Mail)
     bot_delivery = provide(BotDelivery, scope=Scope.REQUEST)
     channels = provide(ChannelStore, scope=Scope.REQUEST)
     channel_mail = provide(SmtpVerificationMail, scope=Scope.REQUEST)
@@ -134,7 +142,10 @@ class ApplicationProvider(Provider):
     def mail_history(self, session: AsyncSession, settings: Settings) -> MailHistory:
         """Создаёт адаптер чтения истории настроенного почтового ящика."""
         return PostgresMailHistory(
-            session, settings.mail_address, settings.followups, settings.work_hours,
+            session,
+            settings.mail_address,
+            settings.followups,
+            settings.work_hours,
         )
 
     @provide(scope=Scope.APP)

@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.errors import EntityNotFound, StateConflict
-from app.domain.seller_exclusions import SellerExclusion, seller_key
+from app.domain.seller_exclusions import SellerExclusion, SellerMatchType, seller_key
 from app.infra.models.seller_exclusion import SellerExclusionRow
 
 
@@ -24,7 +24,9 @@ class PostgresSellerExclusions:
             rows = await session.scalars(
                 select(SellerExclusionRow).order_by(SellerExclusionRow.normalized_name),
             )
-            return [SellerExclusion(row.id, row.name) for row in rows]
+            return [
+                SellerExclusion(row.id, row.name, SellerMatchType(row.match_type)) for row in rows
+            ]
 
     async def save(self, entry: SellerExclusion, *, create: bool) -> None:
         """Атомарно записывает название, сохраняя уникальность ключа."""
@@ -37,13 +39,18 @@ class PostgresSellerExclusions:
                             id=entry.id,
                             name=entry.name,
                             normalized_name=key,
+                            match_type=entry.match_type.value,
                         ),
                     )
                 else:
                     found = await session.scalar(
                         update(SellerExclusionRow)
                         .where(SellerExclusionRow.id == entry.id)
-                        .values(name=entry.name, normalized_name=key)
+                        .values(
+                            name=entry.name,
+                            normalized_name=key,
+                            match_type=entry.match_type.value,
+                        )
                         .returning(SellerExclusionRow.id),
                     )
                     if found is None:

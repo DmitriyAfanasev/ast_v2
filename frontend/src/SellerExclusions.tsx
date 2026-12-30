@@ -3,7 +3,12 @@ import { ApiError, request } from './api';
 import Icon from './WorkspaceIcon';
 import './seller-exclusions.css';
 
-type Seller = { id: string; name: string };
+const matchLabels = {
+  exact: 'Точное совпадение',
+  word_prefix: 'Начинается с целого слова',
+};
+type MatchType = keyof typeof matchLabels;
+type Seller = { id: string; name: string; match_type: MatchType };
 const endpoint = '/api/mail/seller-exclusions';
 
 function errorMessage(error: unknown) {
@@ -16,6 +21,7 @@ export default function SellerExclusions() {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
+  const [matchType, setMatchType] = useState<MatchType>('exact');
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -30,6 +36,13 @@ export default function SellerExclusions() {
     return () => controller.abort();
   }, [revision]);
 
+  function resetForm() {
+    setName('');
+    setMatchType('exact');
+    setEditing(null);
+    setError('');
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !name.trim()) return;
@@ -38,11 +51,11 @@ export default function SellerExclusions() {
       const seller = await request<Seller>(editing ? `${endpoint}/${editing}` : endpoint, {
         method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim() }),
+        body: JSON.stringify({ name: name.trim(), match_type: matchType }),
       });
       setSellers(current => [...(current ?? []).filter(item => item.id !== seller.id), seller]
         .sort((a, b) => a.name.localeCompare(b.name, 'ru')));
-      setName(''); setEditing(null); setQuery('');
+      resetForm(); setQuery('');
     } catch (value) { setError(errorMessage(value)); }
     finally { setBusy(false); }
   }
@@ -53,7 +66,7 @@ export default function SellerExclusions() {
     try {
       await request<void>(`${endpoint}/${seller.id}`, { method: 'DELETE' });
       setSellers(current => current?.filter(item => item.id !== seller.id) ?? []);
-      if (editing === seller.id) { setEditing(null); setName(''); }
+      if (editing === seller.id) resetForm();
     } catch (value) { setError(errorMessage(value)); }
     finally { setBusy(false); }
   }
@@ -64,6 +77,7 @@ export default function SellerExclusions() {
   function edit(seller: Seller) {
     setEditing(seller.id);
     setName(seller.name);
+    setMatchType(seller.match_type);
     setError('');
     inputRef.current?.focus();
   }
@@ -80,17 +94,28 @@ export default function SellerExclusions() {
       ? <button className="button light" type="button" onClick={() => setRevision(value => value + 1)}>Повторить загрузку</button>
       : <p role="status">Загружаем список…</p>) : <>
       <form className="work-panel" onSubmit={save}>
-        <label htmlFor="seller-name">{editing ? 'Изменить название продавца' : 'Название продавца'}</label>
         <div className="seller-form-controls">
-          <input ref={inputRef} id="seller-name" value={name} onChange={event => setName(event.target.value)}
-            placeholder="Как в объявлении" aria-describedby="seller-help" maxLength={200} required disabled={busy}/>
+          <div className="seller-name-field">
+            <label htmlFor="seller-name">{editing ? 'Изменить название продавца' : 'Название продавца'}</label>
+            <input ref={inputRef} id="seller-name" value={name} onChange={event => setName(event.target.value)}
+              placeholder="Как в объявлении" aria-describedby="seller-help" maxLength={200} required disabled={busy}/>
+          </div>
+          <div className="seller-match-field">
+            <label htmlFor="seller-match">Тип совпадения</label>
+            <select id="seller-match" value={matchType} disabled={busy} aria-describedby="seller-help"
+              onChange={event => setMatchType(event.target.value as MatchType)}>
+              {Object.entries(matchLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
           <button type="submit" className="button orange" disabled={busy || !name.trim()}>
             <Icon name={editing ? 'check' : 'plus'}/>{editing ? 'Сохранить' : 'Добавить'}
           </button>
           {editing && <button className="button light" type="button" disabled={busy}
-            onClick={() => { setEditing(null); setName(''); setError(''); }}>Отмена</button>}
+            onClick={resetForm}>Отмена</button>}
         </div>
-        <p id="seller-help">Название должно совпадать целиком. Регистр букв не важен.</p>
+        <p id="seller-help" aria-live="polite">{matchType === 'exact'
+          ? 'Название должно совпадать целиком. Регистр букв не важен.'
+          : 'Например, «Атлас» исключит «Атлас», «Атлас Сочи» и «Атлас-Авто». «Атласный» и «АвтоАтлас» останутся в подборе.'}</p>
       </form>
       <div className="history-heading">
         <h2>Список исключений <span>{sellers.length}</span></h2>
@@ -108,7 +133,7 @@ export default function SellerExclusions() {
             : <p>Введите название продавца выше, чтобы исключить его объявления из подбора.</p>}
         </div> : <ul>
           {filtered.map(seller => <li key={seller.id} className={editing === seller.id ? 'is-editing' : undefined}>
-            <span><Icon name="store"/>{seller.name}</span>
+            <span><Icon name="store"/><span>{seller.name}<small>{matchLabels[seller.match_type]}</small></span></span>
             <div className="seller-actions">
               <button type="button" disabled={busy} onClick={() => edit(seller)} aria-label={`Изменить ${seller.name}`}>
                 <Icon name="edit"/>Изменить

@@ -206,8 +206,8 @@ async def test_mobile_workspace_navigation_and_seller_search() -> None:
             "needs_attention": 0,
         },
         "/api/mail/seller-exclusions": [
-            {"id": "north", "name": "Автоцентр Север"},
-            {"id": "south", "name": "Автоцентр Юг"},
+            {"id": "north", "name": "Автоцентр Север", "match_type": "word_prefix"},
+            {"id": "south", "name": "Автоцентр Юг", "match_type": "exact"},
         ],
     }
 
@@ -250,7 +250,11 @@ async def test_mobile_workspace_navigation_and_seller_search() -> None:
             name = page.get_by_label("Изменить название продавца")
             await expect(name).to_be_focused()
             await expect(name).to_have_value("Автоцентр Север")
+            mode = page.get_by_label("Тип совпадения")
+            await expect(mode).to_have_value("word_prefix")
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.get_by_role("button", name="Отмена").click()
+            await expect(mode).to_have_value("exact")
         finally:
             await browser.close()
 

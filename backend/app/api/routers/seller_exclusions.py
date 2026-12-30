@@ -8,7 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.dependencies import require_admin, same_origin
 from app.domain.errors import EntityNotFound, InvalidInput, StateConflict
-from app.domain.seller_exclusions import SELLER_NAME_LIMIT, SellerExclusion, SellerExclusions
+from app.domain.seller_exclusions import (
+    SELLER_NAME_LIMIT,
+    SellerExclusion,
+    SellerExclusions,
+    SellerMatchType,
+)
 
 router = APIRouter(
     prefix="/api/mail/seller-exclusions",
@@ -19,18 +24,20 @@ router = APIRouter(
 
 
 class SellerExclusionInput(BaseModel):
-    """Принимает публичное название продавца."""
+    """Принимает название и по умолчанию сохраняет точное совпадение."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=SELLER_NAME_LIMIT)
+    match_type: SellerMatchType = SellerMatchType.EXACT
 
 
 class SellerExclusionResponse(BaseModel):
-    """Возвращает идентификатор и название исключённого продавца."""
+    """Возвращает название продавца и способ его сравнения."""
 
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     name: str
+    match_type: SellerMatchType
 
 
 @router.get("")
@@ -52,10 +59,10 @@ async def _save_seller(
 ) -> SellerExclusionResponse:
     """Сохраняет запись и переводит ожидаемые отказы в HTTP-ответы."""
     try:
-        entry = SellerExclusion(entry_id, body.name)
+        entry = SellerExclusion(entry_id, body.name, body.match_type)
         await exclusions.save(entry, create=create)
     except InvalidInput as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except EntityNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except StateConflict as exc:
@@ -78,7 +85,7 @@ async def update_seller(
     body: SellerExclusionInput,
     exclusions: FromDishka[SellerExclusions],
 ) -> SellerExclusionResponse:
-    """Заменяет название существующей записи."""
+    """Заменяет название и способ сравнения существующей записи."""
     return await _save_seller(exclusions, entry_id, body, create=False)
 
 

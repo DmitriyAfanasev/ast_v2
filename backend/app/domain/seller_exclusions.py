@@ -2,6 +2,7 @@
 
 import unicodedata
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
@@ -10,6 +11,13 @@ from app.domain.schemas import CarListing
 
 SELLER_NAME_FIELD = "seller_organization"
 SELLER_NAME_LIMIT = 200
+
+
+class SellerMatchType(StrEnum):
+    """Определяет допустимое продолжение названия продавца."""
+
+    EXACT = "exact"
+    WORD_PREFIX = "word_prefix"
 
 
 def seller_key(name: str) -> str:
@@ -24,6 +32,7 @@ class SellerExclusion:
 
     id: UUID
     name: str
+    match_type: SellerMatchType = SellerMatchType.EXACT
 
     def __post_init__(self) -> None:
         """Проверяет длину названия и нормализует пробелы."""
@@ -49,7 +58,35 @@ class SellerExclusions(Protocol):
         ...
 
 
-def is_excluded_seller(listing: CarListing, excluded_sellers: frozenset[str]) -> bool:
-    """Проверяет только название продавца, извлечённое из карточки."""
-    name = listing.extra.get(SELLER_NAME_FIELD)
-    return isinstance(name, str) and seller_key(name) in excluded_sellers
+@dataclass(frozen=True)
+class SellerRules:
+    """Хранит нормализованные исключения на время обработки одной заявки."""
+
+    exact: frozenset[str] = frozenset()
+    word_prefixes: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_entries(cls, entries: list[SellerExclusion]) -> "SellerRules":
+        """Разделяет правила один раз перед проверкой объявлений."""
+        exact: set[str] = set()
+        prefixes: set[str] = set()
+        for entry in entries:
+            target = prefixes if entry.match_type == SellerMatchType.WORD_PREFIX else exact
+            target.add(seller_key(entry.name))
+        return cls(frozenset(exact), frozenset(prefixes))
+
+    def match(self, listing: CarListing) -> SellerMatchType | None:
+        """Сверяет только имя продавца, разрешая продолжение после границы слова."""
+        name = listing.extra.get(SELLER_NAME_FIELD)
+        if not isinstance(name, str):
+            return None
+        key = seller_key(name)
+        if key in self.exact:
+            return SellerMatchType.EXACT
+        for prefix in self.word_prefixes:
+            if not key.startswith(prefix):
+                continue
+            following = key[len(prefix) : len(prefix) + 1]
+            if not following.isalnum() and following != "_":
+                return SellerMatchType.WORD_PREFIX
+        return None

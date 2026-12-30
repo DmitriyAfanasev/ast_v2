@@ -26,7 +26,7 @@ from app.core.logging import configure_logging, log_context
 from app.documents.pdf import combine_offers
 from app.domain.errors import InvalidInput, StateConflict
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import SellerExclusions, seller_key
+from app.domain.seller_exclusions import SellerExclusions, SellerRules
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
 from app.infra.followup_mailbox import ImapFollowupMailbox
@@ -506,7 +506,7 @@ async def _search_vehicle(
     claim: ClaimedMail,
     processing: MailProcessing,
     filters: CarSearchFilters,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     totals: OfferDiagnostics,
     deadline: float,
     *,
@@ -590,7 +590,7 @@ async def _prepare_choice(
     store: MailStore,
     claim: ClaimedMail,
     processing: MailProcessing,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     url: str,
 ) -> PreparedOffer:
     """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
@@ -618,7 +618,7 @@ async def _prepare_preview(
     store: MailStore,
     claim: ClaimedMail,
     processing: MailProcessing,
-    excluded_sellers: frozenset[str],
+    excluded_sellers: SellerRules,
     batch: OfferBatch,
 ) -> None:
     """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа."""
@@ -677,12 +677,9 @@ async def process_message(
                     await _queue_offers(store, mailbox, claim, confirmed)
                     return
                 excluded_sellers = (
-                    frozenset(
-                        seller_key(entry.name)
-                        for entry in await processing.seller_exclusions.list()
-                    )
+                    SellerRules.from_entries(await processing.seller_exclusions.list())
                     if processing.seller_exclusions is not None
-                    else frozenset()
+                    else SellerRules()
                 )
                 if claim.batch:
                     await _prepare_preview(store, claim, processing, excluded_sellers, claim.batch)

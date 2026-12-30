@@ -70,10 +70,15 @@ async def test_admin_manages_sellers(
         assert created.status_code == status.HTTP_201_CREATED
         entry = created.json()
         assert entry["name"] == "Тест Авто"
+        assert entry["match_type"] == "exact"
         assert (await client.get(URL)).json() == [entry]
         item_url = f"{URL}/{entry['id']}"
-        updated = await client.put(item_url, json={"name": "Другой салон"})
-        assert updated.json() == {"id": entry["id"], "name": "Другой салон"}
+        invalid = await client.put(item_url, json={"name": "Атлас", "match_type": "regex"})
+        assert invalid.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        rule = {"name": "Атлас", "match_type": "word_prefix"}
+        updated = await client.put(item_url, json=rule)
+        assert updated.json() == {"id": entry["id"], **rule}
+        assert (await client.get(URL)).json() == [updated.json()]
         assert (await client.delete(item_url)).status_code == status.HTTP_204_NO_CONTENT
         assert (await client.get(URL)).json() == []
         assert (await client.delete(item_url)).status_code == status.HTTP_404_NOT_FOUND

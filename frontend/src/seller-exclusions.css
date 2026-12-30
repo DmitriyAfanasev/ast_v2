@@ -1,9 +1,11 @@
 
 .seller-exclusions form { padding: clamp(20px, 2.5vw, 30px); margin-bottom: 36px; }
 .seller-exclusions form label { display: block; margin-bottom: 9px; font-size: 15px; font-weight: 750; }
-.seller-form-controls { display: flex; gap: 12px; }
-.seller-form-controls input { flex: 1; }
-.seller-form-controls button { min-width: 150px; }
+.seller-form-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.seller-name-field { flex: 1 1 220px; min-width: 0; }
+.seller-match-field { flex: 0 1 280px; min-width: 0; }
+.seller-match-field select { font-size: 14px; }
+.seller-form-controls button { min-width: 130px; height: 48px; }
 #seller-help { margin: 10px 0 0; color: var(--work-muted); font-size: 13px; }
 .seller-exclusions h2 span {
   display: inline-block;
@@ -31,6 +33,7 @@
 .seller-exclusions li.is-editing { background: var(--work-tint); }
 .seller-exclusions li > span { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 700; }
 .seller-exclusions li > span svg { color: #687889; }
+.seller-exclusions li small { display: block; margin-top: 4px; color: var(--work-muted); font-weight: 500; }
 .seller-actions button {
   background: transparent;
   border: none;
@@ -49,7 +52,8 @@
   .seller-exclusions .history-heading, .seller-exclusions li { flex-direction: column; align-items: stretch; }
   .seller-search { width: 100%; }
   .seller-form-controls { flex-wrap: wrap; gap: 10px; }
-  .seller-form-controls input { flex: 1 0 100%; }
+  .seller-name-field, .seller-match-field { flex: 1 0 100%; }
+  .seller-match-field select { padding-inline: 6px; font-size: 13px; }
   .seller-form-controls .button { min-width: 0; padding-inline: 10px; flex: 1; }
   .seller-exclusions li { padding: 18px 16px 10px; gap: 6px; }
   .seller-actions { justify-content: space-between; gap: 4px; }

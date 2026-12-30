@@ -1,6 +1,6 @@
 """Ежедневные события сопровождения в существующем чате мониторинга."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time
 from html import escape
@@ -34,6 +34,30 @@ class OfferEvents:
     events: list[ReportEvent]
 
 
+_SECTIONS = {
+    "Ошибка": "🔴 Ошибки",
+    "Запрошена замена": "🟠 Запрошена замена",
+    "Открыта без решения": "🟡 Без решения",
+    "Получен ответ": "🟢 Ответы без запроса замены",
+    "Напоминание отправлено": "🔵 Отправлено напоминание",
+    "КП отправлено": "⚪ КП отправлено",
+}
+
+
+def _status(group: OfferEvents) -> str:
+    """Выбирает один раздел по последнему результату, сохраняя события в истории заявки."""
+    outcomes = {"Ошибка", "Запрошена замена", "Получен ответ"}
+    result = max(
+        (event for event in group.events if event.label in outcomes),
+        key=lambda event: (event.at, event.label == "Запрошена замена"),
+        default=None,
+    )
+    if result:
+        return result.label
+    labels = {event.label for event in group.events}
+    return next(label for label in _SECTIONS if label in labels)
+
+
 def _vehicle(summary: str | None, offer: str | None) -> str:
     """Показывает запрошенные модели и предложенную версию без темы и текста письма."""
     requested = ", ".join(dict.fromkeys(item["vehicle"] for item in saved_searches(summary)))
@@ -48,8 +72,8 @@ def _vehicle(summary: str | None, offer: str | None) -> str:
 
 def _block(group: OfferEvents) -> str:
     """Оставляет номер заявки и ссылку на сообщение с КП рядом с автомобилем."""
-    link = f' · <a href="{group.link}">Открыть КП</a>' if group.link else ""
-    lines = [f"<h3>{escape(group.vehicle)}</h3>", f"<p>Заявка #{group.key}{link}</p>"]
+    link = f' · <a href="{escape(group.link)}">Открыть КП</a>' if group.link else ""
+    lines = [f"<p><b>{escape(group.vehicle)}</b></p>", f"<p>Заявка #{group.key}{link}</p>"]
     paired = {
         "Открыта без решения": "КП отправлено",
         "Запрошена замена": "Получен ответ",
@@ -59,9 +83,10 @@ def _block(group: OfferEvents) -> str:
         if (event.at, paired.get(event.label)) in labels:
             continue
         stamp = event.at.astimezone(SAMARA).strftime("%d.%m %H:%M")
+        if event.label == "Открыта без решения":
+            lines.append(f"<p>Открыта с {stamp}</p>")
+            continue
         detail = f" · {escape(event.detail[:140])}" if event.detail else ""
-        if event.label == "КП отправлено" and (event.at, "Открыта без решения") in labels:
-            detail = " · заявка открыта без решения"
         if event.label == "Получен ответ" and (event.at, "Запрошена замена") in labels:
             detail = " · запрошена замена"
         lines.append(f"<p>{stamp} · {event.label}{detail}</p>")
@@ -69,25 +94,33 @@ def _block(group: OfferEvents) -> str:
 
 
 def _pages(groups: list[OfferEvents], now: datetime) -> list[str]:
-    """Делит сводку только между заявками, итоги указывает один раз."""
+    """Считает события отдельно от заявок и повторяет заголовок раздела при переносе."""
     counts = Counter(event.label for group in groups for event in group.events)
     title = f"<h2>Сопровождение КП · {now.astimezone(SAMARA):%d.%m.%Y} · Самара</h2>"
     page = (
         title
         + f'<p>КП отправлено — <b>{counts["КП отправлено"]}</b> · '
-        f'Открыто без решения — <b>{counts["Открыта без решения"]}</b></p>'
-        f'<p>Напоминания — <b>{counts["Напоминание отправлено"]}</b></p>'
+        f'Напоминания — <b>{counts["Напоминание отправлено"]}</b></p>'
         f'<p>Ответы — <b>{counts["Получен ответ"]}</b> · '
-        f'Запросы замены — <b>{counts["Запрошена замена"]}</b> · '
+        f'Запросы замены — <b>{counts["Запрошена замена"]}</b></p>'
+        f'<p>Открыто без решения — <b>{counts["Открыта без решения"]}</b> · '
         f'Ошибки — <b>{counts["Ошибка"]}</b></p>'
     )
-    pages = []
+    sections: dict[str, list[OfferEvents]] = defaultdict(list)
     for group in sorted(groups, key=lambda g: max(e.at for e in g.events), reverse=True):
-        block = _block(group)
-        if len((page + block).encode("utf-16-le")) > 8000:
-            pages.append(page)
-            page = title
-        page += block
+        sections[_status(group)].append(group)
+    pages = []
+    for status, label in _SECTIONS.items():
+        section = sections.get(status, [])
+        heading = f"<h3>{label} · {len(section)}</h3>"
+        for index, group in enumerate(section):
+            block = _block(group)
+            prefix = "" if index else heading
+            if len((page + prefix + block).encode("utf-16-le")) > 8000:
+                pages.append(page)
+                page = title
+                prefix = heading
+            page += prefix + block
     return [*pages, page]
 
 
@@ -116,7 +149,7 @@ def _events(
         and not feedback.response_id
         and feedback.stop_reason in (None, "review", "mismatch")
     ):
-        events.append(ReportEvent(sent, "Открыта без решения", "с отправки КП"))
+        events.append(ReportEvent(sent, "Открыта без решения"))
     if feedback.error_at and start <= feedback.error_at < now:
         events.append(ReportEvent(feedback.error_at, "Ошибка", feedback.followup_error or ""))
     if feedback.stopped_at and start <= feedback.stopped_at < now:

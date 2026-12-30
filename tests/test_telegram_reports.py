@@ -19,6 +19,7 @@ from app.infra.database import create_engine
 from app.infra.models import MailFeedback, MailMessage, MailPendingOutgoing, TelegramOutbox
 from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
 from app.mail.feedback import send_feedback
+from app.mail.followup_report import OfferEvents, ReportEvent, _pages
 from app.mail.models import RESEND_UNCONFIRMED
 from app.mail.reports import ReportRow, daily_report, notification
 from app.mail.store import MailStore
@@ -103,6 +104,52 @@ async def test_bot_blocks_non_group_destinations(kind: str | None) -> None:
         for attachment in (None, PDF):
             with pytest.raises(TelegramUnavailable):
                 await bot.send("@test_team", "Заявка", pdf=attachment)
+
+
+def test_followup_sections_keep_each_offer_once() -> None:
+    """Замена входит в ответы, а заявка видна только в одном разделе с полной историей."""
+    earlier = NOW - timedelta(hours=1)
+    sent = ReportEvent(earlier, "КП отправлено")
+    open_offer = ReportEvent(earlier, "Открыта без решения")
+    reminder = ReportEvent(NOW, "Напоминание отправлено")
+    answer = ReportEvent(NOW, "Получен ответ")
+    replacement = ReportEvent(NOW, "Запрошена замена")
+    error = ReportEvent(NOW, "Ошибка", "Проверить адрес")
+    groups = [
+        OfferEvents("7/1", "BMW X3", None, [sent, answer]),
+        OfferEvents("7/2", "Camry", URL, [sent, answer, replacement]),
+        OfferEvents("7/3", "RAV4", None, [open_offer, reminder]),
+        OfferEvents("7/4", "X5", None, [open_offer, error]),
+    ]
+    (page,) = _pages(groups, NOW)
+    assert "Ответы — <b>2</b>" in page and "Запросы замены — <b>1</b>" in page
+    assert page.count("Заявка #") == 4 and page.count("КП отправлено</p>") == 2
+    assert page.index("🔴") < page.index("#7/4") < page.index("🟠") < page.index("#7/2")
+    assert page.index("#7/2") < page.index("🟡") < page.index("#7/3") < page.index("🟢")
+    assert page.index("🟢") < page.index("#7/1") and "🔵" not in page
+    assert "Проверить адрес" in page and "Напоминание отправлено" in page
+    assert "a=1&amp;b=2" in page
+
+
+def test_followup_sections_continue_without_split_offers() -> None:
+    """Перенос сохраняет заголовок раздела, ссылку и время на странице самой заявки."""
+    groups = [
+        OfferEvents(
+            f"7/{uid}",
+            "BMW X3",
+            f"https://t.me/team/1/{uid}",
+            [ReportEvent(NOW, "Напоминание отправлено")],
+        )
+        for uid in range(60)
+    ]
+    pages = _pages(groups, NOW)
+    assert len(pages) > 1
+    assert "".join(pages).count("Напоминания — <b>60</b>") == 1
+    for page in pages:
+        assert len(page.encode("utf-16-le")) <= 8000 and "🔵" in page
+        assert page.count("Заявка #") == page.count("17:00 · Напоминание отправлено") > 0
+    for group in groups:
+        assert sum(f'href="{group.link}"' in page for page in pages) == 1
 
 
 def test_report_preserves_rows_and_escapes_untrusted_text() -> None:

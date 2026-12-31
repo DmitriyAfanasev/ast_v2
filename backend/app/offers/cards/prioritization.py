@@ -9,7 +9,7 @@ from app.domain.location import matches_listing_city
 from app.domain.markup import Markup
 from app.domain.offer_calculation import VatStatus, exceeds_offer_limit
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import SellerRules
+from app.domain.seller_exclusions import NO_SELLER_EXCLUSIONS, SellerRules
 from app.domain.vehicle_request import matches_model_year
 from app.offers.cards.rules import (
     MAX_DETAIL_CANDIDATES,
@@ -29,7 +29,6 @@ from app.offers.selection.pricing import final_price
 from app.offers.selection.ranking import score_listing
 from app.offers.selection.vat import listing_vat
 
-_NO_EXCLUSIONS = SellerRules()
 _DEFAULT_MARKUP = Markup()
 log = logging.getLogger("app.services.offer_cards")
 
@@ -89,7 +88,7 @@ def prioritize_details(
     results: dict[str, SearchResult],
     filters: CarSearchFilters,
     diagnostics: OfferDiagnostics,
-    excluded_sellers: SellerRules = _NO_EXCLUSIONS,
+    excluded_sellers: SellerRules = NO_SELLER_EXCLUSIONS,
     *,
     vat: Decimal = Decimal(0),
     markup: Markup = _DEFAULT_MARKUP,

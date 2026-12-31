@@ -128,3 +128,6 @@ class SellerRules:
             if not following.isalnum() and following != "_":
                 return SellerMatchType.WORD_PREFIX
         return None
+
+
+NO_SELLER_EXCLUSIONS = SellerRules()

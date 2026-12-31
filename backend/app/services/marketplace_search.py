@@ -2,7 +2,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 
 import httpx
 
@@ -386,6 +386,19 @@ async def search_marketplaces(
     return successful
 
 
+def _causes(error: BaseException) -> Iterator[BaseException]:
+    """Обходит до пяти уровней причин, включая ошибку повторной попытки.
+
+    :param error: Последний отказ поиска.
+    :yields: Исключения от внешней обёртки до первопричины.
+    """
+    for _ in range(5):
+        yield error
+        if error.__cause__ is None:
+            return
+        error = error.__cause__
+
+
 def _is_timeout(error: BaseException) -> bool:
     """Распознаёт таймаут площадки и обёрнутый таймаут транспорта.
 
@@ -393,7 +406,7 @@ def _is_timeout(error: BaseException) -> bool:
     :returns: True, если превышено время ожидания.
     """
     timeouts = (TimeoutError, httpx.TimeoutException)
-    return isinstance(error, timeouts) or isinstance(error.__cause__, timeouts)
+    return any(isinstance(cause, timeouts) for cause in _causes(error))
 
 
 def _failure_message(name: str, error: BaseException) -> str:
@@ -497,9 +510,4 @@ def exception_types(error: BaseException) -> str:
     :param error: Сведения о сбое.
     :returns: Имена типов исключений.
     """
-    types: list[str] = []
-    current: BaseException | None = error
-    while current is not None and len(types) < 5:
-        types.append(type(current).__name__)
-        current = current.__cause__
-    return " -> ".join(types)
+    return " -> ".join(type(cause).__name__ for cause in _causes(error))

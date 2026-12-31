@@ -119,6 +119,27 @@ TABLES = {
 }
 
 
+_ALTERNATIVE_SEPARATOR = re.compile(r"\s*(?:,|;|/|\bили\b|\bлибо\b|\bor\b)\s*")
+
+
+def transmission_choices(value: str) -> frozenset[str]:
+    """Распознаёт явно перечисленные коробки, не отбрасывая неизвестные ограничения.
+
+    :param value: Обозначение из заявки или сохранённого фильтра.
+    :returns: Набор типов или пустое множество для одиночного либо неясного требования.
+    """
+    parts = _ALTERNATIVE_SEPARATOR.split(value.casefold())
+    if len(parts) < 2:
+        return frozenset()
+    choices: set[str] = set()
+    for part in parts:
+        gear = normalize_taxonomy("transmission", part)
+        if gear is None or gear not in TRANSMISSIONS:
+            return frozenset()
+        choices.add(gear)
+    return frozenset(choices)
+
+
 def matches_transmission(requested: str, actual: str | None) -> bool:
     """Сопоставляет автоматическую группу и конкретные типы коробок передач.
 
@@ -128,8 +149,10 @@ def matches_transmission(requested: str, actual: str | None) -> bool:
     """
     if actual is None:
         return False
-    wanted = normalize_taxonomy("transmission", requested)
     found = normalize_taxonomy("transmission", actual)
+    if choices := transmission_choices(requested):
+        return found in choices
+    wanted = normalize_taxonomy("transmission", requested)
     if wanted == "automatic":
         return found in {"automatic", "robot", "cvt"}
     return wanted == found
@@ -143,7 +166,7 @@ def color_alternatives(value: str | None) -> list[str]:
     """
     if not value:
         return []
-    parts = re.split(r"\s*(?:,|;|/|\bили\b|\bлибо\b|\bor\b)\s*", value.casefold())
+    parts = _ALTERNATIVE_SEPARATOR.split(value.casefold())
     return list(
         dict.fromkeys(
             color

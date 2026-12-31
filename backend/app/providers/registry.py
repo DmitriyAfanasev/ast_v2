@@ -4,6 +4,8 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from decimal import Decimal
 
+import httpx
+
 from app.domain.schemas import CarListing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.avito import AvitoProvider
@@ -16,11 +18,17 @@ from app.providers.drom import DromProvider
 PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 
 
-def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
+def get_provider(
+    name: str,
+    *,
+    avito: AvitoProvider | None = None,
+    avtonika_http: httpx.AsyncClient | None = None,
+) -> Provider:
     """Возвращает провайдера по каноническому имени площадки.
 
     :param name: Имя для поиска или отображения.
     :param avito: Клиент площадки Авито.
+    :param avtonika_http: Общий клиент Автоники или None для отдельного подключения.
     :returns: Источник объявлений для указанной площадки.
     :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
     """
@@ -28,7 +36,10 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
     if name == "avito":
         return AvitoSearchProvider(avito)
     if name == "avtonika":
-        return AvtonikaProvider(avito.get_listing_by_url if avito else None)
+        return AvtonikaProvider(
+            avito.get_listing_by_url if avito else None,
+            client=avtonika_http,
+        )
     providers: dict[str, type[Provider]] = {
         "auto_ru": AutoRuProvider,
         "drom": DromProvider,

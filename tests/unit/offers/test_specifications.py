@@ -148,6 +148,7 @@ def test_missing_facts_are_rejected_only_when_required() -> None:
 
 
 def test_russian_automatic_transmission_matches_listing() -> None:
+    """Сохраняет широкую группу АКПП и проверяет явный перечень на обоих этапах."""
     listing = candidate(1, 2000000, 0, VatStatus.UNKNOWN).listing.model_copy(
         update={"transmission": "automatic"}
     )
@@ -159,6 +160,22 @@ def test_russian_automatic_transmission_matches_listing() -> None:
     assert matches(robot, filters)
     assert score_listing(listing, CarSearchFilters(transmission="robot")) is None
     assert score_listing(robot, CarSearchFilters(transmission="robot")) is not None
+
+    cvt = listing.model_copy(update={"transmission": "cvt"})
+    assert matches(cvt, filters)
+    for requested in ("automatic или robot", "automatic or robot", "АКПП / DSG", "автомат либо робот"):
+        alternatives = CarSearchFilters(transmission=requested)
+        for actual, accepted in (
+            ("automatic", True),
+            ("robot", True),
+            ("manual", False),
+            ("cvt", False),
+            (None, False),
+        ):
+            car = listing.model_copy(update={"transmission": actual})
+            assert matches(car, alternatives) is accepted
+            assert (score_listing(car, alternatives) is not None) is accepted
+    assert not matches(robot, CarSearchFilters(transmission="не робот или механика"))
 
 
 def test_engine_displacement_uses_requested_minimum() -> None:

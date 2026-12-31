@@ -282,6 +282,15 @@ async def test_explicit_robot_overrides_wrong_automatic_from_model(gearbox: str)
     assert filters.transmission == "robot"
 
 
+async def test_explicit_gearbox_choices_survive_extraction() -> None:
+    """Сохраняет второй вариант, когда первым в письме явно указан робот."""
+    filters = await extract_request(
+        "Haval Jolion, коробка робот или автомат",
+        Client({"brand": "Haval", "model": "Jolion", "transmission": "robot или automatic"}),
+    )
+    assert filters.transmission == "robot или automatic"
+
+
 @pytest.mark.asyncio
 async def test_new_car_required_even_if_agent_groups_it_with_price_wish():
     result = await extract_request(

@@ -12,6 +12,7 @@ from app.offers.ports import OfferAdapters
 from app.offers.search.contracts import OfferPreparationError
 from app.providers.base import Provider as MarketplaceProvider
 from app.providers.base import ProviderAccessRestricted, ProviderFailure, ProviderUnavailable
+from app.providers.codex_search import CodexSearchError
 from app.services.marketplace_search import search_marketplaces
 from app.services.offer_workflow import prepare_offer
 from support.offers import NO_MARKUP
@@ -81,6 +82,26 @@ async def test_empty_search_after_timeout(caplog: pytest.LogCaptureFixture) -> N
     assert retry["outcome"] == "retry" and retry["reason"] == "timeout"
     assert empty["outcome"] == "empty" and empty["listing_count"] == 0
     assert "секрет" not in str(events)
+
+
+async def test_codex_retry_preserves_timeout_in_search_history() -> None:
+    """Сохраняет причину тайм-аута после объединения ошибок двух попыток."""
+    provider = AsyncMock()
+    errors = [CodexSearchError("Первая ошибка"), CodexSearchError("Вторая ошибка")]
+    for error in errors:
+        error.__cause__ = TimeoutError()
+    provider.search.side_effect = errors
+    diagnostics = OfferDiagnostics()
+    with pytest.raises(OfferPreparationError, match="Повторная попытка"):
+        await search_marketplaces(
+            ["codex"],
+            CarSearchFilters(brand="Haval", model="Jolion"),
+            None,
+            provider_factory=lambda _: provider,
+            diagnostics=diagnostics,
+            codex_timeout=60,
+        )
+    assert diagnostics.search_results()["codex"]["failure"] == "timeout"
 
 
 async def test_search_does_not_repeat_http_429() -> None:

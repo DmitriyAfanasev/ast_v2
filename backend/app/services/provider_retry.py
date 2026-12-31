@@ -2,7 +2,7 @@
 
 import httpx
 
-from app.providers.base import (
+from app.offers.search.contracts import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
     ProviderUnavailable,

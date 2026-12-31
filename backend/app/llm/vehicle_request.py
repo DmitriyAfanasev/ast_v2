@@ -13,7 +13,7 @@ from app.domain.mail_thread import EmailSearchRequest as EmailSearchRequest
 from app.domain.mercedes import normalize_e_class_request
 from app.domain.photo_colors import complete_color_request
 from app.domain.schemas import CarSearchFilters
-from app.domain.taxonomy import normalize_taxonomy
+from app.domain.taxonomy import normalize_taxonomy, transmission_choices
 from app.domain.vehicle_request import normalize_vehicle_request
 from app.llm.codex_cli import CodexClient
 from app.offers.ports import CompletionClient
@@ -219,6 +219,7 @@ _REQUEST_INSTRUCTION = (
     "For petrol including petrol hybrids use petrol. If the customer explicitly "
     "rules out hybrids, keep 'без гибридов' in preferences. Never infer this "
     "exclusion from a request for petrol alone. "
+    "For explicit gearbox alternatives use the form automatic или robot. "
     "An explicitly requested robot, robotic gearbox, DSG or DCT is robot, "
     "not automatic; preserve this distinction even when a robot is automatic. "
     "Use body_type for the requested body (e.g. пикап) and steering_wheel "
@@ -372,7 +373,9 @@ def _parse_request(value: dict[str, JsonValue], text: str) -> CarSearchFilters:
         text,
         re.IGNORECASE,
     )
-    if robot_gearbox:
+    gearbox = value.get("transmission")
+    choices = transmission_choices(gearbox) if isinstance(gearbox, str) else frozenset()
+    if robot_gearbox and "robot" not in choices:
         prefix = text[max(0, robot_gearbox.start() - 30) : robot_gearbox.start()].casefold()
         if not re.search(r"(?:не|без|желательно|предпочтительно|возможно)\s*$", prefix):
             value["transmission"] = "robot"

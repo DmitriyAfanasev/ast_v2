@@ -33,7 +33,7 @@ from app.mail.worker import (
 )
 from app.services.mailbox import ImapReadError, Mailbox
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("app.mail.process")
 
 
 async def search_pool(

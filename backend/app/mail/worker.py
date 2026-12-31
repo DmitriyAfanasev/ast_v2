@@ -46,6 +46,7 @@ from app.mail.store import ClaimedMail, MailStore
 from app.mail.telegram import TelegramReports
 from app.offers.ports import OfferAdapters, OfferClients
 from app.providers.avito import AvitoProvider
+from app.providers.avtonika import avtonika_client
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
@@ -179,6 +180,16 @@ class MailWorkerProvider(Provider):
         return offer_adapters(clients)
 
     @provide(scope=Scope.APP)
+    async def avtonika_http(self, settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
+        """Переиспользует соединения Автоники до остановки воркера.
+
+        :param settings: Настройки подключения к Автонике.
+        :yields: Клиент для поиска и проверки доступности объявлений.
+        """
+        async with avtonika_client(settings.avtonika_api_url) as client:
+            yield client
+
+    @provide(scope=Scope.APP)
     def processing(
         self,
         settings: Settings,
@@ -187,6 +198,7 @@ class MailWorkerProvider(Provider):
         result_cache: Cache,
         reference_search: ReferenceSearch,
         avito: AvitoProvider,
+        avtonika_http: httpx.AsyncClient,
         adapters: OfferAdapters,
         clients: OfferClients,
     ) -> MailProcessing:
@@ -198,6 +210,7 @@ class MailWorkerProvider(Provider):
         :param result_cache: Кэш результатов анализа.
         :param reference_search: Поиск справочных данных.
         :param avito: Клиент площадки Авито.
+        :param avtonika_http: Пул соединений с API Автоники.
         :param adapters: Операции загрузки, анализа и подготовки КП.
         :param clients: Клиенты разбора заявки, анализа объявлений и проверки фотографий.
         :returns: Зависимости обработки входящих писем.
@@ -222,7 +235,7 @@ class MailWorkerProvider(Provider):
                 interpretation_client=clients.extraction,
             ),
             result_cache,
-            provider_factory=partial(get_provider, avito=avito),
+            provider_factory=partial(get_provider, avito=avito, avtonika_http=avtonika_http),
             read_avito=avito.get_listing_by_url,
             modification_catalog=CodexModificationCatalog(clients.engine),
             read_listing=ReadSelectedListing(

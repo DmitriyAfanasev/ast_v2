@@ -4,12 +4,12 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from app.catalog.model_identity import avito_escalade_v
 from app.core.config import get_settings
@@ -282,10 +282,20 @@ def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
     return True
 
 
+def avtonika_client(base_url: str) -> httpx.AsyncClient:
+    """Создаёт пул соединений с Автоникой с отдельным лимитом подключения.
+
+    :param base_url: Базовый адрес API Автоники.
+    :returns: Клиент для асинхронного контекстного менеджера владельца.
+    """
+    return httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(35, connect=10))
+
+
 class AvtonikaProvider:
     """Ищет объявления Авито и повторно проверяет выбранные карточки.
 
     :cvar name: Имя для поиска или отображения.
+    :ivar _client: Пул воркера или None для самостоятельной загрузки.
     :ivar _read_avito: Загрузка оригинальной карточки Авито.
     :ivar _ads: Объявления в ответе сервиса.
     :ivar _filters: Условия подбора автомобиля.
@@ -293,16 +303,23 @@ class AvtonikaProvider:
 
     name = "avtonika"
 
-    def __init__(self, read_avito: Callable[[str], Awaitable[CarListing]] | None = None) -> None:
+    def __init__(
+        self,
+        read_avito: Callable[[str], Awaitable[CarListing]] | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         """Принимает загрузчик оригинала для неполных карточек агрегатора.
 
         :param read_avito: Загрузка оригинальной карточки Авито.
+        :param client: Пул владельца или None для отдельного подключения на запрос.
         """
+        self._client = client
         self._read_avito = read_avito
         self._ads: dict[str, AvtonikaAd] = {}
         self._filters: CarSearchFilters | None = None
 
-    async def _get(self, path: str, params: dict[str, Any]) -> Any:
+    async def _get(self, path: str, params: dict[str, str | int]) -> JsonValue:
         """Запрашивает JSON с ограниченным временем ожидания и сохраняет причину ошибки.
 
         :param path: Путь к ресурсу.
@@ -310,9 +327,13 @@ class AvtonikaProvider:
         :returns: Данные для дальнейшего разбора.
         :raises ProviderUnavailable: Автоника: ошибка получения данных.
         """
-        settings = get_settings()
+        connection = (
+            nullcontext(self._client)
+            if self._client is not None
+            else avtonika_client(get_settings().avtonika_api_url)
+        )
         try:
-            async with httpx.AsyncClient(base_url=settings.avtonika_api_url, timeout=35) as client:
+            async with connection as client:
                 response = await client.get(path, params=params)
                 response.raise_for_status()
                 return response.json()

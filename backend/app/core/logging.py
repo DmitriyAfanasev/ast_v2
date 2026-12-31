@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from types import TracebackType
 from typing import Literal
 
@@ -42,6 +43,29 @@ class LibraryNoiseFilter(logging.Filter):
         :returns: True, если запись следует оставить в журнале.
         """
         return record.name.startswith(("app.", "uvicorn")) or record.levelno >= logging.WARNING
+
+
+@contextmanager
+def measure_stage(logger: logging.Logger, stage: str) -> Iterator[None]:
+    """Записывает длительность этапа при любом исходе, включая отмену.
+
+    :param logger: Журнал выполняющего этап модуля.
+    :param stage: Постоянное имя этапа без данных заявки.
+    :yields: Управление измеряемой операции.
+    """
+    started = monotonic()
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        fields = {
+            "event": "offer_stage_duration",
+            "stage": stage,
+            "duration_ms": round((monotonic() - started) * 1000),
+            "completed": completed,
+        }
+        logger.info("Замер времени этапа %s", stage, extra={"event_fields": fields})
 
 
 @contextmanager

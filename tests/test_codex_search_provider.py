@@ -11,6 +11,7 @@ import pytest
 from app.core.config import Settings
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.providers.auto_ru import AutoRuProvider
 from app.providers.base import ProviderUnavailable
 from app.providers.codex_search import CodexSearchProvider
 from app.providers.registry import get_provider
@@ -22,6 +23,38 @@ def search_params(prompt: str, prefix: str) -> dict[str, list[str]]:
     """Извлекает параметры поискового адреса независимо от порядка ключей."""
     url = next(url for url in re.findall(r'https://[^\s"<>]+', prompt) if url.startswith(prefix))
     return parse_qs(urlsplit(url.rstrip(".,)")).query)
+
+
+async def test_discovery_timeout_keeps_matching_gearbox_from_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сохраняет подходящее объявление из каталога при тайм-ауте поиска ссылок.
+
+    :param monkeypatch: Подмена сетевой загрузки выдачи и карточек.
+    """
+    robot = CarListing(
+        source="auto_ru",
+        external_id="1234567890-abcdef12",
+        source_url=URL,
+        brand="BMW",
+        model="X5",
+        title="BMW X5",
+        price=9_000_000,
+        currency="RUB",
+        country="RU",
+        transmission="robot",
+        extra={"details_fetched_at": datetime.now(UTC).isoformat()},
+    )
+    manual = robot.model_copy(update={"external_id": "2", "transmission": "manual"})
+    auto = AutoRuProvider(transport=AsyncMock())
+    monkeypatch.setattr(auto, "fetch_listings", AsyncMock(return_value=[manual, robot]))
+    client = AsyncMock()
+    client.complete_structured.side_effect = TimeoutError
+    drom = AsyncMock()
+    drom.search.return_value = []
+    provider = CodexSearchProvider(client=client, auto_ru=auto, drom=drom)
+    filters = CarSearchFilters(brand="BMW", model="X5", transmission="automatic или robot")
+    assert await provider.search(filters) == [robot]
 
 
 async def test_catalog_timeout_retains_completed_auto_ru_card(

@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from app.documents.offer import proposal_features
 from app.domain.errors import InvalidListing
@@ -16,10 +17,17 @@ from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import ProviderUnavailable
 from app.providers.registry import detail_batch
 from app.services.listing_details import load_detail
+from pydantic import JsonValue
 
 
-def ad(identifier: str, price: int, **updates: object) -> dict[str, object]:
-    """Создаёт карточку с действительной датой и минимальными характеристиками."""
+def ad(identifier: str, price: int, **updates: JsonValue) -> dict[str, JsonValue]:
+    """Создаёт карточку с действительной датой и минимальными характеристиками.
+
+    :param identifier: Идентификатор объявления.
+    :param price: Цена в рублях.
+    :param updates: Переопределения полей карточки.
+    :returns: Данные в формате Автоники.
+    """
     return {
         "id": identifier,
         "marka": "Mitsubishi",
@@ -88,21 +96,34 @@ async def test_mercedes_coupe_search_uses_avtonika_catalog(model: str, catalog_m
 
 async def test_price_search_reads_past_unsuitable_first_hundred() -> None:
     """Находит дешёвые машины за сотней заказных и не считает дубли дважды."""
-    provider = AvtonikaProvider()
-    provider._get = AsyncMock(
-        side_effect=[
-            {"count": 122, "ads": [ad(str(i), i + 1, onorder=1) for i in range(60)]},
-            {"count": 122, "ads": [ad(str(i), i + 1, damaged=1) for i in range(60, 119)]
-                + [ad("119", 120)]},
-            {"count": 122, "ads": [ad("119", 120), ad("120", 121)]},
-        ],
-    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Возвращает страницу отсортированной выдачи.
+
+        :param request: Запрос поиска с начальным смещением.
+        :returns: Страница объявлений с общим числом результатов.
+        """
+        assert request.url.params["sort"] == "price_asc"
+        pages = {
+            0: [ad(str(i), i + 1, onorder=1) for i in range(60)],
+            60: [ad(str(i), i + 1, damaged=1) for i in range(60, 119)] + [ad("119", 120)],
+            120: [ad("119", 120), ad("120", 121)],
+        }
+        ads = pages[int(request.url.params["offset"])]
+        return httpx.Response(200, json={"count": 122, "ads": ads})
+
     filters = CarSearchFilters(
-        limit=2, sort_by_price=True, search_no_damage=True, search_in_stock=True,
+        limit=2,
+        sort_by_price=True,
+        search_no_damage=True,
+        search_in_stock=True,
     )
-    cars = await provider.search(filters)
+    async with httpx.AsyncClient(
+        base_url="https://avtonika.invalid",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        cars = await AvtonikaProvider(client=client).search(filters)
     assert [car.price for car in cars] == [120, 121]
-    assert provider._get.await_args.args[1]["sort"] == "price_asc"
 
 
 async def test_district_applies_before_price_limit() -> None:

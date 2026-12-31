@@ -5,15 +5,19 @@ import logging
 from collections.abc import Callable
 from decimal import Decimal
 from functools import partial
+from json import JSONDecodeError
+
+from pydantic import ValidationError
 
 from app.catalog.model_identity import resolve_catalog_model
 from app.core.config import Settings
+from app.core.logging import measure_stage
 from app.documents.offer import render_offer
 from app.domain.catalog_engine import CatalogEngine
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.seller_exclusions import SellerRules
+from app.domain.seller_exclusions import NO_SELLER_EXCLUSIONS, SellerRules
 from app.llm.engine_lookup import lookup_engine
 from app.llm.listing_analysis import analyze_listing
 from app.llm.vehicle_request import (
@@ -109,9 +113,10 @@ def request_extractor(
         :returns: Характеристики двигателя, если есть, иначе None.
         """
         client = clients.engine if clients else offer_client(settings, web_search=True)
-        if cache is None:
-            return await lookup_engine(filters, client)
-        return await lookup_engine(filters, client, cache=cache)
+        with measure_stage(log, "engine_lookup"):
+            if cache is None:
+                return await lookup_engine(filters, client)
+            return await lookup_engine(filters, client, cache=cache)
 
     return ExtractVehicleRequests(
         read=lambda original: read_result(cache, key(original), CarSearchFilters),
@@ -164,10 +169,16 @@ async def _analyze_detail(
         return result
     except Exception as exc:
         log.warning(
-            "Offer description analysis failed source=%s id=%s error=%s; using parsed listing",
-            listing.source,
-            listing.external_id,
-            type(exc).__name__,
+            "Анализ описания не выполнен, использованы данные площадки",
+            exc_info=not isinstance(exc, (OSError, ValidationError, JSONDecodeError)),
+            extra={
+                "event_fields": {
+                    "operation": "analyze_detail",
+                    "provider": listing.source,
+                    "listing_id": listing.external_id,
+                    "error": type(exc).__name__,
+                },
+            },
         )
         return listing
 
@@ -298,7 +309,7 @@ async def prepare_offer(
     report_progress: ReportProgress | None = None,
     on_prepared: Callable[[PreparedOffer], None] | None = None,
     diagnostics: OfferDiagnostics | None = None,
-    excluded_sellers: SellerRules = SellerRules(),
+    excluded_sellers: SellerRules = NO_SELLER_EXCLUSIONS,
     trim_catalog: TrimCatalog | None = None,
     result_cache: Cache | None = None,
     provider_factory: ProviderFactory | None = None,

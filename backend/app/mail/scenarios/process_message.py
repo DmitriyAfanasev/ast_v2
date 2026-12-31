@@ -4,9 +4,9 @@ import asyncio
 import logging
 from enum import Enum, auto
 
-from app.core.logging import log_context
+from app.core.logging import log_context, measure_stage
 from app.domain.mail_thread import EmailSearchRequest
-from app.domain.seller_exclusions import SellerRules
+from app.domain.seller_exclusions import NO_SELLER_EXCLUSIONS, SellerRules
 from app.mail.messages import ClaimedMail
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.offers import VehicleResult
@@ -74,8 +74,9 @@ async def process_message(
     with log_context(mail_uid=message.uid):
         try:
             async with asyncio.timeout_at(deadline):
-                if not await needs_offer(store, claim, processing):
-                    return
+                with measure_stage(log, "classification"):
+                    if not await needs_offer(store, claim, processing):
+                        return
                 failure_reason = "Не удалось обработать заявку и подготовить КП."
                 mode = message_mode(claim)
                 if mode is MessageMode.CONFIRMED and claim.batch:
@@ -85,7 +86,7 @@ async def process_message(
                 excluded_sellers = (
                     SellerRules.from_entries(await processing.seller_exclusions.list())
                     if processing.seller_exclusions is not None
-                    else SellerRules()
+                    else NO_SELLER_EXCLUSIONS
                 )
                 if mode is MessageMode.PREVIEW and claim.batch:
                     await prepare_preview(store, claim, processing, excluded_sellers, claim.batch)
@@ -103,17 +104,18 @@ async def process_message(
                     await queue_offers(store, mailbox, claim, [choice])
                     return
                 await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
-                requests = await request_extractor(
-                    settings,
-                    processing.result_cache,
-                    processing.adapters,
-                ).many(
-                    EmailSearchRequest(
-                        subject=message.subject,
-                        body=message.text,
-                        is_reply=bool(message.references.strip()),
-                    ),
-                )
+                with measure_stage(log, "extraction"):
+                    requests = await request_extractor(
+                        settings,
+                        processing.result_cache,
+                        processing.adapters,
+                    ).many(
+                        EmailSearchRequest(
+                            subject=message.subject,
+                            body=message.text,
+                            is_reply=bool(message.references.strip()),
+                        ),
+                    )
                 await store.save_parameters(
                     claim,
                     [extracted_parameters(item) if item else None for item in requests],

@@ -7,13 +7,13 @@ from app.documents.photos import proposal_photo
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.schemas import CarSearchFilters
 from app.domain.seller_type import SellerType, seller_type
+from app.offers.location import confirm_offer_location
 from app.parsers.avito import build_search_url, parse_avito_listing, validate_listing_url
 from app.providers.base import (
     matches,
 )
 from app.providers.codex_search import CodexSearchProvider
 from app.quotes.links import resolve_link
-from app.services.offer_location import confirm_offer_location
 from PIL import Image
 from scrapling import Selector
 from support.avito import CARD, PHOTO, URL

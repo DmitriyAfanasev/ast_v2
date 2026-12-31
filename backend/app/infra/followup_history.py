@@ -24,7 +24,12 @@ from app.mail.models import FollowupFilter, FollowupHistory, FollowupStatus
 
 
 def _scheduled(mailbox: str, policy: FollowupPolicy) -> ColumnElement[bool]:
-    """Отсекает заявки вне текущей очереди до пагинации, не проверяя почту по сети."""
+    """Отсекает заявки вне текущей очереди до пагинации, не проверяя почту по сети.
+
+    :param mailbox: Почтовый ящик для операции.
+    :param policy: Правила повторных обращений.
+    :returns: Условие отбора записей в базе.
+    """
     if not policy.since or not policy.enabled(mailbox):
         return false()
     m, f = MailMessage, MailFeedback
@@ -55,7 +60,12 @@ def _scheduled(mailbox: str, policy: FollowupPolicy) -> ColumnElement[bool]:
 
 
 def followup_rows(mailbox: str, policy: FollowupPolicy) -> Subquery:
-    """Сохраняет фактические события при отключении отправки, планирует только активные."""
+    """Сохраняет фактические события при отключении отправки, планирует только активные.
+
+    :param mailbox: Почтовый ящик для операции.
+    :param policy: Правила повторных обращений.
+    :returns: Подзапрос состояния сопровождения.
+    """
     m, f, status = MailMessage, MailFeedback, FollowupStatus
     planned = _scheduled(mailbox, policy)
     stage = case(
@@ -104,7 +114,12 @@ def followup_rows(mailbox: str, policy: FollowupPolicy) -> Subquery:
 
 
 def matches_followup(rows: Subquery, value: FollowupFilter) -> ColumnElement[bool]:
-    """Включает запросы замены в ответы, а обе стадии без реакции в фильтр ожидания."""
+    """Включает запросы замены в ответы, а обе стадии без реакции в фильтр ожидания.
+
+    :param rows: Строки выборки.
+    :param value: Исходное значение для проверки.
+    :returns: Условие отбора записей в базе.
+    """
     stage = rows.c.followup_status
     match: ColumnElement[bool]
     if value == "all":
@@ -119,7 +134,12 @@ def matches_followup(rows: Subquery, value: FollowupFilter) -> ColumnElement[boo
 
 
 def followup_details(row: RowMapping, hours: WorkHours) -> FollowupHistory | None:
-    """Извлекает только ответ адресата и рассчитывает срок по календарю воркера."""
+    """Извлекает только ответ адресата и рассчитывает срок по календарю воркера.
+
+    :param row: Строка выборки.
+    :param hours: Рабочий календарь.
+    :returns: История сопровождения, если есть, иначе None.
+    """
     if not row["followup_status"]:
         return None
     status = FollowupStatus(row["followup_status"])

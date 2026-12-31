@@ -3,6 +3,11 @@
 import re
 from collections.abc import Iterator
 
+from app.catalog.model_identity import (
+    avito_escalade_v,
+    catalog_listing_model,
+    matches_land_cruiser_300,
+)
 from app.domain.generations import matches_generation
 from app.domain.mercedes import (
     e_class_listing_index,
@@ -23,15 +28,15 @@ from app.domain.vehicle_request import (
     camry_generation,
     generation_labels,
 )
-from app.providers.model_identity import (
-    avito_escalade_v,
-    catalog_listing_model,
-    matches_land_cruiser_300,
-)
 
 
 def _bmw_x3_long_30l(listing: CarListing, requested: str) -> bool:
-    """Распознаёт два публичных названия этой версии BMW X3 с подтверждением поколения."""
+    """Распознаёт два публичных названия этой версии BMW X3 с подтверждением поколения.
+
+    :param listing: Карточка объявления.
+    :param requested: Требование из заявки.
+    :returns: True, если найден удлинённый BMW X3 с двигателем 3 л.
+    """
     if listing.brand.casefold() != "bmw" or listing.model.casefold() != "x3":
         return False
     if not re.fullmatch(r"\s*long\s+30l\s+xdrive\s+iv\s*", requested, re.IGNORECASE):
@@ -48,7 +53,12 @@ def _bmw_x3_long_30l(listing: CarListing, requested: str) -> bool:
 
 
 def _cayenne_coupe_match(listing: CarListing, requested: str) -> bool:
-    """Сопоставляет Cayenne Coupe III с карточкой при подтверждении кузова и поколения."""
+    """Сопоставляет Cayenne Coupe III с карточкой при подтверждении кузова и поколения.
+
+    :param listing: Карточка объявления.
+    :param requested: Требование из заявки.
+    :returns: True, если подходит модификация Cayenne Coupe.
+    """
     if listing.brand.casefold() != "porsche" or not re.fullmatch(
         r"cayenne\s+coup[eé]\s+iii",
         requested,
@@ -78,7 +88,13 @@ def _cayenne_coupe_match(listing: CarListing, requested: str) -> bool:
 
 
 def _matches_model(listing: CarListing, requested_model: str, modification: str | None) -> bool:
-    """Сверяет модель, обозначения семейства и индекс модификации."""
+    """Сверяет модель, обозначения семейства и индекс модификации.
+
+    :param listing: Карточка объявления.
+    :param requested_model: Модель из запроса.
+    :param modification: Модификация автомобиля.
+    :returns: True, если модель соответствует запросу.
+    """
     series = matches_land_cruiser_300(listing, requested_model)
     if series is not None:
         return series
@@ -111,7 +127,12 @@ def _matches_model(listing: CarListing, requested_model: str, modification: str 
 
 
 def matches_mercedes_diesel(listing: CarListing, filters: CarSearchFilters) -> bool:
-    """Сверяет дизельный индекс Mercedes по заголовку с раздельной или слитной буквой d."""
+    """Сверяет дизельный индекс Mercedes по заголовку с раздельной или слитной буквой d.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если совпадает дизельная версия Mercedes.
+    """
     if listing.brand != "Mercedes-Benz" or filters.brand != listing.brand:
         return False
     family = model_comparison_key(filters.brand, filters.model or "")
@@ -125,7 +146,12 @@ def matches_mercedes_diesel(listing: CarListing, filters: CarSearchFilters) -> b
 
 
 def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
-    """Сверяет рестайлинг по названию карточки и данным о поколении."""
+    """Сверяет рестайлинг по названию карточки и данным о поколении.
+
+    :param listing: Карточка объявления.
+    :param wanted: Требуемое значение.
+    :returns: True, если рестайлинг соответствует запросу.
+    """
     labels = generation_labels(listing)
     stated = {value for label in labels if (value := restyling_from_label(label)) is not None}
     if wanted == "any":
@@ -134,7 +160,12 @@ def _matches_restyling(listing: CarListing, wanted: Restyling) -> bool:
 
 
 def model_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
-    """Проверяет модель, поколение, модификацию и комплектацию."""
+    """Проверяет модель, поколение, модификацию и комплектацию.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :yields: Причины отклонения объявления.
+    """
     if not matches_generation(listing, filters):
         yield "generation_code"
     if filters.vehicle_condition == "used" and not (
@@ -184,7 +215,13 @@ def _modification_rejections(
     filters: CarSearchFilters,
     matched_by_model: bool,
 ) -> Iterator[str]:
-    """Проверяет длину базы и обозначение версии, если его не подтверждает модель."""
+    """Проверяет длину базы и обозначение версии, если его не подтверждает модель.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param matched_by_model: Совпала ли модель.
+    :yields: Причины отклонения объявления.
+    """
     modification = filters.modification
     if (
         modification

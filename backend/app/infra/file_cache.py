@@ -21,14 +21,23 @@ _MAX_BYTES = 1_000_032
 
 
 class FileCache:
-    """Хранит успешные результаты с TTL и атомарной заменой файлов с правами 0600."""
+    """Хранит успешные результаты с TTL и атомарной заменой файлов с правами 0600.
+
+    :ivar root: Корневой каталог.
+    """
 
     def __init__(self, root: Path) -> None:
-        """Запоминает каталог постоянного тома; ключи сохраняет только как SHA-256."""
+        """Запоминает каталог постоянного тома; ключи сохраняет только как SHA-256.
+
+        :param root: Корневой каталог.
+        """
         self.root = root
 
     def _remove_expired(self, path: Path) -> None:
-        """Под блокировкой заново проверяет срок, чтобы сохранить конкурентную замену."""
+        """Под блокировкой заново проверяет срок, чтобы сохранить конкурентную замену.
+
+        :param path: Путь к ресурсу.
+        """
         with exclusive_directory(self.root):
             try:
                 with path.open("rb") as stream:
@@ -61,7 +70,11 @@ class FileCache:
             await asyncio.sleep(3600)
 
     async def get(self, key: str) -> bytes | None:
-        """Возвращает действующую запись; сбой диска не прерывает обработку заявки."""
+        """Возвращает действующую запись; сбой диска не прерывает обработку заявки.
+
+        :param key: Ключ записи.
+        :returns: Содержимое файла, если есть, иначе None.
+        """
         try:
             return await asyncio.to_thread(self._read, key)
         except OSError as error:
@@ -69,7 +82,11 @@ class FileCache:
             return None
 
     def _read(self, key: str) -> bytes | None:
-        """Проверяет срок и размер, удаляя истёкшую или повреждённую запись."""
+        """Проверяет срок и размер, удаляя истёкшую или повреждённую запись.
+
+        :param key: Ключ записи.
+        :returns: Содержимое файла, если есть, иначе None.
+        """
         path = self.root / sha256(key.encode()).hexdigest()
         try:
             # Windows запрещает замену открытого файла конкурентным писателем.
@@ -91,7 +108,12 @@ class FileCache:
         value: bytes,
         ttl: int,
     ) -> None:
-        """Сохраняет непустой результат на ttl секунд, игнорируя сбой диска."""
+        """Сохраняет непустой результат на ttl секунд, игнорируя сбой диска.
+
+        :param key: Ключ записи.
+        :param value: Исходное значение для проверки.
+        :param ttl: Срок хранения в секундах.
+        """
         if not value or len(value) > _MAX_BYTES or ttl <= 0:
             return
         try:
@@ -105,7 +127,12 @@ class FileCache:
         value: bytes,
         ttl: int,
     ) -> None:
-        """Публикует готовую запись через replace; незавершённый файл недоступен читателю."""
+        """Публикует готовую запись через replace; незавершённый файл недоступен читателю.
+
+        :param key: Ключ записи.
+        :param value: Исходное значение для проверки.
+        :param ttl: Срок хранения в секундах.
+        """
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         destination = self.root / sha256(key.encode()).hexdigest()
         descriptor, name = tempfile.mkstemp(prefix=".cache-", dir=self.root)
@@ -120,7 +147,11 @@ class FileCache:
 
 @asynccontextmanager
 async def managed_cache(root: Path) -> AsyncIterator[FileCache]:
-    """Привязывает фоновую уборку к жизненному циклу владельца тома."""
+    """Привязывает фоновую уборку к жизненному циклу владельца тома.
+
+    :param root: Корневой каталог.
+    :yields: Кэш на время работы с хранилищем.
+    """
     cache = FileCache(root)
     async with asyncio.TaskGroup() as group:
         task = group.create_task(cache.maintain())

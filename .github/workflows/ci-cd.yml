@@ -54,9 +54,19 @@ jobs:
       - run: uv run ruff check backend/app tests
       - name: Check scenario complexity and domain imports
         run: |
-          uv run ruff check --select C901,PLR0912,PLR0915,B,SIM backend/app/offers backend/app/mail/scenarios backend/app/infra/mail
+          uv run ruff check --select C901,PLR0912,PLR0915,B,SIM backend/app/offers backend/app/mail/scenarios backend/app/infra/mail backend/app/quotes/scenarios backend/app/infra/listings.py
           uv run ruff check --select PLR0913 backend/app/offers/{selection,search,diagnostics}
-          uv run ruff check --select TID251 backend/app/domain backend/app/offers/{selection,diagnostics,search/attempts.py,search/mileage.py}
+          uv run ruff check --select TID251 backend/app/domain backend/app/catalog backend/app/offers backend/app/quotes/scenarios
+      - name: Check mail scenario imports
+        run: >-
+          uv run ruff check --select TID251
+          --config 'lint.flake8-tidy-imports.banned-api = {
+          "sqlalchemy" = {msg = "Оставьте ORM в адаптере."},
+          "app.infra" = {msg = "Передайте сценариям интерфейсы адаптеров."},
+          "app.mail.store" = {msg = "Используйте интерфейсы почтовых операций."},
+          "app.mail.telegram" = {msg = "Передайте операцию уведомления."}
+          }'
+          backend/app/mail/scenarios backend/app/mail/messages.py backend/app/mail/processing_ports.py
       - run: uv run mypy
       - run: uv run alembic upgrade head
       - run: npm ci --prefix frontend && npm run build --prefix frontend

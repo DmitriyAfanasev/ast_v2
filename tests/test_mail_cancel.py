@@ -22,8 +22,8 @@ from app.mail import worker
 from app.mail.history import history
 from app.mail.ports import MailCancellations
 from app.mail.store import ClaimedMail, MailStore
+from app.offers.progress import OfferStage, ProviderSearchStatus
 from app.services.mailbox import IncomingMail, Mailbox
-from app.services.offer_progress import OfferStage, ProviderSearchStatus
 from fastapi import status
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine

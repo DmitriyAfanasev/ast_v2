@@ -13,7 +13,7 @@ from app.api.dependencies import current_user
 from app.api.main import app
 from app.core.config import Settings
 from app.infra.files import LocalFiles
-from app.infra.listings import DirectListingProcessor
+from app.infra.listings import build_direct_quote
 from app.quotes.models import QuoteError
 from app.quotes.ports import Files
 from app.quotes.service import QuoteService
@@ -89,7 +89,7 @@ async def test_avito_quote_pdf(
         assert (data["url"], data["platform"], data["status"]) == (URL, "avito", "queued")
         quote = repo.item
         assert quote is not None
-        await QuoteService(repo, DirectListingProcessor(), files).process(quote.id, 1)
+        await QuoteService(repo, build_direct_quote(), files).process(quote.id, 1)
         path = f"/api/quotes/{quote.id}"
         result = (await client.get(path)).json()
         assert result["status"] == "ready", result["error"]
@@ -122,7 +122,7 @@ async def test_no_retry_for_avito_restrictions(
     monkeypatch.setattr("app.infra.listings.get_settings", lambda: settings)
     mock_browser_session(monkeypatch, "<title>Доступ ограничен</title>", status)
     with pytest.raises(QuoteError, match=reason) as error:
-        await DirectListingProcessor().prepare(URL, "avito")
+        await build_direct_quote().prepare(URL, "avito")
     assert not error.value.temporary
 
 
@@ -161,7 +161,7 @@ async def test_avito_options_panel_supplies_pdf_equipment(
         return response
 
     session.fetch.side_effect = fetch
-    quote = await DirectListingProcessor().prepare(URL, "avito")
+    quote = await build_direct_quote().prepare(URL, "avito")
     page.get_by_text.assert_called_once_with("Все опции", exact=True)
     page.get_by_text.return_value.first.click.assert_called_once()
     cover = "".join(PdfReader(BytesIO(quote.content)).pages[0].extract_text().split())

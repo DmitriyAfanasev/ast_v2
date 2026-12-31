@@ -9,7 +9,10 @@ router = APIRouter(prefix="/api/platforms", tags=["platforms"])
 
 @router.get("", response_model=list[PlatformResponse])
 async def platforms() -> list[PlatformResponse]:
-    """Возвращает доступные площадки и поддерживаемые ими типы ссылок."""
+    """Возвращает доступные площадки и поддерживаемые ими типы ссылок.\f
+
+    :returns: Доступные площадки.
+    """
     return [
         PlatformResponse(
             id="auto_ru",

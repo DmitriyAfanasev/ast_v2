@@ -12,10 +12,11 @@ import cv2
 from PIL import Image
 from pydantic import TypeAdapter
 
+from app.offers.ports import ImageEditor, ImageReviewer
 from app.services.cover_cache import CoverCache
 from app.services.photo import inspection
 from app.services.photo.image_ops import mask_photo, normalize_editor_image
-from app.services.photo.inspection import VERIFIED_TTL, ImageEditor, ImageReviewer
+from app.services.photo.inspection import VERIFIED_TTL
 from app.services.photo_rules import (
     PhotoReview,
     covered_by_existing_mask,
@@ -51,7 +52,16 @@ PLATE_INSTRUCTION = (
 
 @dataclass
 class RetouchFallback:
-    """Ограничивает число обращений к редактору на одну карточку."""
+    """Ограничивает число обращений к редактору на одну карточку.
+
+    :ivar editor: Клиент редактирования снимков.
+    :ivar remaining: Остаток доступного лимита.
+    :ivar cover_ready: Пригоден ли снимок для обложки.
+    :ivar retry_cover: Повторять ли подготовку обложки.
+    :ivar backup_only: Использовать ли только как резерв.
+    :ivar cover_cache: Кэш проверенных обложек.
+    :ivar cache: Кэш анализа или None для работы без кэша.
+    """
 
     editor: ImageEditor | None
     remaining: int = _AGENT_RETOUCH_LIMIT
@@ -63,7 +73,13 @@ class RetouchFallback:
 
 
 class FinalPhotoCheck(StrEnum):
-    """Различает подтверждение кадра и причины, допускающие повторную ретушь."""
+    """Различает подтверждение кадра и причины, допускающие повторную ретушь.
+
+    :cvar ACCEPTED: Снимок принят.
+    :cvar WATERMARK: Обнаружен водяной знак.
+    :cvar TEXT_REMAINS: Остался текст.
+    :cvar REJECTED: Вариант отклонён.
+    """
 
     ACCEPTED = "accepted"
     WATERMARK = "watermark"
@@ -72,12 +88,22 @@ class FinalPhotoCheck(StrEnum):
 
 
 def drom_only(review: PhotoReview) -> bool:
-    """Разрешает резервный кадр только с отдельно распознанным знаком площадки."""
+    """Разрешает резервный кадр только с отдельно распознанным знаком площадки.
+
+    :param review: Оценка снимка.
+    :returns: True, если есть только знак Дрома.
+    """
     return review.drom_watermark_only and not review.dealer_brand_visible
 
 
 async def retouch_for_review(image: bytes, review: PhotoReview, index: int) -> bytes | None:
-    """Ретуширует таблички и надписи перед повторной проверкой."""
+    """Ретуширует таблички и надписи перед повторной проверкой.
+
+    :param image: Обрабатываемый снимок.
+    :param review: Оценка снимка.
+    :param index: Индекс элемента с нуля.
+    :returns: Содержимое файла, если есть, иначе None.
+    """
     watermark_only = drom_only(review)
     if (review.text_unsafe and not watermark_only) or (
         review.dealer_brand_visible and not review.text_regions
@@ -98,7 +124,11 @@ async def retouch_for_review(image: bytes, review: PhotoReview, index: int) -> b
 
 
 def needs_text_retouch(review: PhotoReview) -> bool:
-    """Определяет, замечены ли области, которые нельзя показать в КП без очистки."""
+    """Определяет, замечены ли области, которые нельзя показать в КП без очистки.
+
+    :param review: Оценка снимка.
+    :returns: True, если нужна ретушь текста.
+    """
     return bool(review.text_regions or review.text_unsafe or review.dealer_brand_visible)
 
 
@@ -109,7 +139,14 @@ async def finish_photo_review(
     *,
     agent_edited: bool = False,
 ) -> tuple[FinalPhotoCheck, bytes | None]:
-    """Проверяет остаточные надписи и закрывает найденные при перепроверке таблички."""
+    """Проверяет остаточные надписи и закрывает найденные при перепроверке таблички.
+
+    :param image: Обрабатываемый снимок.
+    :param initial: Оценка снимка.
+    :param review: Оценка снимка.
+    :param agent_edited: Признак обработки агентом.
+    :returns: Решение проверки и пригодный снимок, если он есть.
+    """
     if review.review_failed:
         if agent_edited or initial.drom_watermark_only or needs_text_retouch(initial):
             return FinalPhotoCheck.REJECTED, None
@@ -142,7 +179,12 @@ async def finish_photo_review(
 
 @dataclass(frozen=True)
 class RetouchResult:
-    """Различает принятый кадр и отказ, при котором ещё можно исправить фон."""
+    """Различает принятый кадр и отказ, при котором ещё можно исправить фон.
+
+    :ivar decision: Решение оператора.
+    :ivar image: Обрабатываемый снимок.
+    :ivar review: Результат проверки.
+    """
 
     decision: FinalPhotoCheck
     image: bytes | None = None
@@ -157,7 +199,15 @@ async def retouch_with_editor(
     *,
     retry_sign: bool = False,
 ) -> RetouchResult:
-    """Возвращает прошедший проверку снимок того же автомобиля и оценку его ракурса."""
+    """Возвращает прошедший проверку снимок того же автомобиля и оценку его ракурса.
+
+    :param image: Обрабатываемый снимок.
+    :param initial: Оценка снимка.
+    :param reviewer: Клиент проверки фотографий.
+    :param editor: Клиент редактирования снимков.
+    :param retry_sign: Признак необходимости повтора.
+    :returns: Снимок и итог проверки ретуши.
+    """
     try:
         original = await asyncio.to_thread(mask_photo, image, initial.regions)
         instruction = EDIT_INSTRUCTION
@@ -242,7 +292,15 @@ async def verified_retouch(
     *,
     retry_sign: bool = False,
 ) -> RetouchResult:
-    """Повторно использует только принятую ретушь с проверенным ракурсом и автомобилем."""
+    """Повторно использует только принятую ретушь с проверенным ракурсом и автомобилем.
+
+    :param image: Обрабатываемый снимок.
+    :param review: Оценка снимка.
+    :param client: Клиент проверки фотографий.
+    :param fallback: Запасное значение при отсутствии данных.
+    :param retry_sign: Признак необходимости повтора.
+    :returns: Снимок и итог проверки ретуши.
+    """
     editor = fallback.editor
     if editor is None:
         return RetouchResult(FinalPhotoCheck.REJECTED)
@@ -288,7 +346,16 @@ async def retouch_candidate(
     *,
     is_cover: bool,
 ) -> RetouchResult:
-    """Повторяет очистку первого ракурса до перехода к запасной обложке."""
+    """Повторяет очистку первого ракурса до перехода к запасной обложке.
+
+    :param index: Индекс элемента с нуля.
+    :param image: Обрабатываемый снимок.
+    :param review: Оценка снимка.
+    :param client: Клиент проверки фотографий.
+    :param fallback: Запасное значение при отсутствии данных.
+    :param is_cover: Является ли снимок обложкой.
+    :returns: Снимок и итог проверки ретуши.
+    """
     editor = fallback.editor
     if editor is None or not fallback.remaining:
         return RetouchResult(FinalPhotoCheck.REJECTED)

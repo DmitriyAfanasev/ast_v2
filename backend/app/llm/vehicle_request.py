@@ -3,7 +3,11 @@
 import json
 import re
 from enum import StrEnum
+from typing import cast
 
+from pydantic import JsonValue
+
+from app.catalog.model_identity import separate_model_trim
 from app.core.config import Settings
 from app.domain.mail_thread import EmailSearchRequest as EmailSearchRequest
 from app.domain.mercedes import normalize_e_class_request
@@ -11,15 +15,20 @@ from app.domain.photo_colors import complete_color_request
 from app.domain.schemas import CarSearchFilters
 from app.domain.taxonomy import normalize_taxonomy
 from app.domain.vehicle_request import normalize_vehicle_request
-from app.llm.codex_cli import CodexClient, CompletionClient
-from app.providers.model_identity import separate_model_trim
+from app.llm.codex_cli import CodexClient
+from app.offers.ports import CompletionClient
 
 _MAX_MAIL_BODY_LENGTH = 30000
 _MAX_MAIL_SUBJECT_LENGTH = 1000
 
 
 class MailKind(StrEnum):
-    """Классифицирует входящее письмо."""
+    """Классифицирует входящее письмо.
+
+    :cvar REQUEST: Заявка на подбор.
+    :cvar OTHER: Прочее обращение.
+    :cvar UNCERTAIN: Неоднозначное обращение.
+    """
 
     REQUEST = "request"
     OTHER = "other"
@@ -27,7 +36,12 @@ class MailKind(StrEnum):
 
 
 def offer_client(settings: Settings, *, web_search: bool = False) -> CodexClient:
-    """Создаёт клиент модели для запросов подбора автомобиля."""
+    """Создаёт клиент модели для запросов подбора автомобиля.
+
+    :param settings: Настройки приложения.
+    :param web_search: Разрешён ли веб-поиск.
+    :returns: Клиент Codex с настройками задачи.
+    """
     return CodexClient(
         settings.codex_executable,
         settings.codex_timeout_seconds,
@@ -38,7 +52,11 @@ def offer_client(settings: Settings, *, web_search: bool = False) -> CodexClient
 
 
 def photo_client(settings: Settings) -> CodexClient:
-    """Создаёт клиент модели для проверки фотографий."""
+    """Создаёт клиент модели для проверки фотографий.
+
+    :param settings: Настройки приложения.
+    :returns: Клиент Codex с настройками задачи.
+    """
     return CodexClient(
         settings.codex_executable,
         settings.codex_photo_timeout_seconds,
@@ -54,7 +72,15 @@ async def classify_mail(
     *,
     is_reply: bool = False,
 ) -> MailKind:
-    """Определяет, является ли письмо заявкой на подбор."""
+    """Определяет, является ли письмо заявкой на подбор.
+
+    :param subject: Тема письма.
+    :param text: Обрабатываемый текст.
+    :param client: Клиент текстовых запросов к модели.
+    :param is_reply: Является ли письмо ответом.
+    :returns: Категория обращения.
+    :raises ValueError: Модель вернула неизвестную категорию.
+    """
     current = EmailSearchRequest(subject, text, is_reply=is_reply).current()
     subject, text = current.subject, current.body
     if (
@@ -213,7 +239,13 @@ async def extract_request(
     text: str | EmailSearchRequest,
     client: CompletionClient,
 ) -> CarSearchFilters:
-    """Извлекает единственный запрос и отклоняет неоднозначный выбор из нескольких."""
+    """Извлекает единственный запрос и отклоняет неоднозначный выбор из нескольких.
+
+    :param text: Обрабатываемый текст.
+    :param client: Клиент текстовых запросов к модели.
+    :returns: Условия подбора автомобиля.
+    :raises ValueError: В письме не удалось выделить ровно один автомобиль.
+    """
     requests = await extract_requests(text, client)
     if len(requests) != 1 or requests[0] is None:
         raise ValueError("Expected one vehicle")
@@ -224,7 +256,13 @@ async def extract_requests(
     text: str | EmailSearchRequest,
     client: CompletionClient,
 ) -> list[CarSearchFilters | None]:
-    """Разбирает актуальное письмо, сохраняя место каждой нераспознанной позиции."""
+    """Разбирает актуальное письмо, сохраняя место каждой нераспознанной позиции.
+
+    :param text: Обрабатываемый текст.
+    :param client: Клиент текстовых запросов к модели.
+    :returns: Условия поиска по позициям заявки или None для нераспознанных позиций.
+    :raises ValueError: Недопустимая длина сообщения или неверная структура ответа модели.
+    """
     if isinstance(text, EmailSearchRequest):
         text = text.current()
         if len(text.subject) > _MAX_MAIL_SUBJECT_LENGTH:
@@ -273,13 +311,23 @@ async def extract_requests(
     return requests
 
 
-def _combined_brand(item: dict[str, object]) -> bool:
-    """Распознаёт объединённые марки до нормализации модели."""
+def _combined_brand(item: dict[str, JsonValue]) -> bool:
+    """Распознаёт объединённые марки до нормализации модели.
+
+    :param item: Элемент текущей выборки.
+    :returns: True, если название марки составное.
+    """
     return bool(re.search(r"\s+(?:или|or)\s+|/", str(item.get("brand", "")), re.I))
 
 
-def _vehicle_text(item: dict[str, object], fragments: object, text: str) -> str:
-    """Ограничивает текстовые правила условиями одной машины без чужих годов и цветов."""
+def _vehicle_text(item: dict[str, JsonValue], fragments: JsonValue, text: str) -> str:
+    """Ограничивает текстовые правила условиями одной машины без чужих годов и цветов.
+
+    :param item: Элемент текущей выборки.
+    :param fragments: Части исходного текста.
+    :param text: Обрабатываемый текст.
+    :returns: Описание автомобиля.
+    """
     if isinstance(fragments, list):
         quotes = [s for s in fragments if isinstance(s, str) and s.strip() and s in text]
         if quotes:
@@ -287,8 +335,14 @@ def _vehicle_text(item: dict[str, object], fragments: object, text: str) -> str:
     return f"{item.get('brand', '')} {item.get('model', '')}".strip()
 
 
-def _parse_request(value: dict[str, object], text: str) -> CarSearchFilters:
-    """Сверяет распознанные параметры с текстом и нормализует их перед поиском."""
+def _parse_request(value: dict[str, JsonValue], text: str) -> CarSearchFilters:
+    """Сверяет распознанные параметры с текстом и нормализует их перед поиском.
+
+    :param value: Исходное значение для проверки.
+    :param text: Обрабатываемый текст.
+    :returns: Условия подбора автомобиля.
+    :raises ValueError: Не указана марка или модель.
+    """
     if str(value.get("brand", "")).casefold() == "porsche" and re.fullmatch(
         r"cayenne(?:\s+coup[eé])?",
         str(value.get("model", "")),
@@ -344,7 +398,7 @@ def _parse_request(value: dict[str, object], text: str) -> CarSearchFilters:
         value["power_hp"] = int(power[1])
     preferences = value.get("preferences")
     if isinstance(preferences, list) and all(isinstance(item, str) for item in preferences):
-        value["preferences"] = "; ".join(item.strip() for item in preferences if item.strip())
+        value["preferences"] = "; ".join(item.strip() for item in cast(list[str], preferences) if item.strip())
     color = value.get("color")
     optional_color = isinstance(color, str) and (
         re.search(r"\b(?:желательно|предпочтительно)\b", color, re.I)

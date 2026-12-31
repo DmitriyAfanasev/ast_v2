@@ -10,8 +10,9 @@ from email.utils import getaddresses
 
 from app.core.logging import log_context
 from app.domain.errors import InvalidInput
+from app.mail.messages import OutgoingMail
 from app.mail.models import RESEND_UNCONFIRMED
-from app.mail.store import MailStore, OutgoingMail
+from app.mail.processing_ports import DeliveryStore
 from app.services.mailbox import (
     ImapReadError,
     Mailbox,
@@ -26,17 +27,28 @@ MAX_TRANSIENT_RETRY_SECONDS = 300
 
 
 def retry_delay(failures: int) -> int:
-    """Рассчитывает задержку повторной попытки в секундах."""
+    """Рассчитывает задержку повторной попытки в секундах.
+
+    :param failures: Число неудачных попыток.
+    :returns: Задержка до повтора в секундах.
+    """
     return min(30 * 2 ** min(failures - 1, 4), MAX_TRANSIENT_RETRY_SECONDS)
 
 
 async def mark_processed_read(
-    store: MailStore,
+    store: DeliveryStore,
     mailbox: Mailbox,
     uid: int,
     validity: int,
 ) -> bool:
-    """Выставляет флаг прочтения и удаляет отложенное действие после успеха."""
+    """Выставляет флаг прочтения и удаляет отложенное действие после успеха.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param uid: Номер письма в текущем поколении ящика.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :returns: True, если установлен флаг прочтения.
+    """
     try:
         await asyncio.to_thread(mailbox.mark_read, uid, validity)
     except Exception:
@@ -46,8 +58,14 @@ async def mark_processed_read(
     return True
 
 
-async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing: EmailMessage) -> bool:
-    """Архивирует уже отправленный ответ с возможностью отдельного повтора."""
+async def archive_reply(store: DeliveryStore, mailbox: Mailbox, outgoing: EmailMessage) -> bool:
+    """Архивирует уже отправленный ответ с возможностью отдельного повтора.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param outgoing: Исходящее сообщение.
+    :returns: True, если ответ архивирован.
+    """
     try:
         await asyncio.to_thread(mailbox.archive_sent, outgoing)
     except Exception:
@@ -60,13 +78,21 @@ async def archive_reply(store: MailStore, mailbox: Mailbox, outgoing: EmailMessa
 
 
 async def _reconcile_reply(
-    store: MailStore,
+    store: DeliveryStore,
     mailbox: Mailbox,
     entry: OutgoingMail,
     outgoing_id: str,
     recipients: tuple[str, ...],
 ) -> bool:
-    """Разрешает один повтор только после успешной сверки без найденного ответа."""
+    """Разрешает один повтор только после успешной сверки без найденного ответа.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param entry: Захваченный ответ для отправки.
+    :param outgoing_id: Идентификатор исходящего письма.
+    :param recipients: Адресаты письма.
+    :returns: True, если состояние ответа согласовано.
+    """
     try:
         found = await asyncio.to_thread(mailbox.has_sent_reply, outgoing_id, entry.message_id)
     except (ImapReadError, OSError, imaplib.IMAP4.error, ValueError):
@@ -103,7 +129,12 @@ async def _reconcile_reply(
 
 
 def _parse_reply(raw: bytes) -> tuple[EmailMessage, str, tuple[str, ...]]:
-    """Получает письмо, обязательный Message-ID и адресатов для сверки доставки."""
+    """Получает письмо, обязательный Message-ID и адресатов для сверки доставки.
+
+    :param raw: Данные до разбора.
+    :returns: Разобранное письмо, адрес и участники переписки.
+    :raises InvalidInput: Входные данные не прошли проверку.
+    """
     parser = BytesParser(_class=EmailMessage, policy=policy.default)
     outgoing = parser.parsebytes(raw)
     if not outgoing["Message-ID"]:
@@ -114,8 +145,12 @@ def _parse_reply(raw: bytes) -> tuple[EmailMessage, str, tuple[str, ...]]:
     return outgoing, outgoing_id, recipients
 
 
-async def send_queued_replies(store: MailStore, mailbox: Mailbox) -> None:
-    """Отправляет готовые ответы, сверяя неизвестный результат с почтой до повтора."""
+async def send_queued_replies(store: DeliveryStore, mailbox: Mailbox) -> None:
+    """Отправляет готовые ответы, сверяя неизвестный результат с почтой до повтора.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    """
     for due in await store.due_outgoing():
         entry = await store.claim_outgoing(due["message_id"])
         if entry is None:

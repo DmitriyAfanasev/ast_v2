@@ -6,10 +6,11 @@ from app.core.config import Settings
 from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType
+from app.offers.contracts import PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
 from app.providers.base import ProviderUnavailable
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_workflow import PreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from support.offers import FIXED_MARKUP
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
@@ -97,7 +98,7 @@ async def test_bmw_x1_compares_reference_with_other_listings(
         )
 
     monkeypatch.setattr(
-        "app.services.offer_workflow._extract_filters",
+        "app.offers.scenarios.extract_requests.ExtractVehicleRequests.filters",
         AsyncMock(return_value=filters),
     )
     adapters.analyze = AsyncMock(side_effect=lambda car, client: (car, VatStatus.UNKNOWN))

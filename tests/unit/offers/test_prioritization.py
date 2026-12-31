@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.offers.cards.prioritization import prioritize_details
-from app.services.offer_diagnostics import OfferDiagnostics
+from app.offers.diagnostics.report import OfferDiagnostics
 from support.offers import FIXED_MARKUP
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")

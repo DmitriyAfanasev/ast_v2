@@ -14,8 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение ошибки обработки письма."""
     op.add_column("mail_messages", sa.Column("processing_error", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
+    """Отменяет добавление ошибки обработки письма."""
     op.drop_column("mail_messages", "processing_error")

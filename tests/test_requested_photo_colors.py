@@ -16,10 +16,11 @@ from app.domain.photo_colors import (
 )
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.vehicle_request import extract_request
+from app.offers.diagnostics.report import OfferDiagnostics, describe_photo_color_rejection
+from app.offers.search.attempts import offer_search_attempts
+from app.offers.search.filters import marketplace_filters
+from app.offers.selection.eligibility import listing_rejections
 from app.providers.codex_search import CodexSearchProvider
-from app.services.marketplace_search import marketplace_filters
-from app.services.offer_diagnostics import OfferDiagnostics, describe_photo_color_rejection
-from app.services.offer_selection import listing_rejections, offer_search_attempts
 from app.services.offer_workflow import prepare_offer
 from app.services.photo_review import ProcessedPhotos, ReviewedPhotos, prepare_reviewed_photos
 from app.services.photo_rules import (

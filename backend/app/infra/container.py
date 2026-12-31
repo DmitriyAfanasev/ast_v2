@@ -35,7 +35,18 @@ from app.quotes.user_ports import UserQuotes
 
 
 class ApplicationProvider(Provider):
-    """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов."""
+    """Связывает интерфейсы с адаптерами и задаёт время жизни ресурсов.
+
+    :cvar session_accounts: Доступ к учётным записям сессий.
+    :cvar account_administration: Управление учётными записями.
+    :cvar account_profiles: Доступ к профилям.
+    :cvar user_quotes: Доступ к КП пользователя.
+    :cvar quote_files: Доступ к файлам КП.
+    :cvar mail_decisions: Обработка решений по письмам.
+    :cvar mail_listing_choices: Выбор объявлений для ответа.
+    :cvar mail_retries: Повторная обработка писем.
+    :cvar mail_cancellations: Отмена обработки почты.
+    """
 
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)
@@ -52,12 +63,19 @@ class ApplicationProvider(Provider):
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> SellerExclusions:
-        """Создаёт адаптер списка продавцов с отдельной сессией на операцию."""
+        """Создаёт адаптер списка продавцов с отдельной сессией на операцию.
+
+        :param session_factory: Фабрика сессий базы данных.
+        :returns: Хранилище правил исключения.
+        """
         return PostgresSellerExclusions(session_factory)
 
     @provide(scope=Scope.APP)
     async def engine(self) -> AsyncIterator[AsyncEngine]:
-        """Создаёт движок БД и закрывает его при остановке приложения."""
+        """Создаёт движок БД и закрывает его при остановке приложения.
+
+        :yields: Движок БД на время работы приложения.
+        """
         engine = create_engine()
         try:
             yield engine
@@ -66,7 +84,11 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.APP)
     def session_factory(self, engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-        """Создаёт фабрику сессий с отключённым истечением после commit."""
+        """Создаёт фабрику сессий с отключённым истечением после commit.
+
+        :param engine: Движок подключения к базе данных.
+        :returns: Фабрика независимых сессий БД.
+        """
         return async_sessionmaker(bind=engine, expire_on_commit=False)
 
     @provide(scope=Scope.REQUEST)
@@ -74,13 +96,22 @@ class ApplicationProvider(Provider):
         self,
         session_factory: async_sessionmaker[AsyncSession],
     ) -> AsyncIterator[AsyncSession]:
-        """Выдаёт сессию БД на время запроса или задания."""
+        """Выдаёт сессию БД на время запроса или задания.
+
+        :param session_factory: Фабрика сессий базы данных.
+        :yields: Сессия на время операции.
+        """
         async with session_factory() as session:
             yield session
 
     @provide(scope=Scope.REQUEST)
     def registration(self, session: AsyncSession, settings: Settings) -> Registration:
-        """Создаёт сценарий регистрации с хранилищем PostgreSQL и отправителем SMTP."""
+        """Создаёт сценарий регистрации с хранилищем PostgreSQL и отправителем SMTP.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param settings: Настройки приложения.
+        :returns: Сценарий регистрации.
+        """
         return Registration(
             PostgresRegistration(session),
             SmtpVerificationMail(settings),
@@ -89,7 +120,12 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def password_recovery(self, session: AsyncSession, settings: Settings) -> PasswordRecovery:
-        """Создаёт сценарий восстановления с хранилищем PostgreSQL и отправителем SMTP."""
+        """Создаёт сценарий восстановления с хранилищем PostgreSQL и отправителем SMTP.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param settings: Настройки приложения.
+        :returns: Сценарий восстановления пароля.
+        """
         return PasswordRecovery(
             PostgresPasswordReset(session),
             SmtpVerificationMail(settings),
@@ -98,22 +134,39 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def quotes(self, session: AsyncSession) -> PostgresQuotes:
-        """Создаёт хранилище заявок в текущей сессии."""
+        """Создаёт хранилище заявок в текущей сессии.
+
+        :param session: Сессия базы данных для текущей операции.
+        :returns: Репозиторий КП в PostgreSQL.
+        """
         return PostgresQuotes(session=session)
 
     @provide(scope=Scope.REQUEST)
     def managed_accounts(self, session: AsyncSession) -> ManagedAccounts:
-        """Создаёт хранилище административного просмотра пользователей."""
+        """Создаёт хранилище административного просмотра пользователей.
+
+        :param session: Сессия базы данных для текущей операции.
+        :returns: Хранилище управляемых аккаунтов.
+        """
         return PostgresManagedAccounts(session)
 
     @provide(scope=Scope.REQUEST)
     def auth(self, session: AsyncSession) -> AuthStore:
-        """Создаёт адаптер учётных записей для текущей сессии БД."""
+        """Создаёт адаптер учётных записей для текущей сессии БД.
+
+        :param session: Сессия базы данных для текущей операции.
+        :returns: Хранилище аутентификации.
+        """
         return AuthStore(session=session)
 
     @provide(scope=Scope.REQUEST)
     def mail(self, session: AsyncSession, settings: Settings) -> MailStore:
-        """Создаёт хранилище настроенного почтового ящика."""
+        """Создаёт хранилище настроенного почтового ящика.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param settings: Настройки приложения.
+        :returns: Хранилище почтовых заявок.
+        """
         return MailStore(
             session=session,
             mailbox=settings.mail_address,
@@ -127,22 +180,36 @@ class ApplicationProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def mail_history(self, session: AsyncSession, settings: Settings) -> MailHistory:
-        """Создаёт адаптер чтения истории настроенного почтового ящика."""
+        """Создаёт адаптер чтения истории настроенного почтового ящика.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param settings: Настройки приложения.
+        :returns: Доступ к истории переписки.
+        """
         return PostgresMailHistory(
             session, settings.mail_address, settings.followups, settings.work_hours,
         )
 
     @provide(scope=Scope.APP)
     def settings(self) -> Settings:
-        """Возвращает общие настройки приложения."""
+        """Возвращает общие настройки приложения.
+
+        :returns: Настройки приложения.
+        """
         return get_settings()
 
     @provide(scope=Scope.APP)
     def offer_pricing(self) -> OfferPricing:
-        """Загружает единые правила расчёта почтовых и веб-предложений."""
+        """Загружает единые правила расчёта почтовых и веб-предложений.
+
+        :returns: Параметры расчёта цены КП.
+        """
         return OfferPricing()
 
     @provide(scope=Scope.APP)
     def files(self) -> LocalFiles:
-        """Создаёт файловое хранилище PDF по настроенному пути."""
+        """Создаёт файловое хранилище PDF по настроенному пути.
+
+        :returns: Локальное хранилище документов.
+        """
         return LocalFiles(os.getenv("QUOTE_FILES_PATH", "/data/quotes"))

@@ -17,6 +17,7 @@ from app.domain.location import requested_cities
 from app.domain.mercedes import e_class_listing_index, e_class_search_indexes
 from app.domain.publication import is_recent_publication, publication_sort_key
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.batch_tasks import gather_batch
 from app.parsers.drom import parse_drom_html, validate_listing_url
 from app.providers.base import (
     ProviderAccessRestricted,
@@ -56,7 +57,12 @@ DROM_IN_STOCK_PARAMS = {"whereabouts[]": "0", "unsold": "1"}
 
 
 def build_brand_path(filters: CarSearchFilters, base_url: str = BASE_URL) -> tuple[str, str]:
-    """Возвращает начальный путь марки и её нормализованное имя."""
+    """Возвращает начальный путь марки и её нормализованное имя.
+
+    :param filters: Условия поиска автомобиля.
+    :param base_url: Базовый адрес сервиса.
+    :returns: Путь марки и модели.
+    """
     brand = catalog_brand_slug(filters.brand, "drom") or (filters.brand or "").casefold().replace(
         " ", "_"
     )
@@ -66,7 +72,13 @@ def build_brand_path(filters: CarSearchFilters, base_url: str = BASE_URL) -> tup
 
 
 def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str) -> tuple[str, str]:
-    """Добавляет категориальные фильтры и сортировку к пути модели и марки."""
+    """Добавляет категориальные фильтры и сортировку к пути модели и марки.
+
+    :param filters: Условия поиска автомобиля.
+    :param path: Путь к ресурсу.
+    :param brand_path: Путь к странице марки.
+    :returns: Путь и параметры запроса.
+    """
     if filters.fuel_type in FUEL_PATHS:
         path += FUEL_PATHS[filters.fuel_type] + "/"
     if filters.vehicle_condition:
@@ -135,7 +147,12 @@ def append_search_filters(filters: CarSearchFilters, path: str, brand_path: str)
 
 
 def _drom_proxy(settings: Settings) -> httpx.Proxy | None:
-    """Использует HTTP-прокси Авто.ру для выдачи и карточек Дрома."""
+    """Использует HTTP-прокси Авто.ру для выдачи и карточек Дрома.
+
+    :param settings: Настройки приложения.
+    :returns: Настройки прокси Дрома, если есть, иначе None.
+    :raises ProviderUnavailable: Проверьте адрес HTTP-прокси для Дрома.
+    """
     server = settings.auto_ru_proxy_server.strip()
     if not server:
         return None
@@ -153,7 +170,20 @@ def _drom_proxy(settings: Settings) -> httpx.Proxy | None:
 
 
 class DromProvider:
-    """Ищет и импортирует объявления Drom через доступный транспорт."""
+    """Ищет и импортирует объявления Drom через доступный транспорт.
+
+    :cvar name: Имя для поиска или отображения.
+    :cvar search_timeout_seconds: Лимит времени поиска в секундах.
+    :ivar _transport: Транспорт запросов площадки.
+    :ivar _require_active: Требовать ли активное объявление.
+    :ivar _browser: Браузер текущего процесса.
+    :ivar _urls: Адреса ресурсов в порядке обхода.
+    :ivar _next_pages: Ссылки на следующие страницы.
+    :ivar _detail_limit: Лимит подробных карточек.
+    :ivar _search_html: Разметка поисковой выдачи.
+    :ivar search_pages: Страницы поиска.
+    :ivar search_details: Данные подробных карточек.
+    """
 
     name = "drom"
     search_timeout_seconds = 120
@@ -164,7 +194,11 @@ class DromProvider:
         transport: httpx.AsyncBaseTransport | None = None,
         require_active: bool = False,
     ) -> None:
-        """Настраивает загрузчик и требование актуальности при чтении карточки."""
+        """Настраивает загрузчик и требование актуальности при чтении карточки.
+
+        :param transport: Транспорт запросов площадки.
+        :param require_active: Требовать ли активное объявление.
+        """
         self._transport = transport
         self._require_active = require_active
         self._browser = BrowserPageLoader(host="auto.drom.ru", label="Drom")
@@ -176,7 +210,15 @@ class DromProvider:
         self.search_details: dict[str, tuple[Decimal, CarListing]] | None = None
 
     async def _fetch(self, url: str, *, detail: bool = False) -> list[CarListing]:
-        """Загружает страницу выдачи или объявления и разбирает её."""
+        """Загружает страницу выдачи или объявления и разбирает её.
+
+        :param url: Адрес ресурса.
+        :param detail: Нужны ли подробные данные карточки.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        :raises ProviderAccessRestricted: Площадка ограничила доступ.
+        :raises ProviderRequestRejected: Площадка отклонила запрос.
+        """
         if not detail and self.search_pages is not None and url in self.search_pages:
             return self._parse_listings(self.search_pages[url], url, detail=False)
         if not detail:
@@ -188,7 +230,10 @@ class DromProvider:
                 listings: list[CarListing] = []
 
                 def validate(html: str) -> None:
-                    """Разбирает HTML до закрытия браузера для диагностики ошибок."""
+                    """Разбирает HTML до закрытия браузера для диагностики ошибок.
+
+                    :param html: Исходная разметка страницы.
+                    """
                     listings.extend(self._parse_listings(html, url, detail=detail))
 
                 await self._browser.load(url, validate=validate)
@@ -282,7 +327,13 @@ class DromProvider:
         *,
         detail: bool,
     ) -> list[CarListing]:
-        """Разбирает HTML и запоминает ссылки и пагинацию."""
+        """Разбирает HTML и запоминает ссылки и пагинацию.
+
+        :param html: Исходная разметка страницы.
+        :param url: Адрес ресурса.
+        :param detail: Нужны ли подробные данные карточки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         if not detail and is_empty_search(html, provider="drom"):
             self._search_html = html
             remember_search_page(self.search_pages, url, html)
@@ -315,7 +366,12 @@ class DromProvider:
         return listings
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Строит маршрут поиска, читает страницы и фильтрует карточки."""
+        """Строит маршрут поиска, читает страницы и фильтрует карточки.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises InvalidProviderFilters: Условия поиска не поддерживаются площадкой.
+        """
         if (
             filters.price_min is not None or filters.price_max is not None
         ) and not filters.currency:
@@ -332,12 +388,21 @@ class DromProvider:
         return candidates[: filters.limit]
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Читает выдачу по одному набору условий и проверяет период публикации."""
+        """Читает выдачу по одному набору условий и проверяет период публикации.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         http = self._transport is not None or get_settings().marketplace_transport == "http"
         parallel = http and len(requested_cities(filters.city)) > 1
 
         async def isolated_city(scoped: CarSearchFilters, slug: str | None) -> list[CarListing]:
-            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса."""
+            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса.
+
+            :param scoped: Условия поиска автомобиля.
+            :param slug: Сегмент пути площадки.
+            :returns: Карточки объявлений в порядке выдачи.
+            """
             adapter = DromProvider(transport=self._transport, require_active=self._require_active)
             adapter._detail_limit = self._detail_limit
             adapter.search_pages = self.search_pages
@@ -362,12 +427,22 @@ class DromProvider:
         return candidates
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
-        """Читает выдачу одного города, включая доступные страницы и подробности."""
+        """Читает выдачу одного города, включая доступные страницы и подробности.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         listings = await self._city_pages(filters, slug)
         return await self._enrich_results(filters, listings)
 
     async def _city_pages(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
-        """Читает явные ссылки пагинации и сохраняет допустимую частичную выдачу."""
+        """Читает явные ссылки пагинации и сохраняет допустимую частичную выдачу.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         base_url = f"{BASE_URL}{slug}/" if slug else BASE_URL
         path, brand = build_brand_path(filters, base_url)
         # Resolve model routes from the manufacturer's own public links.
@@ -452,7 +527,12 @@ class DromProvider:
         filters: CarSearchFilters,
         listings: list[CarListing],
     ) -> list[CarListing]:
-        """Уточняет параметры первых восьми карточек до отбора по модификации."""
+        """Уточняет параметры первых восьми карточек до отбора по модификации.
+
+        :param filters: Условия поиска автомобиля.
+        :param listings: Карточки объявлений для обработки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         local_filters = filters.model_copy(update={"engine_volume_cm3": None})
         candidates = [
             listing for listing in listings if matches(listing, local_filters, allow_missing=True)
@@ -464,7 +544,11 @@ class DromProvider:
         restricted = asyncio.Event()
 
         async def read_detail(listing: CarListing) -> CarListing:
-            """Догружает карточку объявления, сохраняя сводку при временном отказе."""
+            """Догружает карточку объявления, сохраняя сводку при временном отказе.
+
+            :param listing: Карточка объявления.
+            :returns: Карточка автомобиля с данными источника.
+            """
             if not listing.source_url:
                 return listing
             async with self._detail_limit:
@@ -495,14 +579,7 @@ class DromProvider:
                 cache[listing.source_url] = listing.price, result
             return result
 
-        tasks = [asyncio.create_task(read_detail(listing)) for listing in candidates[:8]]
-        try:
-            candidates[: len(tasks)] = await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        candidates[:8] = await gather_batch(*(read_detail(car) for car in candidates[:8]))
         return [
             listing
             for listing in candidates
@@ -511,7 +588,12 @@ class DromProvider:
         ]
 
     async def get_listing_by_url(self, url: str) -> CarListing:
-        """Проверяет ссылку и импортирует конкретное объявление."""
+        """Проверяет ссылку и импортирует конкретное объявление.
+
+        :param url: Адрес ресурса.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         url = validate_listing_url(url)
         for listing in await self._fetch(url, detail=True):
             if listing.source_url == url:
@@ -522,7 +604,13 @@ class DromProvider:
         )
 
     async def get_listing(self, listing_id: str) -> CarListing:
-        """Импортирует ранее найденное объявление по идентификатору."""
+        """Импортирует ранее найденное объявление по идентификатору.
+
+        :param listing_id: Идентификатор объявления на площадке.
+        :returns: Карточка автомобиля с данными источника.
+        :raises InvalidListing: Некорректный идентификатор Drom.
+        :raises ProviderUnavailable: Для импорта Drom нужна полная ссылка на объявление.
+        """
         if not re.fullmatch(r"[0-9]{6,12}", listing_id):
             raise InvalidListing("Некорректный идентификатор Drom")
         url = self._urls.get(listing_id)

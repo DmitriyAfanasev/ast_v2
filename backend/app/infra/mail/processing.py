@@ -1,10 +1,13 @@
 """Захват и завершение обработки одной заявки."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.offer_calculation import OfferCalculation
@@ -24,23 +27,41 @@ from app.mail.models import NO_OFFER_STATUS
 from app.mail.reports import ReportRow
 from app.mail.review import OfferBatch, ReviewGroups
 from app.mail.search_parameters import VehicleParameters
-from app.services.mailbox import IncomingMail
-from app.services.offer_progress import (
+from app.offers.progress import (
     OfferComparison,
     OfferStage,
     ProviderProgress,
     ProviderResults,
 )
+from app.services.mailbox import IncomingMail
+
+type TimestampExpression = ColumnElement[datetime] | ColumnElement[datetime | None]
+type CompletionValue = (
+    str
+    | list[str]
+    | bool
+    | OfferComparison
+    | TimestampExpression
+    | InstrumentedAttribute[str | None]
+    | None
+)
 
 
 @dataclass(frozen=True)
 class MailProcessingRepository:
-    """Захват и завершение обработки одной заявки."""
+    """Захват и завершение обработки одной заявки.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def claim_message(self, validity: int) -> ClaimedMail | None:
-        """Захватывает одно ожидающее письмо с пропуском занятых строк."""
+        """Захватывает одно ожидающее письмо с пропуском занятых строк.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :returns: Письмо с токеном захвата, если есть, иначе None.
+        """
         async with self.context.session.begin():
             row = await self.context.session.scalar(
                 select(MailMessage)
@@ -93,7 +114,11 @@ class MailProcessingRepository:
             )
 
     async def set_category(self, claim: ClaimedMail, category: str) -> None:
-        """Сохраняет категорию обращения действующего захвата."""
+        """Сохраняет категорию обращения действующего захвата.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param category: Категория обращения.
+        """
         async with self.context.session.begin():
             await self.context.session.execute(
                 self.context.processing_update(claim).values(
@@ -106,7 +131,11 @@ class MailProcessingRepository:
         claim: ClaimedMail,
         parameters: list[VehicleParameters | None],
     ) -> None:
-        """Заменяет параметры только текущей попытки до начала поиска на площадках."""
+        """Заменяет параметры только текущей попытки до начала поиска на площадках.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param parameters: Параметры заявки.
+        """
         async with self.context.session.begin():
             await self.context.session.execute(
                 self.context.processing_update(claim).values(extracted_parameters=parameters),
@@ -121,8 +150,17 @@ class MailProcessingRepository:
         *,
         next_vehicle: bool = False,
     ) -> None:
-        """Сохраняет этап обработки и статусы площадок."""
-        values: dict[str, object] = {"processing_stage": stage, "updated_at": func.now()}
+        """Сохраняет этап обработки и статусы площадок.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param stage: Этап обработки заявки.
+        :param providers: Площадки текущего поиска.
+        :param search_results: Результаты поиска по площадкам.
+        :param next_vehicle: Начинается ли поиск следующей позиции.
+        """
+        values: dict[
+            str, OfferStage | ProviderProgress | ProviderResults | TimestampExpression | None
+        ] = {"processing_stage": stage, "updated_at": func.now()}
         if stage == OfferStage.EXTRACTING_REQUEST:
             values["extracted_parameters"] = None
         if providers is not None:
@@ -152,9 +190,19 @@ class MailProcessingRepository:
         groups: ReviewGroups | None = None,
         comparison: OfferComparison | None = None,
     ) -> None:
-        """Завершает обработку письма, сохраняя статус и уведомление при необходимости."""
+        """Завершает обработку письма, сохраняя статус и уведомление при необходимости.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param status: Состояние обработки.
+        :param processing_error: Описание ошибки обработки.
+        :param search_summary: Сводка результатов подбора.
+        :param notification_reason: Причина для уведомления.
+        :param review_urls: Ссылки для ручного выбора.
+        :param groups: Группы результатов.
+        :param comparison: Сравнение рассмотренных объявлений.
+        """
         async with self.context.session.begin():
-            values: dict[str, object] = {
+            values: dict[str, CompletionValue] = {
                 "status": status,
                 "processing_error": processing_error,
                 "search_summary": search_summary or None,
@@ -223,7 +271,22 @@ class MailProcessingRepository:
         search_summary: str = "",
         comparison: OfferComparison | None = None,
     ) -> None:
-        """Атомарно сохраняет ответ и исходящее письмо для отправки."""
+        """Атомарно сохраняет ответ и исходящее письмо для отправки.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param raw: Данные до разбора.
+        :param text: Обрабатываемый текст.
+        :param pdf: Содержимое PDF в байтах.
+        :param listing_url: Ссылка на объявление.
+        :param vehicle: Обозначение автомобиля.
+        :param price_rub: Цена предложения в рублях.
+        :param listing_price_rub: Цена объявления в рублях.
+        :param listing_city: Город из объявления.
+        :param seller_type: Категория продавца.
+        :param calculation: Расчёт итоговой стоимости.
+        :param search_summary: Сводка результатов подбора.
+        :param comparison: Сравнение рассмотренных объявлений.
+        """
         async with self.context.session.begin():
             if claim.batch or claim.selected_listing_url:
                 comparison = await self._manual_comparison(claim, listing_url, price_rub)
@@ -287,7 +350,13 @@ class MailProcessingRepository:
         listing_url: str | None,
         price_rub: Decimal | None,
     ) -> OfferComparison | None:
-        """Отмечает подтверждённые вручную КП в сохранённой выдаче той же заявки."""
+        """Отмечает подтверждённые вручную КП в сохранённой выдаче той же заявки.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param listing_url: Ссылка на объявление.
+        :param price_rub: Цена предложения в рублях.
+        :returns: Сравнение предложений, если есть, иначе None.
+        """
         snapshot = await self.context.session.scalar(
             select(MailMessage.comparison).where(
                 *self.context.message_filter(MailMessage, claim.message.message_id),

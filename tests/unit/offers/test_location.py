@@ -5,7 +5,7 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.offers.cards.analysis import eligible_candidates
 from app.offers.cards.prioritization import analysis_batches, prioritize_details
 from app.offers.cards.rules import excluded_location
-from app.services.offer_diagnostics import OfferDiagnostics
+from app.offers.diagnostics.report import OfferDiagnostics
 from support.offers import NO_MARKUP
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")

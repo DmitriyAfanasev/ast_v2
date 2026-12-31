@@ -13,7 +13,15 @@ from app.infra.models.base import Base
 
 
 class MailCursor(Base):
-    """Хранит последний обработанный UID и UIDVALIDITY для почтового ящика."""
+    """Хранит последний обработанный UID и UIDVALIDITY для почтового ящика.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar validity: Поколение ящика IMAP (UIDVALIDITY).
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar imported_at: Время импорта.
+    """
 
     __tablename__ = "mail_cursors"
     __table_args__ = (

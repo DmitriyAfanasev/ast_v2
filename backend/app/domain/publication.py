@@ -29,6 +29,10 @@ def parse_publication_date(
 
     Дата без времени получает полночь UTC; нераспознанное или противоречивое
     значение даёт ``None``, а не подставленное текущее время.
+
+    :param value: Исходное значение для проверки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Дата и время с часовым поясом, если есть, иначе None.
     """
     if isinstance(value, datetime):
         return value.astimezone(UTC) if value.tzinfo is not None else None
@@ -78,7 +82,12 @@ def publication_date_iso(
     *,
     now: datetime | None = None,
 ) -> str | None:
-    """Возвращает дату публикации в ISO 8601 или ``None``, если её не удалось разобрать."""
+    """Возвращает дату публикации в ISO 8601 или ``None``, если её не удалось разобрать.
+
+    :param value: Исходное значение для проверки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Дата публикации в формате ISO, если есть, иначе None.
+    """
     published = parse_publication_date(value, now=now)
     return published.isoformat() if published is not None else None
 
@@ -89,14 +98,25 @@ def is_recent_publication(
     *,
     now: datetime | None = None,
 ) -> bool:
-    """Проверяет подтверждённую дату публикации за указанное число дней."""
+    """Проверяет подтверждённую дату публикации за указанное число дней.
+
+    :param value: Исходное значение для проверки.
+    :param days: Количество дней.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: True, если дата попадает в допустимый период.
+    """
     now = now or datetime.now(UTC)
     published = parse_publication_date(value, now=now)
     return published is not None and now - timedelta(days=days) <= published <= now
 
 
 def publication_bucket(value: str | datetime | None, *, now: datetime | None = None) -> str:
-    """Относит публикацию к ``recent`` (не старше 30 дней), ``older`` или ``unknown``."""
+    """Относит публикацию к ``recent`` (не старше 30 дней), ``older`` или ``unknown``.
+
+    :param value: Исходное значение для проверки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Группа по давности публикации.
+    """
     now = now or datetime.now(UTC)
     published = parse_publication_date(value, now=now)
     if published is None or published > now:
@@ -109,7 +129,12 @@ def publication_sort_key(
     *,
     now: datetime | None = None,
 ) -> tuple[int, float]:
-    """Строит ключ сортировки: свежие раньше старых, неизвестные в конце."""
+    """Строит ключ сортировки: свежие раньше старых, неизвестные в конце.
+
+    :param value: Исходное значение для проверки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Ключ сортировки по времени публикации.
+    """
     now = now or datetime.now(UTC)
     published = parse_publication_date(value, now=now)
     bucket = publication_bucket(published, now=now)

@@ -22,7 +22,11 @@ _email = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}")
 
 
 class LoggingSettings(BaseSettings):
-    """Выбирает JSON для сборщика или компактный текст для просмотра человеком."""
+    """Выбирает JSON для сборщика или компактный текст для просмотра человеком.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar log_format: Формат записей журнала.
+    """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     log_format: Literal["json", "text"] = "json"
@@ -32,13 +36,21 @@ class LibraryNoiseFilter(logging.Filter):
     """Пропускает события приложения и предупреждения сторонних библиотек."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Убирает сторонний INFO/DEBUG до форматирования и записи в контейнер."""
+        """Убирает сторонний INFO/DEBUG до форматирования и записи в контейнер.
+
+        :param record: Запись журнала доступа.
+        :returns: True, если запись следует оставить в журнале.
+        """
         return record.name.startswith(("app.", "uvicorn")) or record.levelno >= logging.WARNING
 
 
 @contextmanager
 def log_context(**fields: LogValue) -> Iterator[None]:
-    """Добавляет идентификаторы операции в структурированные записи."""
+    """Добавляет идентификаторы операции в структурированные записи.
+
+    :param fields: Поля для обработки.
+    :yields: Управление до выхода из контекста.
+    """
     token = _context.set({**(_context.get() or {}), **fields})
     try:
         yield
@@ -47,17 +59,27 @@ def log_context(**fields: LogValue) -> Iterator[None]:
 
 
 class JsonFormatter(logging.Formatter):
-    """Форматирует записи в JSON и очищает служебные поля."""
+    """Форматирует записи в JSON и очищает служебные поля.
+
+    :ivar service: Прикладной сервис.
+    """
 
     def __init__(self, service: str) -> None:
-        """Запоминает имя сервиса."""
+        """Запоминает имя сервиса.
+
+        :param service: Прикладной сервис.
+        """
         super().__init__()
         self.service = service
 
     def format(self, record: logging.LogRecord) -> str:
         # Application messages use explicitly selected fields. Libraries can put
         # protocol payloads or credentials directly into their log messages.
-        """Собирает JSON-запись и сохраняет traceback один раз."""
+        """Собирает JSON-запись и сохраняет traceback один раз.
+
+        :param record: Запись для обработки.
+        :returns: Отформатированная запись журнала.
+        """
         if record.name.startswith(("app.", "uvicorn")):
             message = _email.sub("[email]", _url.sub("[url]", record.getMessage()))
         else:
@@ -91,7 +113,11 @@ class TextFormatter(JsonFormatter):
     """Показывает безопасные поля JSON-записи в одной читаемой строке."""
 
     def format(self, record: logging.LogRecord) -> str:
-        """Сохраняет маскирование адресов и безопасный traceback JSON-форматтера."""
+        """Сохраняет маскирование адресов и безопасный traceback JSON-форматтера.
+
+        :param record: Запись для обработки.
+        :returns: Отформатированная запись журнала.
+        """
         payload = json.loads(super().format(record))
         payload.pop("timestamp")
         timestamp = datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds")
@@ -117,7 +143,10 @@ class TextFormatter(JsonFormatter):
 
 
 def configure_logging(service: str) -> None:
-    """Настраивает единый формат логов и обработчик неожиданных сбоев."""
+    """Настраивает единый формат логов и обработчик неожиданных сбоев.
+
+    :param service: Прикладной сервис.
+    """
     handler = logging.StreamHandler(sys.stdout)
     formatter = TextFormatter if LoggingSettings().log_format == "text" else JsonFormatter
     handler.setFormatter(formatter(service))
@@ -137,7 +166,12 @@ def configure_logging(service: str) -> None:
         exception: BaseException,
         tb: TracebackType | None,
     ) -> None:
-        """Записывает необработанное исключение с контекстом."""
+        """Записывает необработанное исключение с контекстом.
+
+        :param exception_type: Класс возникшего исключения.
+        :param exception: Ошибка при выполнении операции.
+        :param tb: Стек вызовов при ошибке.
+        """
         if issubclass(exception_type, KeyboardInterrupt):
             sys.__excepthook__(exception_type, exception, tb)
             return

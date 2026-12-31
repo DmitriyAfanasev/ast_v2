@@ -28,7 +28,7 @@ from app.mail.models import (
 from app.mail.notifications import LOGIN_CODE_SUBJECT, NO_REPLY_SENDER
 from app.mail.review import OfferBatch, review_groups
 from app.mail.search_parameters import saved_searches
-from app.services.offer_progress import OfferComparison
+from app.offers.progress import OfferComparison
 
 
 def day_bounds(
@@ -36,7 +36,14 @@ def day_bounds(
     timezone: str,
     day_to: date | None = None,
 ) -> tuple[datetime | None, datetime | None]:
-    """Вычисляет полуоткрытый интервал в UTC для локальных дат включительно."""
+    """Вычисляет полуоткрытый интервал в UTC для локальных дат включительно.
+
+    :param day: Календарная дата.
+    :param timezone: Часовой пояс расчёта.
+    :param day_to: Последняя дата периода.
+    :returns: Начало и конец периода без отсутствующих ограничений.
+    :raises InvalidInput: Входные данные не прошли проверку.
+    """
 
     if day_to is not None and (day is None or day_to < day):
         raise InvalidInput("Укажите начало периода не позднее даты окончания")
@@ -54,7 +61,20 @@ def day_bounds(
 
 @dataclass(frozen=True)
 class _HistoryTotals:
-    """Счётчики одного периода без текстов писем и персональных данных отправителей."""
+    """Счётчики одного периода без текстов писем и персональных данных отправителей.
+
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar start: Начальная граница.
+    :ivar end: Конечная граница.
+    :ivar status_filter: Фильтр по состоянию обработки.
+    :ivar followup: Данные сопровождения КП.
+    :ivar policy: Правила повторных обращений.
+    :ivar snapshot: Снимок состояния.
+    :ivar total: Общее число записей.
+    :ivar requests: Число заявок.
+    :ivar sent: Число отправленных сообщений.
+    :ivar needs_attention: Требуется ли внимание оператора.
+    """
 
     mailbox: str
     start: datetime | None
@@ -70,7 +90,10 @@ class _HistoryTotals:
 
 
 def _snapshot_columns() -> tuple[ColumnElement[str], ColumnElement[bool]]:
-    """Учитывает незавершённые транзакции и исключает повтор после собственных записей."""
+    """Учитывает незавершённые транзакции и исключает повтор после собственных записей.
+
+    :returns: Выражения для снимка состояния письма.
+    """
     return (
         cast(func.pg_current_snapshot(), Text).label("snapshot"),
         func.pg_current_xact_id_if_assigned().is_not(None).label("writing"),
@@ -78,7 +101,11 @@ def _snapshot_columns() -> tuple[ColumnElement[str], ColumnElement[bool]]:
 
 
 def _totals_query(criteria: list[ColumnElement[bool]]) -> Select:
-    """Считает показатели всей выборки независимо от курсора страницы."""
+    """Считает показатели всей выборки независимо от курсора страницы.
+
+    :param criteria: Критерии поиска.
+    :returns: Запрос к истории писем.
+    """
     m, p = MailMessage, MailPendingOutgoing
     join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
     return (
@@ -118,7 +145,16 @@ def _page_query(
     include_undated: bool,
     followups: Subquery,
 ) -> Select:
-    """Выбирает ключи по индексу до загрузки текстов страницы и состояния отправки."""
+    """Выбирает ключи по индексу до загрузки текстов страницы и состояния отправки.
+
+    :param mailbox: Почтовый ящик для операции.
+    :param criteria: Критерии поиска.
+    :param limit: Максимальное число элементов.
+    :param before: Верхняя граница предыдущей страницы.
+    :param include_undated: Включать ли записи без даты.
+    :param followups: Подзапрос данных сопровождения.
+    :returns: Запрос к истории писем.
+    """
     m, p = MailMessage, MailPendingOutgoing
     join = and_(p.mailbox == m.mailbox, p.message_id == m.message_id)
     answer = aliased(m)
@@ -210,7 +246,12 @@ def _page_query(
 
 
 def _history_entry(row: RowMapping, hours: WorkHours) -> MailHistoryEntry:
-    """Собирает сохранённый расчёт без повторного применения текущих настроек."""
+    """Собирает сохранённый расчёт без повторного применения текущих настроек.
+
+    :param row: Строка выборки.
+    :param hours: Рабочий календарь.
+    :returns: Элемент истории заявок.
+    """
     calculation = None
     if row["vat_status"] is not None:
         calculation = OfferCalculation(
@@ -258,7 +299,22 @@ async def history(
     policy: FollowupPolicy = FollowupPolicy(),
     hours: WorkHours = WorkHours(),
 ) -> MailHistoryPage:
-    """Читает страницу и счётчики заявок в текущей транзакции."""
+    """Читает страницу и счётчики заявок в текущей транзакции.
+
+    :param session: Сессия базы данных для текущей операции.
+    :param mailbox: Почтовый ящик для операции.
+    :param day: Календарная дата.
+    :param timezone: Часовой пояс расчёта.
+    :param limit: Максимальное число элементов.
+    :param before: Верхняя граница предыдущей страницы.
+    :param day_to: Последняя дата периода.
+    :param status_filter: Фильтр по состоянию обработки.
+    :param followup: Данные сопровождения КП.
+    :param policy: Правила повторных обращений.
+    :param hours: Рабочий календарь.
+    :returns: История писем с указателем продолжения.
+    :raises InvalidInput: Почтовый ящик не настроен.
+    """
     start, end = day_bounds(day, timezone, day_to)
     mailbox = mailbox.strip().casefold()
     if not mailbox:
@@ -340,7 +396,13 @@ async def history(
 
 
 class PostgresMailHistory:
-    """Читает историю почтового ящика и вложения из PostgreSQL."""
+    """Читает историю почтового ящика и вложения из PostgreSQL.
+
+    :ivar session: Сессия для выполнения операции.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar policy: Правила обработки.
+    :ivar hours: Рабочий календарь.
+    """
 
     def __init__(
         self,
@@ -349,7 +411,13 @@ class PostgresMailHistory:
         policy: FollowupPolicy = FollowupPolicy(),
         hours: WorkHours = WorkHours(),
     ) -> None:
-        """Принимает область чтения и сессию запроса."""
+        """Принимает область чтения и сессию запроса.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param mailbox: Почтовый ящик для операции.
+        :param policy: Правила повторных обращений.
+        :param hours: Рабочий календарь.
+        """
         self.session = session
         self.mailbox = mailbox.strip().casefold()
         self.policy = policy
@@ -365,14 +433,28 @@ class PostgresMailHistory:
         status_filter: MailHistoryStatus | None = None,
         followup: FollowupFilter | None = None,
     ) -> MailHistoryPage:
-        """Читает историю в порядке от новых сообщений к старым."""
+        """Читает историю в порядке от новых сообщений к старым.
+
+        :param day: Календарная дата.
+        :param timezone: Часовой пояс расчёта.
+        :param limit: Максимальное число элементов.
+        :param before: Верхняя граница предыдущей страницы.
+        :param day_to: Последняя дата периода.
+        :param status_filter: Фильтр по состоянию обработки.
+        :param followup: Данные сопровождения КП.
+        :returns: История писем с указателем продолжения.
+        """
         return await history(
             self.session, self.mailbox, day, timezone, limit, before, day_to, status_filter,
             followup, policy=self.policy, hours=self.hours,
         )
 
     async def comparison(self, message_id: str) -> OfferComparison | None:
-        """Загружает детализацию отдельно от списка и только для заявок текущего ящика."""
+        """Загружает детализацию отдельно от списка и только для заявок текущего ящика.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: Сравнение предложений, если есть, иначе None.
+        """
         return await self.session.scalar(
             select(MailMessage.comparison).where(
                 MailMessage.mailbox == self.mailbox,
@@ -382,7 +464,11 @@ class PostgresMailHistory:
         )
 
     async def attachment(self, message_id: str) -> bytes | None:
-        """Возвращает PDF только для почтовой заявки в настроенном ящике."""
+        """Возвращает PDF только для почтовой заявки в настроенном ящике.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: Содержимое файла, если есть, иначе None.
+        """
         content = await self.session.scalar(
             select(MailMessage.response_pdf).where(
                 MailMessage.mailbox == self.mailbox,

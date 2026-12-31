@@ -14,7 +14,11 @@ else:
 
 @contextmanager
 def exclusive_file(path: Path) -> Iterator[None]:
-    """Блокирует общий файл до закрытия дескриптора, включая выход по ошибке."""
+    """Блокирует общий файл до закрытия дескриптора, включая выход по ошибке.
+
+    :param path: Путь к ресурсу.
+    :yields: Управление до выхода из контекста.
+    """
     with path.open("a+b") as lock:
         if sys.platform == "win32":
             lock.seek(0)
@@ -26,7 +30,11 @@ def exclusive_file(path: Path) -> Iterator[None]:
 
 @contextmanager
 def exclusive_directory(root: Path) -> Iterator[None]:
-    """На POSIX сохраняет совместимость с блокировкой каталога старых воркеров."""
+    """На POSIX сохраняет совместимость с блокировкой каталога старых воркеров.
+
+    :param root: Корневой каталог.
+    :yields: Управление до выхода из контекста.
+    """
     if sys.platform == "win32":
         with exclusive_file(root / ".cache.lock"):
             yield

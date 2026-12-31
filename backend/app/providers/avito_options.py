@@ -39,7 +39,12 @@ _READ_OPTIONS = r"""(preview = null) => {
 
 
 def collect_equipment_options(page: Page, url: str) -> list[str]:
-    """Читает видимые опции и раскрывает список, ожидая новые пункты до пяти секунд."""
+    """Читает видимые опции и раскрывает список, ожидая новые пункты до пяти секунд.
+
+    :param page: Страница площадки.
+    :param url: Адрес ресурса.
+    :returns: Собранные опции.
+    """
     if page.url != url:
         return []
     preview: list[str] = []

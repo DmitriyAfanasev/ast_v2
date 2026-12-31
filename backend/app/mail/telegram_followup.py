@@ -17,20 +17,32 @@ _STOP_LABELS = {
 
 
 def _stamp(value: datetime) -> str:
-    """Приводит время события к часовому поясу сопровождения."""
+    """Приводит время события к часовому поясу сопровождения.
+
+    :param value: Исходное значение для проверки.
+    :returns: Время для отображения.
+    """
     return value.astimezone(SAMARA).strftime("%d.%m %H:%M")
 
 
 @dataclass(frozen=True)
 class OfferProgress:
-    """Описывает подтверждённые касания и текущий план без персональных данных."""
+    """Описывает подтверждённые касания и текущий план без персональных данных.
+
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar sent: Время отправки письма.
+    :ivar history: История заявок.
+    """
 
     uid: int
     sent: datetime
     history: FollowupHistory
 
     def labels(self) -> tuple[str, ...]:
-        """Оставляет под КП только результат или проблему, без кнопок напоминаний."""
+        """Оставляет под КП только результат или проблему, без кнопок напоминаний.
+
+        :returns: Варианты для сопоставления.
+        """
         data = self.history
         labels = []
         if at := data["replacement_at"]:
@@ -46,7 +58,10 @@ class OfferProgress:
         return tuple(labels)
 
     def popup(self) -> str:
-        """Укладывает детали заявки в 200 символов ответа на нажатие."""
+        """Укладывает детали заявки в 200 символов ответа на нажатие.
+
+        :returns: Текст всплывающего сообщения.
+        """
         lines = [f"Заявка №{self.uid} · Самара", f"КП отправлено · {_stamp(self.sent)}"]
         lines.extend(self.labels())
         return "\n".join(lines)[:200]

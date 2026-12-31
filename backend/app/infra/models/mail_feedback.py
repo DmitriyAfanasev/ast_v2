@@ -9,7 +9,38 @@ from app.infra.models.base import Base
 
 
 class MailFeedback(Base):
-    """Хранит один запрос обратной связи и его состояние доставки."""
+    """Хранит один запрос обратной связи и его состояние доставки.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar request_id: Идентификатор запроса.
+    :ivar offer_id: Идентификатор предложения.
+    :ivar due_at: Срок выполнения задачи.
+    :ivar state: Текущее состояние операции.
+    :ivar followup_id: Идентификатор повторного обращения.
+    :ivar message: Сообщение для обработки.
+    :ivar response_id: Идентификатор ответа.
+    :ivar first_id: Идентификатор первого сообщения.
+    :ivar first_at: Момент первого напоминания.
+    :ivar second_id: Идентификатор второго сообщения.
+    :ivar second_at: Момент второго напоминания.
+    :ivar pause: Пауза между попытками.
+    :ivar stop_reason: Причина остановки сопровождения.
+    :ivar stopped_at: Момент остановки сопровождения.
+    :ivar answer_at: Момент получения ответа.
+    :ivar replacement_at: Момент замены предложения.
+    :ivar followup_error: Ошибка повторного обращения.
+    :ivar error_at: Момент возникновения ошибки.
+    :ivar call_message_id: Идентификатор сообщения о звонке.
+    :ivar call_chat: Чат для звонков.
+    :ivar call_dirty: Нужно ли обновить сообщение о звонке.
+    :ivar telegram_message_id: Идентификатор сообщения Telegram.
+    :ivar assignee_telegram_id: Идентификатор ответственного в Telegram.
+    :ivar assignee_name: Отображаемое имя ответственного.
+    :ivar assigned_at: Момент назначения ответственного.
+    :ivar updated_at: Момент последнего изменения.
+    """
 
     __tablename__ = "mail_feedback"
     __table_args__ = (Index("mail_feedback_due", "mailbox", "state", "due_at"),)

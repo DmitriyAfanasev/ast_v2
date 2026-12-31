@@ -5,12 +5,20 @@ from pathlib import Path
 
 
 def disk_cache_flag(size_mib: int) -> str:
-    """Переводит размер дискового HTTP-кеша из МиБ в байты для Chromium."""
+    """Переводит размер дискового HTTP-кеша из МиБ в байты для Chromium.
+
+    :param size_mib: Размер в МиБ.
+    :returns: Аргумент запуска браузера для кэша.
+    """
     return f"--disk-cache-size={size_mib * 1024**2}"
 
 
 def marketplace_browser_args(cache_mib: int) -> list[str]:
-    """Задаёт параметры Chromium для Playwright, включая ограничение UDP в WebRTC."""
+    """Задаёт параметры Chromium для Playwright, включая ограничение UDP в WebRTC.
+
+    :param cache_mib: Объём кэша в МиБ.
+    :returns: Аргументы запуска браузера.
+    """
     return [
         "--no-sandbox",
         "--disable-dev-shm-usage",
@@ -26,6 +34,8 @@ def chrome_environment() -> dict[str, str]:
     Системный Chrome не должен загружать такие схемы, поэтому связанные пути
     ``GSETTINGS_SCHEMA_DIR``, ``GTK_PATH`` и элементы ``XDG_DATA_DIRS``
     отфильтровываются.
+
+    :returns: Переменные окружения браузера.
     """
     env = dict(os.environ)
     for key in ("GSETTINGS_SCHEMA_DIR", "GTK_PATH"):

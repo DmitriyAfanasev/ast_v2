@@ -4,15 +4,15 @@ from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from app.catalog.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
+from app.catalog.model_identity import resolve_catalog_model
 from app.domain.errors import InvalidListing
 from app.domain.generation_catalog import model_generations
 from app.domain.schemas import CarSearchFilters
+from app.offers.selection.ranking import score_listing
 from app.parsers.avito import build_search_url, is_search_destination, parse_avito_listing
 from app.providers.avito_catalog import AVITO_MODELS, avito_search_text
-from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
 from app.providers.base import matches
-from app.providers.model_identity import resolve_catalog_model
-from app.services.offer_selection import score_listing
 from scrapling import Selector
 
 

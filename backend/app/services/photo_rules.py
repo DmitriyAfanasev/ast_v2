@@ -5,6 +5,9 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import ceil
+from typing import cast
+
+from pydantic import JsonValue
 
 from app.domain.photo_colors import PaintFinish
 from app.domain.taxonomy import COLORS, normalize_taxonomy
@@ -19,7 +22,28 @@ OVERLAY_STATES = {"none", "prominent", "uncertain"}
 
 @dataclass(frozen=True)
 class PhotoReview:
-    """Содержит разметку одной фотографии от модели."""
+    """Содержит разметку одной фотографии от модели.
+
+    :ivar cover: Подходит ли снимок для обложки.
+    :ivar cover_certain: Уверенно ли определена обложка.
+    :ivar uncertain: Неопределённость оценки.
+    :ivar regions: Области маскирования в шкале от 0 до 1000.
+    :ivar view: Ракурс снимка.
+    :ivar view_certain: Уверенно ли определён ракурс.
+    :ivar categorized: Определена ли категория снимка.
+    :ivar view_quality: Качество ракурса.
+    :ivar text_overlay: Наложенный текст.
+    :ivar review_failed: Признак ошибки проверки.
+    :ivar text_regions: Контуры текста в шкале от 0 до 1000.
+    :ivar text_unsafe: Небезопасный текст на снимке.
+    :ivar drom_watermark_only: Только водяной знак Дрома.
+    :ivar body_color: Цвет кузова.
+    :ivar interior_color: Цвет салона.
+    :ivar dealer_brand_visible: Виден ли бренд дилера.
+    :ivar vehicle_photo: Изображён ли автомобиль.
+    :ivar finish: Характер покрытия кузова.
+    :ivar body_closed: Закрыты ли двери и крышки кузова.
+    """
 
     cover: bool
     cover_certain: bool
@@ -43,7 +67,11 @@ class PhotoReview:
 
 
 def region_bounds(region: Region) -> tuple[int, int, int, int]:
-    """Возвращает прямоугольник, ограничивающий область или полигон."""
+    """Возвращает прямоугольник, ограничивающий область или полигон.
+
+    :param region: Область изображения.
+    :returns: Границы области в шкале от 0 до 1000 по каждой оси.
+    """
     if isinstance(region[0], int):
         return region
     return (
@@ -54,12 +82,17 @@ def region_bounds(region: Region) -> tuple[int, int, int, int]:
     )
 
 
-def parse_region(value: object) -> Region:
-    """Принимает прямоугольник старого формата или выпуклый четырёхугольник."""
+def parse_region(value: JsonValue) -> Region:
+    """Принимает прямоугольник старого формата или выпуклый четырёхугольник.
+
+    :param value: Значение из ответа модели по снимку.
+    :returns: Область изображения.
+    :raises ValueError: Неверные координаты или невыпуклый четырёхугольник.
+    """
     if not isinstance(value, list) or len(value) != 4:
         raise ValueError("Invalid photo mask coordinates")
     if all(type(n) is int and 0 <= n <= 1000 for n in value):
-        x1, y1, x2, y2 = value
+        x1, y1, x2, y2 = cast(list[int], value)
         if x1 >= x2 or y1 >= y2:
             raise ValueError("Invalid photo mask coordinates")
         return (x1, y1, x2, y2)
@@ -68,7 +101,7 @@ def parse_region(value: object) -> Region:
         for p in value
     ):
         raise ValueError("Invalid photo mask coordinates")
-    points = tuple(tuple(p) for p in value)
+    points = tuple(tuple(p) for p in cast(list[list[int]], value))
     turns = []
     for i in range(4):
         a, b, c = points[i], points[(i + 1) % 4], points[(i + 2) % 4]
@@ -78,8 +111,13 @@ def parse_region(value: object) -> Region:
     return points  # type: ignore[return-value]
 
 
-def parse_text_polygon(value: object) -> TextPolygon:
-    """Проверяет полигон текстовой области в координатах 0..1000."""
+def parse_text_polygon(value: JsonValue) -> TextPolygon:
+    """Проверяет полигон текстовой области в координатах 0..1000.
+
+    :param value: Значение из ответа модели по снимку.
+    :returns: Контур текста.
+    :raises ValueError: Пустой многоугольник или недопустимые координаты.
+    """
     if not isinstance(value, list) or not 3 <= len(value) <= 64:
         raise ValueError("Invalid text polygon")
     points = []
@@ -90,7 +128,8 @@ def parse_text_polygon(value: object) -> TextPolygon:
             or not all(type(n) is int and 0 <= n <= 1000 for n in point)
         ):
             raise ValueError("Invalid text polygon coordinates")
-        points.append((point[0], point[1]))
+        x, y = cast(list[int], point)
+        points.append((x, y))
     area = sum(
         x1 * y2 - x2 * y1
         for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1], strict=True)
@@ -100,14 +139,22 @@ def parse_text_polygon(value: object) -> TextPolygon:
     return tuple(points)
 
 
-def parse_photo_color(value: object) -> str | None:
-    """Нормализует цвет фотографии или возвращает None."""
+def parse_photo_color(value: JsonValue) -> str | None:
+    """Нормализует цвет фотографии или возвращает None.
+
+    :param value: Значение из ответа модели по снимку.
+    :returns: Распознанный цвет, если есть, иначе None.
+    """
     canonical = normalize_taxonomy("color", value) if isinstance(value, str) else None
     return canonical if canonical in COLORS else None
 
 
 def consensus_color(observations: Iterable[str | None]) -> str | None:
-    """Выбирает цвет по строгому большинству наблюдений."""
+    """Выбирает цвет по строгому большинству наблюдений.
+
+    :param observations: Наблюдения при проверке.
+    :returns: Согласованный цвет, если есть, иначе None.
+    """
     counts = Counter(color for color in observations if color is not None)
     if not counts:
         return None
@@ -121,7 +168,13 @@ def _verified_attribute(
     *,
     interior: bool = False,
 ) -> str | None:
-    """Требует хотя бы два согласованных снимка нужной части машины."""
+    """Требует хотя бы два согласованных снимка нужной части машины.
+
+    :param reviews: Результаты проверки снимков.
+    :param attribute: Проверяемое свойство.
+    :param interior: Относится ли проверка к салону.
+    :returns: Подтверждённое свойство, если есть, иначе None.
+    """
     views = {"dashboard", "rear_seats"} if interior else {"front", "exterior"}
     colors = [
         color
@@ -137,17 +190,30 @@ def _verified_attribute(
 
 
 def verified_seat_color(reviews: Iterable[PhotoReview]) -> str | None:
-    """Подтверждает обивку по фотографиям переднего и заднего рядов."""
+    """Подтверждает обивку по фотографиям переднего и заднего рядов.
+
+    :param reviews: Результаты проверки снимков.
+    :returns: Подтверждённый цвет сидений, если есть, иначе None.
+    """
     return _verified_attribute(reviews, lambda review: review.interior_color, interior=True)
 
 
 def verified_body_color(reviews: Iterable[PhotoReview]) -> str | None:
-    """Подтверждает окраску по внешним ракурсам автомобиля."""
+    """Подтверждает окраску по внешним ракурсам автомобиля.
+
+    :param reviews: Результаты проверки снимков.
+    :returns: Подтверждённый цвет кузова, если есть, иначе None.
+    """
     return _verified_attribute(reviews, lambda review: review.body_color)
 
 
 def verified_finish(reviews: Sequence[PhotoReview], color: str | None) -> PaintFinish:
-    """Подтверждает покрытие по согласованным наружным снимкам заданного цвета."""
+    """Подтверждает покрытие по согласованным наружным снимкам заданного цвета.
+
+    :param reviews: Результаты проверки снимков.
+    :param color: Цвет кузова.
+    :returns: Подтверждённый тип покрытия.
+    """
     matching = [r for r in reviews if color and r.body_color == color]
     return PaintFinish(
         _verified_attribute(matching, lambda review: review.finish.sheen),
@@ -156,7 +222,13 @@ def verified_finish(reviews: Sequence[PhotoReview], color: str | None) -> PaintF
 
 
 def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
-    """Разбирает и валидирует ответ модели, сохраняя порядок фотографий."""
+    """Разбирает и валидирует ответ модели, сохраняя порядок фотографий.
+
+    :param response: Ответ внешнего сервиса.
+    :param image_count: Количество снимков.
+    :returns: Оценки в порядке фотографий.
+    :raises ValueError: Некорректная структура ответа или не все снимки получили оценку.
+    """
     value = json.loads(response)
     if not isinstance(value, dict) or set(value) != {"photos"}:
         raise ValueError("Invalid image review response")
@@ -268,7 +340,12 @@ def parse_review_response(response: str, image_count: int) -> list[PhotoReview]:
 
 
 def covered_by_existing_mask(box: Region, previous: list[Region]) -> bool:
-    """Не расширяет маску, если повторная проверка распознала её снова."""
+    """Не расширяет маску, если повторная проверка распознала её снова.
+
+    :param box: Границы области снимка.
+    :param previous: Предыдущая версия данных.
+    :returns: True, если область уже закрыта маской.
+    """
     bx1, by1, bx2, by2 = region_bounds(box)
     area = (bx2 - bx1) * (by2 - by1)
     for region in previous:
@@ -286,7 +363,12 @@ def select_cover(
     indexes: list[int],
     reviews: Sequence[PhotoReview] | Mapping[int, PhotoReview],
 ) -> int | None:
-    """Выбирает достоверную обложку среди проверенных фотографий."""
+    """Выбирает достоверную обложку среди проверенных фотографий.
+
+    :param indexes: Индексы выбранных элементов.
+    :param reviews: Результаты проверки снимков.
+    :returns: Индекс обложки, если есть, иначе None.
+    """
     for i in indexes:
         if reviews[i].cover and reviews[i].cover_certain and reviews[i].body_closed is not False:
             return i
@@ -302,7 +384,12 @@ def select_cover(
 
 
 def select_photo_indexes(safe_indexes: list[int], reviews: list[PhotoReview]) -> list[int | None]:
-    """Выбирает ракурсы и сохраняет место основной фотографии."""
+    """Выбирает ракурсы и сохраняет место основной фотографии.
+
+    :param safe_indexes: Индексы безопасных снимков.
+    :param reviews: Результаты проверки снимков.
+    :returns: Индексы снимков или None для незаполненных позиций.
+    """
     cover = select_cover(safe_indexes, reviews)
     if any(reviews[i].categorized for i in safe_indexes):
         front = next(

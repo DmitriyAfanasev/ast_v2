@@ -5,13 +5,14 @@ import logging
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from time import monotonic
-from typing import Protocol
 
 from PIL import Image
 from pydantic import BaseModel
 
+from app.offers.batch_tasks import gather_batch
+from app.offers.ports import GalleryClient
 from app.services.photo.image_ops import normalize_editor_image
-from app.services.photo.inspection import VERIFIED_TTL, ImageEditor, ImageReviewer
+from app.services.photo.inspection import VERIFIED_TTL
 from app.services.photo.retouch import (
     EDIT_INSTRUCTION,
     PLATE_INSTRUCTION,
@@ -37,12 +38,15 @@ _CHECK = (
 )
 
 
-class GalleryClient(ImageReviewer, ImageEditor, Protocol):
-    """Проверяет оригиналы и редактирует выбранные снимки."""
-
-
 class _Verdict(BaseModel, strict=True, extra="forbid"):
-    """Результат сверки одной пары снимков."""
+    """Результат сверки одной пары снимков.
+
+    :ivar index: Индекс элемента с нуля.
+    :ivar vehicle_unchanged: Сохранён ли внешний вид машины.
+    :ivar same_framing: Сохранено ли кадрирование.
+    :ivar plates_hidden: Скрыты ли номера.
+    :ivar text_removed: Удалён ли текст.
+    """
 
     index: int
     vehicle_unchanged: bool
@@ -52,21 +56,32 @@ class _Verdict(BaseModel, strict=True, extra="forbid"):
 
 
 class _Comparison(BaseModel, strict=True, extra="forbid"):
-    """Содержит заключения только по переданным парам."""
+    """Содержит заключения только по переданным парам.
+
+    :ivar pairs: Пары снимков для сопоставления.
+    """
 
     pairs: list[_Verdict]
 
 
 @dataclass(frozen=True)
 class Edit:
-    """Связывает исходный кадр и его разметку с местом в галерее."""
+    """Связывает исходный кадр и его разметку с местом в галерее.
+
+    :ivar index: Индекс элемента с нуля.
+    :ivar image: Обрабатываемый снимок.
+    :ivar review: Оценка снимка.
+    """
 
     index: int
     image: bytes
     review: PhotoReview
 
     def areas(self) -> list[TextPolygon]:
-        """Ограничивает перенос изменений размеченными участками исходного снимка."""
+        """Ограничивает перенос изменений размеченными участками исходного снимка.
+
+        :returns: Области текста на снимке.
+        """
         areas = self.review.text_regions.copy()
         for region in self.review.regions:
             if isinstance(region[0], int):
@@ -77,7 +92,11 @@ class Edit:
         return areas
 
     def key(self, cache: AnalysisCache) -> str:
-        """Разделяет проверенные кадры по содержимому, разметке и правилам сверки."""
+        """Разделяет проверенные кадры по содержимому, разметке и правилам сверки.
+
+        :param cache: Кэш результатов анализа.
+        :returns: Ключ обработки с учётом снимка и разметки.
+        """
         return cache.key(
             "gallery-edits-v2",
             [sha256(self.image).hexdigest(), asdict(self.review), _EDIT, _CHECK],
@@ -85,7 +104,13 @@ class Edit:
 
 
 async def _edit(item: Edit, client: GalleryClient, limit: asyncio.Semaphore) -> bytes | None:
-    """Получает один отредактированный кадр, изолируя сбой редактора."""
+    """Получает один отредактированный кадр, изолируя сбой редактора.
+
+    :param item: Элемент текущей выборки.
+    :param client: Клиент проверки и ретуши фотографий.
+    :param limit: Ограничитель числа одновременных запросов.
+    :returns: Содержимое файла, если есть, иначе None.
+    """
     async with limit:
         start = monotonic()
         try:
@@ -108,7 +133,13 @@ async def _edit(item: Edit, client: GalleryClient, limit: asyncio.Semaphore) -> 
 
 
 async def _verify(client: GalleryClient, pairs: list[tuple[Edit, bytes]]) -> set[int]:
-    """Принимает только явно одобренные пары с однозначным соответствием индексов."""
+    """Принимает только явно одобренные пары с однозначным соответствием индексов.
+
+    :param client: Клиент проверки и ретуши фотографий.
+    :param pairs: Пары снимков для сопоставления.
+    :returns: Уникальные числовые значения.
+    :raises ValueError: Нарушена нумерация пар.
+    """
     if not pairs:
         return set()
     start = monotonic()
@@ -139,7 +170,13 @@ async def edit_selected(
     client: GalleryClient,
     cache: AnalysisCache | None,
 ) -> dict[int, bytes | None]:
-    """Редактирует до трёх кадров одновременно и кэширует только проверенные результаты."""
+    """Редактирует до трёх кадров одновременно и кэширует только проверенные результаты.
+
+    :param items: Элементы выборки.
+    :param client: Клиент проверки и ретуши фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Обработанные снимки по индексам или None при отказе.
+    """
     result: dict[int, bytes | None] = {}
     pending = []
     for item in items:
@@ -152,7 +189,7 @@ async def edit_selected(
         pending.append(item)
         result[item.index] = None
     limit = asyncio.Semaphore(3)
-    edits = await asyncio.gather(*(_edit(item, client, limit) for item in pending))
+    edits = await gather_batch(*(_edit(item, client, limit) for item in pending))
     pairs = [(item, img) for item, img in zip(pending, edits, strict=True) if img]
     accepted = await _verify(client, pairs)
     for item, image in pairs:

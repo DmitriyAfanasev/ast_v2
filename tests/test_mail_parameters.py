@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from app.domain.schemas import CarSearchFilters
 from app.mail.search_parameters import extracted_parameters, saved_searches
-from app.services.offer_diagnostics import OfferDiagnostics
+from app.offers.diagnostics.report import OfferDiagnostics
 
 
 def test_extraction_excludes_search_defaults_and_correspondence() -> None:

@@ -20,11 +20,64 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.models.base import Base
 from app.mail.search_parameters import VehicleParameters
-from app.services.offer_progress import OfferComparison, ProviderResults
+from app.offers.progress import OfferComparison, ProviderResults
 
 
 class MailMessage(Base):
-    """Описывает письмо, его обработку, ответ и связанное объявление."""
+    """Описывает письмо, его обработку, ответ и связанное объявление.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar message_id: Идентификатор сообщения.
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar validity: Поколение ящика IMAP (UIDVALIDITY).
+    :ivar status: Состояние обработки.
+    :ivar processing_error: Описание ошибки обработки.
+    :ivar review_urls: Ссылки для ручного выбора.
+    :ivar review_text: Текст для проверки оператором.
+    :ivar review_groups: Группы вариантов для ручного выбора.
+    :ivar manual_batch: Пакет предложений ручного подбора.
+    :ivar manual_pdfs: PDF ручного подбора.
+    :ivar selected_listing_url: Ссылка на выбранное объявление.
+    :ivar processing_stage: Текущий этап обработки.
+    :ivar search_providers: Состояния поисковых площадок.
+    :ivar search_results: Результаты поиска по площадкам.
+    :ivar extracted_parameters: Параметры, извлечённые из письма.
+    :ivar comparison: Сравнение рассмотренных объявлений.
+    :ivar processing_started_at: Момент начала обработки.
+    :ivar processing_finished_at: Момент завершения обработки.
+    :ivar search_started_at: Момент начала поиска.
+    :ivar search_finished_at: Момент окончания поиска.
+    :ivar processing_claim: Токен захвата на обработку.
+    :ivar incoming_references: Ссылки на предыдущие письма.
+    :ivar incoming_participants: Участники переписки.
+    :ivar incoming_automated: Признак автоматического письма.
+    :ivar incoming_parse_error: Признак ошибки разбора письма.
+    :ivar category: Категория обращения.
+    :ivar sender: Адрес отправителя письма.
+    :ivar subject: Тема письма.
+    :ivar request_text: Текст входящего обращения.
+    :ivar response_text: Текст подготовленного ответа.
+    :ivar response_has_pdf: Есть ли в ответе PDF.
+    :ivar response_pdf: PDF для ответа.
+    :ivar listing_url: Ссылка на объявление.
+    :ivar seller_type: Категория продавца.
+    :ivar listing_price_rub: Цена объявления в рублях.
+    :ivar markup_rub: Сумма наценки в рублях.
+    :ivar vat_status: Подтверждение включения НДС.
+    :ivar applied_vat_rate: Применённая ставка НДС.
+    :ivar added_vat_rub: Добавленный НДС в рублях.
+    :ivar listing_city: Город из объявления.
+    :ivar offer_vehicle: Автомобиль из предложения.
+    :ivar search_summary: Сводка результатов подбора.
+    :ivar offer_price_rub: Цена КП в рублях.
+    :ivar received_at: Время получения письма сервером.
+    :ivar received_at_source: Источник времени получения письма.
+    :ivar sent_at: Момент отправки письма.
+    :ivar created_at: Момент создания записи.
+    :ivar updated_at: Момент последнего изменения.
+    """
 
     __tablename__ = "mail_messages"
     __table_args__ = (

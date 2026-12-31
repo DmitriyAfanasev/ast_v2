@@ -10,7 +10,12 @@ from pydantic import JsonValue
 
 
 class JsonLdParser(HTMLParser):
-    """Собирает JSON-LD блоки из HTML."""
+    """Собирает JSON-LD блоки из HTML.
+
+    :ivar active: Признак активности.
+    :ivar parts: Части сообщения.
+    :ivar documents: PDF в порядке позиций заявки.
+    """
 
     def __init__(self) -> None:
         """Начинает сбор блоков без активного script."""
@@ -20,18 +25,28 @@ class JsonLdParser(HTMLParser):
         self.documents: list[JsonValue] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Запоминает начало блока application/ld+json."""
+        """Запоминает начало блока application/ld+json.
+
+        :param tag: Элемент HTML.
+        :param attrs: Атрибуты карточки.
+        """
         if tag == "script":
             self.active = (dict(attrs).get("type") or "").lower() == "application/ld+json"
             self.parts = []
 
     def handle_data(self, data: str) -> None:
-        """Накапливает содержимое JSON-LD блока."""
+        """Накапливает содержимое JSON-LD блока.
+
+        :param data: Входные данные операции.
+        """
         if self.active:
             self.parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        """Завершает сбор JSON-LD блока."""
+        """Завершает сбор JSON-LD блока.
+
+        :param tag: Элемент HTML.
+        """
         if tag == "script" and self.active:
             self.active = False
             try:
@@ -41,7 +56,11 @@ class JsonLdParser(HTMLParser):
 
 
 def walk_json_objects(value: JsonValue) -> Iterator[dict[str, Any]]:
-    """Обходит вложенные JSON-объекты."""
+    """Обходит вложенные JSON-объекты.
+
+    :param value: Исходное значение для проверки.
+    :yields: Вложенные записи JSON.
+    """
     if isinstance(value, dict):
         yield value
         for child in value.values():
@@ -52,13 +71,21 @@ def walk_json_objects(value: JsonValue) -> Iterator[dict[str, Any]]:
 
 
 def mask_contacts(text: str) -> str:
-    """Скрывает телефоны и адреса электронной почты в тексте."""
+    """Скрывает телефоны и адреса электронной почты в тексте.
+
+    :param text: Обрабатываемый текст.
+    :returns: Текст со скрытыми контактами.
+    """
     text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email скрыт]", text)
     return re.sub(r"(?<!\w)(?:\+?\d[\s().-]*){10,15}(?!\w)", "[телефон скрыт]", text)
 
 
 def extract_vehicle_facts(text: str) -> dict[str, int | str]:
-    """Извлекает годы, пробег и мощность из видимого текста."""
+    """Извлекает годы, пробег и мощность из видимого текста.
+
+    :param text: Обрабатываемый текст.
+    :returns: Характеристики автомобиля по названиям.
+    """
     facts: dict[str, int | str] = {}
     year = re.search(r",\s*((?:19|20)\d{2}),", text) or re.search(
         r"Год выпуска\s+((?:19|20)\d{2})", text
@@ -98,7 +125,11 @@ TO_LATIN = str.maketrans(CYRILLIC_LOOKALIKES, LATIN_LOOKALIKES)
 
 
 def normalize_equipment_word(match: re.Match[str]) -> str:
-    """Исправляет подмены букв в смешанных словах с однозначным алфавитом."""
+    """Исправляет подмены букв в смешанных словах с однозначным алфавитом.
+
+    :param match: Совпадение с шаблоном.
+    :returns: Слово для сравнения опций.
+    """
     word = match[0]
     if word.isascii() or not re.search("[A-Za-z]", word):
         return word
@@ -112,7 +143,11 @@ def normalize_equipment_word(match: re.Match[str]) -> str:
 
 
 def extract_seller_equipment(lines: list[str]) -> list[str]:
-    """Извлекает только маркированный список после явного заголовка комплектации."""
+    """Извлекает только маркированный список после явного заголовка комплектации.
+
+    :param lines: Строки текста в порядке вывода.
+    :returns: Опции из текста продавца.
+    """
     result: list[str] = []
     in_equipment = False
     for raw in lines:
@@ -157,7 +192,11 @@ _UNCONFIRMED = re.compile(
 
 
 def avito_description_equipment(text: str) -> list[str]:
-    """Дополняет маркированные опции явными позициями списка продавца без заголовка."""
+    """Дополняет маркированные опции явными позициями списка продавца без заголовка.
+
+    :param text: Обрабатываемый текст.
+    :returns: Оснащение из описания Авито.
+    """
     lines = text.splitlines()
     items = extract_seller_equipment(lines)
     plain = []

@@ -14,7 +14,10 @@ target_metadata = Base.metadata
 
 
 def run(connection: Connection) -> None:
-    """Выполняет миграции на открытом подключении."""
+    """Выполняет миграции на открытом подключении.
+
+    :param connection: Соединение с сервисом.
+    """
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
         context.run_migrations()

@@ -6,13 +6,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from app.documents.offer import proposal_features
 from app.domain.errors import ListingExcluded
 from app.domain.listing_data import is_out_of_stock
 from app.domain.offer_calculation import calculate_offer, exceeds_offer_limit
 from app.domain.photo_colors import photo_color_requirements
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.offers.cards.loading import ExcludedDetail, load_detail
+from app.offers.cards.loading import ExcludedDetail
 from app.offers.cards.rules import (
     OUT_OF_STOCK_REASON,
     excluded_location,
@@ -28,18 +27,19 @@ from app.offers.contracts import (
     PreparedOffer,
     ReportStage,
 )
-from app.offers.models import OfferCandidate
-from app.offers.selection.eligibility import matches_required_evidence
-from app.offers.selection.pricing import select_candidate
-from app.providers.base import Provider
-from app.services.offer_diagnostics import (
+from app.offers.diagnostics.report import (
     OfferDiagnostics,
     describe_filter_rejection,
     describe_interior_rejection,
 )
-from app.services.offer_location import confirm_offer_location
-from app.services.offer_progress import OfferStage
-from app.services.trim_review import TrimReview
+from app.offers.location import confirm_offer_location
+from app.offers.models import OfferCandidate
+from app.offers.progress import OfferStage
+from app.offers.search.contracts import Provider
+from app.offers.selection.eligibility import matches_required_evidence
+from app.offers.selection.pricing import select_candidate
+from app.offers.trim_review import TrimReview
+from app.offers.vehicle import proposal_features
 
 log = logging.getLogger("app.services.offer_workflow")
 
@@ -52,9 +52,18 @@ async def _refresh_candidate(
     semaphore: asyncio.Semaphore,
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
 ) -> OfferCandidate | None:
-    """Перепроверяет параметры объявления и сохраняет причины отсева."""
+    """Перепроверяет параметры объявления и сохраняет причины отсева.
+
+    :param request: Обрабатываемый запрос.
+    :param provider: Клиент площадки объявлений.
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param semaphore: Ограничитель числа одновременных запросов.
+    :param analyze_detail: Анализ описания подробной карточки.
+    :returns: Кандидат для подготовки КП, если есть, иначе None.
+    """
     diagnostics = request.diagnostics
-    fresh = await load_detail(
+    fresh = await request.cards.load_detail(
         provider,
         listing,
         semaphore,
@@ -99,7 +108,17 @@ async def _refresh_selected_candidate(
     detail_limit: asyncio.Semaphore,
     analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
 ) -> bool:
-    """Обновляет выбранную карточку один раз и заменяет её в текущем наборе кандидатов."""
+    """Обновляет выбранную карточку один раз и заменяет её в текущем наборе кандидатов.
+
+    :param request: Обрабатываемый запрос.
+    :param chosen: Выбранный кандидат.
+    :param candidates: Кандидаты текущего этапа.
+    :param filters: Условия поиска автомобиля.
+    :param refreshed: Карточки с повторно проверенной ценой.
+    :param detail_limit: Ограничитель числа одновременных запросов.
+    :param analyze_detail: Анализ описания подробной карточки.
+    :returns: True, если выбранная карточка обновлена.
+    """
     identity = (chosen.listing.source, chosen.listing.external_id)
     provider = request.cards.providers.get(identity)
     if identity in refreshed or provider is None:
@@ -120,7 +139,12 @@ async def _refresh_selected_candidate(
 
 
 def _has_proposal_equipment(chosen: OfferCandidate, diagnostics: OfferDiagnostics) -> bool:
-    """Проверяет оснащение выбранной карточки и записывает причину отказа."""
+    """Проверяет оснащение выбранной карточки и записывает причину отказа.
+
+    :param chosen: Выбранный кандидат.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :returns: True, если есть оснащение для КП.
+    """
     if proposal_features(chosen.listing):
         return True
     diagnostics.observe(
@@ -138,7 +162,13 @@ def _has_proposal_equipment(chosen: OfferCandidate, diagnostics: OfferDiagnostic
 
 @dataclass
 class CandidateFailures:
-    """Сохраняет причины отказов партии и приоритет итоговой ошибки."""
+    """Сохраняет причины отказов партии и приоритет итоговой ошибки.
+
+    :ivar had_confirmed_candidate: Был ли подтверждённый кандидат.
+    :ivar pdf_failed: Признак ошибки формирования PDF.
+    :ivar missing_equipment: Недостающее оснащение.
+    :ivar rejection: Причина отклонения.
+    """
 
     had_confirmed_candidate: bool = False
     pdf_failed: bool = False
@@ -146,7 +176,10 @@ class CandidateFailures:
     rejection: str | None = None
 
     def raise_if_confirmed(self) -> None:
-        """Сообщает о сорванном КП, позволяя продолжить поиск при отсутствии совпадений."""
+        """Сообщает о сорванном КП, позволяя продолжить поиск при отсутствии совпадений.
+
+        :raises NoPreparedOffer: Не осталось подходящих предложений.
+        """
         if self.pdf_failed:
             raise NoPreparedOffer("Не удалось сформировать PDF подходящих автомобилей.")
         if self.had_confirmed_candidate:
@@ -169,7 +202,14 @@ async def _prepare_document(
     filters: CarSearchFilters,
     render: RenderCandidate,
 ) -> PreparedOffer | CandidatePhotoRejection:
-    """Рассчитывает цену проверенной машины и сохраняет расчёт с готовым документом."""
+    """Рассчитывает цену проверенной машины и сохраняет расчёт с готовым документом.
+
+    :param request: Обрабатываемый запрос.
+    :param chosen: Выбранный кандидат.
+    :param filters: Условия поиска автомобиля.
+    :param render: Формирование PDF.
+    :returns: Готовое предложение или причина отказа по снимкам.
+    """
     calculation = calculate_offer(
         chosen.listing.price,
         chosen.vat,
@@ -204,7 +244,17 @@ async def _verify_candidate(
     confirmed: bool,
     needs_color_check: bool,
 ) -> OfferCandidate | None:
-    """Сверяет цену, комплектацию, адрес и оснащение после обновления карточки."""
+    """Сверяет цену, комплектацию, адрес и оснащение после обновления карточки.
+
+    :param request: Обрабатываемый запрос.
+    :param chosen: Выбранный кандидат.
+    :param filters: Условия поиска автомобиля.
+    :param trim_review: Правила проверки комплектации.
+    :param failures: Причины отказа по кандидатам.
+    :param confirmed: Подтверждённые данные.
+    :param needs_color_check: Нужна ли проверка цвета.
+    :returns: Кандидат для подготовки КП, если есть, иначе None.
+    """
     diagnostics = request.diagnostics
     if request.best_price is not None and request.price(chosen) >= request.best_price:
         # Цена и НДС могли измениться при перепроверке. Равная цена не улучшает готовое КП.
@@ -239,7 +289,18 @@ async def evaluate_candidates(
     remaining_price: Decimal | None,
     render: RenderCandidate,
 ) -> PreparedOffer | None:
-    """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки."""
+    """Перепроверяет выбранную карточку и ищет следующую при отсутствии оснащения или обложки.
+
+    :param request: Обрабатываемый запрос.
+    :param candidates: Кандидаты текущего этапа.
+    :param filters: Условия поиска автомобиля.
+    :param analyze_detail: Анализ описания подробной карточки.
+    :param trim_review: Правила проверки комплектации.
+    :param refreshed: Карточки с повторно проверенной ценой.
+    :param remaining_price: Оставшийся ценовой ориентир.
+    :param render: Формирование PDF.
+    :returns: Подготовленное КП или None, если подходящий вариант не найден.
+    """
     diagnostics = request.diagnostics
     failures = CandidateFailures()
     needs_color_check = photo_color_requirements(filters).requested

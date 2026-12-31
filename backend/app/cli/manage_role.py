@@ -10,7 +10,12 @@ from app.infra.container import ApplicationProvider
 
 
 async def update(action: str, email: str, role: str) -> None:
-    """Назначает или отзывает роль через адаптер текущей сессии БД."""
+    """Назначает или отзывает роль через адаптер текущей сессии БД.
+
+    :param action: Действие оператора.
+    :param email: Адрес электронной почты.
+    :param role: Роль пользователя.
+    """
     container = make_async_container(ApplicationProvider())
     try:
         async with container() as scope:

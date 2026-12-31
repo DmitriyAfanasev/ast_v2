@@ -19,7 +19,11 @@ _FUELS = {
 
 
 def _generation(filters: CarSearchFilters) -> list[str]:
-    """Описывает поколение и параметры двигателя."""
+    """Описывает поколение и параметры двигателя.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Описание поколения и двигателя.
+    """
     lines: list[str] = []
     if filters.generation_code:
         lines.append(f"• Поколение — {filters.generation_code}")
@@ -39,7 +43,11 @@ def _generation(filters: CarSearchFilters) -> list[str]:
 
 
 def _catalog(filters: CarSearchFilters) -> list[str]:
-    """Дополняет явные требования данными каталога."""
+    """Дополняет явные требования данными каталога.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Уточнения из каталога.
+    """
     lines: list[str] = []
     if engine := filters.catalog_engine:
         facts = []
@@ -62,7 +70,11 @@ def _catalog(filters: CarSearchFilters) -> list[str]:
 
 
 def _trim(filters: CarSearchFilters) -> list[str]:
-    """Описывает комплектацию и варианты модификации."""
+    """Описывает комплектацию и варианты модификации.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Описание комплектации и модификации.
+    """
     lines: list[str] = []
     indexes = e_class_search_indexes(filters)
     if filters.trim:
@@ -78,7 +90,12 @@ def _trim(filters: CarSearchFilters) -> list[str]:
 
 
 def _colors(filters: CarSearchFilters, requested: PhotoColorRequirements) -> list[str]:
-    """Описывает покрытия и цвета кузова и салона."""
+    """Описывает покрытия и цвета кузова и салона.
+
+    :param filters: Условия поиска автомобиля.
+    :param requested: Требования к цвету кузова и салона.
+    :returns: Описание цветов кузова и салона.
+    """
     lines: list[str] = []
     if filters.search_colors:
         colors = " или ".join(COLOR_NAMES.get(color, color) for color in filters.search_colors)
@@ -97,7 +114,12 @@ def _colors(filters: CarSearchFilters, requested: PhotoColorRequirements) -> lis
 
 
 def has_preferences(filters: CarSearchFilters, requested: PhotoColorRequirements) -> bool:
-    """Определяет, нужно ли отмечать снятие пожеланий при расширении поиска."""
+    """Определяет, нужно ли отмечать снятие пожеланий при расширении поиска.
+
+    :param filters: Условия поиска автомобиля.
+    :param requested: Требования к цвету кузова и салона.
+    :returns: True, если указаны предпочтения.
+    """
     return bool(
         filters.trim
         or filters.trim_level
@@ -108,7 +130,11 @@ def has_preferences(filters: CarSearchFilters, requested: PhotoColorRequirements
 
 
 def attempt_details(filters: CarSearchFilters) -> list[str]:
-    """Форматирует год, пробег и период публикации для одной попытки."""
+    """Форматирует год, пробег и период публикации для одной попытки.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Подробности попытки.
+    """
     attempt = []
     if filters.model_year is not None:
         attempt.append(f"Модельный год — {filters.model_year}")
@@ -138,7 +164,13 @@ def initial_search(
     requested: PhotoColorRequirements,
     attempt: list[str],
 ) -> tuple[str, ...]:
-    """Формирует начальную сводку в порядке отображения сотруднику."""
+    """Формирует начальную сводку в порядке отображения сотруднику.
+
+    :param filters: Условия поиска автомобиля.
+    :param requested: Требования к цвету кузова и салона.
+    :param attempt: Сведения о попытке поиска.
+    :returns: Варианты для сопоставления.
+    """
     query = " ".join(part for part in (filters.brand, filters.model) if part)
     regions = filters.city or "все регионы России"
     lines = [

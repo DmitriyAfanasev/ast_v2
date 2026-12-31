@@ -11,6 +11,10 @@ class Generation:
 
     Включены модели с общей нумерацией поколений на обеих площадках.
     Идентификаторы идут от исходного выпуска к последовательным рестайлингам.
+
+    :ivar number: Порядковый номер поколения.
+    :ivar codes: Заводские обозначения кузовов.
+    :ivar auto_ru_ids: Идентификаторы Авто.ру.
     """
 
     number: int
@@ -19,7 +23,10 @@ class Generation:
 
     @property
     def label(self) -> str:
-        """Возвращает понятное обозначение для истории поиска."""
+        """Возвращает понятное обозначение для истории поиска.
+
+        :returns: Подпись для отображения.
+        """
         codes = f" ({'/'.join(self.codes)})" if self.codes else ""
         return f"{self.number}-е поколение{codes}"
 
@@ -247,7 +254,12 @@ _BY_MODEL = {
 
 
 def model_generations(brand: str, model: str) -> tuple[Generation, ...]:
-    """Возвращает только поколения запрошенной модели или семейства Lexus."""
+    """Возвращает только поколения запрошенной модели или семейства Lexus.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: Поколения указанной модели.
+    """
     key = model_comparison_key(brand, model)
     if brand == "Lexus":
         key = lexus_model_family(key) or key

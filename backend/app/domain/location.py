@@ -53,7 +53,11 @@ _ALIASES = {
 
 
 def normalize_city(value: str) -> str:
-    """Приводит название города к форме для точного сравнения."""
+    """Приводит название города к форме для точного сравнения.
+
+    :param value: Исходное значение для проверки.
+    :returns: Унифицированное название города.
+    """
     city = value.casefold().replace("ё", "е").replace("–", "-").replace("—", "-")
     city = re.sub(r"^(?:г\.\s*|г\s+|город\s+)", "", " ".join(city.split()))
     if _DISTRICT.fullmatch(city):
@@ -62,7 +66,12 @@ def normalize_city(value: str) -> str:
 
 
 def requested_location(city: str | None, text: str) -> str | None:
-    """Восстанавливает округ по тексту конкретной позиции, сохраняя более точный город."""
+    """Восстанавливает округ по тексту конкретной позиции, сохраняя более точный город.
+
+    :param city: Населённый пункт поиска.
+    :param text: Обрабатываемый текст.
+    :returns: Запрошенное место, если есть, иначе None.
+    """
     if city:
         return CENTRAL_DISTRICT if _DISTRICT.fullmatch(city.strip()) else city
     for match in _DISTRICT.finditer(text):
@@ -73,7 +82,11 @@ def requested_location(city: str | None, text: str) -> str | None:
 
 
 def requested_cities(value: str | None) -> tuple[str, ...]:
-    """Разбивает строку фильтра на уникальные города в порядке заявки."""
+    """Разбивает строку фильтра на уникальные города в порядке заявки.
+
+    :param value: Исходное значение для проверки.
+    :returns: Города из запроса.
+    """
     if not value:
         return ()
     return tuple(
@@ -86,7 +99,11 @@ def requested_cities(value: str | None) -> tuple[str, ...]:
 
 
 def is_excluded_location(address: str | None) -> bool:
-    """Проверяет город и регион во всех компонентах адреса, включая сокращения республик."""
+    """Проверяет город и регион во всех компонентах адреса, включая сокращения республик.
+
+    :param address: Адрес для проверки.
+    :returns: True, если местоположение исключено.
+    """
     for part in re.split(r"[,;\n]", address or ""):
         location = normalize_city(part)
         if location in _EXCLUDED_LOCATIONS:
@@ -100,12 +117,20 @@ def is_excluded_location(address: str | None) -> bool:
 
 
 def includes_central_district(requested: str | None) -> bool:
-    """Определяет явное ограничение по ЦФО среди допустимых местоположений."""
+    """Определяет явное ограничение по ЦФО среди допустимых местоположений.
+
+    :param requested: Требование из заявки.
+    :returns: True, если охвачен Центральный округ.
+    """
     return CENTRAL_DISTRICT.casefold() in requested_cities(requested)
 
 
 def _in_central_district(address: str) -> bool:
-    """Проверяет область, а при её отсутствии — однозначное название города."""
+    """Проверяет область, а при её отсутствии — однозначное название города.
+
+    :param address: Адрес для проверки.
+    :returns: True, если город относится к Центральному округу.
+    """
     parts = [normalize_city(part) for part in address.split(",")]
     for part in parts:
         region = re.fullmatch(r"(.+?)\s+обл(?:асть|\.)?", part)
@@ -115,7 +140,13 @@ def _in_central_district(address: str) -> bool:
 
 
 def matches_city(actual: str | None, requested: str, *, address: str | None = None) -> bool:
-    """Проверяет, что в карточке подтверждён нужный город или регион ЦФО."""
+    """Проверяет, что в карточке подтверждён нужный город или регион ЦФО.
+
+    :param actual: Фактически обнаруженное значение.
+    :param requested: Требование из заявки.
+    :param address: Адрес для проверки.
+    :returns: True, если город подходит.
+    """
     if not actual:
         return False
     cities = requested_cities(requested)
@@ -125,7 +156,12 @@ def matches_city(actual: str | None, requested: str, *, address: str | None = No
 
 
 def matches_listing_city(listing: CarListing, requested: str) -> bool:
-    """Учитывает область из исходного адреса при отборе одноимённых городов."""
+    """Учитывает область из исходного адреса при отборе одноимённых городов.
+
+    :param listing: Карточка объявления.
+    :param requested: Требование из заявки.
+    :returns: True, если местоположение объявления подходит.
+    """
     address = listing.extra.get(AVITO_ADDRESS_FIELD)
     return matches_city(
         listing.city,

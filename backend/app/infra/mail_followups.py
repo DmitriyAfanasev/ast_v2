@@ -25,12 +25,18 @@ from app.mail.store import MailStore
 
 @dataclass(frozen=True)
 class PostgresFollowups:
-    """Работает в сессии почтового процесса, освобождая блокировки перед сетевыми вызовами."""
+    """Работает в сессии почтового процесса, освобождая блокировки перед сетевыми вызовами.
+
+    :ivar store: Хранилище состояния почтового ящика.
+    """
 
     store: MailStore
 
     def _open_offers(self) -> Select[MailFeedback]:
-        """Общие условия для начальной выборки и проверки под блокировкой."""
+        """Общие условия для начальной выборки и проверки под блокировкой.
+
+        :returns: Запрос открытых предложений.
+        """
         f, m = MailFeedback, MailMessage
         return (
             select(f)
@@ -55,7 +61,10 @@ class PostgresFollowups:
 
     @staticmethod
     def duplicate_offer() -> ColumnElement[bool]:
-        """Ищет ранее отправленное КП по той же потребности в текущем поколении ящика."""
+        """Ищет ранее отправленное КП по той же потребности в текущем поколении ящика.
+
+        :returns: Условие отбора записей в базе.
+        """
         m = MailMessage
         previous = aliased(m)
         return (
@@ -80,13 +89,22 @@ class PostgresFollowups:
         sent: datetime,
         now: datetime,
     ) -> bool:
-        """Любой резерв, в том числе без подтверждения SMTP, запрещает следующее письмо."""
+        """Любой резерв, в том числе без подтверждения SMTP, запрещает следующее письмо.
+
+        :param entry: Запись сопровождения заявки.
+        :param sent: Время отправки письма.
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: True, если наступил срок обработки.
+        """
         if entry.first_id is not None or entry.first_at is not None:
             return False
         return reminder_due(sent, None, False, self.store.work_hours) <= now
 
     async def prepare_calls(self, now: datetime) -> None:
-        """Открывает утренний список только после полного чтения INBOX, без отправки писем."""
+        """Открывает утренний список только после полного чтения INBOX, без отправки писем.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        """
         policy, hours = self.store.followups, self.store.work_hours
         local = now.astimezone(SAMARA)
         if (
@@ -132,7 +150,11 @@ class PostgresFollowups:
                     entry.updated_at = now
 
     async def candidates(self, now: datetime) -> list[FollowupCandidate]:
-        """Возвращает снимки открытых КП без PDF и тел старых писем обратной связи."""
+        """Возвращает снимки открытых КП без PDF и тел старых писем обратной связи.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: Кандидаты на повторное обращение.
+        """
         policy = self.store.followups
         if not policy.since or not policy.enabled(self.store.mailbox):
             return []
@@ -191,7 +213,12 @@ class PostgresFollowups:
             return result
 
     async def _lock_due(self, item: FollowupCandidate, now: datetime) -> MailFeedback | None:
-        """В текущей транзакции отбрасывает устаревшие снимки после сверки IMAP."""
+        """В текущей транзакции отбрасывает устаревшие снимки после сверки IMAP.
+
+        :param item: Элемент текущей выборки.
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: Захваченная запись с наступившим сроком, если есть, иначе None.
+        """
         thread = item.thread
         f, m = MailFeedback, MailMessage
         entry = await self.store.session.scalar(
@@ -216,7 +243,12 @@ class PostgresFollowups:
         issue: FollowupIssue,
         now: datetime,
     ) -> None:
-        """Останавливает серию для проверки, кроме сбоев IMAP и ожидаемой архивации."""
+        """Останавливает серию для проверки, кроме сбоев IMAP и ожидаемой архивации.
+
+        :param item: Элемент текущей выборки.
+        :param issue: Проблема сопровождения.
+        :param now: Момент, относительно которого выполняется проверка.
+        """
         async with self.store.session.begin():
             entry = await self._lock_due(item, now)
             if entry is None:
@@ -231,7 +263,11 @@ class PostgresFollowups:
             entry.stopped_at = now
 
     async def _pending_copy(self, thread: FollowupThread) -> bool:
-        """Проверяет очередь записи последнего исходящего в Sent без загрузки вложений."""
+        """Проверяет очередь записи последнего исходящего в Sent без загрузки вложений.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :returns: True, если осталась несохранённая копия.
+        """
         copy = MailPendingSentCopy
         pending = await self.store.session.scalar(
             select(copy.message_id).where(
@@ -247,7 +283,14 @@ class PostgresFollowups:
         message_id: str,
         now: datetime,
     ) -> bool:
-        """До SMTP фиксирует единственный Message-ID и неопределённый результат попытки."""
+        """До SMTP фиксирует единственный Message-ID и неопределённый результат попытки.
+
+        :param item: Элемент текущей выборки.
+        :param message_id: Идентификатор сообщения.
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: True, если операция зарезервирована.
+        :raises ValueError: Отсутствует Message-ID касания.
+        """
         async with self.store.session.begin():
             entry = await self._lock_due(item, now)
             if entry is None:
@@ -260,7 +303,13 @@ class PostgresFollowups:
             return True
 
     async def _lock_reserved(self, thread: FollowupThread, message_id: str) -> MailFeedback:
-        """Не позволяет чужой попытке освободить или подтвердить зарезервированное касание."""
+        """Не позволяет чужой попытке освободить или подтвердить зарезервированное касание.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :param message_id: Идентификатор сообщения.
+        :returns: Запись зарезервированной отправки.
+        :raises StateConflict: Резерв касания изменился.
+        """
         entry = await self.store.session.get(
             MailFeedback,
             (self.store.mailbox, thread.request_id),
@@ -272,7 +321,11 @@ class PostgresFollowups:
         return entry
 
     async def release(self, thread: FollowupThread, message_id: str) -> None:
-        """Освобождает резерв после гарантированного отказа до передачи письма SMTP."""
+        """Освобождает резерв после гарантированного отказа до передачи письма SMTP.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :param message_id: Идентификатор сообщения.
+        """
         async with self.store.session.begin():
             entry = await self._lock_reserved(thread, message_id)
             entry.first_id = None
@@ -285,7 +338,13 @@ class PostgresFollowups:
         sent_at: datetime,
         raw: bytes,
     ) -> None:
-        """Записывает время и копию подтверждённого письма в одной транзакции."""
+        """Записывает время и копию подтверждённого письма в одной транзакции.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :param message_id: Идентификатор сообщения.
+        :param sent_at: Момент отправки письма.
+        :param raw: Данные до разбора.
+        """
         async with self.store.session.begin():
             entry = await self._lock_reserved(thread, message_id)
             entry.first_at = sent_at

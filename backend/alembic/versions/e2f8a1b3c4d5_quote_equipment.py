@@ -14,8 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение оснащения в КП."""
     op.add_column("quotes", sa.Column("equipment", sa.JSON(), nullable=True))
 
 
 def downgrade() -> None:
+    """Отменяет добавление оснащения в КП."""
     op.drop_column("quotes", "equipment")

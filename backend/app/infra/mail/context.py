@@ -1,8 +1,6 @@
 """Транзакционное состояние почтового процесса в PostgreSQL."""
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from uuid import UUID
 
 from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,10 +15,11 @@ from app.infra.models import (
     MailPendingSentCopy,
     TelegramOutbox,
 )
+from app.mail.messages import ClaimedMail as ClaimedMail
+from app.mail.messages import IncomingMail
+from app.mail.messages import OutgoingMail as OutgoingMail
 from app.mail.notifications import is_service_message
 from app.mail.reports import ReportRow, notification
-from app.mail.review import OfferBatch
-from app.services.mailbox import IncomingMail
 
 _DEFAULT_HOURS = WorkHours()
 _DEFAULT_FOLLOWUPS = FollowupPolicy()
@@ -29,8 +28,11 @@ SENT_CHECK_DELAY = timedelta(minutes=1)
 LEGACY_EMPTY_REPLY = "Подходящий автомобиль по текущей выборке объявлений не найден."
 
 
-def pending_request() -> dict[str, object]:
-    """Сбрасывает состояние попытки, оставляя выбор категории вызывающей стороне."""
+def pending_request() -> dict[str, str | ColumnElement[datetime] | ColumnElement[str] | None]:
+    """Сбрасывает состояние попытки, оставляя выбор категории вызывающей стороне.
+
+    :returns: Значения столбцов для постановки в обработку.
+    """
     return {
         "status": "pending_processing",
         "processing_error": None,
@@ -56,8 +58,12 @@ def pending_request() -> dict[str, object]:
     }
 
 
-def incoming_fields(message: IncomingMail) -> dict[str, object]:
-    """Сохраняет текст и адресатов для последующей обработки письма."""
+def incoming_fields(message: IncomingMail) -> dict[str, str | list[str] | bool | None]:
+    """Сохраняет текст и адресатов для последующей обработки письма.
+
+    :param message: Входящее письмо с заголовками и текстом.
+    :returns: Значения для обновления записи письма.
+    """
     return {
         "sender": message.sender,
         "subject": message.subject,
@@ -69,8 +75,12 @@ def incoming_fields(message: IncomingMail) -> dict[str, object]:
     }
 
 
-def ignored_fields(message: IncomingMail) -> dict[str, object]:
-    """Оставляет обычные письма для проверки, очищает содержимое служебных."""
+def ignored_fields(message: IncomingMail) -> dict[str, str | list[str] | bool | None]:
+    """Оставляет обычные письма для проверки, очищает содержимое служебных.
+
+    :param message: Входящее письмо с заголовками и текстом.
+    :returns: Значения для обновления записи письма.
+    """
     fields = incoming_fields(message)
     if is_service_message(message.sender, message.subject, message.automated):
         fields = dict.fromkeys(fields)
@@ -79,7 +89,10 @@ def ignored_fields(message: IncomingMail) -> dict[str, object]:
 
 
 def search_end() -> ColumnElement[datetime | None]:
-    """Возвращает момент завершения поиска для текущей заявки."""
+    """Возвращает момент завершения поиска для текущей заявки.
+
+    :returns: Выражение времени окончания поиска.
+    """
     return case(
         (
             MailMessage.search_started_at.is_not(None),
@@ -88,8 +101,11 @@ def search_end() -> ColumnElement[datetime | None]:
     )
 
 
-def finish_timing() -> dict[str, object]:
-    """Возвращает общие поля времени завершения обработки и поиска."""
+def finish_timing() -> dict[str, ColumnElement[datetime | None]]:
+    """Возвращает общие поля времени завершения обработки и поиска.
+
+    :returns: Обновления времени завершения обработки.
+    """
     return {
         "processing_finished_at": case(
             (MailMessage.processing_started_at.is_not(None), func.now())
@@ -98,34 +114,16 @@ def finish_timing() -> dict[str, object]:
     }
 
 
-@dataclass(frozen=True)
-class OutgoingMail:
-    """Содержит сохранённое письмо и условия повторной отправки после захвата."""
-
-    message_id: str
-    uid: int
-    validity: int
-    message: bytes
-    attempts: int
-    check_sent: bool
-    resend_attempted: bool
-
-
-@dataclass(frozen=True)
-class ClaimedMail:
-    """Содержит захваченное письмо, поколение ящика и токен владельца."""
-
-    message: IncomingMail
-    validity: int
-    token: UUID
-    confirmed_request: bool = False
-    selected_listing_url: str | None = None
-    batch: OfferBatch | None = None
-    documents: tuple[bytes, ...] = ()
-
-
 class MailContext:
-    """Общая сессия, настройки и условия атомарных обновлений одного ящика."""
+    """Общая сессия, настройки и условия атомарных обновлений одного ящика.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar reports_chat: Чат для отчётов.
+    :ivar work_hours: Рабочий календарь.
+    :ivar call_reminders_enabled: Включены ли напоминания о звонках.
+    :ivar followups: Настройки сопровождения предложений.
+    """
 
     def __init__(
         self,
@@ -136,7 +134,16 @@ class MailContext:
         call_reminders_enabled: bool = False,
         followups: FollowupPolicy = _DEFAULT_FOLLOWUPS,
     ) -> None:
-        """Принимает сессию БД и нормализованный адрес ящика."""
+        """Принимает сессию БД и нормализованный адрес ящика.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param mailbox: Почтовый ящик для операции.
+        :param reports_chat: Чат для отчётов.
+        :param work_hours: Рабочий календарь.
+        :param call_reminders_enabled: Включены ли напоминания о звонках.
+        :param followups: Правила повторных обращений.
+        :raises ValueError: Не настроен MAIL_ADDRESS.
+        """
         self.session = session
         self.mailbox = mailbox.strip().casefold()
         self.reports_chat = reports_chat
@@ -155,7 +162,14 @@ class MailContext:
         sender: str | None = None,
         pdf_message_id: str | None = None,
     ) -> None:
-        """Ставит уведомление в очередь в транзакции результата обработки."""
+        """Ставит уведомление в очередь в транзакции результата обработки.
+
+        :param row: Строка выборки.
+        :param recipients: Адресаты письма.
+        :param reason: Причина принятого решения.
+        :param sender: Адрес отправителя письма.
+        :param pdf_message_id: Идентификатор письма с PDF.
+        """
         if self.reports_chat:
             parts = notification(
                 row,
@@ -178,11 +192,19 @@ class MailContext:
         model: type[MailMessage] | type[MailPendingOutgoing] | type[MailPendingSentCopy],
         message_id: str,
     ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
-        """Возвращает условия выборки строки ящика по идентификатору письма."""
+        """Возвращает условия выборки строки ящика по идентификатору письма.
+
+        :param model: Модель таблицы для проверки состояния письма.
+        :param message_id: Идентификатор сообщения.
+        :returns: Условия отбора писем.
+        """
         return (model.mailbox == self.mailbox, model.message_id == message_id)
 
     def has_outgoing(self) -> ColumnElement[bool]:
-        """Проверяет наличие исходящего письма для строки заявки в текущем ящике."""
+        """Проверяет наличие исходящего письма для строки заявки в текущем ящике.
+
+        :returns: Условие отбора записей в базе.
+        """
         return (
             select(MailPendingOutgoing.message_id)
             .where(
@@ -193,7 +215,10 @@ class MailContext:
         )
 
     def unanswered(self) -> ColumnElement[bool]:
-        """Разрешает новую обработку, пока нет ответа или попытки его доставки."""
+        """Разрешает новую обработку, пока нет ответа или попытки его доставки.
+
+        :returns: Условие отбора записей в базе.
+        """
         return and_(
             MailMessage.sent_at.is_(None),
             MailMessage.response_text.is_(None),
@@ -203,7 +228,11 @@ class MailContext:
         )
 
     def processing_update(self, claim: ClaimedMail) -> Update:
-        """Строит обновление только для действующего захвата письма."""
+        """Строит обновление только для действующего захвата письма.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :returns: Запрос изменения состояния обработки.
+        """
         return update(MailMessage).where(
             *self.message_filter(MailMessage, claim.message.message_id),
             MailMessage.status == "processing",

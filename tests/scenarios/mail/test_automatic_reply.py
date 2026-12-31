@@ -14,6 +14,8 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.vehicle_request import MailKind
 from app.mail import worker
 from app.mail.store import ClaimedMail, MailStore
+from app.offers.contracts import PreparedOffer
+from app.offers.progress import OfferStage
 from app.providers.base import ProviderRequestRejected
 from app.providers.codex_search import CodexSearchProvider
 from app.services.mailbox import (
@@ -21,8 +23,6 @@ from app.services.mailbox import (
     MailSettings,
     parse_message,
 )
-from app.services.offer_progress import OfferStage
-from app.services.offer_workflow import PreparedOffer
 from support.mail import VALIDITY, incoming
 
 

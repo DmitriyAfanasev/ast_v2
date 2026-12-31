@@ -44,7 +44,12 @@ _OTHER_CONTACT = re.compile(r"клиент|покупател|получател
 
 
 def _is_header(lines: list[str], index: int) -> bool:
-    """Отличает блок заголовков Outlook от строки с нижней границей цены или года."""
+    """Отличает блок заголовков Outlook от строки с нижней границей цены или года.
+
+    :param lines: Строки текста в порядке вывода.
+    :param index: Индекс элемента с нуля.
+    :returns: True, если распознан заголовок.
+    """
     line = lines[index]
     return bool(_FROM.match(line)) and (
         "@" in line or any(_HEADER.match(item) for item in lines[index + 1 : index + 6])
@@ -52,7 +57,12 @@ def _is_header(lines: list[str], index: int) -> bool:
 
 
 def _quoted_body(raw: list[str], lines: list[str]) -> bool:
-    """Распознаёт самостоятельный текст с маркерами цитаты и переносом длинной строки."""
+    """Распознаёт самостоятельный текст с маркерами цитаты и переносом длинной строки.
+
+    :param raw: Данные до разбора.
+    :param lines: Строки текста в порядке вывода.
+    :returns: True, если обнаружена цитата письма.
+    """
     first = next((index for index, line in enumerate(lines) if line), None)
     if first is None or not raw[first].startswith(">"):
         return False
@@ -69,7 +79,12 @@ def _quoted_body(raw: list[str], lines: list[str]) -> bool:
 
 
 def _forward_body(lines: list[str], index: int) -> int:
-    """Пропускает служебные поля в начале вложенной пересылки."""
+    """Пропускает служебные поля в начале вложенной пересылки.
+
+    :param lines: Строки текста в порядке вывода.
+    :param index: Индекс элемента с нуля.
+    :returns: Позиция начала пересланного текста.
+    """
     while index < len(lines):
         line = lines[index]
         if line and not (_FROM.match(line) or _HEADER.match(line) or _REPLY.fullmatch(line)):
@@ -79,7 +94,11 @@ def _forward_body(lines: list[str], index: int) -> int:
 
 
 def _forward_sender(lines: list[str]) -> str | None:
-    """Читает только поле «От» до следующего заголовка, включая переносы в HTML-письмах."""
+    """Читает только поле «От» до следующего заголовка, включая переносы в HTML-письмах.
+
+    :param lines: Строки текста в порядке вывода.
+    :returns: Адрес исходного отправителя, если есть, иначе None.
+    """
     for index, line in enumerate(lines):
         if not (match := _FROM.match(line)):
             if line and not _HEADER.match(line):
@@ -102,7 +121,12 @@ def _forward_sender(lines: list[str]) -> str | None:
 
 @dataclass(frozen=True)
 class CustomerReply:
-    """Содержит новую часть ответа и отделённую от неё подпись Gmail."""
+    """Содержит новую часть ответа и отделённую от неё подпись Gmail.
+
+    :ivar text: Обрабатываемый текст.
+    :ivar original_address: Исходный адрес.
+    :ivar original_date: Дата исходного письма.
+    """
 
     text: str
     original_address: str = ""
@@ -111,21 +135,33 @@ class CustomerReply:
 
 @dataclass(frozen=True)
 class EmailSearchRequest:
-    """Содержит тему и тело письма для извлечения параметров и поиска."""
+    """Содержит тему и тело письма для извлечения параметров и поиска.
+
+    :ivar subject: Тема письма.
+    :ivar body: Содержимое сообщения.
+    :ivar is_reply: Является ли письмо ответом.
+    """
 
     subject: str
     body: str
     is_reply: bool = False
 
     def is_forwarded(self) -> bool:
-        """Распознаёт пересылку даже с повреждённым или неоднозначным полем «От»."""
+        """Распознаёт пересылку даже с повреждённым или неоднозначным полем «От».
+
+        :returns: True, если письмо переслано.
+        """
         return bool(_FORWARD_SUBJECT.match(self.subject.strip())) or any(
             _FORWARD.fullmatch(line.strip().lstrip("> \t")) or _INLINE_FORWARD.search(line)
             for line in self.body.splitlines()
         )
 
     def manager_phone(self, email: str) -> str | None:
-        """Извлекает один подписанный телефон автора, отбрасывая обложку и вложенные переписки."""
+        """Извлекает один подписанный телефон автора, отбрасывая обложку и вложенные переписки.
+
+        :param email: Адрес электронной почты.
+        :returns: Телефон менеджера, если есть, иначе None.
+        """
         body = self.body
         if self.is_forwarded():
             if self.manager_email() != email.casefold():
@@ -165,7 +201,10 @@ class EmailSearchRequest:
         return preferred.pop() if len(preferred) == 1 else None
 
     def manager_email(self) -> str | None:
-        """Находит отправителя верхней пересылки Mail.ru, Gmail или Outlook без поиска по подписи."""
+        """Находит отправителя верхней пересылки Mail.ru, Gmail или Outlook без поиска по подписи.
+
+        :returns: Почта менеджера, если есть, иначе None.
+        """
         lines = [line.strip().lstrip("> \t") for line in self.body.splitlines()]
         forwarded = bool(_FORWARD_SUBJECT.match(self.subject.strip()))
         for index, line in enumerate(lines):
@@ -179,7 +218,10 @@ class EmailSearchRequest:
         return None
 
     def current(self) -> "EmailSearchRequest":
-        """Выбирает верхнее сообщение или первую содержательную пересылку без комментария."""
+        """Выбирает верхнее сообщение или первую содержательную пересылку без комментария.
+
+        :returns: Текущая заявка из переписки.
+        """
         raw = [line.strip() for line in self.body.splitlines()]
         lines = [line.lstrip("> \t") for line in raw]
         subject = self.subject
@@ -220,7 +262,10 @@ class EmailSearchRequest:
         return EmailSearchRequest(subject, "\n".join(lines[start:]).strip())
 
     def customer_reply(self) -> CustomerReply:
-        """Отделяет историю переписки и реквизиты исходного письма от слов клиента."""
+        """Отделяет историю переписки и реквизиты исходного письма от слов клиента.
+
+        :returns: Категория ответа клиента.
+        """
         body = replace(self, is_reply=True).current().body.strip()
         source = _GMAIL_ATTRIBUTION.search(body)
         if not source:
@@ -232,7 +277,10 @@ class EmailSearchRequest:
         )
 
     def as_text(self) -> str:
-        """Формирует запрос с пометками темы и тела письма."""
+        """Формирует запрос с пометками темы и тела письма.
+
+        :returns: Текстовое представление.
+        """
         if not self.subject.strip():
             return self.body
         return f"Тема: {self.subject}\n\nТекст письма:\n{self.body}"

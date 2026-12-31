@@ -73,6 +73,7 @@ class MemoryQuotes:
                 processing_started_at=None,
                 search_finished_at=None,
                 processing_finished_at=None,
+                photo_seconds=None,
             )
             self.outbox.append(self.item.attempt)
             return self.item
@@ -86,6 +87,8 @@ class MemoryQuotes:
                 q,
                 status=Status.PROCESSING,
                 processing_stage=QuoteStage.LOADING_LISTING,
+                photo_seconds=None,
+                search_finished_at=None,
                 processing_started_at=q.processing_started_at or datetime.now(UTC),
             )
             return self.item
@@ -96,6 +99,8 @@ class MemoryQuotes:
         quote_id: UUID,
         attempt: int,
         stage: QuoteStage,
+        vehicle: VehicleInfo | None = None,
+        photo_seconds: int | None = None,
     ) -> None:
         """Запоминает этап активной попытки."""
         q = await self.get(quote_id)
@@ -103,8 +108,12 @@ class MemoryQuotes:
             self.item = replace(
                 q,
                 processing_stage=stage,
+                vehicle_make=vehicle.make if vehicle else q.vehicle_make,
+                vehicle_model=vehicle.model if vehicle else q.vehicle_model,
+                vehicle_year=vehicle.year if vehicle else q.vehicle_year,
+                photo_seconds=photo_seconds if photo_seconds is not None else q.photo_seconds,
                 search_finished_at=(
-                    datetime.now(UTC)
+                    q.search_finished_at or datetime.now(UTC)
                     if stage == QuoteStage.PREPARING_PHOTOS
                     else q.search_finished_at
                 ),
@@ -146,6 +155,7 @@ class MemoryQuotes:
             processing_stage=None if retry else self.item.processing_stage,
             processing_started_at=None if retry else self.item.processing_started_at,
             search_finished_at=None if retry else self.item.search_finished_at or datetime.now(UTC),
+            photo_seconds=None if retry else self.item.photo_seconds,
             processing_finished_at=None if retry else datetime.now(UTC),
         )
         if retry:

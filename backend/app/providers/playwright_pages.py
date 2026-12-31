@@ -23,6 +23,7 @@ from playwright.async_api import (
 )
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from pydantic import JsonValue
 
 from app.core.config import get_settings
 from app.providers.base import (
@@ -46,7 +47,11 @@ class BrowserStartupError(ProviderUnavailable):
 
 
 async def resolve_static_host() -> str:
-    """Возвращает проверенный публичный IP сервера скриптов Auto.ru."""
+    """Возвращает проверенный публичный IP сервера скриптов Auto.ru.
+
+    :returns: Проверенный адрес узла.
+    :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+    """
     try:
         records = await asyncio.get_running_loop().getaddrinfo(
             "st.avto.ru",
@@ -64,7 +69,13 @@ async def resolve_static_host() -> str:
 
 
 def allowed_pinned_request(url: str, method: str, resource_type: str) -> bool:
-    """Разрешает запросы к площадке и загрузку её публичных скриптов и стилей."""
+    """Разрешает запросы к площадке и загрузку её публичных скриптов и стилей.
+
+    :param url: Адрес ресурса.
+    :param method: Метод запроса.
+    :param resource_type: Тип запрашиваемого ресурса.
+    :returns: True, если запрос к закреплённому адресу разрешён.
+    """
     parts = urlsplit(url)
     try:
         return (
@@ -94,7 +105,16 @@ async def auto_ru_browser_context(
     proxy: ProxySettings | None,
     profile_path: str,
 ) -> AsyncIterator[BrowserContext]:
-    """Открывает временный контекст или заблокированный сохраняемый профиль Auto.ru."""
+    """Открывает временный контекст или заблокированный сохраняемый профиль Auto.ru.
+
+    :param chromium: Экземпляр Chromium.
+    :param executable_path: Путь к исполняемому файлу.
+    :param args: Позиционные аргументы вызова.
+    :param proxy: Настройки прокси.
+    :param profile_path: Путь к профилю браузера.
+    :yields: Контекст браузера на время операции.
+    :raises BrowserStartupError: Не удалось запустить браузер.
+    """
     if profile_path:
         async with lock_browser_profile(profile_path):
             try:
@@ -145,7 +165,12 @@ async def auto_ru_browser_context(
 
 
 def is_access_challenge(title: str, url: str) -> bool:
-    """Определяет страницу проверки доступа Auto.ru по заголовку или адресу."""
+    """Определяет страницу проверки доступа Auto.ru по заголовку или адресу.
+
+    :param title: Заголовок для отображения.
+    :param url: Адрес ресурса.
+    :returns: True, если получена страница проверки.
+    """
     path = urlsplit(url).path.casefold()
     return bool(
         re.search(
@@ -157,25 +182,34 @@ def is_access_challenge(title: str, url: str) -> bool:
 
 @dataclass(frozen=True)
 class AutoRuPage:
-    """Содержит HTML страницы и собранные данные каталога Auto.ru."""
+    """Содержит HTML страницы и собранные данные каталога Auto.ru.
+
+    :ivar html: Исходная разметка страницы.
+    :ivar catalog_specs: Характеристики каталога.
+    :ivar catalog_equipment: Оснащение по каталогу.
+    """
 
     html: str
     catalog_specs: dict[str, str]
     catalog_equipment: list[str] = field(default_factory=list)
 
 
-def parse_catalog_specs(payload: object) -> dict[str, str]:
-    """Извлекает характеристики каталога, не относящиеся к конкретному автомобилю."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+def parse_catalog_specs(payload: JsonValue) -> dict[str, str]:
+    """Извлекает характеристики каталога, не относящиеся к конкретному автомобилю.
+
+    :param payload: Разобранный ответ каталога Авто.ру.
+    :returns: Характеристики с единицами измерения по названиям.
+    """
+    if not isinstance(payload, dict) or not isinstance(data := payload.get("data"), dict):
         return {}
-    groups = payload["data"].get("tech_info_group")
+    groups = data.get("tech_info_group")
     if not isinstance(groups, list) or len(groups) > 100:
         return {}
     result: dict[str, str] = {}
     for group in groups:
-        if not isinstance(group, dict) or not isinstance(group.get("entity"), list):
+        if not isinstance(group, dict) or not isinstance(entities := group.get("entity"), list):
             continue
-        for item in group["entity"][:100]:
+        for item in entities[:100]:
             if not isinstance(item, dict):
                 continue
             name, value, units = item.get("name"), item.get("value"), item.get("units", "")
@@ -199,7 +233,15 @@ def matches_catalog_request(
     body: str | None,
     tech_id: str,
 ) -> bool:
-    """Проверяет, относится ли ответ к каталогу нужной модификации."""
+    """Проверяет, относится ли ответ к каталогу нужной модификации.
+
+    :param url: Адрес ресурса.
+    :param method: Метод запроса.
+    :param status: Код ответа HTTP.
+    :param body: Тело запроса к каталогу.
+    :param tech_id: Технический идентификатор.
+    :returns: True, если вариант соответствует запросу каталога.
+    """
     parts = urlsplit(url)
     if (
         parts.scheme != "https"
@@ -216,8 +258,11 @@ def matches_catalog_request(
     return isinstance(value, dict) and str(value.get("tech_param_id")) == tech_id
 
 
-async def open_catalog_specs(page) -> None:
-    """Открывает панель характеристик и пишет в лог этап, на котором возник сбой."""
+async def open_catalog_specs(page: Page) -> None:
+    """Открывает панель характеристик и пишет в лог этап, на котором возник сбой.
+
+    :param page: Страница площадки.
+    """
     step = "ожидание кнопки"
     try:
         button = page.get_by_role("button", name="Все характеристики", exact=True).first
@@ -242,7 +287,11 @@ async def open_catalog_specs(page) -> None:
 
 
 async def open_equipment_options(page: Page) -> list[str]:
-    """Читает панель каталога комплектаций, не смешивая её с оснащением продавца."""
+    """Читает панель каталога комплектаций, не смешивая её с оснащением продавца.
+
+    :param page: Страница площадки.
+    :returns: Варианты оснащения.
+    """
     try:
         control = page.get_by_role("button", name="Все опции", exact=True)
         # На части карточек кнопка появляется уже после DOMContentLoaded.
@@ -281,10 +330,20 @@ async def open_equipment_options(page: Page) -> list[str]:
 
 
 class VisibleAutoRuLoader:
-    """Загружает Auto.ru в видимом Chromium и собирает каталог."""
+    """Загружает Auto.ru в видимом Chromium и собирает каталог.
+
+    :ivar pinned_ip: Зафиксированный IP-адрес.
+    :ivar _batch: Партия для совместной обработки.
+    :ivar _shared: Общие ресурсы партии.
+    :ivar _pages_loaded: Число загруженных страниц.
+    :ivar _lock: Блокировка совместного доступа.
+    """
 
     def __init__(self, *, pinned_ip: str | None = None) -> None:
-        """Запоминает необязательный проверенный IP."""
+        """Запоминает необязательный проверенный IP.
+
+        :param pinned_ip: Зафиксированный IP-адрес.
+        """
         self.pinned_ip = pinned_ip
         self._batch: AsyncExitStack | None = None
         self._shared: BrowserContext | None = None
@@ -297,7 +356,12 @@ class VisibleAutoRuLoader:
         *,
         validate: Callable[[AutoRuPage], None] | None = None,
     ) -> AutoRuPage:
-        """Открывает страницу и возвращает HTML с характеристиками каталога."""
+        """Открывает страницу и возвращает HTML с характеристиками каталога.
+
+        :param url: Адрес ресурса.
+        :param validate: Проверка загруженных данных.
+        :returns: Содержимое страницы Авто.ру.
+        """
         guard = BrowserPageLoader(host="auto.ru", label="Auto.ru")
         guard.check_url(url)
         async with self._context() as context:
@@ -324,7 +388,10 @@ class VisibleAutoRuLoader:
 
     @asynccontextmanager
     async def batch(self) -> AsyncIterator[None]:
-        """Переиспользует Chromium для последовательных страниц, освобождает профиль при отмене."""
+        """Переиспользует Chromium для последовательных страниц, освобождает профиль при отмене.
+
+        :yields: Управление на время действия контекста.
+        """
         if self.pinned_ip or self._batch is not None:
             yield
             return
@@ -338,7 +405,11 @@ class VisibleAutoRuLoader:
 
     @asynccontextmanager
     async def _context(self) -> AsyncIterator[BrowserContext]:
-        """Запускает контекст по требованию и сбрасывает повреждённую сессию перед повтором."""
+        """Запускает контекст по требованию и сбрасывает повреждённую сессию перед повтором.
+
+        :yields: Контекст браузера на время операции.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         try:
             if self._batch is None:
                 async with self._open() as context:
@@ -367,7 +438,11 @@ class VisibleAutoRuLoader:
 
     @asynccontextmanager
     async def _open(self) -> AsyncIterator[BrowserContext]:
-        """Открывает временный либо сохраняемый контекст с настройками текущего транспорта."""
+        """Открывает временный либо сохраняемый контекст с настройками текущего транспорта.
+
+        :yields: Контекст браузера на время операции.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         settings = get_settings()
         try:
             async with async_playwright() as playwright:
@@ -405,7 +480,10 @@ class VisibleAutoRuLoader:
             ) from exc
 
     async def _save_error_screenshot(self, context: BrowserContext) -> None:
-        """Сохраняет открытый экран при сбое, не подменяя исходное исключение."""
+        """Сохраняет открытый экран при сбое, не подменяя исходное исключение.
+
+        :param context: Контекст браузера.
+        """
         if not context.pages:
             return
         path = screenshot_path("auto_ru-error")
@@ -431,7 +509,16 @@ class VisibleAutoRuLoader:
         url: str,
         pending: set[asyncio.Task],
     ) -> AutoRuPage:
-        """Загружает страницу и собирает характеристики в открытом контексте."""
+        """Загружает страницу и собирает характеристики в открытом контексте.
+
+        :param context: Контекст браузера.
+        :param guard: Механизм синхронизации.
+        :param url: Адрес ресурса.
+        :param pending: Ожидающие задания.
+        :returns: Содержимое страницы Авто.ру.
+        :raises ProviderAccessRestricted: Площадка ограничила доступ.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         await wait_for_marketplace("auto_ru", get_settings())
         page = await context.new_page()
         match = re.fullmatch(
@@ -443,7 +530,10 @@ class VisibleAutoRuLoader:
         catalog_ready = asyncio.Event()
 
         async def capture_catalog(response: Response) -> None:
-            """Разбирает подходящий ответ каталога и отмечает готовность характеристик."""
+            """Разбирает подходящий ответ каталога и отмечает готовность характеристик.
+
+            :param response: Ответ внешнего сервиса.
+            """
             if not tech_id or not matches_catalog_request(
                 response.url,
                 response.request.method,
@@ -463,7 +553,10 @@ class VisibleAutoRuLoader:
                 log.info("Auto.ru: не удалось разобрать ответ каталога url=%s", url)
 
         def on_response(response: Response) -> None:
-            """Ставит разбор ответа каталога в очередь фоновых задач."""
+            """Ставит разбор ответа каталога в очередь фоновых задач.
+
+            :param response: Ответ внешнего сервиса.
+            """
             if urlsplit(response.url).path != "/-/ajax/desktop-search/getCatalogTechInfo/":
                 return
             task = asyncio.create_task(capture_catalog(response))
@@ -475,7 +568,10 @@ class VisibleAutoRuLoader:
         if self.pinned_ip:
 
             async def restrict_request(route: Route) -> None:
-                """Ограничивает запросы браузера проверенными адресами и типами ресурсов."""
+                """Ограничивает запросы браузера проверенными адресами и типами ресурсов.
+
+                :param route: Маршрут запроса.
+                """
                 if allowed_pinned_request(
                     route.request.url,
                     route.request.method,

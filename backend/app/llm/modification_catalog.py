@@ -6,8 +6,9 @@ from dataclasses import asdict, dataclass
 
 from pydantic import BaseModel, ConfigDict
 
-from app.llm.listing_analysis import StructuredClient
-from app.services.modification_review import ModificationCase, ModificationDecision
+from app.core.schema_docs import keep_public_description
+from app.offers.modification_review import ModificationCase, ModificationDecision
+from app.offers.ports import StructuredClient
 
 log = logging.getLogger(__name__)
 
@@ -36,8 +37,12 @@ _INSTRUCTIONS = (
 )
 
 
-class _Response(BaseModel):
-    """Проверяет структуру ответа Codex до использования решений."""
+class _Response(BaseModel, json_schema_extra=keep_public_description):
+    """Проверяет структуру ответа Codex до использования решений.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar decisions: Сервис решений по письмам.
+    """
 
     model_config = ConfigDict(extra="forbid")
     decisions: list[ModificationDecision]
@@ -45,12 +50,19 @@ class _Response(BaseModel):
 
 @dataclass(frozen=True)
 class CodexModificationCatalog:
-    """Запрашивает сравнение партии без передачи исходных писем и контактов."""
+    """Запрашивает сравнение партии без передачи исходных писем и контактов.
+
+    :ivar client: Клиент структурированных запросов к модели.
+    """
 
     client: StructuredClient
 
     async def compare(self, cases: list[ModificationCase]) -> list[ModificationDecision]:
-        """При сбое веб-поиска оставляет в силе обычный строгий отбор."""
+        """При сбое веб-поиска оставляет в силе обычный строгий отбор.
+
+        :param cases: Варианты для проверки.
+        :returns: Решения о соответствии модификаций.
+        """
         payload = [{"index": i, **asdict(case)} for i, case in enumerate(cases)]
         try:
             response = await self.client.complete_structured(

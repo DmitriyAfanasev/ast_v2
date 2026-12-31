@@ -13,7 +13,23 @@ from app.domain.schemas import CarListing, PriceCalculation, PriceLine, Schema
 
 
 class PricingPolicy(Schema):
-    """Содержит курсы, тарифы и допущения демонстрационного расчёта."""
+    """Содержит курсы, тарифы и допущения демонстрационного расчёта.
+
+    :ivar version: Версия данных для проверки актуальности.
+    :ivar rate_date: Дата курса валют.
+    :ivar destination_country: Страна назначения.
+    :ivar destination_city: Город назначения.
+    :ivar validity_hours: Срок действия в часах.
+    :ivar currency: Валюта цены.
+    :ivar exchange_rates: Курсы валют.
+    :ivar logistics: Расходы на перевозку.
+    :ivar recycling_fee: Утилизационный сбор.
+    :ivar paperwork: Расходы на оформление.
+    :ivar service_fee: Стоимость услуг.
+    :ivar duty_rate: Ставка пошлины.
+    :ivar contingency_rate: Резерв на дополнительные расходы.
+    :ivar rate_source: Источник курса.
+    """
 
     version: str = "demo-policy-v2"
     rate_date: date = Field(default_factory=lambda: datetime.now(UTC).date())
@@ -45,10 +61,16 @@ class PricingPolicy(Schema):
 
 
 class PricingEngine:
-    """Считает предварительную стоимость автомобиля по заданной политике."""
+    """Считает предварительную стоимость автомобиля по заданной политике.
+
+    :ivar policy: Параметры расчёта стоимости ввоза.
+    """
 
     def __init__(self, policy: PricingPolicy | None = None) -> None:
-        """Берёт политику из аргумента или ``PRICING_POLICY_JSON``, иначе значения по умолчанию."""
+        """Берёт политику из аргумента или ``PRICING_POLICY_JSON``, иначе значения по умолчанию.
+
+        :param policy: Параметры расчёта стоимости ввоза.
+        """
         if policy is not None:
             self.policy = policy
         else:
@@ -72,6 +94,14 @@ class PricingEngine:
         Для юрлиц и лизинга нужны отдельные политики налогов, сборов и
         финансирования, поэтому такие сценарии отклоняются явно, а не
         рассчитываются по персональной оценке.
+
+        :param listing: Карточка объявления.
+        :param mode: Режим расчёта стоимости.
+        :param buyer_type: Категория покупателя.
+        :param purchase_purpose: Цель приобретения.
+        :returns: Состав и итог расчёта цены.
+        :raises UnsupportedPricingScenario: Расчёт для юрлиц и лизинга пока не поддерживается.
+        :raises InvalidPricingPolicy: Недопустимые параметры расчёта цены.
         """
         if buyer_type != BuyerType.INDIVIDUAL or purchase_purpose != PurchasePurpose.PERSONAL:
             raise UnsupportedPricingScenario("Расчёт для юрлиц и лизинга пока не поддерживается")
@@ -91,7 +121,11 @@ class PricingEngine:
             raise InvalidPricingPolicy("same-currency FX rate must equal one")
 
         def round_money(value: Decimal) -> Decimal:
-            """Округляет денежную сумму до копеек по правилу половины вверх."""
+            """Округляет денежную сумму до копеек по правилу половины вверх.
+
+            :param value: Исходное значение для проверки.
+            :returns: Округлённая сумма.
+            """
             return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         vehicle = round_money(listing.price * rate)

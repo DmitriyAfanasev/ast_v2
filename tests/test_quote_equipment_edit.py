@@ -17,12 +17,13 @@ from app.api.main import app
 from app.documents.edit_equipment import EquipmentEditError, edit_equipment, read_equipment
 from app.documents.offer import render_offer
 from app.documents.pdf import COMPANY_DETAILS
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
+from app.offers.models import OfferCandidate
 from app.quotes.models import EquipmentVersionConflict, QuoteBranding, Status
 from app.quotes.ports import Files
 from app.quotes.user_ports import UserQuotes
-from app.services.offer_selection import OfferCandidate, VatStatus
 from support.pdf import sample_photo
 from support.quotes import MemoryQuotes
 

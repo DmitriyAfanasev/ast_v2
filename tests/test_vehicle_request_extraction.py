@@ -2,18 +2,16 @@ import json
 from decimal import Decimal
 
 import pytest
+from app.catalog.model_identity import resolve_catalog_model
 from app.domain.fuel import allows_petrol_hybrids
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing
 from app.llm.vehicle_request import MailKind, classify_mail, extract_request
+from app.offers.search.attempts import offer_search_attempts
+from app.offers.search.mileage import apply_mileage_default
+from app.offers.selection.eligibility import listing_rejections
 from app.providers.base import matches
-from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import catalog_search_path
-from app.services.offer_selection import (
-    apply_mileage_default,
-    listing_rejections,
-    offer_search_attempts,
-)
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,14 @@ def mask_photo(
     *,
     text_regions: list[TextPolygon] | None = None,
 ) -> bytes:
-    """Локально восстанавливает фон под надписями и закрывает таблички."""
+    """Локально восстанавливает фон под надписями и закрывает таблички.
+
+    :param content: Содержимое документа.
+    :param regions: Области для маскирования.
+    :param text_regions: Многоугольники с текстом на снимке.
+    :returns: Содержимое обработанного изображения.
+    :raises ValueError: Маска ретуши закрывает слишком большую часть снимка.
+    """
     if not regions and not text_regions:
         return content
     with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as source:
@@ -65,7 +72,14 @@ def normalize_editor_image(
     edited: bytes,
     text_regions: list[TextPolygon],
 ) -> bytes:
-    """Переносит отредактированный фон в отмеченные зоны и сохраняет остальной кадр."""
+    """Переносит отредактированный фон в отмеченные зоны и сохраняет остальной кадр.
+
+    :param original: Исходные данные до преобразования.
+    :param edited: Результат редактирования.
+    :param text_regions: Многоугольники с текстом на снимке.
+    :returns: Содержимое обработанного изображения.
+    :raises ValueError: Недопустимые размеры или слишком большая область правки фона.
+    """
     with (
         Image.open(BytesIO(original)) as source,
         Image.open(

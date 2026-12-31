@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -6,8 +9,10 @@ from app.core.config import Settings
 from app.domain.offer_calculation import VatStatus
 from app.domain.photo_colors import PhotoColorRequirements
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.cards.collection import CardCollection
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
-from app.services.offer_diagnostics import OfferDiagnostics
+from app.offers.search.contracts import Provider as SearchProvider
 from app.services.offer_workflow import prepare_offer
 from app.services.photo_review import ReviewedPhotos
 from support.offers import NO_MARKUP
@@ -40,7 +45,7 @@ async def test_offer_loads_unique_batches_across_search_attempts(
         provider.get_listing.side_effect = {car.external_id: car for car in listings}.__getitem__
         providers[source] = provider
     monkeypatch.setattr(
-        "app.services.offer_workflow._extract_filters", AsyncMock(return_value=filters)
+        "app.offers.scenarios.extract_requests.ExtractVehicleRequests.filters", AsyncMock(return_value=filters)
     )
     checkpoints: list[int] = []
 
@@ -48,7 +53,7 @@ async def test_offer_loads_unique_batches_across_search_attempts(
         """Фиксирует число загруженных карточек между попытками подготовки КП."""
         checkpoints.append(sum(provider.get_listing.await_count for provider in providers.values()))
 
-    monkeypatch.setattr("app.services.offer_workflow._prepare_from_results", no_offer)
+    monkeypatch.setattr("app.services.offer_workflow.prepare_from_results", no_offer)
     diagnostics = OfferDiagnostics()
     offer = await prepare_offer(
         "Zeekr 8X",
@@ -188,3 +193,54 @@ async def test_offer_checks_next_batch_and_verifies_interior(
     if photo_color == "red":
         assert "Авто.ру № 5" in diagnostics.summary()
         assert "По фотографиям салон запрещённого цвета (красный)." in diagnostics.summary()
+
+
+async def test_failed_card_drains_other_reads_before_browser_closes() -> None:
+    """При сбое чтения соседняя карточка освобождает страницу до закрытия браузера."""
+    started = asyncio.Event()
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def browser(provider: SearchProvider) -> AsyncIterator[None]:
+        """Отмечает конец доступности общего браузера."""
+        try:
+            yield
+        finally:
+            events.append("browser closed")
+
+    async def read(
+        provider: SearchProvider,
+        listing: CarListing,
+        semaphore: asyncio.Semaphore,
+        *,
+        fresh_only: bool = False,
+    ) -> CarListing:
+        """Моделирует исключение во время параллельного чтения второй карточки."""
+        if listing.external_id == "1":
+            await started.wait()
+            raise RuntimeError("Ошибка страницы")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            events.append("page released")
+        return listing
+
+    cars = [
+        CarListing(
+            source="drom",
+            external_id=key,
+            brand="BMW",
+            model="X5",
+            price=Decimal(1000000),
+            currency="RUB",
+            country="RU",
+        )
+        for key in ("1", "2")
+    ]
+    cards = CardCollection(read, browser)
+    async with asyncio.timeout(2):
+        with pytest.raises(RuntimeError, match="Ошибка страницы"):
+            await cards.fetch("drom", (AsyncMock(), cars), OfferDiagnostics(), asyncio.Semaphore(2))
+    assert events == ["page released", "browser closed"]

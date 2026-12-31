@@ -4,8 +4,8 @@ import json
 import logging
 from dataclasses import dataclass
 
+from app.offers.ports import ImageReviewer
 from app.services.photo import inspection
-from app.services.photo.inspection import ImageReviewer
 from app.services.photo.retouch import (
     FinalPhotoCheck,
     RetouchFallback,
@@ -26,7 +26,12 @@ log = logging.getLogger("app.services.photo_review")
 
 @dataclass(frozen=True)
 class ProcessedPhotos:
-    """Хранит результаты ретуши и оценки ракурсов очищенных снимков."""
+    """Хранит результаты ретуши и оценки ракурсов очищенных снимков.
+
+    :ivar images: Снимки по индексам или None при ошибке загрузки.
+    :ivar watermark_backups: Резервные снимки с водяным знаком.
+    :ivar final_reviews: Итоговые оценки фотографий.
+    """
 
     images: dict[int, bytes | None]
     watermark_backups: dict[int, bytes]
@@ -40,7 +45,15 @@ async def process_selected_photos(
     client: ImageReviewer,
     fallback: RetouchFallback,
 ) -> ProcessedPhotos:
-    """Отбирает ретушированные кадры и сохраняет оценки ракурсов после проверки."""
+    """Отбирает ретушированные кадры и сохраняет оценки ракурсов после проверки.
+
+    :param indexes: Индексы выбранных элементов.
+    :param images: Снимки в порядке обработки.
+    :param reviews: Результаты проверки снимков.
+    :param client: Клиент проверки фотографий.
+    :param fallback: Запасное значение при отсутствии данных.
+    :returns: Обработанные снимки для КП.
+    """
     processed: dict[int, bytes | None] = dict.fromkeys(indexes)
     edited: dict[int, bytes] = {}
     watermark_backups: dict[int, bytes] = {}
@@ -111,7 +124,14 @@ async def check_gallery_cover(
     final_reviews: dict[int, PhotoReview],
     client: ImageReviewer,
 ) -> int | None:
-    """Уточняет ракурс только у принятых снимков галереи после успешной перепроверки."""
+    """Уточняет ракурс только у принятых снимков галереи после успешной перепроверки.
+
+    :param chosen: Выбранный кандидат.
+    :param processed: Уже обработанные элементы.
+    :param final_reviews: Итоговые оценки фотографий.
+    :param client: Клиент проверки фотографий.
+    :returns: Индекс подходящей обложки, если есть, иначе None.
+    """
     indexes: list[int] = []
     images: list[bytes] = []
     for index in chosen[1:]:
@@ -156,7 +176,16 @@ async def recover_cover(
     client: ImageReviewer,
     fallback: RetouchFallback,
 ) -> int | None:
-    """Ищет готовую обложку в галерее, затем пробует восстановить исходный кадр."""
+    """Ищет готовую обложку в галерее, затем пробует восстановить исходный кадр.
+
+    :param chosen: Выбранный кандидат.
+    :param images: Снимки в порядке обработки.
+    :param reviews: Результаты проверки снимков.
+    :param processed: Уже обработанные элементы.
+    :param client: Клиент проверки фотографий.
+    :param fallback: Запасное значение при отсутствии данных.
+    :returns: Индекс восстановленной обложки, если есть, иначе None.
+    """
     final = processed.final_reviews
     cover = select_cover(sorted(final), final)
     if cover is None:

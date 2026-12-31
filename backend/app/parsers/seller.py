@@ -7,16 +7,24 @@ from app.domain.seller_exclusions import SELLER_NAME_LIMIT
 from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType, combine_seller_types
 
 
-def _name(value: object) -> str | None:
-    """Возвращает ограниченное по длине название без лишних пробелов."""
+def _name(value: JsonValue) -> str | None:
+    """Возвращает ограниченное по длине название без лишних пробелов.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название, если есть, иначе None.
+    """
     if not isinstance(value, str):
         return None
     name = " ".join(value.split())
     return name if 0 < len(name) <= SELLER_NAME_LIMIT else None
 
 
-def organization_from_offer(seller: object) -> str | None:
-    """Извлекает название организации из поля seller структурированной карточки."""
+def organization_from_offer(seller: JsonValue) -> str | None:
+    """Извлекает название организации из поля seller структурированной карточки.
+
+    :param seller: Сведения о продавце.
+    :returns: Название организации, если есть, иначе None.
+    """
     if not isinstance(seller, dict):
         return None
     kind = seller.get("@type")
@@ -26,16 +34,25 @@ def organization_from_offer(seller: object) -> str | None:
 
 
 def visible_seller_name(node: Tag | None) -> str | None:
-    """Читает название из отдельного публичного элемента продавца."""
+    """Читает название из отдельного публичного элемента продавца.
+
+    :param node: Узел разметки.
+    :returns: Видимое имя продавца, если есть, иначе None.
+    """
     return _name(node.get_text(" ", strip=True)) if node is not None else None
 
 
 def record_seller_type(
     extra: dict[str, JsonValue],
-    seller: object = None,
+    seller: JsonValue = None,
     label: str = "",
 ) -> None:
-    """Объединяет тип из JSON-LD и метку площадки, сохраняя конфликты как неизвестные."""
+    """Объединяет тип из JSON-LD и метку площадки, сохраняя конфликты как неизвестные.
+
+    :param extra: Дополнительные данные площадки.
+    :param seller: Сведения о продавце.
+    :param label: Подпись для отображения.
+    """
     kind = seller.get("@type") if isinstance(seller, dict) else None
     signals = set()
     if kind == "Person":

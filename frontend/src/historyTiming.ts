@@ -3,6 +3,10 @@ import { useEffect, useState } from 'react';
 export function elapsed(start: string, end: string | null, now: number): string {
   const endTime = end ? Date.parse(end) : now;
   const seconds = Math.max(0, Math.floor((endTime - Date.parse(start)) / 1000));
+  return duration(seconds);
+}
+
+export function duration(seconds: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
   return [hours && `${hours} ч`, minutes && `${minutes} мин`, `${seconds % 60} с`].filter(Boolean).join(' ');

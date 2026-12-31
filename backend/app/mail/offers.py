@@ -3,20 +3,31 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_progress import OfferComparison
-from app.services.offer_workflow import PreparedOffer
+from app.offers.contracts import PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.progress import OfferComparison
 
 
 def _rubles(amount: Decimal) -> str:
-    """Показывает сумму в рублях, сохраняя ненулевые копейки при сравнении с бюджетом."""
+    """Показывает сумму в рублях, сохраняя ненулевые копейки при сравнении с бюджетом.
+
+    :param amount: Сумма в валюте расчёта.
+    :returns: Сумма в рублях для отображения.
+    """
     number = f"{amount:,.2f}".removesuffix(".00").replace(",", " ").replace(".", ",")
     return f"{number} ₽"
 
 
 @dataclass(frozen=True)
 class VehicleResult:
-    """Хранит готовое КП либо причину отсутствия предложения по одной позиции."""
+    """Хранит готовое КП либо причину отсутствия предложения по одной позиции.
+
+    :ivar name: Имя для поиска или отображения.
+    :ivar diagnostics: Накопленные результаты и причины отсева.
+    :ivar offer: Подготовленное коммерческое предложение.
+    :ivar reason: Причина принятого решения.
+    :ivar failed: Сведения о неудачной попытке.
+    """
 
     name: str
     diagnostics: OfferDiagnostics
@@ -25,7 +36,10 @@ class VehicleResult:
     failed: bool = False
 
     def budget_notice(self) -> str:
-        """Указывает итоговую цену и превышение бюджета только для этой позиции."""
+        """Указывает итоговую цену и превышение бюджета только для этой позиции.
+
+        :returns: Пояснение по бюджету.
+        """
         budget = self.diagnostics.budget_rub
         total = self.offer.price_rub if self.offer else None
         if budget is None or total is None or total <= budget:
@@ -36,7 +50,10 @@ class VehicleResult:
         )
 
     def report(self) -> str:
-        """Добавляет к условиям поиска итог для сотрудников, включая частичные отказы."""
+        """Добавляет к условиям поиска итог для сотрудников, включая частичные отказы.
+
+        :returns: Текст отчёта.
+        """
         lines = [self.diagnostics.request_summary() or self.name]
         if self.offer is None:
             lines.append("Нужен ручной подбор. " + (self.reason or "Нет подходящих вариантов."))
@@ -52,7 +69,11 @@ class VehicleResult:
 
 
 def offer_comparison(results: list[VehicleResult]) -> OfferComparison | None:
-    """Сохраняет решения по позициям, считая каждое объявление один раз в общей выдаче."""
+    """Сохраняет решения по позициям, считая каждое объявление один раз в общей выдаче.
+
+    :param results: Результаты обработки в исходном порядке.
+    :returns: Сравнение предложений, если есть, иначе None.
+    """
     rows = []
     for result in results:
         offer = result.offer
@@ -69,7 +90,11 @@ def offer_comparison(results: list[VehicleResult]) -> OfferComparison | None:
 
 
 def search_summary(results: list[VehicleResult]) -> str:
-    """Сохраняет условия и результат каждой позиции в общей сводке письма."""
+    """Сохраняет условия и результат каждой позиции в общей сводке письма.
+
+    :param results: Результаты обработки в исходном порядке.
+    :returns: Сводка поиска.
+    """
     if len(results) == 1:
         summary = results[0].diagnostics.request_summary()
         notice = results[0].budget_notice()
@@ -78,7 +103,11 @@ def search_summary(results: list[VehicleResult]) -> str:
 
 
 def reply_text(results: list[VehicleResult]) -> str:
-    """Связывает автомобили с вложениями и явно обозначает позиции без готового КП."""
+    """Связывает автомобили с вложениями и явно обозначает позиции без готового КП.
+
+    :param results: Результаты обработки в исходном порядке.
+    :returns: Текст ответа клиенту.
+    """
     ready = [result for result in results if result.offer]
     missing = [result.name for result in results if not result.offer]
     if len(results) == 1:

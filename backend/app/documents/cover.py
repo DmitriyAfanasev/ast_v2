@@ -10,8 +10,11 @@ from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, StrictUndefined, select_autoescape
+from pydantic import JsonValue
 
-from app.documents.vehicle import (
+from app.domain.quote_contacts import QuoteContacts
+from app.offers.models import OfferCandidate
+from app.offers.vehicle import (
     MAX_PRINTED_FEATURES,
     display_color,
     display_equipment_feature,
@@ -19,8 +22,6 @@ from app.documents.vehicle import (
     display_vehicle,
     hero_trim,
 )
-from app.domain.quote_contacts import QuoteContacts
-from app.offers.models import OfferCandidate
 from app.quotes.models import QuoteBranding
 from app.services.photo_review import ReviewedPhotos
 
@@ -28,7 +29,12 @@ STANDARD = Path(__file__).resolve().parents[3] / "vendor" / "ast-kp-standard"
 
 
 def price_fields(total: Decimal, fixed_price: bool) -> tuple[str, str]:
-    """Форматирует цену и подписи о НДС для выбранного способа расчёта."""
+    """Форматирует цену и подписи о НДС для выбранного способа расчёта.
+
+    :param total: Итоговая стоимость в рублях.
+    :param fixed_price: Задана ли цена вручную.
+    :returns: Поля цены для отображения.
+    """
     if fixed_price:
         rubles, kopecks = f"{total:,.2f}".split(".")
         price = rubles.replace(",", " ")
@@ -46,8 +52,15 @@ def cover_fields(
     images: list[bytes | None] | None,
     price: str,
     price_note: str,
-) -> dict[str, object]:
-    """Готовит поля автомобиля и условий предложения для шаблона обложки."""
+) -> dict[str, JsonValue]:
+    """Готовит поля автомобиля и условий предложения для шаблона обложки.
+
+    :param candidate: Кандидат для подготовки КП.
+    :param images: Снимки в порядке обработки.
+    :param price: Цена автомобиля.
+    :param price_note: Пояснение к цене.
+    :returns: Поля записи в формате JSON.
+    """
     listing = candidate.listing
     raw_attributes = listing.extra.get("attributes")
     attributes = raw_attributes if isinstance(raw_attributes, dict) else {}
@@ -144,14 +157,22 @@ def cover_fields(
 
 @dataclass(frozen=True)
 class ContactPart:
-    """Хранит видимый текст и необязательную ссылку для подписи КП."""
+    """Хранит видимый текст и необязательную ссылку для подписи КП.
+
+    :ivar value: Исходное значение для проверки.
+    :ivar href: Адрес ссылки.
+    """
 
     value: str
     href: str | None = None
 
 
 def _contact_parts(contacts: QuoteContacts | None) -> list[ContactPart]:
-    """Собирает имя, номер для звонка и адрес для письма в порядке печати."""
+    """Собирает имя, номер для звонка и адрес для письма в порядке печати.
+
+    :param contacts: Контакты менеджера или None без персональных данных.
+    :returns: Части контактного блока.
+    """
     parts: list[ContactPart] = []
     if contacts is None:
         return parts
@@ -172,7 +193,11 @@ def _contact_parts(contacts: QuoteContacts | None) -> list[ContactPart]:
 
 
 def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
-    """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее."""
+    """Адаптирует поставляемый HTML-шаблон к доступным полям и галерее.
+
+    :param branding: Вариант оформления КП.
+    :returns: Шаблон обложки.
+    """
     source = (STANDARD / "templates" / "a4.html").read_text(encoding="utf-8")
     source = source.replace("<b>№ {{QUOTE_ID}} · {{DATE}}</b>", "<b>{{QUOTE_ID}} · {{DATE}}</b>")
     site = '<div class="site">avtonds<i>.</i>ru</div>'
@@ -250,7 +275,7 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
         BeautifulSoup(
             """
         <section class="card equipment">
-            <h3>Оснащение</h3>
+            <h3>{{ section_title }}</h3>
             {% if borrowed_equipment %}
             <p class="equipment-note">
                 Оснащение аналогичной версии. Наличие опций у этого автомобиля требует
@@ -270,8 +295,29 @@ def _cover_template(branding: QuoteBranding = QuoteBranding.AST) -> str:
     return str(layout)
 
 
+def _specifications(data: dict[str, JsonValue]) -> list[str]:
+    """Собирает только известные параметры автомобиля без заглушек шаблона.
+
+    :param data: Входные данные операции.
+    :returns: Строки характеристик.
+    """
+    fields = (
+        ("ENGINE_DESCRIPTION", "Двигатель"),
+        ("TRANSMISSION", "Коробка передач"),
+        ("DRIVE", "Привод"),
+        ("BODY_TYPE", "Кузов"),
+        ("YEAR", "Год выпуска"),
+        ("COLOR", "Цвет кузова"),
+    )
+    return [
+        f"{label}: {data[key]}"
+        for key, label in fields
+        if data.get(key) and data[key] not in ("—", "Не указан", "Не указана", "Не указано")
+    ]
+
+
 def cover_html(
-    data: dict[str, object],
+    data: dict[str, JsonValue],
     images: list[bytes],
     features: list[str],
     fixed_price: bool,
@@ -279,7 +325,17 @@ def cover_html(
     branding: QuoteBranding = QuoteBranding.AST,
     contacts: QuoteContacts | None = None,
 ) -> str:
-    """Заполняет обложку и применяет печатную раскладку."""
+    """Заполняет обложку и применяет печатную раскладку.
+
+    :param data: Входные данные операции.
+    :param images: Снимки в порядке обработки.
+    :param features: Опции для печати в КП.
+    :param fixed_price: Задана ли цена вручную.
+    :param price: Цена автомобиля.
+    :param branding: Вариант оформления КП.
+    :param contacts: Контакты менеджера или None без персональных данных.
+    :returns: Разметка обложки КП.
+    """
     for index, key in enumerate(
         ("PHOTO_HERO", "PHOTO_1", "PHOTO_2", "PHOTO_3", "PHOTO_4", "PHOTO_5")
     ):
@@ -291,6 +347,15 @@ def cover_html(
             else ""
         )
     template = Environment(autoescape=select_autoescape(default=True), undefined=StrictUndefined)
+    section_title = "Оснащение"
+    if not features:
+        features = _specifications(data)
+        if features:
+            section_title = "Технические характеристики"
+    elif data.get("BASE_EQUIPMENT"):
+        section_title = "Базовое оснащение модели"
+    elif any(item.endswith(" (по каталогу)") for item in features):
+        section_title = "Оснащение по каталогу"
     split = (len(features) + 1) // 2
     equipment_columns = [
         [display_equipment_feature(feature) for feature in column]
@@ -302,6 +367,7 @@ def cover_html(
     contact_parts = _contact_parts(contacts)
     html = template.from_string(_cover_template(branding)).render(
         **data,
+        section_title=section_title,
         equipment_columns=equipment_columns,
         borrowed_equipment=data.get("BORROWED_EQUIPMENT_SOURCE"),
         contact_parts=contact_parts,
@@ -355,7 +421,11 @@ def cover_html(
 
 
 def _contact_styles(parts: list[ContactPart]) -> str:
-    """Резервирует место внизу PDF с учётом длины адресов."""
+    """Резервирует место внизу PDF с учётом длины адресов.
+
+    :param parts: Части сообщения.
+    :returns: Стили контактного блока.
+    """
     if not parts:
         return ""
     extra_lines = len(" · ".join(part.value for part in parts)) // 72

@@ -2,9 +2,15 @@
 
 import re
 
+from pydantic import JsonValue
 
-def parse_city(value: object) -> str | None:
-    """Возвращает название населённого пункта или ``None``, если строка на него не похожа."""
+
+def parse_city(value: JsonValue) -> str | None:
+    """Возвращает название населённого пункта или ``None``, если строка на него не похожа.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название города, если есть, иначе None.
+    """
     if not isinstance(value, str):
         return None
     for part in value.split(","):

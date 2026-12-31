@@ -17,7 +17,10 @@ OPACITY = 0.08
 @cache
 def watermark_templates() -> tuple[np.ndarray, ...]:
     # Both outlines were measured from aligned 600px and 1200px public Drom photos.
-    """Возвращает шаблоны логотипа Дром для поиска на фото."""
+    """Возвращает шаблоны логотипа Дром для поиска на фото.
+
+    :returns: Шаблоны для поиска водяного знака.
+    """
     directory = Path(__file__).with_name("assets")
     masks = []
     for name in ("drom-classic.png", "drom-modern.png"):
@@ -27,13 +30,22 @@ def watermark_templates() -> tuple[np.ndarray, ...]:
 
 
 def high_pass(image: np.ndarray) -> np.ndarray:
-    """Выделяет мелкие детали изображения для сопоставления."""
+    """Выделяет мелкие детали изображения для сопоставления.
+
+    :param image: Обрабатываемый снимок.
+    :returns: Изображение после высокочастотной фильтрации.
+    """
     detail = image - cv2.GaussianBlur(image, (0, 0), 7)
     return cv2.GaussianBlur(detail, (0, 0), 1.25)
 
 
 def remove_drom_watermark(url: str, content: bytes) -> bytes:
-    """Удаляет полупрозрачный водяной знак Дром с фотографии."""
+    """Удаляет полупрозрачный водяной знак Дром с фотографии.
+
+    :param url: Адрес ресурса.
+    :param content: Содержимое документа.
+    :returns: Содержимое обработанного изображения.
+    """
     parts = urlsplit(url)
     host = parts.hostname or ""
     if not host.endswith(".auto.drom.ru") or not parts.path.startswith("/photo/"):

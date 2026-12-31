@@ -17,7 +17,16 @@ from app.infra.models.base import Base
 
 
 class QuoteOutbox(Base):
-    """Фиксирует задание заявки до публикации в очередь."""
+    """Фиксирует задание заявки до публикации в очередь.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar id: Идентификатор записи.
+    :ivar quote_id: Идентификатор заявки на КП.
+    :ivar attempt: Номер попытки обработки.
+    :ivar created_at: Момент создания записи.
+    :ivar published_at: Момент публикации.
+    """
 
     __tablename__ = "quote_outbox"
     __table_args__ = (

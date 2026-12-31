@@ -10,7 +10,12 @@ from app.domain.vehicle_request import camry_generation, engine_volume, generati
 
 
 class TrimRank(StrEnum):
-    """Отличает доказанный уровень от неоднозначного результата."""
+    """Отличает доказанный уровень от неоднозначного результата.
+
+    :cvar MAXIMUM: Верхняя граница.
+    :cvar LOWER: Более низкий уровень.
+    :cvar UNKNOWN: Значение не определено.
+    """
 
     MAXIMUM = "maximum"
     LOWER = "lower"
@@ -19,7 +24,17 @@ class TrimRank(StrEnum):
 
 @dataclass(frozen=True)
 class TrimScope:
-    """Задаёт границы сравнения заводских комплектаций."""
+    """Задаёт границы сравнения заводских комплектаций.
+
+    :ivar brand: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar year: Год выпуска автомобиля.
+    :ivar generation: Поколение автомобиля.
+    :ivar facelift: Вариант рестайлинга.
+    :ivar market: Рынок поставки.
+    :ivar fuel: Вид топлива.
+    :ivar volume_cm3: Объём двигателя в кубических сантиметрах.
+    """
 
     brand: str
     model: str
@@ -43,7 +58,11 @@ _LC300_MODEL = re.compile(
 
 
 def _drom_lc300_trim(listing: CarListing) -> str:
-    """Читает явное название версии у продавца, исключая рекламу и противоречивые строки."""
+    """Читает явное название версии у продавца, исключая рекламу и противоречивые строки.
+
+    :param listing: Карточка объявления.
+    :returns: Комплектация Land Cruiser 300.
+    """
     if listing.source != "drom" or listing.brand != "Toyota":
         return ""
     if model_comparison_key(listing.brand, listing.model) not in {"landcruiser", "landcruiser300"}:
@@ -68,7 +87,11 @@ def _drom_lc300_trim(listing: CarListing) -> str:
 
 
 def trim_name(listing: CarListing) -> str:
-    """Предпочитает характеристики карточки явной строке из описания продавца."""
+    """Предпочитает характеристики карточки явной строке из описания продавца.
+
+    :param listing: Карточка объявления.
+    :returns: Отображаемое название комплектации.
+    """
     attrs = listing.extra.get("attributes")
     value = attrs.get("Комплектация") if isinstance(attrs, dict) else None
     value = value or listing.extra.get("equipment_display")
@@ -77,12 +100,21 @@ def trim_name(listing: CarListing) -> str:
 
 
 def trim_key(name: str) -> str:
-    """Сравнивает полные названия без учёта регистра, пробелов и разделителей."""
+    """Сравнивает полные названия без учёта регистра, пробелов и разделителей.
+
+    :param name: Имя для поиска или отображения.
+    :returns: Ключ сравнения комплектаций.
+    """
     return re.sub(r"[\W_]+", "", name.casefold().replace("ё", "е").replace("+", "plus"))
 
 
 def matches_requested_trim(listing: CarListing, filters: CarSearchFilters) -> bool:
-    """Сверяет комплектацию, учитывая краткое название Luxury у RAV4 шестого поколения."""
+    """Сверяет комплектацию, учитывая краткое название Luxury у RAV4 шестого поколения.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если комплектация соответствует заявке.
+    """
     requested = _requested_trim_key(filters.trim or "")
     name = trim_name(listing)
     actual = _requested_trim_key(name)
@@ -101,7 +133,11 @@ def matches_requested_trim(listing: CarListing, filters: CarSearchFilters) -> bo
 
 
 def _requested_trim_key(name: str) -> str:
-    """Сохраняет правила поиска части названия комплектации из заявки."""
+    """Сохраняет правила поиска части названия комплектации из заявки.
+
+    :param name: Имя для поиска или отображения.
+    :returns: Ключ запрошенной комплектации.
+    """
     key = re.sub(r"[^\w]+", "", name.casefold().replace("ё", "е"))
     return key.removeprefix("комплектация")
 
@@ -117,7 +153,11 @@ _MARKETS = {
 
 
 def trim_scope(listing: CarListing) -> TrimScope | None:
-    """Извлекает рынок и поколение из карточки без подстановки страны продажи."""
+    """Извлекает рынок и поколение из карточки без подстановки страны продажи.
+
+    :param listing: Карточка объявления.
+    :returns: Область поиска комплектации, если есть, иначе None.
+    """
     labels = generation_labels(listing)
     attrs = listing.extra.get("attributes")
     if isinstance(attrs, dict):
@@ -178,7 +218,11 @@ _CAMRY_CHINA = {
 
 
 def known_trim_table(scope: TrimScope) -> TrimTable | None:
-    """Возвращает проверенный справочник только для соответствующей версии и года."""
+    """Возвращает проверенный справочник только для соответствующей версии и года.
+
+    :param scope: Область поиска в каталоге комплектаций.
+    :returns: Известная таблица комплектаций, если есть, иначе None.
+    """
     if (
         scope.brand == "Toyota"
         and scope.model == "Camry"

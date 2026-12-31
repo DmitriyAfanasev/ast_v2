@@ -7,7 +7,12 @@ from app.domain.schemas import CarSearchFilters
 
 
 def restore_listing_reference(filters: CarSearchFilters, new_limit_km: int) -> CarSearchFilters:
-    """Уточняет состояние и литраж по совпадающим параметрам примера с Авито."""
+    """Уточняет состояние и литраж по совпадающим параметрам примера с Авито.
+
+    :param filters: Условия поиска автомобиля.
+    :param new_limit_km: Порог пробега нового автомобиля в км.
+    :returns: Условия подбора автомобиля.
+    """
     if not filters.brand or not filters.model:
         return filters
     name = re.escape(f"{filters.brand}_{filters.model}".replace(" ", "_"))
@@ -47,7 +52,12 @@ def restore_request_color_and_year(
     filters: CarSearchFilters,
     current_year: int,
 ) -> CarSearchFilters:
-    """Восстанавливает явный цвет кузова и год выпуска без обращения к внешним источникам."""
+    """Восстанавливает явный цвет кузова и год выпуска без обращения к внешним источникам.
+
+    :param filters: Условия поиска автомобиля.
+    :param current_year: Год на момент расчёта.
+    :returns: Условия подбора автомобиля.
+    """
     if not filters.color and not filters.preferred_body_colors:
         # Короткие письма вроде «Ищу белый лисян 7» иногда теряют цвет при разборе.
         request = filters.search_request.casefold()

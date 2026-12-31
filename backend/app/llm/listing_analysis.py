@@ -3,42 +3,64 @@
 import json
 import re
 from collections.abc import Callable
-from typing import Any, Literal, Protocol, TypeGuard
+from typing import Any, Literal, TypeGuard
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from app.core.schema_docs import keep_public_description
 from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing
+from app.offers.ports import StructuredClient
 from app.offers.selection.vat import explicit_price_vat
 from app.services.result_cache import AnalysisCache, read_result, save_result
 
 
-class StructuredClient(Protocol):
-    """Описывает клиент структурированного ответа модели."""
+class Evidence(BaseModel, json_schema_extra=keep_public_description):
+    """Содержит подтверждение факта в исходном тексте.
 
-    async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
-        """Возвращает JSON-ответ по схеме."""
-        ...
-
-
-class Evidence(BaseModel):
-    """Содержит подтверждение факта в исходном тексте."""
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar value: Извлечённое значение характеристики.
+    :ivar quote: Дословный фрагмент источника.
+    """
 
     model_config = ConfigDict(extra="forbid")
     value: str = Field(min_length=1, max_length=200)
     quote: str = Field(min_length=1, max_length=500)
 
 
-class VatEvidence(BaseModel):
-    """Содержит подтверждение сведений о НДС."""
+class VatEvidence(BaseModel, json_schema_extra=keep_public_description):
+    """Содержит подтверждение сведений о НДС.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar status: Статус НДС по тексту объявления.
+    :ivar quote: Дословный фрагмент источника.
+    """
 
     model_config = ConfigDict(extra="forbid")
     status: Literal["included", "excluded", "unknown"]
     quote: str = Field(max_length=500)
 
 
-class ListingAnalysis(BaseModel):
-    """Содержит проверенные моделью характеристики и оснащение."""
+class ListingAnalysis(BaseModel, json_schema_extra=keep_public_description):
+    """Содержит проверенные моделью характеристики и оснащение.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar trim: Название комплектации.
+    :ivar body: Кузов автомобиля.
+    :ivar year: Год выпуска автомобиля.
+    :ivar mileage: Пробег автомобиля.
+    :ivar city: Населённый пункт поиска.
+    :ivar drive: Тип привода.
+    :ivar engine_volume: Объём двигателя.
+    :ivar power: Мощность двигателя.
+    :ivar fuel: Вид топлива.
+    :ivar transmission: Тип коробки передач.
+    :ivar color: Цвет кузова.
+    :ivar interior_color: Цвет салона.
+    :ivar price: Цена автомобиля.
+    :ivar equipment: Опции оснащения автомобиля.
+    :ivar vat: Сведения о НДС с цитатой.
+    """
 
     model_config = ConfigDict(extra="forbid")
     trim: Evidence | None
@@ -59,7 +81,11 @@ class ListingAnalysis(BaseModel):
 
 
 def listing_source_text(listing: CarListing) -> str:
-    """Собирает исходный текст объявления для анализа."""
+    """Собирает исходный текст объявления для анализа.
+
+    :param listing: Карточка объявления.
+    :returns: Текст источника для проверки характеристик.
+    """
     sections = [f"Заголовок объявления:\n{listing.title}"]
     attrs = listing.extra.get("attributes")
     if isinstance(attrs, dict):
@@ -93,7 +119,12 @@ def listing_source_text(listing: CarListing) -> str:
 
 
 def _unqualified_quote(source: str, quote: str) -> bool:
-    """Проверяет, что цитата относится именно к цене объявления."""
+    """Проверяет, что цитата относится именно к цене объявления.
+
+    :param source: Источник данных.
+    :param quote: Дословный фрагмент источника.
+    :returns: True, если цитата найдена в строке без отрицаний и оговорок.
+    """
     position = source.find(quote)
     if position < 0:
         return False
@@ -109,7 +140,12 @@ def _unqualified_quote(source: str, quote: str) -> bool:
 
 
 def conservative_vat(analysis: ListingAnalysis | None, source: str) -> VatStatus:
-    """Опирается на проверяемый текст источника; одна цитата модели не снимает неоднозначность."""
+    """Опирается на проверяемый текст источника; одна цитата модели не снимает неоднозначность.
+
+    :param analysis: Результат анализа объявления.
+    :param source: Источник данных.
+    :returns: Статус НДС по найденным свидетельствам.
+    """
     status, _ = explicit_price_vat(source)
     if analysis and analysis.vat.status != "unknown" and analysis.vat.quote in source:
         quoted, _ = explicit_price_vat(analysis.vat.quote)
@@ -119,7 +155,11 @@ def conservative_vat(analysis: ListingAnalysis | None, source: str) -> VatStatus
 
 
 def _analysis_messages(source: str) -> list[dict[str, str]]:
-    """Формирует воспроизводимый запрос анализа по исходному тексту карточки."""
+    """Формирует воспроизводимый запрос анализа по исходному тексту карточки.
+
+    :param source: Источник данных.
+    :returns: Сообщения для модели.
+    """
     return [
         {
             "role": "system",
@@ -167,7 +207,13 @@ async def analyze_listing(
     client: StructuredClient,
     cache: AnalysisCache | None = None,
 ) -> tuple[CarListing, VatStatus]:
-    """Повторно сверяет доказательства с текущей карточкой даже при попадании в кэш."""
+    """Повторно сверяет доказательства с текущей карточкой даже при попадании в кэш.
+
+    :param listing: Карточка объявления.
+    :param client: Клиент структурированных запросов к модели.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Карточка с уточнениями и статус НДС.
+    """
     source = listing_source_text(listing)
     messages = _analysis_messages(source)
     schema = ListingAnalysis.model_json_schema()
@@ -187,9 +233,15 @@ def _verified_fields(
     analysis: ListingAnalysis,
     listing: CarListing,
     verified: Callable[[Evidence | None], TypeGuard[Evidence]],
-) -> dict[str, object]:
-    """Сохраняет подтверждения и отбрасывает цену, расходящуюся с карточкой."""
-    evidence: dict[str, object] = {}
+) -> dict[str, dict[str, str] | list[dict[str, str]]]:
+    """Сохраняет подтверждения и отбрасывает цену, расходящуюся с карточкой.
+
+    :param analysis: Результат анализа объявления.
+    :param listing: Карточка объявления.
+    :param verified: Проверка подтверждения сведений.
+    :returns: Подтверждённые характеристики с цитатами.
+    """
+    evidence: dict[str, dict[str, str] | list[dict[str, str]]] = {}
     for key in (
         "trim",
         "body",
@@ -220,13 +272,23 @@ def _apply_analysis(
     source: str,
     analysis: ListingAnalysis,
 ) -> tuple[CarListing, VatStatus]:
-    """Дополняет только подтверждённые характеристики, сохраняя актуальные данные продавца."""
-    updates: dict[str, object] = {}
+    """Дополняет только подтверждённые характеристики, сохраняя актуальные данные продавца.
+
+    :param listing: Карточка объявления.
+    :param source: Источник данных.
+    :param analysis: Результат анализа объявления.
+    :returns: Карточка с уточнениями и статус НДС.
+    """
+    updates: dict[str, str | int | list[str] | dict[str, JsonValue]] = {}
     extra: dict[str, Any] = dict(listing.extra)
     attrs = dict(extra.get("attributes") or {})
 
     def verified(item: Evidence | None) -> TypeGuard[Evidence]:
-        """Проверяет, что подтверждение содержит нужные поля."""
+        """Проверяет, что подтверждение содержит нужные поля.
+
+        :param item: Элемент текущей выборки.
+        :returns: True, если свидетельство подтверждено источником.
+        """
         return (
             item is not None
             and _unqualified_quote(source, item.quote)

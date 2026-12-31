@@ -15,16 +15,25 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class _ResponseState:
-    """Хранит статус ответа, записанный ASGI-сообщением."""
+    """Хранит статус ответа, записанный ASGI-сообщением.
+
+    :ivar status: Код ответа HTTP.
+    """
 
     status: int = 500
 
 
 class RequestLoggingMiddleware:
-    """Добавляет идентификатор запроса и пишет итог обращения."""
+    """Добавляет идентификатор запроса и пишет итог обращения.
+
+    :ivar app: Экземпляр приложения.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
-        """Запоминает следующее ASGI-приложение."""
+        """Запоминает следующее ASGI-приложение.
+
+        :param app: Экземпляр приложения.
+        """
         self.app = app
 
     async def __call__(
@@ -33,7 +42,12 @@ class RequestLoggingMiddleware:
         receive: Receive,
         send: Send,
     ) -> None:
-        """Обрабатывает запрос и записывает результат после ответа."""
+        """Обрабатывает запрос и записывает результат после ответа.
+
+        :param scope: Область действия операции.
+        :param receive: Получение события ASGI.
+        :param send: Отправка события ASGI.
+        """
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -43,7 +57,10 @@ class RequestLoggingMiddleware:
         response_state = _ResponseState()
 
         async def send_with_request_id(message: Message) -> None:
-            """Добавляет идентификатор запроса к заголовкам ответа и запоминает статус."""
+            """Добавляет идентификатор запроса к заголовкам ответа и запоминает статус.
+
+            :param message: Письмо или его MIME-часть.
+            """
             if message["type"] == "http.response.start":
                 response_state.status = message["status"]
                 MutableHeaders(scope=message)["x-request-id"] = request_id

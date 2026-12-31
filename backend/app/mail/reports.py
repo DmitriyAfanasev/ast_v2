@@ -10,8 +10,8 @@ from html import escape, unescape
 from app.domain.errors import InvalidListing
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.urls import validate_public_url
+from app.mail.messages import IncomingMail
 from app.mail.models import NO_OFFER_STATUS, RESEND_UNCONFIRMED
-from app.services.mailbox import IncomingMail
 
 _STATUS = {
     "sent": "Отправлено",
@@ -27,7 +27,12 @@ _MARKETS = {"auto.ru", "www.auto.ru", "auto.drom.ru", "drom.ru", "www.avito.ru",
 
 
 def feedback_notification(message: IncomingMail, manager_email: str | None = None) -> list[str]:
-    """Оформляет ответ цитатой Telegram, оставляя реквизиты исходного письма за её пределами."""
+    """Оформляет ответ цитатой Telegram, оставляя реквизиты исходного письма за её пределами.
+
+    :param message: Входящее письмо с заголовками и текстом.
+    :param manager_email: Электронная почта менеджера.
+    :returns: Части уведомления об ответе.
+    """
     header = (
         "Получили обратную связь по обращению.\n\n"
         f"<b>Тема: {escape(message.subject[:100])}</b>\n"
@@ -49,7 +54,21 @@ def feedback_notification(message: IncomingMail, manager_email: str | None = Non
 
 @dataclass(frozen=True)
 class ReportRow:
-    """Содержит данные для уведомления без тела письма, PDF и внутренних ошибок."""
+    """Содержит данные для уведомления без тела письма, PDF и внутренних ошибок.
+
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar subject: Тема письма.
+    :ivar status: Состояние обработки.
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar price_rub: Цена предложения в рублях.
+    :ivar listing_url: Ссылка на объявление.
+    :ivar received_at: Время получения письма сервером.
+    :ivar search_providers: Состояния поисковых площадок.
+    :ivar search_summary: Сводка результатов подбора.
+    :ivar listing_price_rub: Цена объявления в рублях.
+    :ivar listing_city: Город из объявления.
+    :ivar manager_email: Электронная почта менеджера.
+    """
 
     uid: int
     subject: str | None
@@ -66,18 +85,31 @@ class ReportRow:
 
 
 def _short(value: str | None, limit: int = 120) -> str:
-    """Убирает переносы и экранирует пользовательский текст для Telegram HTML."""
+    """Убирает переносы и экранирует пользовательский текст для Telegram HTML.
+
+    :param value: Исходное значение для проверки.
+    :param limit: Максимальное число элементов.
+    :returns: Сокращённая строка.
+    """
     text = " ".join((value or "").split())
     return escape(text[:limit] + ("…" if len(text) > limit else ""), quote=False)
 
 
 def _price(value: Decimal | None) -> str:
-    """Округляет цену до рублей так же, как в почтовом КП."""
+    """Округляет цену до рублей так же, как в почтовом КП.
+
+    :param value: Исходное значение для проверки.
+    :returns: Цена для отображения.
+    """
     return f"{value:,.0f} ₽".replace(",", " ") if value is not None else "—"
 
 
 def _vehicle_link(row: ReportRow) -> str:
-    """Встраивает проверенную ссылку объявления в название машины."""
+    """Встраивает проверенную ссылку объявления в название машины.
+
+    :param row: Строка выборки.
+    :returns: Ссылка на автомобиль.
+    """
     request = (row.search_summary or "").partition("Поиск по запросу «")[2].partition("»")[0]
     name = _short(row.vehicle or request or row.subject, 70) or "без темы"
     if not row.listing_url:
@@ -90,7 +122,13 @@ def _vehicle_link(row: ReportRow) -> str:
 
 
 def _pages(title: str, lines: Iterable[str], with_pdf: bool) -> list[str]:
-    """Умещает подпись документа в 1024 единицы UTF-16, продолжения отправляет текстом."""
+    """Умещает подпись документа в 1024 единицы UTF-16, продолжения отправляет текстом.
+
+    :param title: Заголовок для отображения.
+    :param lines: Строки текста в порядке вывода.
+    :param with_pdf: Прикладывать ли PDF.
+    :returns: Страницы сообщения.
+    """
     pages: list[str] = []
     current = title
     for line in lines:
@@ -115,7 +153,15 @@ def notification(
     sender: str | None = None,
     with_pdf: bool = False,
 ) -> list[str]:
-    """Различает подтверждённую отправку, пустую выдачу и сбой обработки."""
+    """Различает подтверждённую отправку, пустую выдачу и сбой обработки.
+
+    :param row: Строка выборки.
+    :param recipients: Адресаты письма.
+    :param reason: Причина принятого решения.
+    :param sender: Адрес отправителя письма.
+    :param with_pdf: Прикладывать ли PDF.
+    :returns: Части уведомления.
+    """
     success = row.status == "sent"
     if success:
         label = "КП создано и отправлено"
@@ -155,7 +201,11 @@ def notification(
 
 
 def _report_row(row: ReportRow) -> str:
-    """Показывает статус каждой заявки и отличает сбой поиска от неподтверждённой отправки."""
+    """Показывает статус каждой заявки и отличает сбой поиска от неподтверждённой отправки.
+
+    :param row: Строка выборки.
+    :returns: Строка отчёта.
+    """
     city = _short(row.listing_city, 60) or "—"
     status = row.status
     if status == "failed_or_delivery_unknown" and (row.vehicle or row.price_rub is not None):
@@ -169,7 +219,12 @@ def _report_row(row: ReportRow) -> str:
 
 
 def _report_pages(title: str, rows: list[ReportRow]) -> list[str]:
-    """Сохраняет порядок заявок и повторяет заголовки таблицы на каждой странице."""
+    """Сохраняет порядок заявок и повторяет заголовки таблицы на каждой странице.
+
+    :param title: Заголовок для отображения.
+    :param rows: Строки выборки.
+    :returns: Страницы отчёта.
+    """
     sent = sum(row.status == "sent" for row in rows)
     page = f"<h2>{title}</h2><p>Заявок <b>{len(rows)}</b> · Отправлено КП <b>{sent}</b></p>"
     if not rows:
@@ -190,7 +245,12 @@ def _report_pages(title: str, rows: list[ReportRow]) -> list[str]:
 
 
 def daily_report(rows: list[ReportRow], now: datetime) -> list[str]:
-    """Исключает отменённые заявки из итогов за сегодня и после вчерашней сводки."""
+    """Исключает отменённые заявки из итогов за сегодня и после вчерашней сводки.
+
+    :param rows: Строки выборки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Части суточного отчёта.
+    """
     previous: list[ReportRow] = []
     today: list[ReportRow] = []
     for row in rows:

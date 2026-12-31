@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 def single_mail_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """Изолирует тесты очереди с подменённым подбором от вызова модели разбора."""
     filters = CarSearchFilters(brand="Audi", model="Q7")
-    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", AsyncMock(return_value=[filters]))
+    monkeypatch.setattr("app.offers.scenarios.extract_requests.ExtractVehicleRequests.many", AsyncMock(return_value=[filters]))
 
 
 @pytest.fixture

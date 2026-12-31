@@ -66,7 +66,10 @@ class AvitoAccessRestricted(ProviderAccessRestricted):
     """Различает ограничение запросов и проверку браузера по ответу Авито."""
 
     def __init__(self, status_code: int) -> None:
-        """Сохраняет только HTTP-статус без содержимого страницы."""
+        """Сохраняет только HTTP-статус без содержимого страницы.
+
+        :param status_code: Код ответа HTTP.
+        """
         super().__init__(f"Авито ограничило доступ (HTTP {status_code})", status_code=status_code)
 
 
@@ -77,6 +80,15 @@ def validate_listing_response(page: Response, url: str, *, after_check: bool = F
     могут относиться к странице проверки, поэтому решение принимается по наличию
     карточки в содержимом. Для повторно используемой вкладки история также
     накапливается между объявлениями.
+
+    :param page: Страница площадки.
+    :param url: Адрес ресурса.
+    :param after_check: Действие после проверки.
+    :raises AvitoAccessRestricted: Авито ограничил доступ.
+    :raises ProviderUnavailable: Авито временно недоступно.
+    :raises ListingExcluded: Объявление закрыто на Авито.
+    :raises ProviderRequestRejected: Объявление Авито недоступно.
+    :raises InvalidListing: Авито перенаправило запрос на другую страницу.
     """
     heading = " ".join(page.css("title::text, h1::text").getall())
     restricted = ACCESS_CHECK.search(heading)
@@ -117,7 +129,14 @@ def _allows_puzzle_resource(
     host: str,
     path: str,
 ) -> bool:
-    """Разрешает только инициализацию проверки Авито и загрузку ресурсов пазла."""
+    """Разрешает только инициализацию проверки Авито и загрузку ресурсов пазла.
+
+    :param method: Метод запроса.
+    :param resource_type: Тип запрашиваемого ресурса.
+    :param host: Имя узла сервиса.
+    :param path: Путь к ресурсу.
+    :returns: True, если ресурс допустим для проверки.
+    """
     if method == "POST":
         return (
             host == "www.avito.ru"
@@ -132,7 +151,11 @@ def _allows_puzzle_resource(
 
 
 def route_listing_request(route: Route, url: str) -> None:
-    """Разрешает исходную карточку или выдачу, ресурсы Авито и загрузку пазла."""
+    """Разрешает исходную карточку или выдачу, ресурсы Авито и загрузку пазла.
+
+    :param route: Маршрут запроса.
+    :param url: Адрес ресурса.
+    """
     request = route.request
     try:
         target = validate_public_url(request.url)
@@ -159,7 +182,11 @@ def route_listing_request(route: Route, url: str) -> None:
 
 
 def _wait_for_generation_filter(tab: Page, url: str) -> None:
-    """Дожидается выбранного поколения, если Авито перенесло его из адреса в форму."""
+    """Дожидается выбранного поколения, если Авито перенесло его из адреса в форму.
+
+    :param tab: Вкладка браузера.
+    :param url: Адрес ресурса.
+    """
     target = tab.url
     if is_search_destination(url, target):
         return
@@ -178,7 +205,13 @@ def collect_gallery_photos(
     urls: list[str],
     video_urls: list[str] | None = None,
 ) -> None:
-    """Собирает крупные кадры при переключении слайдов до закрытия вкладки Scrapling."""
+    """Собирает крупные кадры при переключении слайдов до закрытия вкладки Scrapling.
+
+    :param page: Страница площадки.
+    :param url: Адрес ресурса.
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param video_urls: Ссылки на видеозаписи.
+    """
     page.wait_for_timeout(1500)
     if page.url != url:
         return
@@ -251,16 +284,34 @@ def collect_listing_details(
     equipment_options: list[str],
     video_urls: list[str] | None = None,
 ) -> None:
-    """Собирает фотографии и опции до закрытия вкладки."""
+    """Собирает фотографии и опции до закрытия вкладки.
+
+    :param page: Страница площадки.
+    :param url: Адрес ресурса.
+    :param gallery_urls: Ссылки на фотографии галереи.
+    :param equipment_options: Опции комплектации.
+    :param video_urls: Ссылки на видеозаписи.
+    """
     collect_gallery_photos(page, url=url, urls=gallery_urls, video_urls=video_urls)
     equipment_options.extend(collect_equipment_options(page, url))
 
 
 class AvitoBrowser:
-    """Загружает карточки и управляет синхронной сессией в одном потоке Scrapling."""
+    """Загружает карточки и управляет синхронной сессией в одном потоке Scrapling.
+
+    :ivar settings: Настройки текущего процесса.
+    :ivar check_access: Проверять ли доступ.
+    :ivar check_statistics: Статистика проверок.
+    :ivar session: Сессия для выполнения операции.
+    :ivar headless: Запуск без окна.
+    :ivar route_target: Целевой адрес маршрута.
+    """
 
     def __init__(self, settings: Settings) -> None:
-        """Запоминает параметры запуска браузера и проверки доступа."""
+        """Запоминает параметры запуска браузера и проверки доступа.
+
+        :param settings: Настройки приложения.
+        """
         self.settings = settings
         self.check_access = AvitoCheck(attempts=settings.avito_check_attempts)
         self.check_statistics = CheckStatistics()
@@ -274,10 +325,16 @@ class AvitoBrowser:
         headless: bool,
         interactive: bool = False,
     ) -> tuple[StealthySession, BrowserContext]:
-        """Открывает профиль Авито. При ручной проверке Chrome загружает GeeTest напрямую."""
+        """Открывает профиль Авито. При ручной проверке Chrome загружает GeeTest напрямую.
+
+        :param headless: Запуск без окна.
+        :param interactive: Допускается ли взаимодействие с пользователем.
+        :returns: Сессия и контекст браузера.
+        :raises BrowserError: Не удалось открыть профиль Авито.
+        """
         settings = self.settings
         proxy = None
-        context_options: dict[str, object] = {
+        context_options: dict[str, str | bool | list[str] | dict[str, str]] = {
             "service_workers": "block",
             "ignore_https_errors": False,
             "accept_downloads": False,
@@ -325,7 +382,11 @@ class AvitoBrowser:
         return session, context
 
     def get_or_open_session(self, *, require_visible: bool = False) -> StealthySession:
-        """Переиспользует сессию, кроме перехода из фонового режима в видимый."""
+        """Переиспользует сессию, кроме перехода из фонового режима в видимый.
+
+        :param require_visible: Требовать ли видимости элемента.
+        :returns: Действующая сессия браузера.
+        """
         if self.session is not None:
             if not require_visible or not self.headless:
                 return self.session
@@ -354,7 +415,14 @@ class AvitoBrowser:
             log.info("Браузер Авито штатно закрыт")
 
     def fetch_with_manual_check(self, url: str, manual_check: Callable[[Page], None]) -> CarListing:
-        """Открывает разовое окно и подтверждает доступ только к исходной карточке."""
+        """Открывает разовое окно и подтверждает доступ только к исходной карточке.
+
+        :param url: Адрес ресурса.
+        :param manual_check: Ручная проверка в браузере.
+        :returns: Карточка автомобиля с данными источника.
+        :raises InvalidListing: Открыта другая карточка Авито.
+        :raises ProviderUnavailable: Не удалось загрузить страницу Авито.
+        """
         self.close_session()
         try:
             with self.check_statistics.track("manual"):
@@ -375,7 +443,14 @@ class AvitoBrowser:
             raise ProviderUnavailable("Не удалось загрузить страницу Авито") from exc
 
     def fetch_search(self, url: str, filters: CarSearchFilters | None = None) -> AvitoSearchPage:
-        """Загружает выдачу по построенному адресу и различает отказ и пустой результат."""
+        """Загружает выдачу по построенному адресу и различает отказ и пустой результат.
+
+        :param url: Адрес ресурса.
+        :param filters: Условия подбора автомобиля.
+        :returns: Страница выдачи Авито.
+        :raises ProviderUnavailable: Не удалось загрузить выдачу Авито.
+        :raises AvitoAccessRestricted: Авито ограничил доступ.
+        """
         self.route_target = url
         log_search_request("avito", url)
         result: CheckResult | None = None
@@ -383,14 +458,20 @@ class AvitoBrowser:
         action_error: BrowserError | OSError | RuntimeError | None = None
 
         def filter_results(tab: Page) -> None:
-            """Дожидается исходного поколения и применяет условия текущей попытки."""
+            """Дожидается исходного поколения и применяет условия текущей попытки.
+
+            :param tab: Вкладка браузера.
+            """
             nonlocal applied
             _wait_for_generation_filter(tab, url)
             if filters is not None:
                 applied = apply_avito_filters(tab, url, filters)
 
         def verify_search(tab: Page) -> None:
-            """Сохраняет результат проверки, поскольку Scrapling перехватывает ошибки действия."""
+            """Сохраняет результат проверки, поскольку Scrapling перехватывает ошибки действия.
+
+            :param tab: Вкладка браузера.
+            """
             nonlocal result, action_error
             try:
                 if not self.check_access.is_search_restricted(tab):
@@ -438,7 +519,16 @@ class AvitoBrowser:
         url: str,
         applied: AppliedFilters | None = None,
     ) -> AvitoSearchPage:
-        """Принимает только итоговую выдачу исходного запроса, включая подтверждённую пустую."""
+        """Принимает только итоговую выдачу исходного запроса, включая подтверждённую пустую.
+
+        :param page: Страница площадки.
+        :param url: Адрес ресурса.
+        :param applied: Применённые условия.
+        :returns: Страница выдачи Авито.
+        :raises AvitoAccessRestricted: Авито ограничил доступ.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        :raises ProviderRequestRejected: Площадка отклонила запрос.
+        """
         heading = " ".join(page.css("title::text, h1::text").getall())
         if page.status in RESTRICTED_STATUSES or ACCESS_CHECK.search(heading):
             log.warning(
@@ -468,7 +558,12 @@ class AvitoBrowser:
         return results
 
     def fetch_listing(self, url: str) -> CarListing:
-        """Загружает карточку и при ограничении один раз открывает её для проверки."""
+        """Загружает карточку и при ограничении один раз открывает её для проверки.
+
+        :param url: Адрес ресурса.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Не удалось загрузить страницу Авито.
+        """
         gallery_urls: list[str] = []
         video_urls: list[str] = []
         equipment_options: list[str] = []
@@ -519,7 +614,15 @@ class AvitoBrowser:
         video_urls: list[str],
         progress: CheckProgress,
     ) -> None:
-        """Собирает данные исходной карточки только при подтверждённом доступе."""
+        """Собирает данные исходной карточки только при подтверждённом доступе.
+
+        :param page: Страница площадки.
+        :param url: Адрес ресурса.
+        :param gallery_urls: Ссылки на фотографии галереи.
+        :param equipment_options: Опции комплектации.
+        :param video_urls: Ссылки на видеозаписи.
+        :param progress: Состояние выполнения.
+        """
         progress.browser_page = page
         try:
             result = self.check_access.check_page(page)
@@ -544,7 +647,10 @@ class AvitoBrowser:
             progress.action_error = exc
 
     def _save_error_screenshot(self, page: Page) -> None:
-        """Сохраняет вкладку при сбое загрузки карточки Авито."""
+        """Сохраняет вкладку при сбое загрузки карточки Авито.
+
+        :param page: Страница площадки.
+        """
         try:
             path = screenshot_path("avito-error")
             if path is None:
@@ -560,7 +666,13 @@ class AvitoBrowser:
         gallery_urls: list[str],
         restriction: AvitoAccessRestricted,
     ) -> CarListing:
-        """Подтверждает доступ после проверки URL и разбора карточки в видимом браузере."""
+        """Подтверждает доступ после проверки URL и разбора карточки в видимом браузере.
+
+        :param url: Адрес ресурса.
+        :param gallery_urls: Ссылки на фотографии галереи.
+        :param restriction: Ограничение площадки.
+        :returns: Карточка автомобиля с данными источника.
+        """
         log.info(
             "Повторяю загрузку Авито в видимом браузере для прохождения проверки",
             extra={"event_fields": {"platform": "avito", "http_status": restriction.status_code}},
@@ -604,10 +716,28 @@ class AvitoBrowser:
 
 
 class AvitoProvider:
-    """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера."""
+    """Последовательно обрабатывает заявки, занимая профиль на весь срок жизни браузера.
+
+    :ivar browser: Браузер текущего процесса.
+    :ivar listing_timeout: Тайм-аут загрузки объявления.
+    :ivar _finishing: Признак завершения работы.
+    :ivar profile_path: Путь к профилю браузера.
+    :ivar idle_seconds: Допустимый простой в секундах.
+    :ivar max_pages: Предельное число страниц.
+    :ivar pages_loaded: Число загруженных страниц.
+    :ivar executor: Исполнитель операций браузера.
+    :ivar request_lock: Блокировка на время запроса.
+    :ivar profile: Профиль для операции.
+    :ivar idle_task: Задача отслеживания простоя.
+    :ivar closed: Завершена ли работа с ресурсом.
+    """
 
     def __init__(self, settings: Settings, *, listing_timeout: float | None = None) -> None:
-        """Задаёт срок автоматического чтения карточки в секундах вместе с ожиданием профиля."""
+        """Задаёт срок автоматического чтения карточки в секундах вместе с ожиданием профиля.
+
+        :param settings: Настройки приложения.
+        :param listing_timeout: Тайм-аут загрузки объявления.
+        """
         self.browser = AvitoBrowser(settings)
         self.listing_timeout = listing_timeout
         self._finishing: set[asyncio.Task[CarListing]] = set()
@@ -622,7 +752,11 @@ class AvitoProvider:
         self.closed = False
 
     async def run_in_browser_thread[T](self, operation: Callable[[], T]) -> T:
-        """Передаёт контекст заявки в поток и при отмене дожидается завершения операции."""
+        """Передаёт контекст заявки в поток и при отмене дожидается завершения операции.
+
+        :param operation: Выполняемая операция.
+        :returns: Результат переданной операции.
+        """
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(self.executor, copy_context().run, operation)
         try:
@@ -660,7 +794,12 @@ class AvitoProvider:
         *,
         manual_check: Callable[[Page], None] | None = None,
     ) -> CarListing:
-        """Переиспользует открытый профиль. После ручной проверки сразу освобождает его."""
+        """Переиспользует открытый профиль. После ручной проверки сразу освобождает его.
+
+        :param url: Адрес ресурса.
+        :param manual_check: Ручная проверка в браузере.
+        :returns: Карточка автомобиля с данными источника.
+        """
         canonical = validate_listing_url(url)
         if manual_check is not None:
             return await self._execute(
@@ -676,7 +815,13 @@ class AvitoProvider:
         operation: Callable[[], CarListing],
         seconds: float,
     ) -> CarListing:
-        """Ограничивает ожидание, оставляя блокировку профиля у работающего потока Chromium."""
+        """Ограничивает ожидание, оставляя блокировку профиля у работающего потока Chromium.
+
+        :param operation: Выполняемая операция.
+        :param seconds: Длительность в секундах.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Истёк срок чтения карточки Авито.
+        """
         task = asyncio.create_task(self._execute(operation))
         try:
             async with asyncio.timeout(seconds):
@@ -696,7 +841,10 @@ class AvitoProvider:
                 task.cancel()
 
     def _finish_read(self, task: asyncio.Task[CarListing]) -> None:
-        """Освобождает ссылку на отменённое чтение и фиксирует сбой при завершении."""
+        """Освобождает ссылку на отменённое чтение и фиксирует сбой при завершении.
+
+        :param task: Асинхронная задача под наблюдением.
+        """
         self._finishing.discard(task)
         if not task.cancelled() and (error := task.exception()) is not None:
             log.error("Ошибка завершения чтения карточки Авито", exc_info=error)
@@ -707,12 +855,23 @@ class AvitoProvider:
         slug: str | None,
         page: int,
     ) -> AvitoSearchPage:
-        """Строит адрес выдачи из фильтров и открывает его в том же профиле, что и карточки."""
+        """Строит адрес выдачи из фильтров и открывает его в том же профиле, что и карточки.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :param page: Номер страницы.
+        :returns: Страница выдачи Авито.
+        """
         url = build_search_url(filters, city_slug=slug, page=page, prefer_catalog=True)
         return await self._execute(partial(self.browser.fetch_search, url, filters))
 
     async def _execute[T](self, operation: Callable[[], T]) -> T:
-        """Последовательно выполняет операции в профиле и продлевает его срок простоя."""
+        """Последовательно выполняет операции в профиле и продлевает его срок простоя.
+
+        :param operation: Выполняемая операция.
+        :returns: Результат переданной операции.
+        :raises ProviderUnavailable: Провайдер Авито уже закрыт.
+        """
         async with profile_slot(self.request_lock):
             if self.closed:
                 raise ProviderUnavailable("Провайдер Авито уже закрыт")

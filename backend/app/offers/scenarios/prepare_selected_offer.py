@@ -18,7 +18,14 @@ async def prepare_selected(
     excluded_sellers: SellerRules,
     prepare: Callable[[CarListing], Awaitable[PreparedOffer | None]],
 ) -> PreparedOffer:
-    """Проверяет доступность, цену и готовый документ без повторного поиска."""
+    """Проверяет доступность, цену и готовый документ без повторного поиска.
+
+    :param listing: Карточка объявления.
+    :param excluded_sellers: Правила исключения продавцов.
+    :param prepare: Подготовка предложения.
+    :returns: Подготовленное предложение.
+    :raises NoPreparedOffer: Не осталось подходящих предложений.
+    """
     if is_out_of_stock(listing):
         raise NoPreparedOffer(OUT_OF_STOCK_REASON)
     if seller_reason := seller_exclusion_reason(listing, excluded_sellers):

@@ -2,10 +2,10 @@ import httpx
 import pytest
 from app.domain.schemas import CarSearchFilters
 from app.domain.seller_type import SellerType, seller_type
+from app.offers.selection.ranking import score_listing
 from app.parsers.drom import DromListingClosed, parse_drom_html, validate_listing_url
 from app.providers.base import matches
 from app.providers.drom import DromProvider
-from app.services.offer_selection import score_listing
 from support.drom import PHOTO, SEARCH_SPECS, SPECS, URL, ld, vehicle
 
 

@@ -25,7 +25,8 @@ from app.domain.seller_exclusions import SellerExclusions
 from app.infra.container import ApplicationProvider
 from app.infra.file_cache import managed_cache
 from app.infra.followup_mailbox import ImapFollowupMailbox
-from app.infra.listings import DirectListingProcessor
+from app.infra.listings import ListingLoader
+from app.infra.mail.manual_search import notify_manual_search
 from app.infra.mail_followups import PostgresFollowups
 from app.infra.telegram import TelegramBot
 from app.llm.codex_cli import CodexClient
@@ -43,12 +44,13 @@ from app.mail.scenarios.dependencies import MailProcessing
 from app.mail.scenarios.process_message import process_message
 from app.mail.store import ClaimedMail, MailStore
 from app.mail.telegram import TelegramReports
-from app.offers.ports import OfferAdapters
+from app.offers.ports import OfferAdapters, OfferClients
 from app.providers.avito import AvitoProvider
 from app.providers.browser_reference import BrowserReferenceSearch
 from app.providers.registry import get_provider
 from app.providers.trim_catalog import DromTrimCatalog
 from app.quotes.ports import Cache
+from app.quotes.scenarios.prepare_from_url import ReadSelectedListing
 from app.services.mailbox import (
     ImapReadError,
     Mailbox,
@@ -56,6 +58,7 @@ from app.services.mailbox import (
 from app.services.offer_workflow import (
     offer_adapters,
 )
+from app.services.photo.offer import OfferPhotoClient
 from app.services.reference_search import ReferenceSearch
 
 log = logging.getLogger("app.mail.worker")
@@ -67,7 +70,12 @@ class MailWorkerProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def followups(self, store: MailStore, mailbox: Mailbox) -> FollowupSender:
-        """Использует ту же сессию и тот же ящик, что и при сверке входящих."""
+        """Использует ту же сессию и тот же ящик, что и при сверке входящих.
+
+        :param store: Хранилище состояния почтового ящика.
+        :param mailbox: Почтовый ящик для операции.
+        :returns: Отправитель повторных писем.
+        """
         return FollowupSender(PostgresFollowups(store), ImapFollowupMailbox(mailbox))
 
     @provide(scope=Scope.APP)
@@ -76,7 +84,12 @@ class MailWorkerProvider(Provider):
         settings: Settings,
         sessions: async_sessionmaker[AsyncSession],
     ) -> AsyncIterator[TelegramReports]:
-        """Выделяет очереди Telegram свой HTTP-клиент и независимые сессии БД."""
+        """Выделяет очереди Telegram свой HTTP-клиент и независимые сессии БД.
+
+        :param settings: Настройки приложения.
+        :param sessions: Фабрика сессий базы данных.
+        :yields: Клиент отчётов на время работы.
+        """
         async with httpx.AsyncClient(timeout=10) as client:
             yield TelegramReports(
                 sessions,
@@ -94,7 +107,11 @@ class MailWorkerProvider(Provider):
 
     @provide(scope=Scope.APP)
     async def avito(self, settings: Settings) -> AsyncIterator[AvitoProvider]:
-        """Держит отдельный профиль почтового поиска до остановки воркера."""
+        """Держит отдельный профиль почтового поиска до остановки воркера.
+
+        :param settings: Настройки приложения.
+        :yields: Клиент Авито на время работы.
+        """
         path = settings.avito_browser_profile_path
         mail_settings = settings.model_copy(
             update={"avito_browser_profile_path": path.with_name(path.name + "-mail")},
@@ -107,18 +124,30 @@ class MailWorkerProvider(Provider):
 
     @provide(scope=Scope.APP)
     def mailbox(self, settings: Settings) -> Mailbox:
-        """Создаёт клиент почтового ящика с общими учётными данными."""
+        """Создаёт клиент почтового ящика с общими учётными данными.
+
+        :param settings: Настройки приложения.
+        :returns: Клиент почтового ящика.
+        """
         return Mailbox.from_settings(settings)
 
     @provide(scope=Scope.APP)
     async def result_cache(self, settings: Settings) -> AsyncIterator[Cache]:
-        """Хранит успешные результаты в постоянном томе документов."""
+        """Хранит успешные результаты в постоянном томе документов.
+
+        :param settings: Настройки приложения.
+        :yields: Кэш результатов на время обработки.
+        """
         async with managed_cache(Path(settings.storage_path) / ".result-cache") as cache:
             yield cache
 
     @provide(scope=Scope.APP)
     def reference_search(self, settings: Settings) -> ReferenceSearch:
-        """Собирает браузерный источник публичных сведений о комплектациях."""
+        """Собирает браузерный источник публичных сведений о комплектациях.
+
+        :param settings: Настройки приложения.
+        :returns: Сервис справочного поиска.
+        """
         engine = settings.reference_search_engine
         return BrowserReferenceSearch(
             engine="bing" if engine == "disabled" else engine,
@@ -126,9 +155,28 @@ class MailWorkerProvider(Provider):
         )
 
     @provide(scope=Scope.APP)
-    def adapters(self) -> OfferAdapters:
-        """Предоставляет операции подбора для почтового процесса."""
-        return offer_adapters()
+    def clients(self, settings: Settings) -> OfferClients:
+        """Создаёт клиенты для разбора, справочника, анализа карточек и ретуши.
+
+        :param settings: Настройки приложения.
+        :returns: Клиенты подготовки предложений.
+        """
+        timeout = max(settings.codex_timeout_seconds, 90)
+        return OfferClients(
+            extraction=offer_client(settings),
+            engine=offer_client(settings, web_search=True),
+            analysis=offer_client(settings.model_copy(update={"codex_timeout_seconds": timeout})),
+            photos=OfferPhotoClient(settings),
+        )
+
+    @provide(scope=Scope.APP)
+    def adapters(self, clients: OfferClients) -> OfferAdapters:
+        """Предоставляет операции подбора для почтового процесса.
+
+        :param clients: Клиенты разбора заявки, анализа объявлений и проверки фотографий.
+        :returns: Адаптеры для подготовки предложений.
+        """
+        return offer_adapters(clients)
 
     @provide(scope=Scope.APP)
     def processing(
@@ -140,12 +188,24 @@ class MailWorkerProvider(Provider):
         reference_search: ReferenceSearch,
         avito: AvitoProvider,
         adapters: OfferAdapters,
+        clients: OfferClients,
     ) -> MailProcessing:
-        """Загружает тарифы из окружения и готовит клиент классификации."""
+        """Загружает тарифы из окружения и готовит клиент классификации.
+
+        :param settings: Настройки приложения.
+        :param pricing: Параметры наценки и НДС.
+        :param seller_exclusions: Хранилище исключений продавцов.
+        :param result_cache: Кэш результатов анализа.
+        :param reference_search: Поиск справочных данных.
+        :param avito: Клиент площадки Авито.
+        :param adapters: Операции загрузки, анализа и подготовки КП.
+        :param clients: Клиенты разбора заявки, анализа объявлений и проверки фотографий.
+        :returns: Зависимости обработки входящих писем.
+        """
         return MailProcessing(
             settings,
             pricing,
-            offer_client(settings),
+            clients.extraction,
             seller_exclusions,
             DromTrimCatalog(
                 CodexClient(
@@ -159,14 +219,18 @@ class MailWorkerProvider(Provider):
                 browser=reference_search
                 if settings.reference_search_engine != "disabled"
                 else None,
-                interpretation_client=offer_client(settings),
+                interpretation_client=clients.extraction,
             ),
             result_cache,
             provider_factory=partial(get_provider, avito=avito),
             read_avito=avito.get_listing_by_url,
-            modification_catalog=CodexModificationCatalog(offer_client(settings, web_search=True)),
-            read_listing=DirectListingProcessor(avito=avito).read_listing,
+            modification_catalog=CodexModificationCatalog(clients.engine),
+            read_listing=ReadSelectedListing(
+                ListingLoader(avito.get_listing_by_url),
+            ).read_listing,
             adapters=adapters,
+            notify_manual_search=partial(notify_manual_search, settings),
+            storage_errors=(SQLAlchemyError,),
         )
 
 
@@ -178,7 +242,12 @@ async def monitor_cancellation(
     claim: ClaimedMail,
     open_store: StoreScope,
 ) -> None:
-    """Ждёт завершения обработки и проверяет отмену через отдельную сессию БД."""
+    """Ждёт завершения обработки и проверяет отмену через отдельную сессию БД.
+
+    :param task: Асинхронная задача под наблюдением.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param open_store: Открытие хранилища в отдельной сессии.
+    """
     while not task.done():
         done, _ = await asyncio.wait({task}, timeout=CANCELLATION_CHECK_SECONDS)
         if done:
@@ -196,7 +265,14 @@ async def process_next(
     mailbox: Mailbox,
     processing: MailProcessing,
 ) -> bool:
-    """Захватывает одно письмо в собственной сессии."""
+    """Захватывает одно письмо в собственной сессии.
+
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :param mailbox: Почтовый ящик для операции.
+    :param processing: Зависимости обработки почтовой заявки.
+    :returns: True, если удалось захватить письмо.
+    """
     async with open_store() as message_store:
         claim = await message_store.claim_message(validity)
         if claim is None:
@@ -221,6 +297,15 @@ async def process_pending(
     """Готовит ответы из БД, откладывая доставку до успешной сверки поколения ящика.
 
     После завершения заданий передаёт неустранённый сбой IMAP в цикл повторов.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :param processing: Зависимости обработки почтовой заявки.
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param concurrency: Число одновременных операций.
+    :param inbox_error: Ошибка чтения входящих писем.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
     """
 
     take = partial(process_next, open_store, validity, mailbox, processing)
@@ -293,7 +378,15 @@ async def _receive_pending(
     expected_validity: int,
     cursor: int | None = None,
 ) -> bool:
-    """Принимает письма во время длительного поиска, проверяя поколение ящика до записи."""
+    """Принимает письма во время длительного поиска, проверяя поколение ящика до записи.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param expected_validity: Ожидаемое поколение почтового ящика.
+    :param cursor: Позиция продолжения выборки.
+    :returns: True, если входящие прочитаны до конца.
+    :raises StateConflict: Поколение или курсор ящика изменились во время чтения.
+    """
     if cursor is None:
         validity, cursor = await store.cursor()
         if validity != expected_validity or cursor is None:
@@ -314,7 +407,16 @@ async def poll(
     concurrency: int,
     followups: FollowupSender | None = None,
 ) -> None:
-    """Сверяет поколение ящика, принимает новые письма и завершает ожидающие действия."""
+    """Сверяет поколение ящика, принимает новые письма и завершает ожидающие действия.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param processing: Зависимости обработки почтовой заявки.
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param concurrency: Число одновременных операций.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
+    :raises StateConflict: Курсор почтового ящика повреждён.
+    """
     expected_validity, cursor = await store.cursor()
     if expected_validity is None:
         validity, uid = await asyncio.to_thread(mailbox.latest_uid)
@@ -349,7 +451,11 @@ async def poll(
 
 
 async def _archive_pending(store: MailStore, mailbox: Mailbox) -> None:
-    """Повторяет только запись уже отправленных ответов в папку отправленных."""
+    """Повторяет только запись уже отправленных ответов в папку отправленных.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    """
     for copy in await store.pending_copies():
         outgoing = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(
             bytes(copy["message"])
@@ -359,7 +465,12 @@ async def _archive_pending(store: MailStore, mailbox: Mailbox) -> None:
 
 
 async def _mark_pending(store: MailStore, mailbox: Mailbox, validity: int) -> None:
-    """Повторяет установку флагов прочтения текущего поколения ящика."""
+    """Повторяет установку флагов прочтения текущего поколения ящика.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    """
     for flag in await store.pending_flags(validity):
         if not await mark_processed_read(store, mailbox, flag["uid"], validity):
             break
@@ -375,7 +486,18 @@ async def poll_with_retry_delay(
     concurrency: int,
     followups: FollowupSender | None = None,
 ) -> tuple[int, int]:
-    """Выполняет цикл опроса и возвращает счётчик сбоев и задержку."""
+    """Выполняет цикл опроса и возвращает счётчик сбоев и задержку.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param processing: Зависимости обработки почтовой заявки.
+    :param failures: Число неудачных попыток.
+    :param interval: Период опроса ящика в секундах.
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param concurrency: Число одновременных операций.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
+    :returns: Число последовательных сбоев и задержка до опроса в секундах.
+    """
     try:
         await poll(store, mailbox, processing, open_store, concurrency, followups)
     except (SQLAlchemyError, ExceptionGroup):
@@ -392,7 +514,12 @@ async def poll_with_retry_delay(
 
 
 async def restore_history(store: MailStore, mailbox: Mailbox, validity: int) -> None:
-    """Восстанавливает прежние пропуски без повторного запуска классификации и поиска."""
+    """Восстанавливает прежние пропуски без повторного запуска классификации и поиска.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    """
     before: int | None = None
     while uids := await store.missing_uids(validity, before):
         messages = await asyncio.to_thread(mailbox.read_existing, validity, uids)
@@ -401,7 +528,12 @@ async def restore_history(store: MailStore, mailbox: Mailbox, validity: int) -> 
 
 
 async def _restore_on_start(open_store: StoreScope, mailbox: Mailbox, validity: int) -> None:
-    """Изолирует восстановление истории от приёма новых заявок и отправки ответов."""
+    """Изолирует восстановление истории от приёма новых заявок и отправки ответов.
+
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param mailbox: Почтовый ящик для операции.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    """
     try:
         async with open_store() as store:
             await restore_history(store, mailbox, validity)
@@ -412,7 +544,10 @@ async def _restore_on_start(open_store: StoreScope, mailbox: Mailbox, validity: 
 
 
 async def main() -> None:
-    """Держит блокировку ящика и запускает опрос с отдельной сессией на каждое задание."""
+    """Держит блокировку ящика и запускает опрос с отдельной сессией на каждое задание.
+
+    :raises StateConflict: Для этого почтового ящика уже запущен воркер PostgreSQL.
+    """
     container = make_async_container(ApplicationProvider(), MailWorkerProvider())
     try:
         processing = await container.get(MailProcessing)
@@ -421,7 +556,10 @@ async def main() -> None:
 
         @asynccontextmanager
         async def open_store() -> AsyncIterator[MailStore]:
-            """Выдаёт отдельную сессию БД для одного полученного письма."""
+            """Выдаёт отдельную сессию БД для одного полученного письма.
+
+            :yields: Хранилище на время работы с сессией.
+            """
             async with container() as scope:
                 yield await scope.get(MailStore)
 

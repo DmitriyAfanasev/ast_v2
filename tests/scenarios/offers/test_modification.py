@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.modification_review import ModificationDecision, ModificationReview
 from app.offers.search.attempts import offer_search_attempts
 from app.offers.selection.ranking import score_listing
 from app.providers.base import matches
-from app.services.modification_review import ModificationDecision, ModificationReview
 
 
 @pytest.mark.parametrize(

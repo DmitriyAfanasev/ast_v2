@@ -5,7 +5,11 @@ from app.infra.models.base import Base
 
 
 class Role(Base):
-    """Называет роль пользователя в системе."""
+    """Называет роль пользователя в системе.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :ivar name: Название роли для назначения пользователям.
+    """
 
     __tablename__ = "auth_roles"
     name: Mapped[str] = mapped_column(Text, primary_key=True)

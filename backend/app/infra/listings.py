@@ -4,21 +4,24 @@ import asyncio
 import ipaddress
 import logging
 import socket
+from contextlib import aclosing
+from dataclasses import dataclass
 from decimal import Decimal
 
 import httpx
 
-from app.core.config import OfferPricing, get_settings
-from app.documents.offer import proposal_features, render_offer
+from app.core.config import OfferPricing, Settings, get_settings
+from app.documents.offer import render_offer
 from app.domain.errors import InvalidListing
-from app.domain.quote_contacts import QuoteContacts
-from app.domain.schemas import CarListing, CarSearchFilters
-from app.llm.equipment import clean_equipment, normalize_equipment
+from app.domain.schemas import CarListing
+from app.llm.equipment import normalize_equipment
 from app.llm.listing_analysis import analyze_listing
 from app.llm.vehicle_request import offer_client, photo_client
+from app.offers.equipment import catalog_features
+from app.offers.location import ReadAvitoListing
 from app.offers.models import OfferCandidate
+from app.offers.ports import ImageReviewer, StructuredClient
 from app.offers.selection.pricing import final_price
-from app.offers.selection.vat import listing_vat
 from app.parsers.auto_ru import AutoRuListingSold
 from app.parsers.drom import DromListingClosed
 from app.providers.auto_ru import AutoRuProvider
@@ -30,14 +33,23 @@ from app.providers.base import (
 )
 from app.providers.drom import DromProvider
 from app.providers.playwright_pages import AutoRuPage, VisibleAutoRuLoader
-from app.quotes.links import resolve_link as resolve_link
-from app.quotes.models import PreparedQuote, QuoteBranding, QuoteError, QuoteStage, VehicleInfo
-from app.quotes.ports import Cache, ReportStage
+from app.quotes.models import QuoteError
+from app.quotes.ports import Cache
+from app.quotes.scenarios.equipment import (
+    CatalogEquipment,
+    CatalogUnavailable,
+    SupplementEquipment,
+    find_reference,
+)
+from app.quotes.scenarios.prepare_from_url import PrepareFromUrl
+from app.services.base_equipment import base_equipment
 from app.services.cover_cache import CoverCache
-from app.services.equipment_enrichment import MIN_PROPOSAL_FEATURES, matching_equipment_listing
-from app.services.equipment_reference_cache import read_equipment_reference
+from app.services.equipment_reference_cache import (
+    read_equipment_reference,
+    save_equipment_reference,
+)
 from app.services.photo_review import prepare_reviewed_photos
-from app.services.result_cache import AnalysisCache
+from app.services.result_cache import AnalysisCaches
 
 log = logging.getLogger(__name__)
 
@@ -45,62 +57,53 @@ log = logging.getLogger(__name__)
 REFERENCE_TIMEOUT_SECONDS = 25.0
 
 
-async def _reference_from(
-    provider: AutoRuProvider | DromProvider,
-    listing: CarListing,
-    filters: CarSearchFilters,
-) -> CarListing | None:
-    """Возвращает первую сопоставимую версию с достаточным оснащением одной площадки."""
-    try:
-        candidates = await provider.search(filters)
-    except (ProviderUnavailable, OSError, TimeoutError) as exc:
-        log.warning("Equipment reference search failed on %s: %s", provider.name, type(exc).__name__)
-        return None
-    for candidate in candidates[:6]:
-        if candidate.year != listing.year or not candidate.source_url:
-            continue
-        if matching_equipment_listing(listing, candidate):
-            return candidate
-        if candidate.extra.get("details_fetched_at"):
-            continue
+async def _search_reference(listing: CarListing) -> CarListing | None:
+    """Ограничивает состояние провайдера одним поиском и изолирует сбои отдельных карточек.
+
+    :param listing: Карточка объявления.
+    :returns: Карточка объявления, если есть, иначе None.
+    """
+    provider = AutoRuProvider()
+
+    async def detail(url: str) -> CarListing | None:
+        """Пропускает недоступную карточку, сохраняя остальные результаты выдачи.
+
+        :param url: Адрес ресурса.
+        :returns: Карточка объявления, если есть, иначе None.
+        """
         try:
-            detail = await provider.get_listing_by_url(candidate.source_url)
-        except (ProviderUnavailable, OSError, TimeoutError):
-            continue
-        if matching_equipment_listing(listing, detail):
-            return detail
-    return None
+            return await provider.get_listing_by_url(url)
+        except (ProviderUnavailable, OSError, InvalidListing, httpx.HTTPError):
+            return None
 
-
-async def _find_reference(listing: CarListing, filters: CarSearchFilters) -> CarListing | None:
-    """Даёт обеим площадкам общий срок и предпочитает доступный результат Авто.ру."""
-    tasks = [
-        asyncio.create_task(_reference_from(provider, listing, filters))
-        for provider in (AutoRuProvider(), DromProvider())
-    ]
-    deadline = asyncio.get_running_loop().time() + REFERENCE_TIMEOUT_SECONDS
     try:
-        for task in tasks:
-            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
-            done, _ = await asyncio.wait({task}, timeout=remaining)
-            if task in done and (candidate := task.result()) is not None:
-                return candidate
+        return await find_reference(listing, provider.search, detail)
+    except (ProviderUnavailable, OSError, InvalidListing, httpx.HTTPError) as exc:
+        log.warning(
+            "Equipment reference search failed on %s: %s",
+            provider.name,
+            type(exc).__name__,
+        )
         return None
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class PinnedTransport(httpx.AsyncBaseTransport):
-    """Проверяет DNS и соединяется с проверенным IP, сохраняя проверку TLS имени сайта."""
+    """Проверяет DNS и соединяется с проверенным IP, сохраняя проверку TLS имени сайта.
+
+    :ivar transport: Транспорт запросов площадки.
+    """
 
     def __init__(self) -> None:
         """Создаёт внутренний HTTP-транспорт без доверия прокси."""
         self.transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        """Проверяет публичный адрес площадки и выполняет запрос."""
+        """Проверяет публичный адрес площадки и выполняет запрос.
+
+        :param request: Исходящий HTTP-запрос.
+        :returns: Ответ удалённого сервера.
+        :raises httpx.RequestError: Не удалось выполнить сетевой запрос.
+        """
         host = request.url.host
         if host not in {"auto.ru", "auto.drom.ru"} or request.url.scheme != "https":
             raise httpx.RequestError("Недопустимый адрес площадки", request=request)
@@ -118,81 +121,82 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         await self.transport.aclose()
 
 
-class DirectListingProcessor:
-    """Готовит КП по прямой ссылке с проверкой адреса и цены."""
+class ListingLoader:
+    """Загружает карточку с изоляцией особенностей каждой площадки.
 
-    def __init__(
-        self,
-        *,
-        pricing: OfferPricing | None = None,
-        avito: AvitoProvider | None = None,
-        cover_cache: CoverCache | None = None,
-        reference_cache: Cache | None = None,
-        analysis_cache: Cache | None = None,
-    ) -> None:
-        """Принимает адаптер Авито и кеши обложек и проверенного оснащения."""
-        self._pricing = pricing
-        self._avito = avito
-        self.cover_cache = cover_cache
-        self.reference_cache = reference_cache
-        self.analysis_cache = analysis_cache
+    :ivar _read_avito: Загрузка оригинальной карточки Авито.
+    """
 
-    async def read_listing(self, url: str) -> CarListing:
-        """Читает только выбранное объявление, запрещая подмену карточки на площадке."""
+    def __init__(self, read_avito: ReadAvitoListing) -> None:
+        """Принимает загрузчик с управляемым снаружи браузером Авито.
+
+        :param read_avito: Загрузка оригинальной карточки Авито.
+        """
+        self._read_avito = read_avito
+
+    async def _avito_listing(self, canonical: str) -> CarListing:
+        """Преобразует отказ проверки объявления в ошибку заявки без повтора.
+
+        :param canonical: Каноническая ссылка объявления.
+        :returns: Карточка автомобиля с данными источника.
+        :raises QuoteError: Не удалось подтвердить данные автомобиля на Авито.
+        """
         try:
-            platform, canonical = resolve_link(url)
-            listing = await self._load_listing(canonical, platform)
-            if listing.source_url and resolve_link(listing.source_url) == (platform, canonical):
-                return listing
+            return await self._read_avito(canonical)
         except InvalidListing as exc:
-            raise QuoteError("Не удалось проверить выбранное объявление.") from exc
-        raise QuoteError("Площадка вернула другое объявление.")
+            raise QuoteError("Не удалось подтвердить данные автомобиля на Авито") from exc
 
-    async def _load_listing(self, canonical: str, platform: str) -> CarListing:
-        """Загружает конкретную карточку и определяет, можно ли повторить запрос."""
+    async def _auto_ru_listing(self, canonical: str) -> CarListing:
+        """Загружает карточку с закреплением проверенного IP-адреса.
+
+        :param canonical: Каноническая ссылка объявления.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        :raises QuoteError: Машина продана или полученная карточка непригодна для КП.
+        """
+        records = await asyncio.get_running_loop().getaddrinfo(
+            "auto.ru", 443, type=socket.SOCK_STREAM
+        )
+        ips = [ipaddress.ip_address(record[4][0]) for record in records]
+        if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+            raise ProviderUnavailable("Auto.ru: недопустимый IP-адрес")
+        provider = AutoRuProvider()
+        page = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
+        try:
+            listings = provider._parse_listings(
+                page.html if isinstance(page, AutoRuPage) else page,
+                page_url=canonical,
+                catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
+            )
+        except AutoRuListingSold as exc:
+            raise QuoteError(
+                "Автомобиль уже продан. Для КП выберите другое объявление.",
+            ) from exc
+        except InvalidListing as exc:
+            raise QuoteError(
+                "Не удалось прочитать данные автомобиля на Авто.ру. "
+                "Проверьте ссылку и доступность объявления.",
+            ) from exc
+        listing = next((item for item in listings if item.source_url == canonical), None)
+        if listing is None:
+            raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
+        if isinstance(page, AutoRuPage) and page.catalog_equipment:
+            listing.extra["catalog_equipment"] = [*page.catalog_equipment]
+        return listing
+
+    async def __call__(self, canonical: str, platform: str) -> CarListing:
+        """Загружает конкретную карточку и определяет, можно ли повторить запрос.
+
+        :param canonical: Каноническая ссылка объявления.
+        :param platform: Площадка объявления.
+        :returns: Карточка автомобиля с данными источника.
+        :raises QuoteError: Объявление недоступно или не прошло проверку площадки.
+        """
         try:
             if platform == "avito":
-                provider_avito = self._avito
-                owns_provider = provider_avito is None
-                if provider_avito is None:
-                    provider_avito = AvitoProvider(get_settings())
-                try:
-                    return await provider_avito.get_listing_by_url(canonical)
-                except InvalidListing as exc:
-                    raise QuoteError("Не удалось подтвердить данные автомобиля на Авито") from exc
-                finally:
-                    if owns_provider:
-                        await provider_avito.aclose()
+                return await self._avito_listing(canonical)
             if platform == "auto_ru":
-                records = await asyncio.get_running_loop().getaddrinfo(
-                    "auto.ru", 443, type=socket.SOCK_STREAM
-                )
-                ips = [ipaddress.ip_address(record[4][0]) for record in records]
-                if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
-                    raise ProviderUnavailable("Auto.ru: недопустимый IP-адрес")
-                provider = AutoRuProvider()
-                page = await VisibleAutoRuLoader(pinned_ip=str(ips[0])).load(canonical)
-                try:
-                    listings = provider._parse_listings(
-                        page.html if isinstance(page, AutoRuPage) else page,
-                        page_url=canonical,
-                        catalog_specs=page.catalog_specs if isinstance(page, AutoRuPage) else None,
-                    )
-                except AutoRuListingSold as exc:
-                    raise QuoteError(
-                        "Автомобиль уже продан. Для КП выберите другое объявление.",
-                    ) from exc
-                except InvalidListing as exc:
-                    raise QuoteError(
-                        "Не удалось прочитать данные автомобиля на Авто.ру. "
-                        "Проверьте ссылку и доступность объявления.",
-                    ) from exc
-                listing = next((item for item in listings if item.source_url == canonical), None)
-                if listing is None:
-                    raise ProviderUnavailable("Auto.ru не вернул объявление по указанной ссылке")
-                if isinstance(page, AutoRuPage) and page.catalog_equipment:
-                    listing.extra["catalog_equipment"] = [*page.catalog_equipment]
-                return listing
+                return await self._auto_ru_listing(canonical)
             drom_provider = DromProvider(transport=PinnedTransport(), require_active=True)
             return await drom_provider.get_listing_by_url(canonical)
         except DromListingClosed as exc:
@@ -219,133 +223,124 @@ class DirectListingProcessor:
                 temporary=True,
             ) from exc
 
-    async def _supplement_equipment(self, listing: CarListing) -> CarListing:
-        """Ищет оснащение такой же версии; при отсутствии данных останавливает выпуск КП."""
-        if len(proposal_features(listing)) >= MIN_PROPOSAL_FEATURES:
-            return listing
-        reference = await read_equipment_reference(self.reference_cache, listing)
-        if reference is not None:
-            combined = clean_equipment([*listing.equipment, *reference.features])
-            if (
-                len(proposal_features(listing.model_copy(update={"equipment": combined})))
-                >= MIN_PROPOSAL_FEATURES
-            ):
-                log.info("Equipment supplemented from saved matching reference")
-                return listing.model_copy(
-                    update={
-                        "equipment": combined,
-                        "extra": {
-                            **listing.extra,
-                            "borrowed_equipment_source": reference.source_url,
-                        },
-                    }
-                )
-        if listing.year is None or not listing.extra.get("equipment_display"):
-            raise QuoteError(
-                "В объявлении недостаточно оснащения и не указана точная версия. "
-                "Добавьте минимум четыре подтверждённые опции вручную."
-            )
-        filters = CarSearchFilters(
-            brand=listing.brand,
-            model=listing.model,
-            year_from=listing.year,
-            year_to=listing.year,
-            limit=20,
-        )
-        candidate = await _find_reference(listing, filters)
-        if candidate is not None:
-            borrowed = [item.removesuffix(" (по каталогу)") for item in proposal_features(candidate)]
-            return listing.model_copy(
-                update={
-                    "equipment": clean_equipment([*listing.equipment, *borrowed]),
-                    "extra": {**listing.extra, "borrowed_equipment_source": candidate.source_url},
-                },
-            )
-        raise QuoteError(
-            "В объявлении недостаточно оснащения для КП. "
-            "Добавьте минимум четыре подтверждённые опции вручную или повторите позже."
+
+def equipment_supplement(reference_cache: Cache | None = None) -> SupplementEquipment:
+    """Собирает источники оснащения и предел ожидания каталога в секундах.
+
+    :param reference_cache: Кэш оснащения аналогичной версии.
+    :returns: Сценарий уточнения оснащения.
+    """
+
+    async def lookup(listing: CarListing) -> CatalogEquipment | None:
+        """При промахе кэша ищет каталог на площадке и сохраняет проверенную версию.
+
+        :param listing: Карточка объявления.
+        :returns: Оснащение из каталога, если есть, иначе None.
+        :raises CatalogUnavailable: Каталог недоступен.
+        """
+        try:
+            reference = await read_equipment_reference(reference_cache, listing)
+            if reference is not None:
+                return CatalogEquipment(reference.features, reference.source_url)
+            candidate = await _search_reference(listing)
+            if candidate is None:
+                return None
+            result = CatalogEquipment(catalog_features(candidate), candidate.source_url or "")
+            await save_equipment_reference(reference_cache, candidate)
+            return result
+        except (OSError, ProviderUnavailable, InvalidListing, httpx.HTTPError) as exc:
+            raise CatalogUnavailable(type(exc).__name__) from exc
+
+    return SupplementEquipment(
+        catalog=lookup,
+        standard=base_equipment,
+        timeout_seconds=REFERENCE_TIMEOUT_SECONDS,
+    )
+
+
+@dataclass(frozen=True)
+class QuoteClients:
+    """Объединяет независимые клиенты анализа текста и проверки фотографий.
+
+    :ivar text: Клиент анализа текста объявления.
+    :ivar photos: Клиент проверки и ретуши фотографий.
+    """
+
+    text: StructuredClient
+    photos: ImageReviewer
+
+
+def build_direct_quote(
+    *,
+    settings: Settings | None = None,
+    clients: QuoteClients | None = None,
+    pricing: OfferPricing | None = None,
+    avito: AvitoProvider | None = None,
+    cover_cache: CoverCache | None = None,
+    reference_cache: Cache | None = None,
+    analysis_cache: Cache | None = None,
+) -> PrepareFromUrl:
+    """Связывает сценарий КП с адаптерами конкретного процесса.
+
+    :param settings: Настройки текущего процесса.
+    :param clients: Клиенты внешних сервисов.
+    :param pricing: Параметры расчёта цены.
+    :param avito: Клиент площадки Авито.
+    :param cover_cache: Кэш проверенных обложек.
+    :param reference_cache: Кэш оснащения аналогичной версии.
+    :param analysis_cache: Кэш анализа объявлений.
+    :returns: Сценарий подготовки КП по ссылке.
+    """
+    settings = settings or get_settings()
+    clients = clients or QuoteClients(offer_client(settings), photo_client(settings))
+    caches = AnalysisCaches.for_models(settings, analysis_cache)
+
+    async def read_once(url: str) -> CarListing:
+        """Закрывает разовый браузер при самостоятельном запуске без контейнера.
+
+        :param url: Адрес ресурса.
+        :returns: Карточка автомобиля с данными источника.
+        """
+        async with aclosing(AvitoProvider(settings)) as provider:
+            return await provider.get_listing_by_url(url)
+
+    async def analyze(car: CarListing) -> CarListing:
+        """Уточняет характеристики по описанию продавца.
+
+        :param car: Карточка автомобиля.
+        :returns: Карточка автомобиля с данными источника.
+        """
+        result, _ = await analyze_listing(car, clients.text, caches.text)
+        return result
+
+    async def review(car: CarListing) -> list[bytes | None]:
+        """Использует кэш обложки только для Авито.
+
+        :param car: Карточка автомобиля.
+        :returns: Снимки по позициям или None при ошибке загрузки.
+        """
+        return await prepare_reviewed_photos(
+            car.photos,
+            clients.photos,
+            cover_cache if car.source == "avito" else None,
+            cache=caches.photos,
         )
 
-    async def prepare(
-        self,
-        url: str,
-        platform: str,
-        *,
-        manual_price_rub: Decimal | None = None,
-        equipment: list[str] | None = None,
-        branding: QuoteBranding = QuoteBranding.AST,
-        include_company_details: bool = False,
-        contacts: QuoteContacts | None = None,
-        report_stage: ReportStage | None = None,
-    ) -> PreparedQuote:
-        """Загружает объявление, анализирует его и формирует PDF."""
-        actual_platform, canonical = resolve_link(url)
-        if actual_platform != platform:
-            raise QuoteError("Площадка ссылки не совпадает с заявкой")
-        listing = await self._load_listing(canonical, platform)
-        if not listing.brand or not listing.model:
-            raise QuoteError("В объявлении недостаточно данных об автомобиле")
-        if manual_price_rub is None and (listing.price <= 0 or listing.currency != "RUB"):
-            raise QuoteError("В объявлении недостаточно данных для расчёта КП")
-        if report_stage is not None:
-            await report_stage(QuoteStage.ANALYZING_LISTING)
-        settings = get_settings()
-        text_cache = gallery_cache = None
-        if self.analysis_cache:
-            text_cache = AnalysisCache(
-                self.analysis_cache, settings.codex_text_model, settings.codex_text_reasoning_effort,
-            )
-            gallery_cache = AnalysisCache(
-                self.analysis_cache, settings.codex_photo_model, settings.codex_photo_reasoning_effort,
-            )
-        try:
-            listing, _ = await analyze_listing(listing, offer_client(settings), text_cache)
-        except Exception:
-            log.warning(
-                "Codex listing analysis failed for %s; using parsed details",
-                platform,
-                exc_info=True,
-            )
-        if equipment:
-            combined = clean_equipment([*equipment, *listing.equipment])
-            try:
-                combined = clean_equipment(
-                    await normalize_equipment(combined, offer_client(get_settings()))
-                )
-            except Exception:
-                log.warning(
-                    "Equipment normalization failed for %s; using original options",
-                    platform,
-                    exc_info=True,
-                )
-            listing = listing.model_copy(update={"equipment": combined})
-        if report_stage is not None:
-            await report_stage(QuoteStage.PREPARING_PHOTOS)
-        candidate = OfferCandidate(listing, listing_vat(listing), Decimal(0))
-        price = manual_price_rub
-        if price is None:
-            pricing = self._pricing or OfferPricing()
-            price = final_price(candidate, pricing.offer_vat_rate, pricing.markup)
-        photos = await prepare_reviewed_photos(
-            listing.photos,
-            photo_client(get_settings()),
-            self.cover_cache if platform == "avito" else None,
-            cache=gallery_cache,
-        )
-        if not photos or not photos[0]:
-            raise QuoteError("Не удалось подобрать основное фото автомобиля для обложки КП")
-        listing = await self._supplement_equipment(listing)
-        candidate = OfferCandidate(listing, listing_vat(listing), Decimal(0))
-        if report_stage is not None:
-            await report_stage(QuoteStage.CREATING_PDF)
-        content = await asyncio.to_thread(
-            render_offer,
-            candidate,
-            price,
-            photos,
-            fixed_price=manual_price_rub is not None,
-            branding=branding,
-            include_company_details=include_company_details,
-            contacts=contacts,
-        )
-        return PreparedQuote(content, VehicleInfo(listing.brand, listing.model, listing.year))
+    def price(candidate: OfferCandidate) -> Decimal:
+        """Применяет настройки наценки только при автоматическом расчёте.
+
+        :param candidate: Кандидат для подготовки КП.
+        :returns: Цена предложения.
+        """
+        policy = pricing or OfferPricing()
+        return final_price(candidate, policy.offer_vat_rate, policy.markup)
+
+    return PrepareFromUrl(
+        load=ListingLoader(avito.get_listing_by_url if avito is not None else read_once),
+        analyze=analyze,
+        normalize=lambda values: normalize_equipment(values, clients.text),
+        supplement=equipment_supplement(reference_cache),
+        review=review,
+        price=price,
+        render=render_offer,
+    )

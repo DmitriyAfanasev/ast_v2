@@ -18,12 +18,18 @@ from app.infra.models import (
 
 @dataclass(frozen=True)
 class MailRecoveryRepository:
-    """Восстановление прерванных операций."""
+    """Восстановление прерванных операций.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def recover_processing(self, validity: int) -> None:
-        """Возвращает прерванные заявки в очередь или помечает требующими проверки."""
+        """Возвращает прерванные заявки в очередь или помечает требующими проверки.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        """
         async with self.context.session.begin():
             interrupted = (
                 MailMessage.mailbox == self.context.mailbox,

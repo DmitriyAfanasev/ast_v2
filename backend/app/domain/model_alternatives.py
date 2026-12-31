@@ -4,7 +4,11 @@ import re
 
 
 def model_alternatives(model: str | None) -> tuple[str, ...]:
-    """Возвращает модели из условия «или», сохраняя одиночное название целиком."""
+    """Возвращает модели из условия «или», сохраняя одиночное название целиком.
+
+    :param model: Модель автомобиля.
+    :returns: Варианты для сопоставления.
+    """
     if not model:
         return ()
     parts = tuple(part.strip() for part in re.split(r"\s+или\s+", model, flags=re.I))

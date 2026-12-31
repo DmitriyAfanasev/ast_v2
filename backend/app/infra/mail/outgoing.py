@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.engine import RowMapping
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.domain.errors import StateConflict
@@ -26,18 +25,26 @@ from app.infra.models import (
     MailPendingReadFlag,
     MailPendingSentCopy,
 )
+from app.mail.messages import DueMail
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.reports import ReportRow
 
 
 @dataclass(frozen=True)
 class MailOutgoingRepository:
-    """Очередь исходящих писем и подтверждение доставки."""
+    """Очередь исходящих писем и подтверждение доставки.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def _schedule_read(self, validity: int, uid: int) -> None:
-        """Ставит отметку прочтения в очередь текущей транзакции."""
+        """Ставит отметку прочтения в очередь текущей транзакции.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param uid: Номер письма в текущем поколении ящика.
+        """
         await self.context.session.execute(
             insert(MailPendingReadFlag)
             .values(mailbox=self.context.mailbox, validity=validity, uid=uid)
@@ -45,7 +52,10 @@ class MailOutgoingRepository:
         )
 
     def _outgoing_due(self) -> ColumnElement[bool]:
-        """Разрешает сверку только для сохранённых КП текущего поколения без отметки отправки."""
+        """Разрешает сверку только для сохранённых КП текущего поколения без отметки отправки.
+
+        :returns: Условие отбора записей в базе.
+        """
         p, m = MailPendingOutgoing, MailMessage
         eligible = (
             select(m.message_id)
@@ -69,28 +79,30 @@ class MailOutgoingRepository:
             or_(p.state == "queued", and_(p.state == "unknown", eligible)),
         )
 
-    async def due_outgoing(self) -> Sequence[RowMapping]:
-        """Возвращает готовые к отправке или сверке письма в порядке очереди."""
+    async def due_outgoing(self) -> Sequence[DueMail]:
+        """Возвращает готовые к отправке или сверке письма в порядке очереди.
+
+        :returns: Письма с наступившим сроком отправки.
+        """
         async with self.context.session.begin():
-            return (
-                (
-                    await self.context.session.execute(
-                        select(MailPendingOutgoing.message_id)
-                        .where(self._outgoing_due())
-                        .order_by(
-                            MailPendingOutgoing.next_attempt,
-                            MailPendingOutgoing.created_at,
-                            MailPendingOutgoing.message_id,
-                        )
-                        .limit(20)
-                    )
+            ids = await self.context.session.scalars(
+                select(MailPendingOutgoing.message_id)
+                .where(self._outgoing_due())
+                .order_by(
+                    MailPendingOutgoing.next_attempt,
+                    MailPendingOutgoing.created_at,
+                    MailPendingOutgoing.message_id,
                 )
-                .mappings()
-                .all()
+                .limit(20),
             )
+            return [DueMail(message_id=message_id) for message_id in ids]
 
     async def claim_outgoing(self, message_id: str) -> OutgoingMail | None:
-        """Захватывает письмо для SMTP или проверки, не удерживая блокировку на время сети."""
+        """Захватывает письмо для SMTP или проверки, не удерживая блокировку на время сети.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: Захваченное письмо для отправки, если есть, иначе None.
+        """
         async with self.context.session.begin():
             row = await self.context.session.scalar(
                 select(MailPendingOutgoing)
@@ -114,7 +126,11 @@ class MailOutgoingRepository:
             return entry
 
     async def reserve_resend(self, message_id: str) -> bool:
-        """Фиксирует единственный повтор до вызова SMTP, в том числе на случай перезапуска."""
+        """Фиксирует единственный повтор до вызова SMTP, в том числе на случай перезапуска.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: True, если повторная отправка зарезервирована.
+        """
         async with self.context.session.begin():
             reserved = await self.context.session.scalar(
                 update(MailPendingOutgoing)
@@ -129,7 +145,11 @@ class MailOutgoingRepository:
             return reserved is not None
 
     async def _cancel_legacy_empty_reply(self, message_id: str) -> bool:
-        """Переносит ещё не отправленный ответ без КП в историю для проверки."""
+        """Переносит ещё не отправленный ответ без КП в историю для проверки.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: True, если устаревший ответ отменён.
+        """
         cancelled = await self.context.session.scalar(
             update(MailMessage)
             .where(
@@ -159,7 +179,11 @@ class MailOutgoingRepository:
         return True
 
     async def retry_outgoing(self, entry: OutgoingMail, delay: int) -> None:
-        """Откладывает отправку на delay секунд, сохраняя требование сверки после обрыва."""
+        """Откладывает отправку на delay секунд, сохраняя требование сверки после обрыва.
+
+        :param entry: Захваченный ответ для отправки.
+        :param delay: Задержка до повтора в секундах.
+        """
         async with self.context.session.begin():
             await self.context.session.execute(
                 update(MailPendingOutgoing)
@@ -176,7 +200,12 @@ class MailOutgoingRepository:
             )
 
     async def unknown_outgoing(self, message_id: str, *, manual_reason: str | None = None) -> None:
-        """Откладывает сверку на время индексации IMAP либо останавливает автоповтор."""
+        """Откладывает сверку на время индексации IMAP либо останавливает автоповтор.
+
+        :param message_id: Идентификатор сообщения.
+        :param manual_reason: Причина передачи оператору.
+        :raises StateConflict: Состояние отправки изменилось при проверке доставки.
+        """
         async with self.context.session.begin():
             changed = await self.context.session.scalar(
                 update(MailPendingOutgoing)
@@ -242,7 +271,16 @@ class MailOutgoingRepository:
         raw: bytes | None,
         recipients: tuple[str, ...] = (),
     ) -> None:
-        """Фиксирует отправку и прочтение, пропуская архивацию найденного в IMAP ответа."""
+        """Фиксирует отправку и прочтение, пропуская архивацию найденного в IMAP ответа.
+
+        :param message_id: Идентификатор сообщения.
+        :param uid: Номер письма в текущем поколении ящика.
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param outgoing_id: Идентификатор исходящего письма.
+        :param raw: Данные до разбора.
+        :param recipients: Адресаты письма.
+        :raises RuntimeError: Состояние отправки изменилось; требуется ручная проверка.
+        """
         async with self.context.session.begin():
             pending = await self.context.session.scalar(
                 select(MailPendingOutgoing)

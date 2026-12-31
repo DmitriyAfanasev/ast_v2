@@ -17,7 +17,10 @@ from app.quotes.links import resolve_link
 
 
 def wait_for_listing(page: Page) -> None:
-    """Ожидает до трёх минут, пока пользователь сам пройдёт проверку на странице."""
+    """Ожидает до трёх минут, пока пользователь сам пройдёт проверку на странице.
+
+    :param page: Страница для обработки.
+    """
     print(
         "Если Авито запросило проверку, пройдите её в открытом окне. Ожидаю до 3 минут.",
         flush=True,
@@ -26,7 +29,12 @@ def wait_for_listing(page: Page) -> None:
 
 
 async def verify(url: str) -> int:
-    """Открывает проверенную ссылку и подтверждает доступ только после разбора карточки."""
+    """Открывает проверенную ссылку и подтверждает доступ только после разбора карточки.
+
+    :param url: Адрес ресурса.
+    :returns: Код завершения проверки.
+    :raises InvalidListing: Нужна прямая ссылка на автомобиль Авито.
+    """
     try:
         platform, canonical = resolve_link(url)
         if platform != "avito":
@@ -50,7 +58,10 @@ async def verify(url: str) -> int:
 
 
 def main() -> int:
-    """Запускает разовую проверку профиля без создания заявки или расхода квоты."""
+    """Запускает разовую проверку профиля без создания заявки или расхода квоты.
+
+    :returns: Код завершения процесса.
+    """
     configure_logging("avito_verify")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="Прямая HTTPS-ссылка на автомобиль Авито")

@@ -11,17 +11,21 @@ from app.documents.offer import (
     proposal_photos,
     render_offer,
 )
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.models import OfferCandidate
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.model_routes import catalog_search_path
 from app.quotes.models import QuoteBranding
-from app.services.offer_selection import OfferCandidate, VatStatus
 from app.services.photo_review import ReviewedPhotos
 from PIL import Image
 from pypdf import PdfReader
 from support.pdf import sample_photo
 
-pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
+pytestmark = [
+    pytest.mark.usefixtures("offline_engine_catalog"),
+    pytest.mark.filterwarnings("error::DeprecationWarning:weasyprint.urls"),
+]
 
 
 def test_offer_renders_exact_manual_price_without_seller_vat():
@@ -118,9 +122,9 @@ def test_offer_has_key_vehicle_fields_on_one_page() -> None:
     )
     pages = PdfReader(BytesIO(pdf)).pages
     assert len(pages) == 1
-    cover = pages[0].extract_text()
+    cover = " ".join(pages[0].extract_text().split())
     assert "Premium M Sport" in cover and "внедорожник" in cover
-    assert "Привод Полный" in " ".join(cover.split())
+    assert "Привод Полный" in cover
     assert "Руль" not in cover and "левый" not in cover
     assert "Колёсная база" not in cover and "Клиренс" not in cover
 
@@ -185,7 +189,9 @@ def test_offer_uses_reported_or_photo_colors_and_omits_unknown_colors(listed, in
     )
     photos = ReviewedPhotos([sample_photo()], body_color=inferred[0], interior_color=inferred[1])
     pdf = render_offer(
-        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)), Decimal(120), photos
+        OfferCandidate(listing, VatStatus.UNKNOWN, Decimal(0)),
+        Decimal(120),
+        photos,
     )
     cover = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
     if expected[0]:

@@ -14,12 +14,14 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение этапа подготовки КП."""
     op.add_column("quotes", sa.Column("processing_stage", sa.Text(), nullable=True))
     for column in ("processing_started_at", "search_finished_at", "processing_finished_at"):
         op.add_column("quotes", sa.Column(column, sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
+    """Отменяет добавление этапа подготовки КП."""
     for column in (
         "processing_finished_at",
         "search_finished_at",

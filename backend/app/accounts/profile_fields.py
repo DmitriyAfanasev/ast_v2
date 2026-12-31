@@ -12,7 +12,12 @@ _MAX_NAME = re.compile(r"[a-z][a-z0-9_]{2,63}", re.IGNORECASE | re.ASCII)
 
 
 def normalize_name(value: str | None) -> str | None:
-    """Сохраняет буквы, составные имена и фамилии; цифры отклоняет."""
+    """Сохраняет буквы, составные имена и фамилии; цифры отклоняет.
+
+    :param value: Исходное значение для проверки.
+    :returns: Нормализованное имя, если есть, иначе None.
+    :raises InvalidInput: Допустимы буквы, пробелы, дефисы и апострофы.
+    """
     if not value:
         return None
     name = " ".join(unicodedata.normalize("NFC", value).split())
@@ -25,7 +30,12 @@ def normalize_name(value: str | None) -> str | None:
 
 
 def normalize_phone(value: str | None) -> str | None:
-    """Возвращает номер в виде +цифры; для российского номера добавляет код +7."""
+    """Возвращает номер в виде +цифры; для российского номера добавляет код +7.
+
+    :param value: Исходное значение для проверки.
+    :returns: Нормализованный телефон, если есть, иначе None.
+    :raises InvalidInput: Входные данные не прошли проверку.
+    """
     if not value:
         return None
     error = "Введите номер в формате +7 (999) 123-45-67 или с международным кодом"
@@ -47,7 +57,13 @@ def normalize_phone(value: str | None) -> str | None:
 
 
 def _normalize_username(value: str | None, pattern: Pattern[str]) -> str | None:
-    """Проверяет имя пользователя и добавляет @ при необходимости."""
+    """Проверяет имя пользователя и добавляет @ при необходимости.
+
+    :param value: Исходное значение для проверки.
+    :param pattern: Шаблон сопоставления.
+    :returns: Имя пользователя без оформления, если есть, иначе None.
+    :raises InvalidInput: Некорректное имя пользователя.
+    """
     if not value:
         return None
     name = value.removeprefix("@")
@@ -57,10 +73,18 @@ def _normalize_username(value: str | None, pattern: Pattern[str]) -> str | None:
 
 
 def normalize_telegram(value: str | None) -> str | None:
-    """Приводит имя пользователя Telegram к виду @username."""
+    """Приводит имя пользователя Telegram к виду @username.
+
+    :param value: Исходное значение для проверки.
+    :returns: Контакт Telegram, если есть, иначе None.
+    """
     return _normalize_username(value, _TELEGRAM_NAME)
 
 
 def normalize_max_contact(value: str | None) -> str | None:
-    """Приводит имя пользователя MAX к виду @username."""
+    """Приводит имя пользователя MAX к виду @username.
+
+    :param value: Исходное значение для проверки.
+    :returns: Контакт MAX, если есть, иначе None.
+    """
     return _normalize_username(value, _MAX_NAME)

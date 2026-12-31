@@ -7,12 +7,12 @@ import pytest
 from app.core.config import Settings
 from app.core.logging import JsonFormatter, log_context
 from app.domain.schemas import CarSearchFilters
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
 from app.offers.search.contracts import OfferPreparationError
 from app.providers.base import Provider as MarketplaceProvider
 from app.providers.base import ProviderAccessRestricted, ProviderFailure, ProviderUnavailable
 from app.services.marketplace_search import search_marketplaces
-from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_workflow import prepare_offer
 from support.offers import NO_MARKUP
 

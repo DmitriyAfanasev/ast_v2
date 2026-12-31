@@ -10,7 +10,11 @@ USED_CAR_MAX_MILEAGE_KM = 10_000
 
 
 def explicit_mileage_limit(text: str) -> int | None:
-    """Читает однозначный предел пробега в километрах из фрагмента одной машины."""
+    """Читает однозначный предел пробега в километрах из фрагмента одной машины.
+
+    :param text: Обрабатываемый текст.
+    :returns: Ограничение пробега в км, если есть, иначе None.
+    """
     amount = r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})?|\d{4,7})\s*(тыс(?:яч[аи]?)?|т)?\.?"
     limits = set()
     for pattern in (
@@ -24,7 +28,11 @@ def explicit_mileage_limit(text: str) -> int | None:
 
 
 def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
-    """Подставляет пробег по умолчанию с учётом требования нового автомобиля."""
+    """Подставляет пробег по умолчанию с учётом требования нового автомобиля.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     explicit = explicit_mileage_limit(filters.search_request)
     if explicit is not None:
         return filters.model_copy(update={"max_mileage_km": explicit})
@@ -44,7 +52,11 @@ def apply_mileage_default(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def mileage_limits(filters: CarSearchFilters) -> tuple[int, int]:
-    """Возвращает начальный и предельный пробег поиска в километрах."""
+    """Возвращает начальный и предельный пробег поиска в километрах.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Границы пробега в км.
+    """
     maximum = filters.max_mileage_km
     if filters.vehicle_condition == "used" or (
         filters.vehicle_condition is None

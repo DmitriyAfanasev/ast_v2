@@ -8,14 +8,22 @@ from app.domain.schemas import CarSearchFilters
 
 
 class SearchParameter(TypedDict):
-    """Параметр с читаемым названием и единицей измерения в значении."""
+    """Параметр с читаемым названием и единицей измерения в значении.
+
+    :ivar label: Подпись для отображения.
+    :ivar value: Исходное значение для проверки.
+    """
 
     label: str
     value: str
 
 
 class VehicleParameters(TypedDict):
-    """Условия одной позиции в исходном порядке автомобилей из письма."""
+    """Условия одной позиции в исходном порядке автомобилей из письма.
+
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar fields: Поля для обработки.
+    """
 
     vehicle: str
     fields: list[SearchParameter]
@@ -51,7 +59,11 @@ _LABELS = {
 
 
 def _localized(value: str | None) -> str:
-    """Переводит коды характеристик и сохраняет неизвестные варианты без догадок."""
+    """Переводит коды характеристик и сохраняет неизвестные варианты без догадок.
+
+    :param value: Исходное значение для проверки.
+    :returns: Локализованное значение.
+    """
     return re.sub(
         r"\b[a-z]+\b",
         lambda word: _LABELS.get(word[0].lower(), word[0]),
@@ -61,7 +73,12 @@ def _localized(value: str | None) -> str:
 
 
 def _years(start: int | None, end: int | None) -> str:
-    """Различает точный год выпуска и границы диапазона."""
+    """Различает точный год выпуска и границы диапазона.
+
+    :param start: Начальная граница.
+    :param end: Конечная граница.
+    :returns: Обозначение годов выпуска.
+    """
     if start and end:
         return str(start) if start == end else f"{start}–{end}"
     if start:
@@ -70,7 +87,11 @@ def _years(start: int | None, end: int | None) -> str:
 
 
 def extracted_parameters(filters: CarSearchFilters) -> VehicleParameters:
-    """Фиксирует разбор до подстановки пробега, года и каталога, без копии переписки."""
+    """Фиксирует разбор до подстановки пробега, года и каталога, без копии переписки.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Извлечённые параметры автомобиля.
+    """
     vehicle = " ".join(part for part in (filters.brand, filters.model) if part)
     mileage = filters.max_mileage_km
     nominal = filters.nominal_engine_volume_cm3
@@ -115,7 +136,11 @@ def extracted_parameters(filters: CarSearchFilters) -> VehicleParameters:
 
 
 def saved_searches(summary: str | None) -> list[VehicleParameters]:
-    """Читает условия и расширения из сводки, исключая результаты КП, ссылки и ошибки."""
+    """Читает условия и расширения из сводки, исключая результаты КП, ссылки и ошибки.
+
+    :param summary: Краткое описание результата.
+    :returns: Параметры сохранённых поисков.
+    """
     searches: list[VehicleParameters] = []
     current: VehicleParameters | None = None
     for line in (summary or "").splitlines():

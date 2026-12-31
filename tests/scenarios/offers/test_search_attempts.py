@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.contracts import PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_workflow import PreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from app.services.photo_review import ReviewedPhotos
 from support.offers import NO_MARKUP
 
@@ -75,7 +76,7 @@ async def test_offer_expands_to_russia_after_local_search(
             return cards[external_id]
 
     monkeypatch.setattr(
-        "app.services.offer_workflow._extract_filters",
+        "app.offers.scenarios.extract_requests.ExtractVehicleRequests.filters",
         AsyncMock(return_value=filters),
     )
     adapters.review = AsyncMock(return_value=ReviewedPhotos([b"cover"]))

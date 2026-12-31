@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 
+from app.catalog.model_identity import is_catalog_variant, resolve_catalog_model
 from app.domain.mercedes import e_class_search_indexes
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import trim_name
@@ -13,13 +14,16 @@ from app.providers.base import (
     ProviderUnavailable,
     matches,
 )
-from app.providers.model_identity import is_catalog_variant, resolve_catalog_model
 
 log = logging.getLogger(__name__)
 
 
 def engine_query(filters: CarSearchFilters) -> CarSearchFilters:
-    """Строит запрос по марке и мощности, сохраняя исходные критерии для проверки карточек."""
+    """Строит запрос по марке и мощности, сохраняя исходные критерии для проверки карточек.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     filters = resolve_catalog_model(filters)
     if filters.model_year is not None:
         return filters.with_catalog_engine(None)
@@ -45,7 +49,12 @@ async def search_with_engine(
     filters: CarSearchFilters,
     search: Callable[[CarSearchFilters], Awaitable[list[CarListing]]],
 ) -> list[CarListing]:
-    """Дополняет выдачу поиском по модели, если версия не видна среди найденных машин."""
+    """Дополняет выдачу поиском по модели, если версия не видна среди найденных машин.
+
+    :param filters: Условия поиска автомобиля.
+    :param search: Операция поиска объявлений.
+    :returns: Карточки объявлений в порядке выдачи.
+    """
     filters = resolve_catalog_model(filters)
     query = engine_query(filters)
     if query.catalog_engine is None:
@@ -91,7 +100,12 @@ async def search_e_class_variants(
     filters: CarSearchFilters,
     search: Callable[[CarSearchFilters], Awaitable[list[CarListing]]],
 ) -> list[CarListing]:
-    """Ищет каждый запрошенный индекс отдельно и объединяет карточки без дублей."""
+    """Ищет каждый запрошенный индекс отдельно и объединяет карточки без дублей.
+
+    :param filters: Условия поиска автомобиля.
+    :param search: Операция поиска объявлений.
+    :returns: Карточки объявлений в порядке выдачи.
+    """
     indexes = e_class_search_indexes(filters)
     if len(indexes) < 2:
         return await search(filters)

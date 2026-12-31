@@ -15,10 +15,14 @@ import pytest
 from app.core.config import Settings
 from app.domain.errors import InvalidListing
 from app.domain.markup import Markup
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.container import ApplicationProvider
 from app.llm.vehicle_request import EmailSearchRequest
 from app.mail.worker import MailProcessing, MailWorkerProvider
+from app.offers.contracts import PreparedOffer
+from app.offers.models import OfferCandidate
+from app.offers.progress import OfferStage, ProviderProgress
 from app.parsers.avito import build_search_url, is_search_destination
 from app.providers.avito import AvitoAccessRestricted, AvitoBrowser, AvitoProvider
 from app.providers.avito_check.results import CheckResult
@@ -26,9 +30,7 @@ from app.providers.avito_check.solver import AvitoCheck
 from app.providers.avito_filters import avito_form_fields
 from app.providers.base import ProviderRequestRejected, ProviderUnavailable
 from app.providers.registry import get_provider
-from app.services.offer_progress import OfferStage, ProviderProgress
-from app.services.offer_selection import OfferCandidate, VatStatus
-from app.services.offer_workflow import PreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from dishka import make_async_container
 from patchright.sync_api import Page, Route
 from scrapling import Selector

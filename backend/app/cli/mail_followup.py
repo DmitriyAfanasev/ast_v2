@@ -21,7 +21,15 @@ async def set_action(
     uid: int,
     action: str,
 ) -> None:
-    """Блокирует сопровождение, пауза сдвигает список звонков и не открывает заявку."""
+    """Блокирует сопровождение, пауза сдвигает список звонков и не открывает заявку.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :param uid: Номер письма в текущем поколении ящика.
+    :param action: Действие оператора.
+    :raises ValueError: Неизвестное действие сопровождения.
+    :raises StateConflict: Нет отправленного КП или состояние отправки не допускает действие.
+    """
     if action not in ACTIONS:
         raise ValueError("Неизвестное действие сопровождения")
     f, m = MailFeedback, MailMessage
@@ -54,7 +62,12 @@ async def set_action(
 
 
 async def main(validity: int, uid: int, action: str) -> None:
-    """Применяет действие к заявке настроенного ящика без обращения к SMTP."""
+    """Применяет действие к заявке настроенного ящика без обращения к SMTP.
+
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :param uid: Номер письма в текущем поколении ящика.
+    :param action: Действие оператора.
+    """
     container = make_async_container(ApplicationProvider())
     try:
         async with container() as scope:

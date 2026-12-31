@@ -10,15 +10,15 @@ from app.domain.catalog_engine import CatalogEngine, CatalogModelYear
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.engine_lookup import lookup_engine
 from app.offers.cards.rules import rejection_reasons
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.search.attempts import offer_search_attempts
+from app.offers.search.filters import marketplace_filters
+from app.offers.selection.ranking import score_listing
 from app.providers.auto_ru import search_query
 from app.providers.codex_search import _search_pages
 from app.providers.drom import append_search_filters
 from app.providers.search_variants import engine_query, search_with_engine
 from app.services import offer_workflow as workflow
-from app.services.marketplace_search import marketplace_filters
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_selection import score_listing
 
 BMW_REQUEST = (
     "Добрый день! Коллеги, ищу новую BMW 7 серии 740d xDrive. "
@@ -59,11 +59,8 @@ async def test_audi_model_year_and_nominal_displacement(
         drive="full",
     ).model_dump_json()
     monkeypatch.setattr(workflow, "offer_client", Mock(side_effect=[extraction, catalog]))
-    filters = await workflow._extract_filters(
-        "Клиент ищет AUDI Q7 2027 модельный год, новый 3,0 л. "
-        "Дизель или бензин, комплектация средняя и выше.",
-        Settings(),
-    )
+    filters = await workflow.request_extractor(Settings()).filters("Клиент ищет AUDI Q7 2027 модельный год, новый 3,0 л. "
+        "Дизель или бензин, комплектация средняя и выше.")
     assert filters.model_year == 2027 and filters.year_from is filters.year_to is None
     identity = json.loads(catalog.complete_structured.await_args.args[0][1]["content"])
     assert identity["model_year"] == 2027 and identity["nominal_engine_volume_cm3"] == 3000
@@ -169,7 +166,7 @@ async def test_email_resolves_catalog_once_before_marketplace_search(
     catalog.complete_structured.return_value = BMW_ENGINE.model_dump_json()
     clients = Mock(side_effect=[extraction, catalog])
     monkeypatch.setattr(workflow, "offer_client", clients)
-    filters = await workflow._extract_filters(BMW_REQUEST, Settings())
+    filters = await workflow.request_extractor(Settings()).filters(BMW_REQUEST)
     assert filters.vehicle_condition == "new" and filters.trim_level == "maximum"
     assert filters.color == "black" and filters.interior_colors == ["black"]
     assert (
@@ -274,10 +271,7 @@ async def test_listing_reference_keeps_mileage_and_volume(monkeypatch: pytest.Mo
         year_to=2024,
     )
     monkeypatch.setattr(workflow, "extract_request", AsyncMock(return_value=request))
-    filters = await workflow._extract_filters(
-        "Ищем такой вариант https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_1",
-        Settings(),
-    )
+    filters = await workflow.request_extractor(Settings()).filters("Ищем такой вариант https://www.avito.ru/moskva/avtomobili/bmw_x1_2.0_amt_2024_55_184_km_1")
     attempt = next(offer_search_attempts(filters))
     assert marketplace_filters(attempt).search_max_mileage_km == 55_184
     listing = CarListing(

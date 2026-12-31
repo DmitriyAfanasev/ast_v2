@@ -8,14 +8,14 @@ from app.domain.markup import Markup
 from app.domain.offer_calculation import exceeds_offer_limit
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.offers.cards.rules import excluded_location, rejection_reasons, verified_candidate
-from app.offers.models import OfferCandidate
-from app.offers.selection.eligibility import matches_required_evidence
-from app.offers.selection.pricing import final_price
-from app.services.offer_diagnostics import (
+from app.offers.diagnostics.report import (
     OfferDiagnostics,
     describe_filter_rejection,
     describe_interior_rejection,
 )
+from app.offers.models import OfferCandidate
+from app.offers.selection.eligibility import matches_required_evidence
+from app.offers.selection.pricing import final_price
 
 log = logging.getLogger("app.services.offer_cards")
 
@@ -53,7 +53,16 @@ def eligible_candidates(
     diagnostics: OfferDiagnostics,
     checked: Sequence[list[str]] | None = None,
 ) -> list[OfferCandidate]:
-    """Проверяет требования к машине, сохраняя запасные варианты сверх бюджета."""
+    """Проверяет требования к машине, сохраняя запасные варианты сверх бюджета.
+
+    :param details: Подробные сведения об объявлениях.
+    :param filters: Условия поиска автомобиля.
+    :param vat: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param checked: Проверенные варианты.
+    :returns: Кандидаты, прошедшие отбор.
+    """
     candidates = []
     rejected = dict.fromkeys(FILTER_CRITERIA, 0)
     if checked is None:

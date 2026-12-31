@@ -13,15 +13,16 @@ import httpx
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.schema_docs import keep_public_description
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import restyling_from_label
 from app.domain.trim import TrimRank, TrimScope, TrimTable, trim_key, trim_scope
 from app.domain.trim_equipment import TrimEquipment
-from app.llm.listing_analysis import StructuredClient
+from app.offers.ports import StructuredClient
+from app.offers.trim_review import CatalogDetails, TrimBenchmark, benchmark_identity
 from app.quotes.ports import Cache
 from app.services.reference_search import ReferenceSearch
 from app.services.result_cache import read_result, result_key, save_result
-from app.services.trim_review import CatalogDetails, TrimBenchmark, benchmark_identity
 
 _COUNTRIES = {
     "RU": "Россия",
@@ -38,23 +39,39 @@ log = logging.getLogger(__name__)
 _CATALOG_URL = re.compile(r"https://www\.drom\.ru/catalog/[\w-]+/[\w-]+/g_\d{4}_\d+/", re.ASCII)
 
 
-class CatalogPage(BaseModel):
-    """Связывает индекс версии во входной выборке с адресом страницы поколения."""
+class CatalogPage(BaseModel, json_schema_extra=keep_public_description):
+    """Связывает индекс версии во входной выборке с адресом страницы поколения.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar index: Индекс элемента с нуля.
+    :ivar url: Адрес ресурса.
+    """
 
     model_config = ConfigDict(extra="forbid")
     index: int
     url: str = Field(max_length=250)
 
 
-class CatalogSearch(BaseModel):
-    """Ограничивает результат поиска страницами поколений."""
+class CatalogSearch(BaseModel, json_schema_extra=keep_public_description):
+    """Ограничивает результат поиска страницами поколений.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar pages: Страницы выдачи.
+    """
 
     model_config = ConfigDict(extra="forbid")
     pages: list[CatalogPage] = Field(max_length=20)
 
 
-class WebTrimBenchmark(BaseModel):
-    """Описывает найденный ориентир, а не доказанную комплектацию экземпляра."""
+class WebTrimBenchmark(BaseModel, json_schema_extra=keep_public_description):
+    """Описывает найденный ориентир, а не доказанную комплектацию экземпляра.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar name: Имя для поиска или отображения.
+    :ivar context: Контекст выполнения операции.
+    :ivar features: Опции для печати в КП.
+    :ivar sources: Источники данных.
+    """
 
     model_config = ConfigDict(extra="forbid")
     name: str = Field(max_length=150)
@@ -64,7 +81,12 @@ class WebTrimBenchmark(BaseModel):
 
 
 def _matches_engine(group: str, scope: TrimScope) -> bool:
-    """Сверяет рабочий объём и тип силовой установки из заголовка группы."""
+    """Сверяет рабочий объём и тип силовой установки из заголовка группы.
+
+    :param group: Группа для обработки.
+    :param scope: Область поиска в каталоге комплектаций.
+    :returns: True, если совпадает двигатель.
+    """
     volume = re.search(r"\b(\d{1,2})(?:[.,](\d))?\s*л\b(?!\.?\s*с\b)", group)
     if not volume:
         return False
@@ -86,7 +108,13 @@ def parse_trim_table(
     *,
     top_links: dict[str, str] | None = None,
 ) -> TrimTable:
-    """Принимает только уровни из подходящих по рынку, поколению, периоду и мотору строк."""
+    """Принимает только уровни из подходящих по рынку, поколению, периоду и мотору строк.
+
+    :param html: Исходная разметка страницы.
+    :param scope: Область поиска в каталоге комплектаций.
+    :param top_links: Ссылки лучших кандидатов.
+    :returns: Таблица комплектаций из разметки.
+    """
     soup = BeautifulSoup(html, "html.parser")
     heading = soup.h1.get_text(" ", strip=True) if soup.h1 else ""
     if (
@@ -131,7 +159,13 @@ def parse_trim_table(
 
 
 def parse_equipment(html: str, scope: TrimScope, name: str) -> TrimEquipment | None:
-    """Читает только штатные опции соответствующей версии, пропуская платные пакеты."""
+    """Читает только штатные опции соответствующей версии, пропуская платные пакеты.
+
+    :param html: Исходная разметка страницы.
+    :param scope: Область поиска в каталоге комплектаций.
+    :param name: Имя для поиска или отображения.
+    :returns: Состав комплектации, если есть, иначе None.
+    """
     soup = BeautifulSoup(html, "html.parser")
     heading = soup.h1.get_text(" ", strip=True) if soup.h1 else ""
     expected = f"{scope.brand} {scope.model} {name}"
@@ -149,7 +183,12 @@ def parse_equipment(html: str, scope: TrimScope, name: str) -> TrimEquipment | N
 
 
 async def _load_page(client: httpx.AsyncClient, url: str) -> str:
-    """Читает до 3 МБ HTML каталога без перехода по перенаправлениям."""
+    """Читает до 3 МБ HTML каталога без перехода по перенаправлениям.
+
+    :param client: Асинхронный клиент HTTP.
+    :param url: Адрес ресурса.
+    :returns: Разметка страницы.
+    """
     try:
         async with asyncio.timeout(12), client.stream("GET", url) as response:
             response.raise_for_status()
@@ -168,7 +207,14 @@ async def _load_page(client: httpx.AsyncClient, url: str) -> str:
 
 @dataclass(frozen=True)
 class DromTrimCatalog:
-    """Использует модель только для поиска ссылок, уровень читает из самого каталога."""
+    """Использует модель только для поиска ссылок, уровень читает из самого каталога.
+
+    :ivar client: Клиент структурированных запросов к модели.
+    :ivar cache: Кэш повторно используемых результатов.
+    :ivar browser: Браузер текущего процесса.
+    :ivar interpretation_client: Клиент интерпретации запроса.
+    :ivar generation_pages: Страницы поколений.
+    """
 
     client: StructuredClient
     cache: Cache | None = None
@@ -178,11 +224,19 @@ class DromTrimCatalog:
     generation_pages: dict[TrimScope, tuple[str, str]] | None = None
 
     def for_request(self) -> "DromTrimCatalog":
-        """Даёт одному подбору отдельный кэш доступных страниц поколений."""
+        """Даёт одному подбору отдельный кэш доступных страниц поколений.
+
+        :returns: Каталог Дрома для запроса.
+        """
         return replace(self, generation_pages={})
 
     async def _reference(self, listing: CarListing, prompt: str) -> WebTrimBenchmark | None:
-        """Читает браузерную справку локальным разбором без автономного веб-поиска модели."""
+        """Читает браузерную справку локальным разбором без автономного веб-поиска модели.
+
+        :param listing: Карточка объявления.
+        :param prompt: Инструкция для модели.
+        :returns: Эталон комплектации из поиска, если есть, иначе None.
+        """
         if self.browser is None:
             raw = await self.client.complete_structured(
                 [{"role": "user", "content": prompt}], WebTrimBenchmark.model_json_schema(),
@@ -240,7 +294,11 @@ class DromTrimCatalog:
         })
 
     async def benchmark(self, listing: CarListing) -> TrimBenchmark | None:
-        """Ищет веб-ориентир богатого оснащения при недоступности строгого каталога."""
+        """Ищет веб-ориентир богатого оснащения при недоступности строгого каталога.
+
+        :param listing: Карточка объявления.
+        :returns: Эталон комплектации, если есть, иначе None.
+        """
         started = monotonic()
         log.info(
             "Поиск ориентира комплектации начат source=%s id=%s",
@@ -302,7 +360,11 @@ class DromTrimCatalog:
         return TrimBenchmark(TrimEquipment(result.name, features), result.context, sources)
 
     async def request_benchmark(self, filters: CarSearchFilters) -> TrimBenchmark | None:
-        """Ищет предварительный ориентир по заявке до поиска объявлений."""
+        """Ищет предварительный ориентир по заявке до поиска объявлений.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Эталон комплектации, если есть, иначе None.
+        """
         if not filters.brand or not filters.model or self.browser is None:
             return None
         listing = CarListing(
@@ -321,7 +383,11 @@ class DromTrimCatalog:
         return await self.benchmark(listing)
 
     async def _pages(self, scopes: list[TrimScope]) -> dict[TrimScope, tuple[str, str]]:
-        """Ищет каталог для каждой версии без отправки текста письма или описаний продавца."""
+        """Ищет каталог для каждой версии без отправки текста письма или описаний продавца.
+
+        :param scopes: Области поиска в каталоге.
+        :returns: Данные страниц по областям каталога.
+        """
         saved = self.generation_pages if self.generation_pages is not None else {}
         missing = [scope for scope in scopes if scope not in saved]
         if missing:
@@ -329,7 +395,11 @@ class DromTrimCatalog:
         return {scope: saved[scope] for scope in scopes if scope in saved}
 
     async def _find_pages(self, scopes: list[TrimScope]) -> dict[TrimScope, tuple[str, str]]:
-        """Принимает только однозначные ссылки с загруженным содержимым."""
+        """Принимает только однозначные ссылки с загруженным содержимым.
+
+        :param scopes: Области поиска в каталоге.
+        :returns: Данные страниц по областям каталога.
+        """
         prompt = (
             "Найди через веб-поиск в каталоге Дром страницы поколений для этих автомобилей. "
             "Верни для каждого индекса от 0 не более одной ссылки вида "
@@ -356,7 +426,12 @@ class DromTrimCatalog:
         return {scope: (url, html[url]) for scope, url in chosen.items() if html[url]}
 
     async def details(self, named: list[TrimScope], unnamed: list[TrimScope]) -> CatalogDetails:
-        """Получает единый каталог и разбирает пересекающиеся запросы за один проход."""
+        """Получает единый каталог и разбирает пересекающиеся запросы за один проход.
+
+        :param named: Версии с известной комплектацией.
+        :param unnamed: Версии без названия комплектации.
+        :returns: Характеристики по каталогу.
+        """
         pages = await self._pages(list(dict.fromkeys([*named, *unnamed])))
         tables: dict[TrimScope, TrimTable] = {}
         requests: list[tuple[TrimScope, str, str]] = []
@@ -388,16 +463,28 @@ class DromTrimCatalog:
         return CatalogDetails(tables, options)
 
     async def lookup(self, scopes: list[TrimScope]) -> dict[TrimScope, TrimTable]:
-        """Читает ранги для карточек с названной комплектацией."""
+        """Читает ранги для карточек с названной комплектацией.
+
+        :param scopes: Области поиска в каталоге.
+        :returns: Таблицы комплектаций по областям поиска.
+        """
         return (await self.details(scopes, [])).tables
 
     async def equipment(self, scopes: list[TrimScope]) -> dict[TrimScope, list[TrimEquipment]]:
-        """Читает только верхние версии из того же каталога модели."""
+        """Читает только верхние версии из того же каталога модели.
+
+        :param scopes: Области поиска в каталоге.
+        :returns: Оснащение комплектаций по областям поиска.
+        """
         return (await self.details([], scopes)).options
 
 
 async def _download_pages(urls: list[str]) -> dict[str, str]:
-    """Читает уникальные страницы с ограничением в три одновременных соединения."""
+    """Читает уникальные страницы с ограничением в три одновременных соединения.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :returns: Содержимое страниц по адресам.
+    """
     if not urls:
         return {}
     unique = list(dict.fromkeys(urls))
@@ -407,7 +494,11 @@ async def _download_pages(urls: list[str]) -> dict[str, str]:
         slots = asyncio.Semaphore(3)
 
         async def fetch(url: str) -> str:
-            """Запускает таймер отдельного запроса после получения свободного слота."""
+            """Запускает таймер отдельного запроса после получения свободного слота.
+
+            :param url: Адрес ресурса.
+            :returns: Содержимое ответа.
+            """
             async with slots:
                 return await _load_page(http, url)
 

@@ -16,14 +16,24 @@ type ReviewImages = Callable[[list[dict[str, str]], list[bytes]], Awaitable[str]
 
 
 class SampleViews(BaseModel):
-    """Индексы исходных снимков для проверки требований без ретуши."""
+    """Индексы исходных снимков для проверки требований без ретуши.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar exterior: Вид автомобиля снаружи.
+    :ivar seats: Данные об обивке сидений.
+    """
 
     model_config = ConfigDict(strict=True, extra="forbid")
     exterior: list[int] = Field(max_length=3)
     seats: list[int] = Field(max_length=2)
 
     def indexes(self, count: int) -> list[int]:
-        """Исключает повторное использование кадра и ссылки за пределы галереи."""
+        """Исключает повторное использование кадра и ссылки за пределы галереи.
+
+        :param count: Число элементов.
+        :returns: Позиции выбранных элементов.
+        :raises ValueError: Некорректные индексы снимков.
+        """
         selected = self.exterior + self.seats
         if len(set(selected)) != len(selected) or any(i < 0 or i >= count for i in selected):
             raise ValueError("Некорректные индексы снимков")
@@ -31,7 +41,11 @@ class SampleViews(BaseModel):
 
 
 def _overview(images: list[bytes]) -> bytes:
-    """Нумерует миниатюры только для выбора ракурсов, сохраняя исходные фото."""
+    """Нумерует миниатюры только для выбора ракурсов, сохраняя исходные фото.
+
+    :param images: Снимки в порядке обработки.
+    :returns: Содержимое обработанного изображения.
+    """
     sheet = Image.new("RGB", (5 * 256, ((len(images) + 4) // 5) * 196), "black")
     draw = ImageDraw.Draw(sheet)
     for i, data in enumerate(images):
@@ -50,7 +64,13 @@ async def sample_indexes(
     run: ReviewImages,
     cache: AnalysisCache | None,
 ) -> list[int] | None:
-    """Выбирает до пяти оригиналов по одному обзору, при сбое оставляет обычный разбор."""
+    """Выбирает до пяти оригиналов по одному обзору, при сбое оставляет обычный разбор.
+
+    :param images: Снимки в порядке обработки.
+    :param run: Запуск операции.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Индексы выборки, если есть, иначе None.
+    """
     if len(images) <= 5:
         return list(range(len(images)))
     prompt = (

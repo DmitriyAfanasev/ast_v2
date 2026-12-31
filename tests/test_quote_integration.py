@@ -51,7 +51,7 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             await report_stage(QuoteStage.PREPARING_PHOTOS)
             return PreparedQuote(b"%PDF-integration", VehicleInfo("Toyota", "Camry", 2021))
 
-    monkeypatch.setattr(worker, "DirectListingProcessor", lambda **kwargs: Processor())
+    monkeypatch.setattr(worker, "build_direct_quote", lambda **kwargs: Processor())
     pool = await asyncpg.create_pool(DB)
     engine = create_async_engine(DB.replace("postgresql://", "postgresql+asyncpg://", 1))
     session = AsyncSession(engine, expire_on_commit=False)
@@ -162,6 +162,15 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
             (quote.url, price, True), (second.url, None, False), (third.url, None, False),
         ]
         assert (await redis.xpending("test:queue:quotes", "ast-quote-workers"))["pending"] == 0
+
+        # Остановка второго приложения не должна отключить обработчик первого.
+        other = worker.create_app()
+        async with other.lifespan_context():
+            pass
+        fourth = await repo.create("https://auto.drom.ru/toyota/camry/12345681.html", "drom")
+        async with asyncio.timeout(6):
+            while (await repo.get(fourth.id)).status != Status.READY:
+                await asyncio.sleep(0.05)
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -186,7 +195,10 @@ async def test_quote_progress_and_timing_follow_current_attempt():
             )
             started = await repo.begin(quote.id, 1)
             assert started.processing_stage == QuoteStage.LOADING_LISTING
-            await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS)
+            await repo.set_stage(
+                quote.id, 1, QuoteStage.ANALYZING_LISTING, VehicleInfo("Toyota", "Camry", 2021),
+            )
+            await repo.set_stage(quote.id, 1, QuoteStage.PREPARING_PHOTOS, photo_seconds=12)
             found = await repo.get(quote.id)
             assert found.processing_started_at == started.processing_started_at
             assert started.processing_started_at <= found.search_finished_at
@@ -195,11 +207,16 @@ async def test_quote_progress_and_timing_follow_current_attempt():
             await repo.fail(quote.id, 1, "Ошибка PDF", retry=False)
             failed = await repo.get(quote.id)
             assert failed.search_finished_at == found.search_finished_at
+            assert failed.photo_seconds == 12
+            assert (failed.vehicle_make, failed.vehicle_model, failed.vehicle_year) == (
+                "Toyota", "Camry", 2021,
+            )
             assert failed.search_finished_at <= failed.processing_finished_at
 
             queued = await repo.retry(quote.id)
             assert queued.include_company_details
             assert queued.attempt == 2
+            assert queued.photo_seconds is None
             assert queued.processing_stage is None
             assert queued.processing_started_at is None
             assert queued.search_finished_at is None

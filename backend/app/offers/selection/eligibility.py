@@ -16,7 +16,12 @@ from app.offers.selection.specifications import specification_rejections
 
 
 def matches_required_evidence(listing: CarListing, filters: CarSearchFilters) -> str | None:
-    """Проверяет ограничения по цвету салона по данным объявления до проверки фотографий."""
+    """Проверяет ограничения по цвету салона по данным объявления до проверки фотографий.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: Причина отклонения или None, если противоречий нет.
+    """
     if filters.excluded_interior_colors:
         attributes = listing.extra.get("attributes")
         stated_colors = re.findall(
@@ -52,7 +57,12 @@ def matches_required_evidence(listing: CarListing, filters: CarSearchFilters) ->
 
 
 def listing_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
-    """Выдаёт нарушенные критерии, позволяя остановиться при первом отказе."""
+    """Выдаёт нарушенные критерии, позволяя остановиться при первом отказе.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :yields: Причины отклонения объявления.
+    """
     if listing.demonstration or listing.currency != "RUB" or listing.price <= 0:
         if listing.demonstration:
             yield "demonstration=True"

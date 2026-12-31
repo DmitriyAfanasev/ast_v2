@@ -57,7 +57,12 @@ _VAT_AMOUNT = re.compile(
 
 
 def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[VatStatus, str]:
-    """Распознаёт только прямые и не оговорённые утверждения о цене в объявлении."""
+    """Распознаёт только прямые и не оговорённые утверждения о цене в объявлении.
+
+    :param source: Источник данных.
+    :param has_sale_badge: Есть ли отметка о продаже.
+    :returns: Статус НДС и фрагмент цены.
+    """
     text = source.translate(_VAT_LETTERS)
     found: list[tuple[VatStatus, re.Match[str]]] = []
     patterns = [
@@ -91,7 +96,12 @@ def explicit_price_vat(source: str, *, has_sale_badge: bool = False) -> tuple[Va
 
 
 def _conflicting_terms(text: str, status: VatStatus) -> bool:
-    """Выявляет доплаты и противоречия за пределами цитаты о цене."""
+    """Выявляет доплаты и противоречия за пределами цитаты о цене.
+
+    :param text: Обрабатываемый текст.
+    :param status: Состояние обработки.
+    :returns: True, если обнаружены противоречивые признаки.
+    """
     if re.search(
         r"\+\s*(?:\d|ндс)|\bплюс\s+(?:\d|ндс)|ндс\s+сверху|"
         r"доплат\w*[^.!?\n]{0,20}ндс|ндс[^.!?\n]{0,20}доплат",
@@ -120,7 +130,11 @@ def _conflicting_terms(text: str, status: VatStatus) -> bool:
 
 
 def listing_vat(listing: CarListing) -> VatStatus:
-    """Подтверждает НДС только по явной формулировке о цене этого автомобиля."""
+    """Подтверждает НДС только по явной формулировке о цене этого автомобиля.
+
+    :param listing: Карточка объявления.
+    :returns: Статус НДС по найденным свидетельствам.
+    """
     text = f"{listing.title}\n{listing.description_original}"
     normalized = text.translate(_VAT_LETTERS)
     for match in _VAT_AMOUNT.finditer(normalized):

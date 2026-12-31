@@ -5,14 +5,18 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from pydantic import JsonValue, ValidationError
 from scrapling import Selector
 
+from app.domain.city import parse_city
 from app.domain.errors import InvalidListing
 from app.domain.generation_catalog import model_generations
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
+from app.domain.listing_urls import AVITO_BASE as BASE_URL
+from app.domain.listing_urls import AVITO_PATH as _PATH
+from app.domain.listing_urls import avito_url as validate_listing_url
 from app.domain.location import AVITO_ADDRESS_FIELD
 from app.domain.publication import parse_publication_date
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -20,7 +24,6 @@ from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.taxonomy import normalize_brand, split_brand_model
 from app.domain.urls import validate_public_url
 from app.parsers.base import avito_description_equipment, extract_vehicle_facts, mask_contacts
-from app.parsers.location import parse_city
 from app.parsers.normalization import parse_price
 from app.parsers.seller import record_seller_type
 from app.providers.avito_catalog import (
@@ -30,7 +33,6 @@ from app.providers.avito_catalog import (
     is_avito_catalog_path,
 )
 
-BASE_URL = "https://www.avito.ru"
 MAX_PHOTOS = 30
 SEARCH_ITEM_LINK = 'a[data-marker="item-title"][href], a[itemprop="url"][href]'
 SEARCH_EMPTY = '[data-marker="search-results/empty"], [data-marker="catalog-serp/empty"]'
@@ -61,11 +63,6 @@ VIDEO_SELECTOR = (
     '[aria-label*="видео"], [aria-label*="Видео"], [title="Видео"], [alt="Видео"], '
     '[class^="video-"], [class*=" video-"], [class*="videoPreview"], [class*="videoPlayer"]'
 )
-LISTING_HOSTS = frozenset({"www.avito.ru", "avito.ru", "m.avito.ru"})
-_PATH = re.compile(
-    r"/[a-z0-9_-]+/avtomobili/[a-z0-9_-]+(?:\.[a-z0-9_-]+)*_[0-9]{6,12}",
-    re.I | re.ASCII,
-)
 
 
 def build_search_url(
@@ -75,7 +72,15 @@ def build_search_url(
     page: int = 1,
     prefer_catalog: bool = False,
 ) -> str:
-    """Строит адрес выдачи, сохраняя текст запроса при отсутствии точной ссылки каталога."""
+    """Строит адрес выдачи, сохраняя текст запроса при отсутствии точной ссылки каталога.
+
+    :param filters: Условия поиска автомобиля.
+    :param city_slug: Город в формате адреса площадки.
+    :param page: Номер страницы.
+    :param prefer_catalog: Отдавать ли приоритет каталогу.
+    :returns: Ссылка на выдачу с фильтрами.
+    :raises InvalidListing: Некорректный регион Авито.
+    """
     region = city_slug or "rossiya"
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", region):
         raise InvalidListing("Некорректный регион Авито")
@@ -95,7 +100,11 @@ def build_search_url(
 
 
 def _catalog_key(value: str) -> str:
-    """Сопоставляет название с сегментами каталога, не включая служебный код ссылки."""
+    """Сопоставляет название с сегментами каталога, не включая служебный код ссылки.
+
+    :param value: Исходное значение для проверки.
+    :returns: Ключ записи каталога.
+    """
     path = avito_catalog_path(value)
     if path:
         value = path.partition("-ASg")[0]
@@ -103,7 +112,12 @@ def _catalog_key(value: str) -> str:
 
 
 def _catalog_body_code(query: str, catalog: str) -> str | None:
-    """Возвращает код кузова, если из адреса каталога исчез только он."""
+    """Возвращает код кузова, если из адреса каталога исчез только он.
+
+    :param query: Параметры запроса.
+    :param catalog: Справочник для проверки данных.
+    :returns: Код кузова по каталогу, если есть, иначе None.
+    """
     identity, _, code = query.rpartition(" ")
     if not identity or _catalog_key(identity) != catalog:
         return None
@@ -119,7 +133,12 @@ def _catalog_body_code(query: str, catalog: str) -> str | None:
 
 
 def _matches_generation_filter(page: Selector, code: str) -> bool:
-    """Проверяет все выбранные версии поколения, включая отдельный пункт рестайлинга."""
+    """Проверяет все выбранные версии поколения, включая отдельный пункт рестайлинга.
+
+    :param page: Страница для обработки.
+    :param code: Код для сопоставления.
+    :returns: True, если поколение проходит фильтр.
+    """
     values = page.css(f"{GENERATION_INPUT}::attr(value)").getall()
     return bool(values) and all(
         code in label.strip().upper().split(" ", 1)[0].split("/")
@@ -129,7 +148,12 @@ def _matches_generation_filter(page: Selector, code: str) -> bool:
 
 
 def _filtered_catalog_path(path: str, page: Selector) -> str:
-    """Восстанавливает модель, если после выбора условий Авито вынесло их в путь вместо неё."""
+    """Восстанавливает модель, если после выбора условий Авито вынесло их в путь вместо неё.
+
+    :param path: Путь к ресурсу.
+    :param page: Страница для обработки.
+    :returns: Путь к отфильтрованному каталогу.
+    """
     location, separator, suffix = path.partition("/avtomobili/")
     parts, service, code = suffix.partition("-ASg")
     if not separator or not service or not re.fullmatch(r"[a-zA-Z0-9_~-]+", code):
@@ -161,7 +185,15 @@ def is_search_destination(
     page: Selector | None = None,
     filtered: bool = False,
 ) -> bool:
-    """Сверяет выдачу с запросом. При навигации позволяет отложить проверку фильтра до загрузки."""
+    """Сверяет выдачу с запросом. При навигации позволяет отложить проверку фильтра до загрузки.
+
+    :param requested: Требование из заявки.
+    :param actual: Фактически обнаруженное значение.
+    :param navigation: Параметры перехода по страницам.
+    :param page: Страница для обработки.
+    :param filtered: Результаты после отбора.
+    :returns: True, если адрес ведёт к выдаче.
+    """
     origin = urlsplit(requested)
     try:
         target = urlsplit(validate_public_url(actual, {"www.avito.ru"}))
@@ -239,20 +271,13 @@ def is_search_destination(
     )
 
 
-def validate_listing_url(value: str) -> str:
-    """Возвращает каноническую ссылку на автомобиль Avito или отклоняет её."""
-    absolute = urljoin(BASE_URL, value) if value.startswith("/") else value
-    parts = urlsplit(validate_public_url(absolute))
-    if parts.hostname not in LISTING_HOSTS:
-        raise InvalidListing("Нужна ссылка на автомобиль Avito")
-    path = parts.path.removesuffix("/")
-    if not _PATH.fullmatch(path):
-        raise InvalidListing("Некорректная ссылка на автомобиль Avito")
-    return urlunsplit(("https", "www.avito.ru", path, "", ""))
-
-
 def _value(page: Selector, selector: str) -> str:
-    """Читает значение микроразметки или видимый текст одного поля."""
+    """Читает значение микроразметки или видимый текст одного поля.
+
+    :param page: Страница для обработки.
+    :param selector: Селектор элемента страницы.
+    :returns: Текст поля.
+    """
     tag = page.css(selector).first
     if tag is None:
         return ""
@@ -261,14 +286,23 @@ def _value(page: Selector, selector: str) -> str:
 
 @dataclass(frozen=True)
 class AvitoSearchPage:
-    """Содержит объявления одной страницы и признак доступности следующей."""
+    """Содержит объявления одной страницы и признак доступности следующей.
+
+    :ivar listings: Карточки объявлений для обработки.
+    :ivar has_next: Есть ли следующая страница.
+    """
 
     listings: list[CarListing]
     has_next: bool
 
 
 def _search_item(item: Selector) -> CarListing:
-    """Извлекает данные одного результата без подстановки параметров заявки."""
+    """Извлекает данные одного результата без подстановки параметров заявки.
+
+    :param item: Элемент текущей выборки.
+    :returns: Карточка автомобиля с данными источника.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     link = item.css(SEARCH_ITEM_LINK).first
     if link is None:
         raise InvalidListing("У объявления Авито нет ссылки")
@@ -309,7 +343,12 @@ def _search_item(item: Selector) -> CarListing:
 
 
 def parse_avito_search(page: Selector) -> AvitoSearchPage:
-    """Отличает подтверждённую пустую выдачу от неизвестной или повреждённой разметки."""
+    """Отличает подтверждённую пустую выдачу от неизвестной или повреждённой разметки.
+
+    :param page: Страница для обработки.
+    :returns: Страница выдачи Авито.
+    :raises InvalidListing: Не удалось разобрать выдачу Авито.
+    """
     empty = _value(page, SEARCH_EMPTY)
     headings = " ".join(page.css("h1::text, h2::text, h3::text").getall())
     if empty or SEARCH_EMPTY_TEXT.search(headings):
@@ -336,7 +375,11 @@ def parse_avito_search(page: Selector) -> AvitoSearchPage:
 
 
 def _attributes(page: Selector) -> dict[str, str]:
-    """Собирает подписанные характеристики автомобиля из блока параметров."""
+    """Собирает подписанные характеристики автомобиля из блока параметров.
+
+    :param page: Страница для обработки.
+    :returns: Значения полей по именам.
+    """
     attributes = {}
     for row in page.css('[data-marker="item-view/item-params"] li'):
         text = " ".join(row.get_all_text(" ", strip=True).split())
@@ -351,7 +394,13 @@ def _attributes(page: Selector) -> dict[str, str]:
 
 
 def _product(page: Selector, item_id: str) -> dict[str, JsonValue]:
-    """Ищет основную карточку JSON-LD, исключая вложенные подборки других машин."""
+    """Ищет основную карточку JSON-LD, исключая вложенные подборки других машин.
+
+    :param page: Страница для обработки.
+    :param item_id: Идентификатор позиции.
+    :returns: Поля записи в формате JSON.
+    :raises InvalidListing: Авито вернуло другое объявление.
+    """
     candidates = []
     mismatched = False
     for raw in page.css('script[type="application/ld+json"]::text').getall():
@@ -381,14 +430,25 @@ def _product(page: Selector, item_id: str) -> dict[str, JsonValue]:
 
 
 def _name(value: JsonValue) -> str:
-    """Извлекает строковое имя марки или модели из JSON-LD."""
+    """Извлекает строковое имя марки или модели из JSON-LD.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название для сопоставления.
+    """
     if isinstance(value, dict):
         value = value.get("name")
     return value.strip() if isinstance(value, str) else ""
 
 
 def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) -> tuple[str, str]:
-    """Отделяет название автомобиля от объёма двигателя, коробки, года и пробега."""
+    """Отделяет название автомобиля от объёма двигателя, коробки, года и пробега.
+
+    :param attrs: Атрибуты карточки.
+    :param product: Данные товара.
+    :param title: Заголовок для отображения.
+    :returns: Признаки идентификации автомобиля.
+    :raises InvalidListing: Авито не вернуло марку или модель.
+    """
     brand = attrs.get("Марка") or _name(product.get("brand"))
     model = attrs.get("Модель") or _name(product.get("model"))
     label = re.split(
@@ -418,7 +478,12 @@ def _identity(attrs: dict[str, str], product: dict[str, JsonValue], title: str) 
 
 
 def _price(page: Selector, offer: dict[str, JsonValue]) -> tuple[Decimal, str]:
-    """Читает цену карточки без ежемесячных платежей. Ноль оставляет ручной расчёт."""
+    """Читает цену карточки без ежемесячных платежей. Ноль оставляет ручной расчёт.
+
+    :param page: Страница для обработки.
+    :param offer: Подготовленное коммерческое предложение.
+    :returns: Цена и валюта.
+    """
     container = _value(page, '[data-marker="item-view/item-price-container"]')
     full_price = re.search(r"Цена без скидки\s*:?\s*(\d[\d ]*)\s*₽", container, re.I)
     if full_price:
@@ -446,7 +511,11 @@ def _price(page: Selector, offer: dict[str, JsonValue]) -> tuple[Decimal, str]:
 
 
 def _listing_address(page: Selector) -> str:
-    """Читает строку расположения машины отдельно от метро, доставки и подписей фото."""
+    """Читает строку расположения машины отдельно от метро, доставки и подписей фото.
+
+    :param page: Страница для обработки.
+    :returns: Адрес объявления.
+    """
     address = page.xpath(
         '//*[@id="item-view-address"]//h2/following-sibling::*[1]//text()[normalize-space()]',
     ).get()
@@ -454,7 +523,11 @@ def _listing_address(page: Selector) -> str:
 
 
 def _image_url(raw: str) -> str | None:
-    """Приводит адрес кадра или обложки видео к единому виду для сравнения."""
+    """Приводит адрес кадра или обложки видео к единому виду для сравнения.
+
+    :param raw: Данные до разбора.
+    :returns: Адрес снимка, если есть, иначе None.
+    """
     try:
         url = validate_public_url("https:" + raw if raw.startswith("//") else raw)
     except InvalidListing:
@@ -465,14 +538,23 @@ def _image_url(raw: str) -> str | None:
 
 
 def _thumbnail_urls(video: dict[str, JsonValue]) -> set[str]:
-    """Читает один или несколько адресов обложки из объекта видео JSON-LD."""
+    """Читает один или несколько адресов обложки из объекта видео JSON-LD.
+
+    :param video: Сведения о видео.
+    :returns: Адреса миниатюр.
+    """
     thumbnail = video.get("thumbnailUrl")
     values = thumbnail if isinstance(thumbnail, list) else [thumbnail]
     return {value for value in values if isinstance(value, str)}
 
 
 def _video_posters(page: Selector, video: JsonValue) -> set[str]:
-    """Собирает обложки из разметки плеера и JSON-LD, включая списки миниатюр."""
+    """Собирает обложки из разметки плеера и JSON-LD, включая списки миниатюр.
+
+    :param page: Страница для обработки.
+    :param video: Сведения о видео.
+    :returns: Ссылки на заставки видео.
+    """
     posters: set[str] = set()
     for marker in page.css(VIDEO_SELECTOR):
         for tag in [marker, *marker.css("img, video[poster]")]:
@@ -491,7 +573,14 @@ def _photos(
     gallery_urls: Sequence[str],
     video_urls: Sequence[str],
 ) -> list[str]:
-    """Выбирает до 30 уникальных HTTPS-фотографий с серверов изображений Авито."""
+    """Выбирает до 30 уникальных HTTPS-фотографий с серверов изображений Авито.
+
+    :param page: Страница для обработки.
+    :param product: Данные товара.
+    :param gallery_urls: Ссылки на фотографии галереи.
+    :param video_urls: Ссылки на видеозаписи.
+    :returns: Ссылки на фотографии.
+    """
     urls = list(gallery_urls)
     posters = _video_posters(page, product.get("video"))
     posters.update(video_urls)
@@ -530,7 +619,13 @@ def _vehicle_facts(
     title: str,
     product: dict[str, JsonValue],
 ) -> dict[str, int | str]:
-    """Уточняет год и пробег, отличая пробег электромобиля от запаса хода."""
+    """Уточняет год и пробег, отличая пробег электромобиля от запаса хода.
+
+    :param attrs: Атрибуты карточки.
+    :param title: Заголовок для отображения.
+    :param product: Данные товара.
+    :returns: Характеристики автомобиля по названиям.
+    """
     facts = extract_vehicle_facts("\n".join(f"{key} {value}" for key, value in attrs.items()))
     # В характеристиках электромобиля километры также указывают запас хода.
     facts.pop("mileage_km", None)
@@ -558,7 +653,13 @@ def _seller_and_stock(
     offer: dict[str, JsonValue],
     attrs: dict[str, str],
 ) -> dict[str, JsonValue]:
-    """Дополняет характеристики сведениями о продавце и доступности машины."""
+    """Дополняет характеристики сведениями о продавце и доступности машины.
+
+    :param page: Страница для обработки.
+    :param offer: Подготовленное коммерческое предложение.
+    :param attrs: Атрибуты карточки.
+    :returns: Поля записи в формате JSON.
+    """
     extra: dict[str, JsonValue] = {"attributes": dict(attrs)}
     record_seller_type(extra, offer.get("seller"), _value(page, '[data-marker="seller-info/type"]'))
     record_seller_type(extra, label=_value(page, '[data-marker="seller-info/badge"]'))
@@ -577,7 +678,13 @@ def _seller_and_stock(
 
 
 def _listing_city(page: Selector, title: str, extra: dict[str, JsonValue]) -> str | None:
-    """Сохраняет адрес и состояние из подписи, возвращает город объявления."""
+    """Сохраняет адрес и состояние из подписи, возвращает город объявления.
+
+    :param page: Страница для обработки.
+    :param title: Заголовок для отображения.
+    :param extra: Дополнительные данные площадки.
+    :returns: Город объявления, если есть, иначе None.
+    """
     caption = page.css('[data-marker="item-view/main-gallery"] img::attr(alt)').get() or ""
     caption = " ".join(caption.split())
     address = _listing_address(page)
@@ -605,7 +712,16 @@ def parse_avito_listing(
     equipment_options: Sequence[str] = (),
     video_urls: Sequence[str] = (),
 ) -> CarListing:
-    """Разбирает одну карточку и отклоняет несовпадающий номер объявления."""
+    """Разбирает одну карточку и отклоняет несовпадающий номер объявления.
+
+    :param page: Страница для обработки.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :param gallery_urls: Ссылки на фотографии галереи.
+    :param equipment_options: Опции комплектации.
+    :param video_urls: Ссылки на видеозаписи.
+    :returns: Карточка автомобиля с данными источника.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     url = validate_listing_url(page_url)
     item_id = url.rsplit("_", 1)[1]
     for tag in page.css('link[rel="canonical"][href], meta[property="og:url"][content]'):

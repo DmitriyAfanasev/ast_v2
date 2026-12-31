@@ -2,6 +2,8 @@
 
 import re
 
+from pydantic import JsonValue
+
 from app.domain.schemas import CarListing
 from app.domain.taxonomy import normalize_brand, normalize_taxonomy
 from app.quotes.models import VehicleInfo
@@ -23,7 +25,11 @@ COLOR_LABELS = {
 
 
 def _is_drive_type(item: str) -> bool:
-    """Определяет отдельное указание типа привода, не затрагивая другие опции."""
+    """Определяет отдельное указание типа привода, не затрагивая другие опции.
+
+    :param item: Элемент текущей выборки.
+    :returns: True, если распознан тип привода.
+    """
     return bool(
         re.fullmatch(
             r"\s*(?:(?:полный|передний|задний)\s+привод|привод\s*[:—-]?\s*(?:полный|передний|задний|4wd|awd|fwd|rwd)|4wd|awd|fwd|rwd)\s*",
@@ -34,7 +40,11 @@ def _is_drive_type(item: str) -> bool:
 
 
 def proposal_features(listing: CarListing) -> list[str]:
-    """Выбирает до шестнадцати коротких ключевых позиций оснащения для КП."""
+    """Выбирает до шестнадцати коротких ключевых позиций оснащения для КП.
+
+    :param listing: Карточка объявления.
+    :returns: Оснащение для КП.
+    """
     result: list[str] = []
     technical = re.compile(
         r"\bподвеск|кол[её]сн\w*\s+баз|топливн\w*\s+бак|"
@@ -99,15 +109,23 @@ def proposal_features(listing: CarListing) -> list[str]:
 
 
 def display_equipment_feature(value: str) -> str:
-    """Делает первую букву пункта заглавной, сохраняя написание остальных символов."""
+    """Делает первую букву пункта заглавной, сохраняя написание остальных символов.
+
+    :param value: Исходное обозначение из объявления.
+    :returns: Название опции для КП.
+    """
     for index, character in enumerate(value):
         if character.isalpha():
             return value[:index] + character.upper() + value[index + 1 :]
     return value
 
 
-def display_trim(value: object) -> str:
-    """Возвращает название комплектации, исключая счётчик опций."""
+def display_trim(value: JsonValue) -> str:
+    """Возвращает название комплектации, исключая счётчик опций.
+
+    :param value: Исходное обозначение из объявления.
+    :returns: Название комплектации для КП.
+    """
     text = " ".join(str(value or "").replace("_", " ").split())
     if re.fullmatch(r"\d+\s+опци(?:я|и|й)", text, re.IGNORECASE):
         return ""
@@ -115,7 +133,11 @@ def display_trim(value: object) -> str:
 
 
 def display_model(value: str) -> str:
-    """Преобразует код модели площадки в название для печати."""
+    """Преобразует код модели площадки в название для печати.
+
+    :param value: Исходное обозначение из объявления.
+    :returns: Модель для КП.
+    """
     value = value.strip()
     if re.fullmatch(r"[A-Za-z]{1,3}_\d+[A-Za-z0-9-]*", value):
         value = value.replace("_", "-")
@@ -126,12 +148,20 @@ def display_model(value: str) -> str:
 
 
 def _name_pattern(value: str) -> str:
-    """Разрешает в заголовке пробел или дефис между частями кода площадки."""
+    """Разрешает в заголовке пробел или дефис между частями кода площадки.
+
+    :param value: Исходное обозначение из объявления.
+    :returns: Шаблон поиска названия.
+    """
     return r"[\s-]+".join(re.escape(part) for part in re.split(r"[\s_-]+", value))
 
 
 def display_vehicle(listing: CarListing) -> VehicleInfo:
-    """Берёт написание из заголовка только при совпадении марки и модели с карточкой."""
+    """Берёт написание из заголовка только при совпадении марки и модели с карточкой.
+
+    :param listing: Карточка объявления.
+    :returns: Данные автомобиля для отображения.
+    """
     make = listing.brand
     model = listing.model
     attributes = listing.extra.get("attributes")
@@ -159,14 +189,24 @@ def display_vehicle(listing: CarListing) -> VehicleInfo:
 
 
 def hero_trim(model: str, trim: str) -> str:
-    """Убирает из строки комплектации повтор названия модели на обложке."""
+    """Убирает из строки комплектации повтор названия модели на обложке.
+
+    :param model: Модель автомобиля.
+    :param trim: Название комплектации.
+    :returns: Комплектация для заголовка.
+    """
     return re.sub(
         r"^" + re.escape(model) + r"(?=$|[\s,])\s*", "", trim, count=1, flags=re.IGNORECASE
     ).strip(" ,")
 
 
-def display_color(value: object, photo_color: str | None = None) -> str:
-    """Переводит цвет объявления или результат анализа фото в печатную подпись."""
+def display_color(value: JsonValue, photo_color: str | None = None) -> str:
+    """Переводит цвет объявления или результат анализа фото в печатную подпись.
+
+    :param value: Исходное обозначение из объявления.
+    :param photo_color: Цвет по результату проверки фотографии.
+    :returns: Название цвета для КП.
+    """
     if isinstance(value, str):
         canonical = normalize_taxonomy("color", value)
         if canonical and canonical not in {

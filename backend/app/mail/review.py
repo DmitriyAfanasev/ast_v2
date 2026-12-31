@@ -9,12 +9,17 @@ from pydantic import BaseModel, Field
 from app.domain.errors import InvalidListing, StateConflict
 from app.domain.offer_calculation import OfferCalculation
 from app.domain.seller_type import SellerType
+from app.offers.diagnostics.report import legacy_review_urls
 from app.quotes.links import resolve_link
-from app.services.offer_diagnostics import legacy_review_urls
 
 
 class ReviewGroup(BaseModel):
-    """Объявления и бюджет в рублях для одной позиции исходного письма."""
+    """Объявления и бюджет в рублях для одной позиции исходного письма.
+
+    :ivar name: Название автомобиля из заявки.
+    :ivar urls: Объявления, доступные оператору для выбора.
+    :ivar budget_rub: Бюджет клиента в рублях.
+    """
 
     name: str
     urls: list[str]
@@ -22,14 +27,24 @@ class ReviewGroup(BaseModel):
 
 
 class ListingPick(BaseModel):
-    """Одна ссылка из позиции с нумерацией от нуля."""
+    """Одна ссылка из позиции с нумерацией от нуля.
+
+    :ivar position: Индекс позиции заявки с нуля.
+    :ivar url: Выбранная ссылка на объявление.
+    """
 
     position: int = Field(ge=0)
     url: str = Field(min_length=1, max_length=4096)
 
 
 class DraftPrice(BaseModel):
-    """Фиксирует расчёт и реквизиты именно того PDF, который подготовил воркер."""
+    """Фиксирует расчёт и реквизиты именно того PDF, который подготовил воркер.
+
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar calculation: Расчёт итоговой стоимости.
+    :ivar listing_city: Город из объявления.
+    :ivar seller_type: Категория продавца.
+    """
 
     vehicle: str
     calculation: OfferCalculation
@@ -38,7 +53,12 @@ class DraftPrice(BaseModel):
 
 
 class OfferBatch(BaseModel):
-    """Сохраняет выбор в порядке письма и уникальный идентификатор версии расчёта."""
+    """Сохраняет выбор в порядке письма и уникальный идентификатор версии расчёта.
+
+    :ivar id: Уникальный идентификатор записи.
+    :ivar picks: Выбранные оператором объявления.
+    :ivar prices: Цены предложений.
+    """
 
     id: UUID = Field(default_factory=uuid4)
     picks: list[ListingPick]
@@ -46,12 +66,20 @@ class OfferBatch(BaseModel):
 
 
 class ReviewGroups(BaseModel):
-    """Проверяет принадлежность ссылок позициям и запрещает повторный выбор."""
+    """Проверяет принадлежность ссылок позициям и запрещает повторный выбор.
+
+    :ivar groups: Группы результатов.
+    """
 
     groups: list[ReviewGroup]
 
     def select(self, picks: list[ListingPick]) -> OfferBatch:
-        """Принимает по одной проверенной карточке для каждой выбранной позиции."""
+        """Принимает по одной проверенной карточке для каждой выбранной позиции.
+
+        :param picks: Выбранные оператором объявления.
+        :returns: Набор выбранных предложений.
+        :raises StateConflict: Выбор пуст, ссылки повторяются или не относятся к указанным позициям.
+        """
         selected: dict[int, str] = {}
         for pick in picks:
             if pick.position in selected or pick.position >= len(self.groups):
@@ -71,7 +99,12 @@ class ReviewGroups(BaseModel):
 
 
 def _legacy_budget(text: str, count: int) -> Decimal | None:
-    """Восстанавливает общий лимит, если во всех позициях старая заявка указывает одну сумму."""
+    """Восстанавливает общий лимит, если во всех позициях старая заявка указывает одну сумму.
+
+    :param text: Обрабатываемый текст.
+    :param count: Число элементов.
+    :returns: Бюджет из прежнего формата заявки, если есть, иначе None.
+    """
     amounts = re.findall(
         r"\bбюджет\w*\s*[:—-]?\s*(?:до\s*)?(\d+(?:[.,]\d+)?)\s*млн\b",
         text,
@@ -88,7 +121,14 @@ def review_groups(
     urls: list[str] | None,
     text: str,
 ) -> ReviewGroups:
-    """Читает позиции нового поиска либо отделяет блоки карточек старой сводки."""
+    """Читает позиции нового поиска либо отделяет блоки карточек старой сводки.
+
+    :param saved: Сохранённый результат.
+    :param summary: Краткое описание результата.
+    :param urls: Объявления, доступные оператору для выбора.
+    :param text: Обрабатываемый текст.
+    :returns: Группы предложений для проверки.
+    """
     if saved:
         return ReviewGroups.model_validate_json(saved)
     allowed = set(urls) if urls is not None else None

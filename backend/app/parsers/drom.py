@@ -2,13 +2,15 @@
 
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 from pydantic import JsonValue
 
+from app.domain.city import parse_city
 from app.domain.errors import ApplicationError, InvalidListing
 from app.domain.listing_data import LISTING_IN_STOCK_FIELD
+from app.domain.listing_urls import drom_url as validate_listing_url
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
@@ -20,46 +22,25 @@ from app.parsers.base import (
     mask_contacts,
     walk_json_objects,
 )
-from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
 from app.parsers.seller import organization_from_offer, record_seller_type, visible_seller_name
 
-SALE_PATH = re.compile(r"/(?:[a-z0-9-]+/)?[a-z0-9_-]+/[a-z0-9_~-]+/([0-9]{6,12})\.html")
-
-
-def validate_listing_url(url: str) -> str:
-    """Проверяет HTTPS-ссылку на объявление Drom и приводит её к канону."""
-    url = validate_public_url(url)
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if any(
-        not (key.startswith("utm_") or key in {"from", "ysclid", "yclid"})
-        for key, _ in parse_qsl(parts.query, keep_blank_values=True)
-    ):
-        raise InvalidListing("Нужна прямая ссылка на объявление Drom без параметров")
-    path = parts.path
-    if host != "auto.drom.ru":
-        city = re.fullmatch(r"([a-z][a-z0-9-]*)\.drom\.ru", host)
-        if (
-            city is None
-            or city[1] in {"www", "baza", "my", "api", "catalog", "forums", "moto", "truck"}
-            or len(path.strip("/").split("/")) != 3
-        ):
-            raise InvalidListing("Нужна ссылка auto.drom.ru на легковой автомобиль")
-        path = "/" + city[1] + path
-    if not SALE_PATH.fullmatch(path):
-        raise InvalidListing("Некорректная ссылка на объявление Drom")
-    # Legacy city hosts are never fetched: network access stays on auto.drom.ru.
-    return urlunsplit(("https", "auto.drom.ru", path, "", ""))
-
 
 def _text(element: Tag | None) -> str:
-    """Возвращает нормализованный текст элемента."""
+    """Возвращает нормализованный текст элемента.
+
+    :param element: Элемент страницы.
+    :returns: Извлечённый текст.
+    """
     return " ".join(element.get_text(" ", strip=True).split()) if element else ""
 
 
 def _photos(images: Any) -> list[str]:
-    """Извлекает уникальные ссылки на фотографии в исходном порядке."""
+    """Извлекает уникальные ссылки на фотографии в исходном порядке.
+
+    :param images: Снимки в порядке обработки.
+    :returns: Ссылки на фотографии.
+    """
     result: list[str] = []
     for image in images if isinstance(images, list) else [images]:
         url = image.get("contentUrl", image.get("url")) if isinstance(image, dict) else image
@@ -78,7 +59,12 @@ def _photos(images: Any) -> list[str]:
 
 
 def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
-    """Преобразует JSON-LD автомобиля в поля карточки."""
+    """Преобразует JSON-LD автомобиля в поля карточки.
+
+    :param node: Узел разметки.
+    :returns: Поля запроса к модели.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     offer = node.get("offers", node)
     if not isinstance(offer, dict):
         raise InvalidListing("Drom: некорректная цена объявления")
@@ -119,7 +105,11 @@ def _vehicle_record(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _add_visible_facts(record: dict[str, Any], text: str) -> None:
-    """Дополняет карточку видимыми характеристиками."""
+    """Дополняет карточку видимыми характеристиками.
+
+    :param record: Запись для обработки.
+    :param text: Обрабатываемый текст.
+    """
     record.update(extract_vehicle_facts(text))
     for token, canonical in (("акпп", "automatic"), ("мкпп", "manual")):
         if re.search(r"\b" + token + r"\b", text, re.I):
@@ -133,10 +123,18 @@ def _add_visible_facts(record: dict[str, Any], text: str) -> None:
 
 
 def _specifications(soup: BeautifulSoup) -> dict[str, str]:
-    """Собирает таблицу характеристик объявления."""
+    """Собирает таблицу характеристик объявления.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Значения полей по именам.
+    """
 
     def table_facts(table: Tag) -> dict[str, str]:
-        """Читает пары характеристики и значения из таблицы."""
+        """Читает пары характеристики и значения из таблицы.
+
+        :param table: Таблица характеристик.
+        :returns: Значения полей по именам.
+        """
         facts = {}
         for row in table.select("tr"):
             cells = row.find_all(["th", "td"], recursive=False)
@@ -161,7 +159,12 @@ def _specifications(soup: BeautifulSoup) -> dict[str, str]:
 
 
 def _seller_nodes(soup: Tag, selector: str) -> list[Tag]:
-    """Исключает из данных продавца описание и рекомендации других объявлений."""
+    """Исключает из данных продавца описание и рекомендации других объявлений.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :param selector: Селектор элемента страницы.
+    :returns: Элементы с данными продавца.
+    """
     return [
         node for node in soup.select(selector)
         if not node.find_parent(attrs={"data-ftid": ["bulletin-description", "bulls-list_bull"]})
@@ -169,7 +172,11 @@ def _seller_nodes(soup: Tag, selector: str) -> list[Tag]:
 
 
 def _detail_seller(soup: Tag) -> str | None:
-    """Читает название из ссылки, которая ведёт в ту же карточку продавца."""
+    """Читает название из ссылки, которая ведёт в ту же карточку продавца.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Имя продавца, если есть, иначе None.
+    """
     label = "смотреть карточку продавца"
     links = _seller_nodes(soup, "a[href]")
     profile = next((link.get("href") for link in links if _text(link).casefold() == label), None)
@@ -183,7 +190,11 @@ def _detail_seller(soup: Tag) -> str | None:
 
 
 def _read_detail_seller(extra: dict[str, JsonValue], soup: BeautifulSoup) -> None:
-    """Сверяет дилерскую карточку с типом продавца и сохраняет название организации."""
+    """Сверяет дилерскую карточку с типом продавца и сохраняет название организации.
+
+    :param extra: Дополнительные данные площадки.
+    :param soup: Дерево разобранной HTML-страницы.
+    """
     for badge in _seller_nodes(soup, '[data-ftid="bulletin-seller-type"]'):
         record_seller_type(extra, label=_text(badge))
     dealers = _seller_nodes(soup, '[data-ftid="bulletin-card_dealer"]')
@@ -198,16 +209,26 @@ def _read_detail_seller(extra: dict[str, JsonValue], soup: BeautifulSoup) -> Non
 
 
 class DromListingClosed(ApplicationError):
-    """Дром закрыл объявление, но продажа автомобиля подтверждена не всегда."""
+    """Дром закрыл объявление, но продажа автомобиля подтверждена не всегда.
+
+    :ivar sold: Признак продажи.
+    """
 
     def __init__(self, *, sold: bool) -> None:
-        """Сохраняет признак явного подтверждения продажи площадкой."""
+        """Сохраняет признак явного подтверждения продажи площадкой.
+
+        :param sold: Признак продажи.
+        """
         self.sold = sold
         super().__init__("Автомобиль уже продан" if sold else "Автомобиль снят с продажи")
 
 
 def _sale_notice(soup: BeautifulSoup) -> Tag | None:
-    """Находит отметку Дрома вне описания продавца и карточек других машин."""
+    """Находит отметку Дрома вне описания продавца и карточек других машин.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Элемент с отметкой о продаже, если есть, иначе None.
+    """
     for title in soup.select(
         '[data-ftid="prevent_sold-title"], [data-ftid="prevent_sold_archived-title"]',
     ):
@@ -217,7 +238,12 @@ def _sale_notice(soup: BeautifulSoup) -> Tag | None:
 
 
 def _add_detail(record: dict[str, Any], soup: BeautifulSoup, sale_notice: Tag | None) -> None:
-    """Добавляет данные страницы объявления к карточке."""
+    """Добавляет данные страницы объявления к карточке.
+
+    :param record: Запись для обработки.
+    :param soup: Дерево разобранной HTML-страницы.
+    :param sale_notice: Отметка о продаже.
+    """
     location_banner = soup.select_one('[data-ftid="bulletin-location-banner"]')
     if (
         sale_notice is not None
@@ -268,7 +294,11 @@ def _add_detail(record: dict[str, Any], soup: BeautifulSoup, sale_notice: Tag | 
 
 
 def _summary_cards(soup: BeautifulSoup) -> dict[str, Tag]:
-    """Индексирует видимые объявления с корректными ссылками."""
+    """Индексирует видимые объявления с корректными ссылками.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Карточки выдачи по идентификаторам.
+    """
     cards = {}
     for card in soup.select('[data-ftid="bulls-list_bull"]'):
         link = card.select_one('a[data-ftid="bull_title"][href]')
@@ -281,7 +311,11 @@ def _summary_cards(soup: BeautifulSoup) -> dict[str, Tag]:
 
 
 def _add_summary(record: dict[str, Any], summary_card: Tag) -> None:
-    """Дополняет запись видимыми характеристиками из краткой выдачи."""
+    """Дополняет запись видимыми характеристиками из краткой выдачи.
+
+    :param record: Запись для обработки.
+    :param summary_card: Краткая карточка объявления.
+    """
     if any(
         line.strip().casefold() == "новый"
         for line in summary_card.get_text("\n", strip=True).splitlines()
@@ -311,7 +345,15 @@ def parse_drom_html(
     page_url: str | None = None,
     require_active: bool = False,
 ) -> list[CarListing]:
-    """Разбирает Дром и при требовании актуальности отклоняет закрытую карточку."""
+    """Разбирает Дром и при требовании актуальности отклоняет закрытую карточку.
+
+    :param html: Исходная разметка страницы.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :param require_active: Требовать ли активное объявление.
+    :returns: Карточки объявлений в порядке выдачи.
+    :raises DromListingClosed: Объявление снято с публикации.
+    :raises InvalidListing: В HTML Drom не найдена поддерживаемая разметка объявлений.
+    """
     parser = JsonLdParser()
     parser.feed(html)
     nodes = [node for doc in parser.documents for node in walk_json_objects(doc)]

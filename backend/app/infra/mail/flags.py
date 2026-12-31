@@ -16,12 +16,19 @@ from app.infra.models import (
 
 @dataclass(frozen=True)
 class MailFlagsRepository:
-    """Отложенные флаги и архивные копии IMAP."""
+    """Отложенные флаги и архивные копии IMAP.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def pending_flags(self, validity: int) -> Sequence[RowMapping]:
-        """Исключает старые флаги не-заявок и возвращает ожидающие прочтения UID."""
+        """Исключает старые флаги не-заявок и возвращает ожидающие прочтения UID.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :returns: Письма, ожидающие синхронизации.
+        """
         async with self.context.session.begin():
             ignored = (
                 select(MailMessage.uid)
@@ -57,7 +64,11 @@ class MailFlagsRepository:
             )
 
     async def delete_flag(self, validity: int, uid: int) -> None:
-        """Удаляет отложенный флаг после успешной установки."""
+        """Удаляет отложенный флаг после успешной установки.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param uid: Номер письма в текущем поколении ящика.
+        """
         async with self.context.session.begin():
             await self.context.session.execute(
                 delete(MailPendingReadFlag).where(
@@ -68,7 +79,10 @@ class MailFlagsRepository:
             )
 
     async def pending_copies(self) -> Sequence[RowMapping]:
-        """Возвращает копии отправленных писем, ожидающие архивации."""
+        """Возвращает копии отправленных писем, ожидающие архивации.
+
+        :returns: Письма, ожидающие синхронизации.
+        """
         async with self.context.session.begin():
             return (
                 (
@@ -84,7 +98,10 @@ class MailFlagsRepository:
             )
 
     async def delete_copy(self, message_id: str) -> None:
-        """Удаляет отложенную копию после сохранения в папке отправленных."""
+        """Удаляет отложенную копию после сохранения в папке отправленных.
+
+        :param message_id: Идентификатор сообщения.
+        """
         async with self.context.session.begin():
             await self.context.session.execute(
                 delete(MailPendingSentCopy).where(

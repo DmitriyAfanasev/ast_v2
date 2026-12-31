@@ -13,7 +13,14 @@ from app.infra.models.base import Base
 
 
 class LoginAttempt(Base):
-    """Хранит счётчик неудачных входов и срок блокировки для email."""
+    """Хранит счётчик неудачных входов и срок блокировки для email.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :ivar email: Адрес электронной почты.
+    :ivar failures: Число неудачных попыток.
+    :ivar locked_until: Срок действия блокировки.
+    :ivar updated_at: Момент последнего изменения.
+    """
 
     __tablename__ = "auth_login_attempts"
     email: Mapped[str] = mapped_column(Text, primary_key=True)

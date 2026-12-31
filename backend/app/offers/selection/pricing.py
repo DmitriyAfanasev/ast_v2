@@ -8,7 +8,13 @@ from app.offers.models import OfferCandidate
 
 
 def final_price(candidate: OfferCandidate, vat_rate: Decimal, markup: Markup) -> Decimal:
-    """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену."""
+    """Прибавляет наценку в рублях и начисляет НДС на сумму, если он ещё не включён в цену.
+
+    :param candidate: Кандидат для подготовки КП.
+    :param vat_rate: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :returns: Итоговая цена в рублях.
+    """
     return calculate_offer(candidate.listing.price, candidate.vat, vat_rate, markup).total_rub
 
 
@@ -18,7 +24,13 @@ def select_candidate(
     vat_rate: Decimal,
     markup: Markup,
 ) -> OfferCandidate | None:
-    """Выбирает минимальную цену КП, при равенстве учитывает оценку совпадения."""
+    """Выбирает минимальную цену КП, при равенстве учитывает оценку совпадения.
+
+    :param candidates: Кандидаты текущего этапа.
+    :param vat_rate: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :returns: Кандидат для подготовки КП, если есть, иначе None.
+    """
     eligible = [
         item for item in candidates if item.listing.currency == "RUB" and item.score.is_finite()
     ]

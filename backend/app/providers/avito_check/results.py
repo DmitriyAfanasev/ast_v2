@@ -23,7 +23,14 @@ type CheckMode = Literal["automatic", "manual"]
 
 
 class CheckResult(StrEnum):
-    """Различает подтверждение доступа и причины неудачи."""
+    """Различает подтверждение доступа и причины неудачи.
+
+    :cvar SUCCESS: Успешное завершение.
+    :cvar REJECTED: Вариант отклонён.
+    :cvar TIMEOUT: Превышено время ожидания.
+    :cvar LOAD_ERROR: Ошибка загрузки.
+    :cvar INVALID_LISTING: Недопустимое объявление.
+    """
 
     SUCCESS = "success"
     REJECTED = "rejected"
@@ -37,7 +44,12 @@ class ManualCheckTimeout(InvalidListing):
 
 
 def wait_for_manual_check(page: Page, *, timeout_seconds: int) -> None:
-    """Ждёт появления карточки в текущей вкладке после действий пользователя."""
+    """Ждёт появления карточки в текущей вкладке после действий пользователя.
+
+    :param page: Страница площадки.
+    :param timeout_seconds: Предельное время ожидания в секундах.
+    :raises ManualCheckTimeout: Истекло время ручной проверки Авито.
+    """
     log.info(
         "Пройдите проверку Авито в открытом окне в течение %s с",
         timeout_seconds,
@@ -54,7 +66,13 @@ def wait_for_manual_check(page: Page, *, timeout_seconds: int) -> None:
 
 @dataclass
 class CheckProgress:
-    """Переносит результат действия во вкладке за границу вызова Scrapling."""
+    """Переносит результат действия во вкладке за границу вызова Scrapling.
+
+    :ivar mode: Режим выполнения операции.
+    :ivar failure: Причина отказа.
+    :ivar action_error: Ошибка действия на странице.
+    :ivar browser_page: Открытая страница браузера.
+    """
 
     mode: CheckMode
     failure: CheckResult = CheckResult.REJECTED
@@ -64,12 +82,19 @@ class CheckProgress:
 
 @dataclass
 class CheckStatistics:
-    """Считает этапы проверок в одном потоке браузера, включая ручные проверки."""
+    """Считает этапы проверок в одном потоке браузера, включая ручные проверки.
+
+    :ivar counts: Количество по каждому идентификатору.
+    """
 
     counts: Counter[CheckResult] = field(default_factory=Counter)
 
     def record(self, mode: CheckMode, result: CheckResult) -> None:
-        """Пишет одно итоговое событие на этап без адреса, cookies и содержимого страницы."""
+        """Пишет одно итоговое событие на этап без адреса, cookies и содержимого страницы.
+
+        :param mode: Режим выполнения операции.
+        :param result: Результат выполнения операции.
+        """
         self.counts[result] += 1
         passed = self.counts[CheckResult.SUCCESS]
         log.log(
@@ -89,7 +114,11 @@ class CheckStatistics:
 
     @contextmanager
     def track(self, mode: CheckMode) -> Iterator[CheckProgress]:
-        """Учитывает успех после разбора карточки и сохраняет исходные исключения."""
+        """Учитывает успех после разбора карточки и сохраняет исходные исключения.
+
+        :param mode: Режим выполнения операции.
+        :yields: Промежуточные состояния проверки.
+        """
         progress = CheckProgress(mode)
         try:
             yield progress

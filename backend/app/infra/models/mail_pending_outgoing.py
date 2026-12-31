@@ -18,7 +18,22 @@ from app.infra.models.base import Base
 
 
 class MailPendingOutgoing(Base):
-    """Хранит исходящее письмо и состояние его доставки до подтверждения."""
+    """Хранит исходящее письмо и состояние его доставки до подтверждения.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar message_id: Идентификатор сообщения.
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar validity: Поколение ящика IMAP (UIDVALIDITY).
+    :ivar message: Сообщение для обработки.
+    :ivar state: Текущее состояние операции.
+    :ivar attempts: Число выполненных попыток.
+    :ivar resend_attempted: Зарезервирован ли повтор отправки.
+    :ivar manual_review: Требуется ли проверка оператором.
+    :ivar next_attempt: Время следующей попытки.
+    :ivar created_at: Момент создания записи.
+    """
 
     __tablename__ = "mail_pending_outgoing"
     __table_args__ = (

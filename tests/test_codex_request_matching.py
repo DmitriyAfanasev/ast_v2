@@ -4,14 +4,12 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.vehicle_request import extract_request
-from app.services.offer_selection import (
-    VatStatus,
-    listing_vat,
-    matches_required_evidence,
-    score_listing,
-)
+from app.offers.selection.eligibility import matches_required_evidence
+from app.offers.selection.ranking import score_listing
+from app.offers.selection.vat import listing_vat
 
 
 def listing(**updates: object) -> CarListing:

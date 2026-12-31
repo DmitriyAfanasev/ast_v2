@@ -1,34 +1,44 @@
 """Подготовка выбранного объявления и предпросмотра."""
 
 from app.domain.seller_exclusions import SellerRules
+from app.mail.messages import ClaimedMail
 from app.mail.offers import VehicleResult
+from app.mail.processing_ports import ProcessingStore
 from app.mail.review import DraftPrice, OfferBatch
 from app.mail.scenarios.dependencies import MailProcessing
-from app.mail.store import ClaimedMail, MailStore
+from app.offers.contracts import NoPreparedOffer, PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.progress import OfferStage
 from app.offers.search.contracts import OfferPreparationError
 from app.quotes.models import QuoteError
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_progress import OfferStage
-from app.services.offer_workflow import (
-    NoPreparedOffer,
-    PreparedOffer,
-    prepare_selected_offer,
-)
+from app.services.offer_workflow import prepare_selected_offer
 
 
 async def prepare_choice(
-    store: MailStore,
+    store: ProcessingStore,
     claim: ClaimedMail,
     processing: MailProcessing,
     excluded_sellers: SellerRules,
     url: str,
 ) -> PreparedOffer:
-    """Загружает один вариант без разбора письма, новой выдачи и автоматической замены."""
+    """Загружает один вариант без разбора письма, новой выдачи и автоматической замены.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param processing: Зависимости обработки почтовой заявки.
+    :param excluded_sellers: Правила исключения продавцов.
+    :param url: Адрес ресурса.
+    :returns: Подготовленное предложение.
+    :raises NoPreparedOffer: Загрузка выбранной карточки недоступна.
+    """
     if not processing.read_listing:
         raise NoPreparedOffer("Загрузка выбранной карточки недоступна.")
 
     async def report_stage(stage: OfferStage) -> None:
-        """Передаёт этап подготовки с сохранением результатов исходного поиска."""
+        """Передаёт этап подготовки с сохранением результатов исходного поиска.
+
+        :param stage: Этап обработки заявки.
+        """
         await store.set_progress(claim, stage)
 
     await report_stage(OfferStage.LOADING_LISTINGS)
@@ -46,13 +56,21 @@ async def prepare_choice(
 
 
 async def prepare_preview(
-    store: MailStore,
+    store: ProcessingStore,
     claim: ClaimedMail,
     processing: MailProcessing,
     excluded_sellers: SellerRules,
     batch: OfferBatch,
 ) -> None:
-    """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа."""
+    """Сохраняет расчёт и PDF для всех выбранных машин либо оставляет письмо без ответа.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param processing: Зависимости обработки почтовой заявки.
+    :param excluded_sellers: Правила исключения продавцов.
+    :param batch: Партия для совместной обработки.
+    :raises NoPreparedOffer: Не осталось подходящих предложений.
+    """
     documents = []
     prices = []
     for pick in batch.picks:
@@ -75,7 +93,12 @@ async def prepare_preview(
 
 
 def confirmed_results(batch: OfferBatch, documents: tuple[bytes, ...]) -> list[VehicleResult]:
-    """Восстанавливает подтверждённые предложения без новых запросов и пересчёта цены."""
+    """Восстанавливает подтверждённые предложения без новых запросов и пересчёта цены.
+
+    :param batch: Партия для совместной обработки.
+    :param documents: PDF в порядке позиций заявки.
+    :returns: Результаты подбора по автомобилям.
+    """
     results = []
     for pick, price, pdf in zip(batch.picks, batch.prices, documents, strict=True):
         offer = PreparedOffer(

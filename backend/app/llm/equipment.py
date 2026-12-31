@@ -1,77 +1,46 @@
 """Подготовка введённого менеджером оснащения к публикации в КП."""
 
 import json
-import re
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.llm.listing_analysis import StructuredClient
+from app.core.schema_docs import keep_public_description
+from app.offers.ports import StructuredClient
 
 
-class EquipmentItem(BaseModel):
-    """Связывает исправленную формулировку с исходными пунктами по их индексам."""
+class EquipmentItem(BaseModel, json_schema_extra=keep_public_description):
+    """Связывает исправленную формулировку с исходными пунктами по их индексам.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar value: Исправленная формулировка опции для КП.
+    :ivar source_indexes: Индексы объединённых исходных опций с нуля.
+    """
 
     model_config = ConfigDict(extra="forbid")
     value: str = Field(min_length=1, max_length=300)
     source_indexes: list[int] = Field(min_length=1, max_length=100)
 
 
-class EquipmentResult(BaseModel):
-    """Содержит сгруппированные пункты оснащения."""
+class EquipmentResult(BaseModel, json_schema_extra=keep_public_description):
+    """Содержит сгруппированные пункты оснащения.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar items: Опции для печати с привязкой к исходным строкам.
+    """
 
     model_config = ConfigDict(extra="forbid")
     items: list[EquipmentItem] = Field(min_length=1, max_length=200)
-
-
-def _equipment_group(value: str) -> str | None:
-    """Определяет только известные однозначные варианты одной опции."""
-    patterns = {
-        "панорама": r"панорамная крыша",
-        "подогрев": r"подогрев сидений(?: \(передних и задних\))?",
-        "вентиляция": r"(?:вентиляция передних сидений|вентиляция сидений \(передних\))",
-        "полоса": r"(?:система )?помощ(?:ь|и) при смене полосы движения",
-        "память": r"(?:14-позиционные сиденья с функцией памяти|комфортные сиденья \(14-позиционные\) с функцией памяти)",
-    }
-    return next((name for name, pattern in patterns.items() if re.fullmatch(pattern, value)), None)
-
-
-def clean_equipment(equipment: list[str]) -> list[str]:
-    """Удаляет коды производителя и очевидные повторы без потери уточнений."""
-    result: list[str] = []
-    for item in equipment:
-        value = re.sub(
-            r"^(?=[A-Z0-9]{3}\s)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{3}\s+",
-            "",
-            item.strip(),
-        )
-        value = " ".join(value.split())
-        if not value:
-            continue
-        key = value.casefold().replace("ё", "е")
-        group = _equipment_group(key)
-        duplicate = next(
-            (
-                i
-                for i, existing in enumerate(result)
-                if existing.casefold().replace("ё", "е") == key
-                or (
-                    group is not None
-                    and _equipment_group(existing.casefold().replace("ё", "е")) == group
-                )
-            ),
-            None,
-        )
-        if duplicate is None:
-            result.append(value)
-        elif group and len(value) > len(result[duplicate]):
-            result[duplicate] = value
-    return result
 
 
 async def normalize_equipment(equipment: list[str], client: StructuredClient) -> list[str]:
     """Исправляет формулировки и объединяет дубли, проверяя покрытие исходного списка.
 
     При некорректном ответе вызывает ValueError; вызывающая сторона сохраняет оригинал.
+
+    :param equipment: Опции оснащения автомобиля.
+    :param client: Клиент структурированных запросов к модели.
+    :returns: Нормализованные опции.
+    :raises ValueError: Ответ не покрывает все исходные опции или содержит пустой пункт.
     """
     response = await client.complete_structured(
         [

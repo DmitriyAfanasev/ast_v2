@@ -8,13 +8,11 @@ import pytest
 from app.core.config import Settings
 from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.search.attempts import offer_search_attempts
+from app.offers.search.mileage import apply_mileage_default
+from app.offers.selection.ranking import score_listing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
-from app.services.offer_selection import (
-    apply_mileage_default,
-    offer_search_attempts,
-    score_listing,
-)
 from app.services.offer_workflow import prepare_offer
 
 

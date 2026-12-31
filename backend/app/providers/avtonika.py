@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.catalog.model_identity import avito_escalade_v
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing, ListingExcluded
 from app.domain.generations import split_generation
@@ -21,7 +22,6 @@ from app.domain.seller_exclusions import SELLER_NAME_FIELD
 from app.domain.seller_type import SELLER_TYPE_FIELD, SellerType, has_legal_form
 from app.parsers.base import avito_description_equipment, mask_contacts
 from app.providers.base import ProviderUnavailable, matches
-from app.providers.model_identity import avito_escalade_v
 from app.quotes.links import resolve_link
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,36 @@ _AVTONIKA_MODELS = {
 
 
 class AvtonikaAd(BaseModel):
-    """Описывает данные одного объявления из выдачи агрегатора."""
+    """Описывает данные одного объявления из выдачи агрегатора.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar id: Идентификатор записи.
+    :ivar marka: Марка по данным источника.
+    :ivar model: Модель автомобиля.
+    :ivar price: Цена автомобиля.
+    :ivar url: Адрес ресурса.
+    :ivar dt: Дата публикации по данным Автоники.
+    :ivar year: Год выпуска автомобиля.
+    :ivar run: Пробег в единицах runUnit.
+    :ivar runUnit: Единица пробега.
+    :ivar horse: Мощность в л. с.
+    :ivar enginevolLiters: Объём двигателя в литрах.
+    :ivar fuel: Вид топлива.
+    :ivar transmission: Тип коробки передач.
+    :ivar drive: Тип привода.
+    :ivar body: Тип кузова.
+    :ivar wheel: Расположение руля.
+    :ivar color: Цвет кузова.
+    :ivar region: Регион объявления.
+    :ivar info: Описание объявления от продавца.
+    :ivar photos: Ссылки на фотографии автомобиля.
+    :ivar complect: Комплектация по данным источника.
+    :ivar modification: Модификация автомобиля.
+    :ivar damaged: Есть ли повреждения.
+    :ivar onorder: Поставка под заказ.
+    :ivar company: Название компании.
+    :ivar fio: Имя контактного лица.
+    """
 
     model_config = ConfigDict(extra="ignore")
     id: str
@@ -65,7 +94,12 @@ class AvtonikaAd(BaseModel):
 
 
 class AvtonikaSearchResponse(BaseModel):
-    """Описывает страницу выдачи и число найденных объявлений."""
+    """Описывает страницу выдачи и число найденных объявлений.
+
+    :ivar ads: Объявления в ответе сервиса.
+    :ivar count: Число элементов.
+    :ivar subscriptionActive: Активна ли подписка.
+    """
 
     ads: list[AvtonikaAd]
     count: int = Field(ge=0)
@@ -73,7 +107,14 @@ class AvtonikaSearchResponse(BaseModel):
 
 
 class AvtonikaActual(BaseModel):
-    """Описывает результат проверки доступности и обновлённые данные объявления."""
+    """Описывает результат проверки доступности и обновлённые данные объявления.
+
+    :ivar status: Состояние обработки.
+    :ivar price: Цена автомобиля.
+    :ivar info: Описание объявления от продавца.
+    :ivar photos: Фотографии автомобиля.
+    :ivar checkedAt: Время последней проверки.
+    """
 
     status: str
     price: Decimal | None = None
@@ -83,7 +124,11 @@ class AvtonikaActual(BaseModel):
 
 
 def _publication(value: str | None) -> datetime | None:
-    """Разбирает дату Автоники, которая указывается по московскому времени."""
+    """Разбирает дату Автоники, которая указывается по московскому времени.
+
+    :param value: Исходное значение для проверки.
+    :returns: Дата и время с часовым поясом, если есть, иначе None.
+    """
     if not value:
         return None
     try:
@@ -96,7 +141,11 @@ def _publication(value: str | None) -> datetime | None:
 
 
 def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
-    """Переводит поддерживаемые условия заявки в параметры выдачи Авито."""
+    """Переводит поддерживаемые условия заявки в параметры выдачи Авито.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Параметры запроса или диагностики.
+    """
     model, _ = split_generation(filters.brand or "", filters.model or "")
     model = _AVTONIKA_MODELS.get((filters.brand or "", model), model)
     if avito_escalade_v(filters):
@@ -121,7 +170,12 @@ def _search_params(filters: CarSearchFilters) -> dict[str, str | int]:
 
 
 def _listing(ad: AvtonikaAd) -> CarListing:
-    """Создаёт карточку с исходной ссылкой и временем публикации по данным Автоники."""
+    """Создаёт карточку с исходной ссылкой и временем публикации по данным Автоники.
+
+    :param ad: Объявление площадки.
+    :returns: Карточка автомобиля с данными источника.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     platform, url = resolve_link(re.sub(r"^http://", "https://", ad.url, flags=re.I))
     if platform != "avito":
         raise InvalidListing("Автоника вернула ссылку не на Авито")
@@ -186,7 +240,11 @@ _UNAVAILABLE = re.compile(
 
 
 def _check_stock_description(text: str) -> None:
-    """Исключает противоречия отметке наличия, полученной из поля onorder."""
+    """Исключает противоречия отметке наличия, полученной из поля onorder.
+
+    :param text: Обрабатываемый текст.
+    :raises ListingExcluded: Объявление исключено из подбора.
+    """
     if re.search(r"\bпродан[аоы]?\b", text, re.I):
         raise ListingExcluded("В описании указано, что автомобиль продан.")
     if re.search(r"\b(?:под|на)[\s-]+заказ\b", text, re.I):
@@ -196,7 +254,12 @@ def _check_stock_description(text: str) -> None:
 
 
 def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
-    """Исключает известные противоречия до отбора самых дешёвых карточек."""
+    """Исключает известные противоречия до отбора самых дешёвых карточек.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если кандидат подходит.
+    """
     model = "Escalade-V" if avito_escalade_v(filters) else filters.model
     criteria = CarSearchFilters(
         brand=filters.brand,
@@ -220,18 +283,33 @@ def _candidate_matches(listing: CarListing, filters: CarSearchFilters) -> bool:
 
 
 class AvtonikaProvider:
-    """Ищет объявления Авито и повторно проверяет выбранные карточки."""
+    """Ищет объявления Авито и повторно проверяет выбранные карточки.
+
+    :cvar name: Имя для поиска или отображения.
+    :ivar _read_avito: Загрузка оригинальной карточки Авито.
+    :ivar _ads: Объявления в ответе сервиса.
+    :ivar _filters: Условия подбора автомобиля.
+    """
 
     name = "avtonika"
 
     def __init__(self, read_avito: Callable[[str], Awaitable[CarListing]] | None = None) -> None:
-        """Принимает загрузчик оригинала для неполных карточек агрегатора."""
+        """Принимает загрузчик оригинала для неполных карточек агрегатора.
+
+        :param read_avito: Загрузка оригинальной карточки Авито.
+        """
         self._read_avito = read_avito
         self._ads: dict[str, AvtonikaAd] = {}
         self._filters: CarSearchFilters | None = None
 
     async def _get(self, path: str, params: dict[str, Any]) -> Any:
-        """Запрашивает JSON с ограниченным временем ожидания и сохраняет причину ошибки."""
+        """Запрашивает JSON с ограниченным временем ожидания и сохраняет причину ошибки.
+
+        :param path: Путь к ресурсу.
+        :param params: Параметры запроса.
+        :returns: Данные для дальнейшего разбора.
+        :raises ProviderUnavailable: Автоника: ошибка получения данных.
+        """
         settings = get_settings()
         try:
             async with httpx.AsyncClient(base_url=settings.avtonika_api_url, timeout=35) as client:
@@ -242,7 +320,12 @@ class AvtonikaProvider:
             raise ProviderUnavailable("Автоника: ошибка получения данных") from exc
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """При поиске по цене читает страницы до набора нужного числа подходящих машин."""
+        """При поиске по цене читает страницы до набора нужного числа подходящих машин.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises ProviderUnavailable: Автоника: неожиданный формат выдачи.
+        """
         if filters.countries and "RU" not in filters.countries:
             return []
         params = _search_params(filters)
@@ -299,7 +382,12 @@ class AvtonikaProvider:
         return selected
 
     async def _complete_lm_modification(self, ad: AvtonikaAd) -> AvtonikaAd:
-        """Дополняет пропущенный индекс Lexus LM только из характеристик того же объявления."""
+        """Дополняет пропущенный индекс Lexus LM только из характеристик того же объявления.
+
+        :param ad: Объявление площадки.
+        :returns: Данные объявления с уточнённой модификацией.
+        :raises ListingExcluded: Авито вернуло другое объявление.
+        """
         if (
             self._read_avito is None
             or not self._filters
@@ -325,7 +413,14 @@ class AvtonikaProvider:
         return updated
 
     async def get_listing(self, listing_id: str) -> CarListing:
-        """Проверяет, что объявление активно и автомобиль явно указан в наличии."""
+        """Проверяет, что объявление активно и автомобиль явно указан в наличии.
+
+        :param listing_id: Идентификатор объявления на площадке.
+        :returns: Карточка автомобиля с данными источника.
+        :raises InvalidListing: Автоника: объявление отсутствует в текущей выдаче.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        :raises ListingExcluded: Объявление исключено из подбора.
+        """
         ad = self._ads.get(listing_id)
         if ad is None:
             raise InvalidListing("Автоника: объявление отсутствует в текущей выдаче")

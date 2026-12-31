@@ -15,10 +15,10 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.llm.vehicle_request import extract_requests
 from app.mail.store import ClaimedMail, MailStore
 from app.mail.worker import MailProcessing, process_message
+from app.offers.models import OfferCandidate
 from app.providers.base import ProviderRequestRejected
 from app.services import offer_workflow
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
-from app.services.offer_selection import OfferCandidate
 from app.services.photo_review import ReviewedPhotos
 
 GLE = "Mercedes-Benz GLE Coupe от 2024 года, от 300 л.с., до 13 млн с НДС"

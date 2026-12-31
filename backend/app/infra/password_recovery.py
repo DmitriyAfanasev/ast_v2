@@ -14,10 +14,16 @@ from app.infra.models import LoginAttempt, Session, User
 
 
 class PostgresPasswordReset:
-    """Хранит хеш ссылки и отзывает сессии при смене пароля."""
+    """Хранит хеш ссылки и отзывает сессии при смене пароля.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
-        """Принимает сессию БД текущего запроса."""
+        """Принимает сессию БД текущего запроса.
+
+        :param session: Сессия базы данных для текущей операции.
+        """
         self.session = session
 
     async def issue_link(
@@ -26,7 +32,13 @@ class PostgresPasswordReset:
         token_hash: str,
         daily_limit: int,
     ) -> bool:
-        """Заменяет предыдущую ссылку с учётом паузы и квоты отправки."""
+        """Заменяет предыдущую ссылку с учётом паузы и квоты отправки.
+
+        :param email: Адрес электронной почты.
+        :param token_hash: Хеш токена подтверждения.
+        :param daily_limit: Суточное ограничение числа операций.
+        :returns: True, если ссылка выдана.
+        """
         async with self.session.begin():
             await lock_mail_quota(self.session)
             user = await self.session.scalar(
@@ -47,7 +59,12 @@ class PostgresPasswordReset:
             return True
 
     async def reset_password(self, token_hash: str, password: str) -> bool:
-        """В одной транзакции погашает ссылку, меняет пароль и завершает сессии."""
+        """В одной транзакции погашает ссылку, меняет пароль и завершает сессии.
+
+        :param token_hash: Хеш токена подтверждения.
+        :param password: Пароль для проверки учётных данных.
+        :returns: True, если пароль успешно изменён.
+        """
         async with self.session.begin():
             user = await self.session.scalar(
                 select(User)

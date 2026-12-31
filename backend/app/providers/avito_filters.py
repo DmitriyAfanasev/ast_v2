@@ -64,7 +64,12 @@ _PAGE_TIMEOUT = 15_000
 
 @dataclass(frozen=True)
 class FormField:
-    """Описывает поле и требуемое значение независимо от состояния вкладки."""
+    """Описывает поле и требуемое значение независимо от состояния вкладки.
+
+    :ivar kind: Категория сообщения.
+    :ivar value: Исходное значение для проверки.
+    :ivar marker: Признак для распознавания.
+    """
 
     kind: Literal["number", "radio", "checkbox", "color", "volume", "body", "sort"]
     value: str
@@ -72,7 +77,11 @@ class FormField:
 
 
 def _engine_fields(filters: CarSearchFilters) -> list[FormField]:
-    """Переводит границы объёма из см³ в шаг формы 0,1 л и учитывает справочную мощность."""
+    """Переводит границы объёма из см³ в шаг формы 0,1 л и учитывает справочную мощность.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Поля формы поиска.
+    """
     engine = filters.catalog_engine
     lower = upper = None
     if filters.engine_volume_cm3:
@@ -95,7 +104,11 @@ def _engine_fields(filters: CarSearchFilters) -> list[FormField]:
 
 
 def avito_form_fields(filters: CarSearchFilters) -> list[FormField]:
-    """Собирает условия текущей попытки без подмены пожеланий обязательными фильтрами."""
+    """Собирает условия текущей попытки без подмены пожеланий обязательными фильтрами.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Поля формы поиска.
+    """
     fields: list[FormField] = []
     if filters.vehicle_condition:
         value = "14755" if filters.vehicle_condition == "new" else "14756"
@@ -140,12 +153,22 @@ def avito_form_fields(filters: CarSearchFilters) -> list[FormField]:
 
 
 def _marker(tab: Page, marker: str) -> Locator:
-    """Находит элемент по метке Авито, включая метки с квадратными скобками."""
+    """Находит элемент по метке Авито, включая метки с квадратными скобками.
+
+    :param tab: Вкладка браузера.
+    :param marker: Признак для распознавания.
+    :returns: Элемент интерфейса для проверки.
+    """
     return tab.locator(f'[data-marker="{marker}"]').first
 
 
 def _control(tab: Page, field: FormField) -> Locator:
-    """Находит переключатель по точной подписи, исключая текст объявлений."""
+    """Находит переключатель по точной подписи, исключая текст объявлений.
+
+    :param tab: Вкладка браузера.
+    :param field: Имя проверяемого поля.
+    :returns: Элемент интерфейса для проверки.
+    """
     if field.kind == "radio":
         return _marker(tab, f"{field.marker}/option({field.value})")
     label = re.compile(r"^\s*" + re.escape(field.value) + r"\s*$", re.I)
@@ -162,7 +185,12 @@ def _control(tab: Page, field: FormField) -> Locator:
 
 
 def _selected(control: Locator, field: FormField) -> bool:
-    """Читает фактическое состояние элемента после перерисовки формы."""
+    """Читает фактическое состояние элемента после перерисовки формы.
+
+    :param control: Контрольный адрес.
+    :param field: Имя проверяемого поля.
+    :returns: True, если вариант выбран.
+    """
     if field.kind == "number":
         return re.sub(r"\s", "", control.input_value(timeout=3000)) == field.value
     if field.kind == "radio":
@@ -177,7 +205,12 @@ def _selected(control: Locator, field: FormField) -> bool:
 
 
 def _choose(tab: Page, control: Locator, field: FormField) -> None:
-    """Применяет одно изменение и ждёт перехода к обновлённой выдаче."""
+    """Применяет одно изменение и ждёт перехода к обновлённой выдаче.
+
+    :param tab: Вкладка браузера.
+    :param control: Контрольный адрес.
+    :param field: Имя проверяемого поля.
+    """
     previous = tab.url
     if field.kind == "number":
         control.fill(field.value, timeout=4000)
@@ -195,7 +228,11 @@ def _choose(tab: Page, control: Locator, field: FormField) -> None:
 
 
 def _wait_for_update(tab: Page, previous: str) -> None:
-    """Игнорирует изменения служебного context, пока не обновился фильтр или страница."""
+    """Игнорирует изменения служебного context, пока не обновился фильтр или страница.
+
+    :param tab: Вкладка браузера.
+    :param previous: Предыдущая версия данных.
+    """
     tab.wait_for_function(
         """old => {
             const before = new URL(old), after = new URL(location.href);
@@ -209,26 +246,40 @@ def _wait_for_update(tab: Page, previous: str) -> None:
 
 
 class _Item(BaseModel):
-    """Читает дату допуска объявления к публикации в миллисекундах, без даты продвижения."""
+    """Читает дату допуска объявления к публикации в миллисекундах, без даты продвижения.
+
+    :ivar id: Идентификатор записи.
+    :ivar timestamp: Время наблюдения.
+    """
 
     id: int | str | None = None
     timestamp: int | None = Field(default=None, alias="allowTimeStamp")
 
 
 class _Catalog(BaseModel):
-    """Извлекает только поля объявлений, необходимые для отбора по давности."""
+    """Извлекает только поля объявлений, необходимые для отбора по давности.
+
+    :ivar items: Элементы выборки.
+    """
 
     items: list[_Item]
 
 
 class _SearchUpdate(BaseModel):
-    """Описывает ответ Авито на изменение фильтров в открытом каталоге."""
+    """Описывает ответ Авито на изменение фильтров в открытом каталоге.
+
+    :ivar catalog: Справочник для проверки данных.
+    """
 
     catalog: _Catalog
 
 
 def _publication_dates(response: Response | None) -> dict[str, datetime]:
-    """Дополняет видимые даты по ID из ответа формы, если Авито скрыло дату в выдаче."""
+    """Дополняет видимые даты по ID из ответа формы, если Авито скрыло дату в выдаче.
+
+    :param response: Ответ внешнего сервиса.
+    :returns: Даты публикации по объявлениям.
+    """
     if response is None or response.status != 200:
         return {}
     try:
@@ -245,14 +296,22 @@ def _publication_dates(response: Response | None) -> dict[str, datetime]:
 
 @dataclass(frozen=True)
 class AppliedFilters:
-    """Связывает проверенные настройки формы и даты с конкретной выдачей."""
+    """Связывает проверенные настройки формы и даты с конкретной выдачей.
+
+    :ivar url: Адрес ресурса.
+    :ivar dates: Даты для проверки.
+    """
 
     url: str
     dates: dict[str, datetime]
 
 
 def _vehicle_selection(tab: Page) -> list[str]:
-    """Запоминает выбранные марку, модель и поколение до перерисовки фильтров."""
+    """Запоминает выбранные марку, модель и поколение до перерисовки фильтров.
+
+    :param tab: Вкладка браузера.
+    :returns: Варианты выбора автомобиля.
+    """
     return tab.locator(
         'input[data-marker="params[110000]/multiselect-outline-input/input"],'
         'input[data-marker="params[110001]/multiselect-outline-input/input"],' + GENERATION_INPUT,
@@ -260,7 +319,15 @@ def _vehicle_selection(tab: Page) -> list[str]:
 
 
 def apply_avito_filters(tab: Page, url: str, filters: CarSearchFilters) -> AppliedFilters | None:
-    """Задаёт условия в исходной выдаче и проверяет каждое после последнего изменения."""
+    """Задаёт условия в исходной выдаче и проверяет каждое после последнего изменения.
+
+    :param tab: Вкладка браузера.
+    :param url: Адрес ресурса.
+    :param filters: Условия поиска автомобиля.
+    :returns: Применённые условия поиска, если есть, иначе None.
+    :raises ProviderRequestRejected: Площадка отклонила запрос.
+    :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+    """
     fields = avito_form_fields(filters)
     if not fields or not is_search_destination(url, tab.url, navigation=True):
         return None
@@ -279,7 +346,10 @@ def apply_avito_filters(tab: Page, url: str, filters: CarSearchFilters) -> Appli
     latest: Response | None = None
 
     def remember_update(response: Response) -> None:
-        """Сохраняет только последний ответ списка объявлений текущей вкладки."""
+        """Сохраняет только последний ответ списка объявлений текущей вкладки.
+
+        :param response: Ответ внешнего сервиса.
+        """
         nonlocal latest
         if response.url.partition("?")[0] == "https://www.avito.ru/web/1/js/items":
             latest = response

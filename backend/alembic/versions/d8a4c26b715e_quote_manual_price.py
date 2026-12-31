@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение ручной цены КП."""
     op.add_column("quotes", sa.Column("manual_price_rub", sa.Numeric(12, 2), nullable=True))
     op.create_check_constraint(
         "ck_quotes_manual_price_rub",
@@ -23,5 +24,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Отменяет добавление ручной цены КП."""
     op.drop_constraint("ck_quotes_manual_price_rub", "quotes", type_="check")
     op.drop_column("quotes", "manual_price_rub")

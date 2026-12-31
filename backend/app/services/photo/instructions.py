@@ -4,7 +4,12 @@ from app.domain.taxonomy import COLORS
 
 
 def review_messages(image_count: int, *, already_masked: bool = False) -> list[dict[str, str]]:
-    """Собирает инструкцию модели для проверки ракурсов, табличек и надписей."""
+    """Собирает инструкцию модели для проверки ракурсов, табличек и надписей.
+
+    :param image_count: Количество снимков.
+    :param already_masked: Скрыты ли номера до проверки.
+    :returns: Сообщения для модели.
+    """
     return [
         {
             "role": "system",

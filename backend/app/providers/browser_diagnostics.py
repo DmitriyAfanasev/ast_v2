@@ -12,7 +12,11 @@ log = logging.getLogger(__name__)
 
 
 def log_search_request(provider: str, url: str) -> None:
-    """Записывает маршрут поиска и разрешённые параметры без учётных данных и токенов."""
+    """Записывает маршрут поиска и разрешённые параметры без учётных данных и токенов.
+
+    :param provider: Имя источника объявлений.
+    :param url: Адрес ресурса.
+    """
     allowed = {
         "with_discount",
         "sort",
@@ -56,7 +60,11 @@ def log_search_request(provider: str, url: str) -> None:
 
 
 def screenshot_path(provider: str) -> Path | None:
-    """Создаёт папку и уникальный путь PNG или отключает запись при ошибке доступа."""
+    """Создаёт папку и уникальный путь PNG или отключает запись при ошибке доступа.
+
+    :param provider: Имя источника объявлений.
+    :returns: Путь к файлам текущей операции, если есть, иначе None.
+    """
     directory = get_settings().browser_error_screenshot_dir
     if not directory:
         return None

@@ -1,62 +1,33 @@
 """Формирование ответа и уведомления о ручном поиске."""
 
 import asyncio
-import logging
 from email import policy
-from html import escape
 
-import httpx
-
-from app.core.config import Settings
 from app.documents.pdf import combine_offers
-from app.infra.telegram import TelegramBot, TelegramUnavailable, telegram_target
+from app.mail.messages import ClaimedMail
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.offers import VehicleResult, offer_comparison, reply_text, search_summary
+from app.mail.processing_ports import ProcessingStore
 from app.mail.review import ReviewGroup, ReviewGroups
-from app.mail.store import ClaimedMail, MailStore
-from app.services.mailbox import (
-    IncomingMail,
-    Mailbox,
-)
-from app.services.offer_progress import OfferStage
-from app.services.offer_workflow import PreparedOffer
-
-log = logging.getLogger("app.mail.worker")
-
-
-async def _notify_manual_search(
-    settings: Settings,
-    message: IncomingMail,
-    summary: str,
-) -> None:
-    """Сообщает в служебный Telegram-чат о заявке без подходящего предложения."""
-    token = settings.telegram_bot_token.get_secret_value()
-    chat_id = settings.telegram_manual_search_chat_id
-    if not token or not chat_id:
-        log.info("Telegram manual-search notification is not configured")
-        return
-    if telegram_target(chat_id) == telegram_target(settings.telegram_reports_chat_id):
-        return
-    text = (
-        "<b>Нужен ручной поиск автомобиля</b>\n"
-        f"Заявка: {escape(message.subject or '(без темы)')}\n\n"
-        f"{escape(summary)}\n\n"
-        "Подходящего автомобиля в наличии не нашлось. Проверьте вручную."
-    )
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            await TelegramBot(client, settings.telegram_bot_token).send(chat_id, text)
-    except TelegramUnavailable:
-        log.warning("Telegram manual-search notification failed for UID %s", message.uid)
+from app.mail.scenarios.dependencies import NotifyManualSearch
+from app.offers.contracts import PreparedOffer
+from app.offers.progress import OfferStage
+from app.services.mailbox import Mailbox
 
 
 async def queue_offers(
-    store: MailStore,
+    store: ProcessingStore,
     mailbox: Mailbox,
     claim: ClaimedMail,
     results: list[VehicleResult],
 ) -> None:
-    """Ставит в очередь один ответ со всеми готовыми КП и сохраняет их в истории."""
+    """Ставит в очередь один ответ со всеми готовыми КП и сохраняет их в истории.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param results: Результаты обработки в исходном порядке.
+    """
     await store.set_progress(claim, OfferStage.PREPARING_REPLY)
     offers = [result.offer for result in results if result.offer is not None]
     documents = [offer.pdf for offer in offers]
@@ -91,17 +62,23 @@ async def queue_offers(
 
 
 async def finish_search(
-    store: MailStore,
+    store: ProcessingStore,
     mailbox: Mailbox,
     claim: ClaimedMail,
-    settings: Settings,
+    notify: NotifyManualSearch | None,
     results: list[VehicleResult],
 ) -> None:
-    """Отправляет готовые КП даже при частичном отказе и не создаёт пустого ответа."""
+    """Отправляет готовые КП даже при частичном отказе и не создаёт пустого ответа.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param notify: Отправка уведомления.
+    :param results: Результаты обработки в исходном порядке.
+    """
     for result in results:
-        if result.offer is None and not result.failed:
-            await _notify_manual_search(
-                settings,
+        if result.offer is None and not result.failed and notify is not None:
+            await notify(
                 claim.message,
                 result.diagnostics.request_summary() or result.name,
             )

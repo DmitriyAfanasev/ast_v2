@@ -24,7 +24,10 @@ from app.infra.session_tokens import issue_session
 
 
 async def prune_login_attempts(engine: AsyncEngine) -> None:
-    """Удаляет устаревшие счётчики, пропуская занятые транзакциями входа строки."""
+    """Удаляет устаревшие счётчики, пропуская занятые транзакциями входа строки.
+
+    :param engine: Движок подключения к базе данных.
+    """
     expired = (
         select(LoginAttempt.email)
         .where(LoginAttempt.updated_at < func.now() - timedelta(days=1))
@@ -35,7 +38,10 @@ async def prune_login_attempts(engine: AsyncEngine) -> None:
 
 
 async def expire_login_attempts(engine: AsyncEngine) -> None:
-    """Раз в час удаляет устаревшие попытки отдельно от транзакций входа."""
+    """Раз в час удаляет устаревшие попытки отдельно от транзакций входа.
+
+    :param engine: Движок подключения к базе данных.
+    """
     while True:
         try:
             await prune_login_attempts(engine)
@@ -45,14 +51,26 @@ async def expire_login_attempts(engine: AsyncEngine) -> None:
 
 
 class AuthStore:
-    """Реализует операции над аккаунтами в сессии PostgreSQL."""
+    """Реализует операции над аккаунтами в сессии PostgreSQL.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
-        """Принимает сессию БД, которой управляет вызывающая сторона."""
+        """Принимает сессию БД, которой управляет вызывающая сторона.
+
+        :param session: Сессия базы данных для текущей операции.
+        """
         self.session = session
 
     async def create_user(self, email: str, password: str) -> AccountIdentity:
-        """Создаёт аккаунт с ролью пользователя в одной транзакции."""
+        """Создаёт аккаунт с ролью пользователя в одной транзакции.
+
+        :param email: Адрес электронной почты.
+        :param password: Пароль для проверки учётных данных.
+        :returns: Созданная учётная запись.
+        :raises AccountAlreadyExists: Учётная запись уже существует.
+        """
         password_hash = await asyncio.to_thread(hash_password, password)
         async with self.session.begin():
             user_id = uuid4()
@@ -73,7 +91,13 @@ class AuthStore:
         password: str,
         old_session: str | None,
     ) -> SignedInAccount | None:
-        """Выдаёт сессию в транзакции проверки пароля, не допуская гонки при его смене."""
+        """Выдаёт сессию в транзакции проверки пароля, не допуская гонки при его смене.
+
+        :param email: Адрес электронной почты.
+        :param password: Пароль для проверки учётных данных.
+        :param old_session: Прежняя сессия пользователя.
+        :returns: Данные пользователя и сессии, если есть, иначе None.
+        """
         async with self.session.begin():
             user = await self._authenticate(email, password)
             if user is None:
@@ -82,7 +106,12 @@ class AuthStore:
             return SignedInAccount(user, token)
 
     async def _authenticate(self, email: str, password: str) -> AccountIdentity | None:
-        """Проверяет пароль под блокировкой аккаунта и учитывает попытки входа."""
+        """Проверяет пароль под блокировкой аккаунта и учитывает попытки входа.
+
+        :param email: Адрес электронной почты.
+        :param password: Пароль для проверки учётных данных.
+        :returns: Данные учётной записи, если есть, иначе None.
+        """
         email = normalize_email(email)
         user = await self.session.scalar(select(User).where(User.email == email).with_for_update())
         now = (await self.session.execute(select(func.now()))).scalar_one()
@@ -111,7 +140,11 @@ class AuthStore:
         return {"id": user.id, "email": user.email}
 
     async def get_user(self, session: str) -> SessionUser | None:
-        """Загружает активного пользователя и его отсортированные роли и разрешения."""
+        """Загружает активного пользователя и его отсортированные роли и разрешения.
+
+        :param session: Идентификатор пользовательской сессии.
+        :returns: Пользователь текущей сессии, если есть, иначе None.
+        """
         if len(session) > 256:
             return None
         async with self.session.begin():
@@ -141,7 +174,11 @@ class AuthStore:
             }
 
     async def get_profile(self, user_id: UUID) -> AccountProfile | None:
-        """Читает имя и контакты, если аккаунт ещё активен."""
+        """Читает имя и контакты, если аккаунт ещё активен.
+
+        :param user_id: Идентификатор пользователя.
+        :returns: Профиль пользователя, если есть, иначе None.
+        """
         async with self.session.begin():
             row = (
                 await self.session.execute(
@@ -167,7 +204,12 @@ class AuthStore:
             )
 
     async def save_profile(self, user_id: UUID, profile: AccountProfile) -> AccountProfile | None:
-        """Обновляет личные данные активного аккаунта."""
+        """Обновляет личные данные активного аккаунта.
+
+        :param user_id: Идентификатор пользователя.
+        :param profile: Персональные данные пользователя.
+        :returns: Профиль пользователя, если есть, иначе None.
+        """
         async with self.session.begin():
             saved_user = await self.session.scalar(
                 update(User)
@@ -190,7 +232,13 @@ class AuthStore:
         role: str,
         grant: bool,
     ) -> None:
-        """Идемпотентно меняет роль. При неизвестном аккаунте или роли вызывает ValueError."""
+        """Идемпотентно меняет роль. При неизвестном аккаунте или роли вызывает ValueError.
+
+        :param email: Адрес электронной почты.
+        :param role: Роль пользователя.
+        :param grant: Предоставлять ли право доступа.
+        :raises ValueError: Пользователь или роль не найдены.
+        """
         async with self.session.begin():
             user_id = await self.session.scalar(
                 select(User.id).where(User.email == normalize_email(email))
@@ -210,7 +258,10 @@ class AuthStore:
                 )
 
     async def delete_session(self, session: str) -> None:
-        """Аннулирует сессию. Повторный вызов не меняет состояние."""
+        """Аннулирует сессию. Повторный вызов не меняет состояние.
+
+        :param session: Идентификатор пользовательской сессии.
+        """
         async with self.session.begin():
             await self.session.execute(
                 delete(Session).where(Session.session_hash == session_hash(session))

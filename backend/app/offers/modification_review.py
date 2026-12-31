@@ -9,6 +9,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.schema_docs import keep_public_description
 from app.domain.catalog_engine import Fuel
 from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
@@ -21,7 +22,24 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModificationCase:
-    """Содержит технические данные одной пары без письма и описания продавца."""
+    """Содержит технические данные одной пары без письма и описания продавца.
+
+    :ivar brand: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar listed_model: Модель из объявления.
+    :ivar requested: Требование из заявки.
+    :ivar model_year: Модельный год автомобиля.
+    :ivar production_year: Год выпуска.
+    :ivar requested_drive: Запрошенный привод.
+    :ivar requested_transmission: Запрошенная коробка передач.
+    :ivar requested_fuel: Запрошенное топливо.
+    :ivar power_hp: Мощность двигателя в лошадиных силах.
+    :ivar volume_cm3: Объём двигателя в кубических сантиметрах.
+    :ivar drive: Тип привода.
+    :ivar transmission: Тип коробки передач.
+    :ivar fuel: Вид топлива.
+    :ivar labels: Варианты названий.
+    """
 
     brand: str
     model: str
@@ -40,8 +58,18 @@ class ModificationCase:
     labels: tuple[str, ...]
 
 
-class ModificationDecision(BaseModel):
-    """Связывает вывод каталога с номером пары и дословными признаками карточки."""
+class ModificationDecision(BaseModel, json_schema_extra=keep_public_description):
+    """Связывает вывод каталога с номером пары и дословными признаками карточки.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar index: Индекс элемента с нуля.
+    :ivar verdict: Решение по результатам проверки.
+    :ivar badge: Метка в объявлении.
+    :ivar catalog_fuels: Виды топлива по каталогу.
+    :ivar drive_quote: Фрагмент о приводе.
+    :ivar transmission_quote: Фрагмент о коробке передач.
+    :ivar source: Источник данных.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
     index: int = Field(ge=0)
@@ -57,12 +85,20 @@ class ModificationCatalog(Protocol):
     """Сверяет обозначения с заводскими данными по годам и рынкам."""
 
     async def compare(self, cases: list[ModificationCase]) -> list[ModificationDecision]:
-        """Возвращает решения с индексами от нуля, при недоступности каталога — пустой список."""
+        """Возвращает решения с индексами от нуля, при недоступности каталога — пустой список.
+
+        :param cases: Варианты для проверки.
+        :returns: Решения о соответствии модификаций.
+        """
         ...
 
 
 def _strict_request(filters: CarSearchFilters) -> bool:
-    """Не допускает исправления явно обязательного обозначения или запрета замены."""
+    """Не допускает исправления явно обязательного обозначения или запрета замены.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если необходимо строгое совпадение.
+    """
     text = f"{filters.search_request} {filters.preferences}"
     badge = re.escape(filters.modification or "")
     return bool(
@@ -83,7 +119,14 @@ def _comparison(
     *,
     model_year: int | None,
 ) -> ModificationCase | None:
-    """Сверяет обозначение из заявки после проверки года и пробега текущей попытки."""
+    """Сверяет обозначение из заявки после проверки года и пробега текущей попытки.
+
+    :param original: Условия поиска автомобиля.
+    :param listing: Карточка объявления.
+    :param reasons: Причины отклонения.
+    :param model_year: Модельный год автомобиля.
+    :returns: Сведения для сравнения модификаций, если есть, иначе None.
+    """
     if "modification" not in reasons or set(reasons) - {"modification", "drive", "transmission"}:
         return None
     if not original.brand or not original.model or not original.modification:
@@ -97,11 +140,13 @@ def _comparison(
     elif not engine or listing.power_hp not in engine.power_hp:
         return None
     volume = engine_volume(listing)
-    if expected := original.engine_volume_cm3:
-        if volume != expected and (
-            not volume or expected % 100 or (volume + 50) // 100 != expected // 100
-        ):
-            return None
+    expected = original.engine_volume_cm3
+    if (
+        expected
+        and volume != expected
+        and (not volume or expected % 100 or (volume + 50) // 100 != expected // 100)
+    ):
+        return None
     attrs = listing.extra.get("attributes")
     attrs = attrs if isinstance(attrs, dict) else {}
     drive = str(attrs.get("Привод") or "").strip() or None
@@ -143,7 +188,12 @@ def _comparison(
 
 
 def _quoted(case: ModificationCase, quote: str | None) -> bool:
-    """Проверяет целое обозначение в одном из полей карточки."""
+    """Проверяет целое обозначение в одном из полей карточки.
+
+    :param case: Вариант для проверки.
+    :param quote: Заявка на КП.
+    :returns: True, если цитата найдена в источнике.
+    """
     if not quote or not quote.strip():
         return False
     pattern = rf"(?<!\w){re.escape(quote.strip())}(?!\w)"
@@ -155,7 +205,13 @@ def _confirmed(
     decision: ModificationDecision,
     filters: CarSearchFilters,
 ) -> bool:
-    """Требует источник и подтверждение каждого признака, отсутствующего в отдельных полях."""
+    """Требует источник и подтверждение каждого признака, отсутствующего в отдельных полях.
+
+    :param case: Вариант для проверки.
+    :param decision: Решение оператора.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если данные подтверждены.
+    """
     if decision.verdict not in ("alias", "typo") or not decision.source:
         return False
     try:
@@ -187,7 +243,12 @@ def _confirmed(
 
 @dataclass
 class ModificationReview:
-    """Проверяет каждую уникальную пару один раз до изменения технических данных."""
+    """Проверяет каждую уникальную пару один раз до изменения технических данных.
+
+    :ivar original: Условия поиска автомобиля.
+    :ivar catalog: Справочник для проверки данных.
+    :ivar accepted: Принятые варианты.
+    """
 
     original: CarSearchFilters
     catalog: ModificationCatalog | None
@@ -198,7 +259,12 @@ class ModificationReview:
         listings: Sequence[CarListing],
         filters: CarSearchFilters,
     ) -> list[list[str]]:
-        """Проверяет год по фильтрам попытки, а обозначение и запреты замены по заявке."""
+        """Проверяет год по фильтрам попытки, а обозначение и запреты замены по заявке.
+
+        :param listings: Карточки объявлений для обработки.
+        :param filters: Условия поиска автомобиля.
+        :returns: Причины отклонения по кандидатам.
+        """
         reasons = [list(dict.fromkeys(listing_rejections(car, filters))) for car in listings]
         if self.catalog is None or not self.original.modification:
             return reasons

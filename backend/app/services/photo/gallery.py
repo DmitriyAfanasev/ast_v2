@@ -1,44 +1,24 @@
 """Выбор безопасных кадров и сборка результата проверки галереи."""
 
 import logging
-from collections.abc import Iterable
 
 from app.domain.photo_colors import PaintFinish
+from app.domain.reviewed_photos import ReviewedPhotos as ReviewedPhotos
 from app.services.photo_rules import PhotoReview, consensus_color, select_cover
 
 log = logging.getLogger(__name__)
-
-
-class ReviewedPhotos(list[bytes | None]):
-    """Выбранные фотографии с необязательными оценками цвета из галереи объявления."""
-
-    def __init__(
-        self,
-        images: Iterable[bytes | None],
-        *,
-        body_color: str | None = None,
-        verified_body_color: str | None = None,
-        finish: PaintFinish = PaintFinish(),
-        interior_color: str | None = None,
-        verified_interior_color: str | None = None,
-        diagnostics: dict[str, int] | None = None,
-    ) -> None:
-        """Создаёт список фото и сохраняет необязательные оценки."""
-        super().__init__(images)
-        self.body_color = body_color
-        self.verified_body_color = verified_body_color
-        self.finish = finish
-        self.interior_color = interior_color
-        self.verified_interior_color = verified_interior_color
-        self.catalog_interior_color: str | None = None
-        self.diagnostics = diagnostics or {}
 
 
 def gallery_candidates(
     reviews: list[PhotoReview],
     processed: dict[int, bytes | None],
 ) -> tuple[list[int], bool]:
-    """Возвращает безопасные кадры и признак достаточности ракурсов."""
+    """Возвращает безопасные кадры и признак достаточности ракурсов.
+
+    :param reviews: Результаты проверки снимков.
+    :param processed: Уже обработанные элементы.
+    :returns: Индексы кандидатов и признак дополнительной проверки.
+    """
     safe_indexes = [
         i
         for i, review in enumerate(reviews)
@@ -61,7 +41,12 @@ def fill_gallery(
     processed: dict[int, bytes | None],
     watermark_backups: dict[int, bytes],
 ) -> None:
-    """Заполняет пропуски проверенными снимками со знаком Дрома при наличии обложки."""
+    """Заполняет пропуски проверенными снимками со знаком Дрома при наличии обложки.
+
+    :param chosen: Выбранный кандидат.
+    :param processed: Уже обработанные элементы.
+    :param watermark_backups: Резервные снимки с водяным знаком.
+    """
     if chosen and chosen[0] is not None:
         # Резервные снимки прошли проверку номеров и содержат только знак площадки.
         for index in sorted(watermark_backups):
@@ -87,7 +72,17 @@ def review_result(
     seats: str | None,
     finish: PaintFinish,
 ) -> ReviewedPhotos:
-    """Собирает снимки, подтверждённые цвета и результаты проверки галереи."""
+    """Собирает снимки, подтверждённые цвета и результаты проверки галереи.
+
+    :param url_count: Число ссылок.
+    :param reviews: Результаты проверки снимков.
+    :param chosen: Выбранный кандидат.
+    :param processed: Уже обработанные элементы.
+    :param paint: Окраска кузова.
+    :param seats: Данные об обивке сидений.
+    :param finish: Характер покрытия кузова.
+    :returns: Снимки с результатами проверки.
+    """
     log.info(
         "Photo review: listing_urls=%s downloaded_unique=%s review_failed=%s "
         "plate_uncertain=%s text_unsafe=%s selected_after_final_check=%s cover_index=%s",

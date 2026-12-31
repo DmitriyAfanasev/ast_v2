@@ -1,13 +1,14 @@
 """Проверка оригиналов и выборочная ретушь Codex для почтового КП."""
 
-import asyncio
 import logging
 from time import monotonic
 
 from app.domain.photo_colors import PhotoColorRequirements
-from app.services.offer_diagnostics import describe_photo_color_rejection
+from app.offers.batch_tasks import gather_batch
+from app.offers.diagnostics.report import describe_photo_color_rejection
+from app.offers.ports import GalleryClient
 from app.services.photo.gallery import ReviewedPhotos, gallery_candidates, review_result
-from app.services.photo.gallery_edits import Edit, GalleryClient, edit_selected
+from app.services.photo.gallery_edits import Edit, edit_selected
 from app.services.photo.inspection import review_images, review_in_batches
 from app.services.photo.retouch import needs_text_retouch
 from app.services.photo_review import catalog_seats, load_photo_batch
@@ -28,7 +29,13 @@ async def _screen(
     client: GalleryClient,
     cache: AnalysisCache | None,
 ) -> list[PhotoReview]:
-    """Оценивает до 16 оригиналов одним вызовом CLI с повтором малыми группами при сбое."""
+    """Оценивает до 16 оригиналов одним вызовом CLI с повтором малыми группами при сбое.
+
+    :param images: Снимки в порядке обработки.
+    :param client: Клиент проверки и ретуши фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Оценки в порядке фотографий.
+    """
     try:
         return await review_images(images, client, cache=cache)
     except (OSError, ValueError, RuntimeError) as error:
@@ -37,12 +44,21 @@ async def _screen(
 
 
 def _needs_edit(review: PhotoReview) -> bool:
-    """Выделяет номера, рекламные надписи и знаки площадок на отобранном фото."""
+    """Выделяет номера, рекламные надписи и знаки площадок на отобранном фото.
+
+    :param review: Оценка снимка.
+    :returns: True, если снимку нужна обработка.
+    """
     return bool(review.regions or review.drom_watermark_only or needs_text_retouch(review))
 
 
 def _choose(reviews: list[PhotoReview], processed: dict[int, bytes | None]) -> list[int]:
-    """Предпочитает чистые кадры и исключает снимки без подтверждения отсутствия рекламы."""
+    """Предпочитает чистые кадры и исключает снимки без подтверждения отсутствия рекламы.
+
+    :param reviews: Результаты проверки снимков.
+    :param processed: Уже обработанные элементы.
+    :returns: Позиции выбранных элементов.
+    """
     indexes, _ = gallery_candidates(reviews, processed)
     eligible = [
         i
@@ -62,7 +78,14 @@ async def _prepare_selected(
     client: GalleryClient,
     cache: AnalysisCache | None,
 ) -> dict[int, bytes | None]:
-    """Проверяет выбранные ракурсы вместе и заменяет отклонённые из той же галереи."""
+    """Проверяет выбранные ракурсы вместе и заменяет отклонённые из той же галереи.
+
+    :param images: Снимки в порядке обработки.
+    :param reviews: Результаты проверки снимков.
+    :param client: Клиент проверки и ретуши фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Обработанные снимки по индексам или None при отказе.
+    """
     processed: dict[int, bytes | None] = {}
     while chosen := _choose(reviews, processed):
         pending = [i for i in chosen if i not in processed]
@@ -90,10 +113,17 @@ async def prepare_reviewed_photos(
     colors: PhotoColorRequirements = PhotoColorRequirements(),
     cache: AnalysisCache | None = None,
 ) -> ReviewedPhotos:
-    """Проверяет оригиналы до выбора кадров, исключая ретушь неподходящих машин."""
+    """Проверяет оригиналы до выбора кадров, исключая ретушь неподходящих машин.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param client: Клиент проверки и ретуши фотографий.
+    :param colors: Требования к цвету кузова и салона.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Снимки с результатами проверки.
+    """
     images = await load_photo_batch(urls[:30], set(), originals=True)
     start = monotonic()
-    batches = await asyncio.gather(
+    batches = await gather_batch(
         *(_screen(images[i : i + 16], client, cache) for i in range(0, len(images), 16))
     )
     reviews = [review for batch in batches for review in batch]

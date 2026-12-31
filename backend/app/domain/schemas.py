@@ -31,14 +31,22 @@ from app.domain.urls import validate_public_url
 
 
 class Schema(BaseModel):
-    """Задаёт общую настройку неизменяемых моделей данных."""
+    """Задаёт общую настройку неизменяемых моделей данных.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    """
 
     @field_validator(
         "brand", "model", "fuel_type", "transmission", "drive", "color", check_fields=False
     )
     @classmethod
     def normalize_taxonomy_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
-        """Нормализует таксономические строки при проверке модели."""
+        """Нормализует таксономические строки при проверке модели.
+
+        :param value: Исходное значение для проверки.
+        :param info: Контекст проверки модели.
+        :returns: Уточнённое название, если есть, иначе None.
+        """
         if info.field_name == "brand":
             return normalize_brand(value)
         if info.field_name == "model":
@@ -49,7 +57,53 @@ class Schema(BaseModel):
 
 
 class CarSearchFilters(Schema):
-    """Содержит параметры поиска и подбора автомобиля."""
+    """Содержит параметры поиска и подбора автомобиля.
+
+    :ivar _catalog_engine: Двигатель по каталогу.
+    :ivar _generation: Поколение модели.
+    :ivar _body_code: Код кузова по каталогу.
+    :ivar brand: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar generation_code: Обозначение поколения.
+    :ivar trim_level: Комплектация автомобиля.
+    :ivar restyling: Признак рестайлинга.
+    :ivar city: Населённый пункт поиска.
+    :ivar modification: Модификация автомобиля.
+    :ivar trim: Название комплектации.
+    :ivar countries: Страны поиска.
+    :ivar year_from: Минимальный год выпуска.
+    :ivar year_to: Максимальный год выпуска.
+    :ivar model_year: Модельный год автомобиля.
+    :ivar price_min: Минимальная цена.
+    :ivar price_max: Максимальная цена.
+    :ivar currency: Валюта цены.
+    :ivar max_mileage_km: Предельный пробег в км.
+    :ivar budget_rub: Бюджет клиента в рублях.
+    :ivar engine_volume_cm3: Рабочий объём двигателя в кубических сантиметрах.
+    :ivar nominal_engine_volume_cm3: Номинальный объём двигателя в см³.
+    :ivar power_hp: Мощность двигателя в лошадиных силах.
+    :ivar color: Цвет кузова.
+    :ivar search_colors: Цвета для запроса на площадку.
+    :ivar search_max_mileage_km: Ограничение пробега для поиска в км.
+    :ivar search_recent_days: Глубина поиска в днях.
+    :ivar search_no_damage: Искать ли только машины без повреждений.
+    :ivar search_in_stock: Ограничивать ли поиск машинами в наличии.
+    :ivar preferences: Предпочтения клиента.
+    :ivar search_request: Запрос на подбор.
+    :ivar vat_required: Обязателен ли НДС.
+    :ivar excluded_interior_colors: Неприемлемые цвета салона.
+    :ivar interior_colors: Подходящие цвета салона.
+    :ivar preferred_body_colors: Желательные цвета кузова.
+    :ivar excluded_body_colors: Неприемлемые цвета кузова.
+    :ivar fuel_type: Тип топлива.
+    :ivar transmission: Тип коробки передач.
+    :ivar drive: Тип привода.
+    :ivar body_type: Тип кузова.
+    :ivar steering_wheel: Расположение руля.
+    :ivar vehicle_condition: Состояние автомобиля.
+    :ivar sort_by_price: Порядок сортировки по цене.
+    :ivar limit: Максимальное число элементов.
+    """
 
     _catalog_engine: CatalogEngine | None = PrivateAttr(default=None)
     _generation: Generation | None = PrivateAttr(default=None)
@@ -57,12 +111,18 @@ class CarSearchFilters(Schema):
 
     @property
     def generation(self) -> Generation | None:
-        """Возвращает подтверждённое по заявке поколение без изменения HTTP-контракта."""
+        """Возвращает подтверждённое по заявке поколение без изменения HTTP-контракта.
+
+        :returns: Поколение модели, если есть, иначе None.
+        """
         return self._generation
 
     @property
     def body_code(self) -> str | None:
-        """Возвращает только явно выбранный индекс кузова внутри поколения."""
+        """Возвращает только явно выбранный индекс кузова внутри поколения.
+
+        :returns: Код кузова, если есть, иначе None.
+        """
         return self._body_code
 
     def with_generation(
@@ -71,7 +131,12 @@ class CarSearchFilters(Schema):
         *,
         body_code: str | None = None,
     ) -> Self:
-        """Копирует запрос вместе с внутренней привязкой к поколению."""
+        """Копирует запрос вместе с внутренней привязкой к поколению.
+
+        :param generation: Поколение автомобиля.
+        :param body_code: Код кузова.
+        :returns: Модель с проверенными полями.
+        """
         result = self.model_copy()
         result._generation = generation
         result._body_code = body_code if generation and body_code in generation.codes else None
@@ -79,11 +144,18 @@ class CarSearchFilters(Schema):
 
     @property
     def catalog_engine(self) -> CatalogEngine | None:
-        """Возвращает справочные признаки для поиска по площадкам."""
+        """Возвращает справочные признаки для поиска по площадкам.
+
+        :returns: Характеристики двигателя, если есть, иначе None.
+        """
         return self._catalog_engine
 
     def with_catalog_engine(self, engine: CatalogEngine | None) -> Self:
-        """Копирует условия заявки с отдельными подсказками для поисковой выдачи."""
+        """Копирует условия заявки с отдельными подсказками для поисковой выдачи.
+
+        :param engine: Данные двигателя.
+        :returns: Модель с проверенными полями.
+        """
         result = self.model_copy()
         result._catalog_engine = engine
         return result
@@ -91,7 +163,12 @@ class CarSearchFilters(Schema):
     @model_validator(mode="before")
     @classmethod
     def split_combined_identity(cls, values: Any) -> Any:
-        """Разделяет слитные марку, модель и модификацию."""
+        """Разделяет слитные марку, модель и модификацию.
+
+        :param values: Значения для обработки.
+        :returns: Данные для дальнейшего разбора.
+        :raises InvalidInput: Укажите марку и модель отдельно: в полях указаны разные модели.
+        """
         if not isinstance(values, dict):
             return values
         key = "brand" if "brand" in values else "make"
@@ -117,7 +194,11 @@ class CarSearchFilters(Schema):
     @model_validator(mode="before")
     @classmethod
     def separate_restyling(cls, values: Any) -> Any:
-        """Переносит приписанный модели рестайлинг в отдельное условие поиска."""
+        """Переносит приписанный модели рестайлинг в отдельное условие поиска.
+
+        :param values: Значения для обработки.
+        :returns: Данные для дальнейшего разбора.
+        """
         if not isinstance(values, dict) or not isinstance(model := values.get("model"), str):
             return values
         family, restyling = split_model_restyling(model)
@@ -157,7 +238,10 @@ class CarSearchFilters(Schema):
 
     @property
     def nominal_displacement_bounds(self) -> tuple[int, int] | None:
-        """Возвращает диапазон в см³, округляющийся до заданных десятых долей литра."""
+        """Возвращает диапазон в см³, округляющийся до заданных десятых долей литра.
+
+        :returns: Границы рабочего объёма в см³, если есть, иначе None.
+        """
         volume = self.nominal_engine_volume_cm3
         return (volume - 50, volume + 49) if volume is not None else None
 
@@ -189,7 +273,12 @@ class CarSearchFilters(Schema):
     @field_validator("countries")
     @classmethod
     def validate_country_codes(cls, values: list[str]) -> list[str]:
-        """Проверяет двухбуквенные коды стран."""
+        """Проверяет двухбуквенные коды стран.
+
+        :param values: Значения для обработки.
+        :returns: Проверенные коды стран.
+        :raises InvalidInput: Входные данные не прошли проверку.
+        """
         values = [v.upper() for v in values]
         if any(len(v) != 2 or not v.isascii() or not v.isalpha() for v in values):
             raise InvalidInput("countries must contain two-letter country codes")
@@ -197,7 +286,11 @@ class CarSearchFilters(Schema):
 
     @model_validator(mode="after")
     def validate_ordered_ranges(self) -> Self:
-        """Проверяет порядок нижних и верхних границ."""
+        """Проверяет порядок нижних и верхних границ.
+
+        :returns: Модель с проверенными полями.
+        :raises InvalidInput: Входные данные не прошли проверку.
+        """
         for name, lo, hi in (
             ("year", self.year_from, self.year_to),
             ("price", self.price_min, self.price_max),
@@ -208,7 +301,40 @@ class CarSearchFilters(Schema):
 
 
 class CarListing(Schema):
-    """Содержит нормализованные данные одного объявления."""
+    """Содержит нормализованные данные одного объявления.
+
+    :ivar source: Источник данных.
+    :ivar external_id: Идентификатор во внешнем источнике.
+    :ivar source_url: Ссылка на исходное объявление.
+    :ivar title: Заголовок для отображения.
+    :ivar brand: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar year: Год выпуска автомобиля.
+    :ivar mileage_km: Пробег в км.
+    :ivar price: Цена автомобиля.
+    :ivar currency: Валюта цены.
+    :ivar country: Страна размещения объявления.
+    :ivar city: Населённый пункт поиска.
+    :ivar fuel_type: Тип топлива.
+    :ivar transmission: Тип коробки передач.
+    :ivar engine_volume_cm3: Рабочий объём двигателя в кубических сантиметрах.
+    :ivar power_hp: Мощность двигателя в лошадиных силах.
+    :ivar color: Цвет кузова.
+    :ivar vin: VIN автомобиля.
+    :ivar power_kw: Мощность в кВт.
+    :ivar description_original: Описание на языке источника.
+    :ivar description_ru: Описание на русском языке.
+    :ivar photos: Ссылки на фотографии автомобиля.
+    :ivar equipment: Опции оснащения автомобиля.
+    :ivar demonstration: Является ли автомобиль демонстрационным.
+    :ivar fetched_at: Время получения карточки.
+    :ivar published_at: Момент публикации.
+    :ivar source_updated_at: Время обновления на площадке.
+    :ivar freshness: Актуальность данных.
+    :ivar provenance: История происхождения данных.
+    :ivar originals: Исходные значения до нормализации.
+    :ivar extra: Дополнительные данные площадки.
+    """
 
     source: str = Field(min_length=1, max_length=50)
     external_id: str = Field(min_length=1, max_length=200)
@@ -251,7 +377,12 @@ class CarListing(Schema):
     @field_validator("fetched_at", "published_at", "source_updated_at")
     @classmethod
     def validate_aware_time(cls, value: datetime | None) -> datetime | None:
-        """Приводит время публикации к часовому поясу UTC."""
+        """Приводит время публикации к часовому поясу UTC.
+
+        :param value: Исходное значение для проверки.
+        :returns: Дата и время с часовым поясом, если есть, иначе None.
+        :raises InvalidInput: Входные данные не прошли проверку.
+        """
         if value is not None and value.tzinfo is None:
             raise InvalidInput("timestamps must include a timezone")
         return value
@@ -259,7 +390,11 @@ class CarListing(Schema):
     @field_validator("source_url")
     @classmethod
     def validate_source_url(cls, value: str | None) -> str | None:
-        """Проверяет и нормализует ссылку на объявление."""
+        """Проверяет и нормализует ссылку на объявление.
+
+        :param value: Исходное значение для проверки.
+        :returns: Проверенная ссылка, если есть, иначе None.
+        """
         if value is not None:
             return validate_public_url(value)
         return value
@@ -267,12 +402,22 @@ class CarListing(Schema):
     @field_validator("photos")
     @classmethod
     def validate_photo_urls(cls, values: list[str]) -> list[str]:
-        """Оставляет уникальные допустимые ссылки на фото."""
+        """Оставляет уникальные допустимые ссылки на фото.
+
+        :param values: Значения для обработки.
+        :returns: Проверенные адреса фотографий.
+        """
         return [validate_public_url(v) for v in values]
 
 
 class PriceLine(Schema):
-    """Содержит строку расчёта стоимости."""
+    """Содержит строку расчёта стоимости.
+
+    :ivar code: Код для сопоставления.
+    :ivar label: Подпись для отображения.
+    :ivar amount: Сумма в валюте расчёта.
+    :ivar currency: Валюта цены.
+    """
 
     code: str
     label: str
@@ -281,7 +426,21 @@ class PriceLine(Schema):
 
 
 class PriceCalculation(Schema):
-    """Содержит итоговый расчёт предложения."""
+    """Содержит итоговый расчёт предложения.
+
+    :ivar mode: Режим расчёта стоимости.
+    :ivar listing_source: Площадка объявления.
+    :ivar listing_external_id: Идентификатор объявления на площадке.
+    :ivar currency: Валюта цены.
+    :ivar total: Итоговая стоимость в рублях.
+    :ivar total_rub: Итоговая стоимость в рублях.
+    :ivar lines: Строки текста в порядке вывода.
+    :ivar assumptions: Допущения расчёта.
+    :ivar warnings: Предупреждения о результате.
+    :ivar demonstration: Является ли автомобиль демонстрационным.
+    :ivar calculated_at: Момент расчёта.
+    :ivar version: Версия данных для проверки актуальности.
+    """
 
     mode: CalculationMode
     listing_source: str

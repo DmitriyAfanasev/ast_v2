@@ -5,8 +5,8 @@ import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SellerExclusion, SellerMatchType, SellerRules
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
-from app.services.offer_diagnostics import OfferDiagnostics
 from app.services.offer_workflow import prepare_offer
 from support.offers import NO_MARKUP
 

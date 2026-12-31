@@ -7,17 +7,16 @@ from collections.abc import Awaitable, Callable
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.domain.fuel import allows_petrol_hybrids
 from app.domain.location import requested_cities
-from app.domain.mercedes import e_class_search_indexes, g_class_amg_model
+from app.domain.mercedes import e_class_search_indexes
 from app.domain.model_alternatives import model_alternatives
-from app.domain.photo_colors import base_body_colors
-from app.domain.publication import RECENT_DAYS
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import lexus_search_variant
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.offers.search.contracts import OfferPreparationError as OfferPreparationError
 from app.offers.search.contracts import ProviderFactory as ProviderFactory
 from app.offers.search.contracts import SearchResult as SearchResult
+from app.offers.search.filters import marketplace_filters
 from app.providers.base import (
     Provider,
     ProviderAccessRestricted,
@@ -25,13 +24,8 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.codex_search import CodexSearchError, codex_search_timeout
-from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths
 from app.providers.registry import PROVIDER_ALIASES, get_provider
-from app.services.offer_diagnostics import (
-    OfferDiagnostics,
-)
-from app.services.offer_progress import OfferStage, ProviderSearchStatus, ReportProgress
 from app.services.provider_filter_rules import provider_filters as _provider_filters
 from app.services.provider_retry import retry_delay
 
@@ -44,74 +38,13 @@ PROVIDER_LABELS = {
 }
 
 
-def marketplace_filters(filters: CarSearchFilters) -> CarSearchFilters:
-    """Строит запрос площадки с учётом частично заполненных карточек."""
-    filters = resolve_catalog_model(filters)
-    if filters.sort_by_price:
-        # Исходное письмо вернуло бы снятые ограничения в запрос веб-поиска.
-        petrol_only = filters.fuel_type == "petrol" and not allows_petrol_hybrids(filters)
-        filters = filters.model_copy(
-            update={"search_request": "", "preferences": "без гибридов" if petrol_only else ""},
-        )
-    lexus_variant = (
-        lexus_search_variant(filters.model, filters.modification)
-        if filters.brand == "Lexus" and filters.model
-        else None
-    )
-    g_class_amg = (
-        g_class_amg_model(filters.model, filters.modification)
-        if filters.brand == "Mercedes-Benz" and filters.model
-        else None
-    )
-    search_filters = CarSearchFilters(
-        brand=filters.brand,
-        model=filters.model,
-        modification=filters.modification
-        if (
-            filters.catalog_engine or e_class_search_indexes(filters) or lexus_variant or g_class_amg
-            or (filters.brand == "Cadillac" and filters.model == "Escalade")
-        )
-        else None,
-        city=filters.city,
-        restyling=filters.restyling,
-        generation_code=filters.generation_code,
-        trim_level=filters.trim_level,
-        countries=["RU"],
-        limit=100,
-        sort_by_price=True,
-        year_from=filters.year_from,
-        year_to=filters.year_to,
-        model_year=filters.model_year,
-        search_colors=base_body_colors(filters.color),
-        search_max_mileage_km=filters.max_mileage_km,
-        engine_volume_cm3=filters.engine_volume_cm3,
-        nominal_engine_volume_cm3=filters.nominal_engine_volume_cm3,
-        power_hp=filters.power_hp,
-        fuel_type=filters.fuel_type,
-        transmission=filters.transmission,
-        drive=filters.drive,
-        body_type=filters.body_type,
-        steering_wheel=filters.steering_wheel,
-        trim=filters.trim,
-        preferences=filters.preferences,
-        search_request=filters.search_request,
-        vat_required=filters.vat_required,
-        excluded_interior_colors=filters.excluded_interior_colors,
-        interior_colors=filters.interior_colors,
-        preferred_body_colors=filters.preferred_body_colors,
-        excluded_body_colors=filters.excluded_body_colors,
-        search_recent_days=filters.search_recent_days or RECENT_DAYS,
-        search_no_damage=True,
-        search_in_stock=True,
-    )
-    return search_filters.with_catalog_engine(filters.catalog_engine).with_generation(
-        filters.generation,
-        body_code=filters.body_code,
-    )
-
-
 def provider_names(settings: Settings) -> list[str]:
-    """Определяет включённые площадки в порядке отправки запросов."""
+    """Определяет включённые площадки в порядке отправки запросов.
+
+    :param settings: Настройки приложения.
+    :returns: Названия источников поиска.
+    :raises OfferPreparationError: Поиск недоступен. Ни одна площадка объявлений не настроена.
+    """
     configured = [name.strip().lower() for name in settings.enabled_providers.split(",")]
     unsupported = list(
         dict.fromkeys(
@@ -143,7 +76,16 @@ async def _search_alternative_models(
     diagnostics: OfferDiagnostics | None,
     codex_timeout: int | None,
 ) -> SearchResult:
-    """Объединяет самостоятельные поиски допустимых моделей одной площадки."""
+    """Объединяет самостоятельные поиски допустимых моделей одной площадки.
+
+    :param name: Имя для поиска или отображения.
+    :param provider: Клиент площадки объявлений.
+    :param filters: Условия поиска автомобиля.
+    :param search_filters: Условия поиска автомобиля.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param codex_timeout: Предел ожидания Codex в секундах.
+    :returns: Результат поиска с диагностикой.
+    """
     alternatives = model_alternatives(search_filters.model)
     merged: dict[tuple[str, str], CarListing] = {}
     last_error: Exception | None = None
@@ -175,7 +117,11 @@ async def _search_alternative_models(
 
 
 def _log_filters(name: str, provider_filters: CarSearchFilters) -> None:
-    """Записывает только разрешённые поля, исключая исходный текст письма."""
+    """Записывает только разрешённые поля, исключая исходный текст письма.
+
+    :param name: Имя для поиска или отображения.
+    :param provider_filters: Условия поиска автомобиля.
+    """
     logged_fields = {
         "brand",
         "model",
@@ -213,7 +159,13 @@ def _search_timeout(
     provider_filters: CarSearchFilters,
     codex_timeout: int | None,
 ) -> int:
-    """Определяет общий бюджет в секундах для вариантов модели и маршрутов."""
+    """Определяет общий бюджет в секундах для вариантов модели и маршрутов.
+
+    :param name: Имя для поиска или отображения.
+    :param provider_filters: Условия поиска автомобиля.
+    :param codex_timeout: Предел ожидания Codex в секундах.
+    :returns: Время ожидания поиска в секундах.
+    """
     variants = max(1, len(e_class_search_indexes(provider_filters)))
     cities = max(1, len(requested_cities(provider_filters.city)))
     routes = len(auto_ru_generation_paths(provider_filters)) if name == "auto_ru" else 1
@@ -235,7 +187,15 @@ async def _search_with_retry(
     provider_filters: CarSearchFilters,
     deadline: float,
 ) -> list[CarListing]:
-    """Повторяет временный отказ, не выходя за общий срок запроса."""
+    """Повторяет временный отказ, не выходя за общий срок запроса.
+
+    :param name: Имя для поиска или отображения.
+    :param search: Операция поиска объявлений.
+    :param provider_filters: Условия поиска автомобиля.
+    :param deadline: Предельный момент по монотонным часам цикла событий.
+    :returns: Карточки объявлений в порядке выдачи.
+    :raises CodexSearchError: Поиск через Codex не дал пригодного ответа.
+    """
     first_codex_error: CodexSearchError | None = None
     for attempt in range(3):
         try:
@@ -273,7 +233,13 @@ async def _append_drom_alternative(
     found: list[CarListing],
     diagnostics: OfferDiagnostics | None,
 ) -> None:
-    """Дополняет выдачу Дрома исходным именем, сохраняя уже найденные машины."""
+    """Дополняет выдачу Дрома исходным именем, сохраняя уже найденные машины.
+
+    :param search: Операция поиска объявлений.
+    :param alternate: Условия поиска автомобиля.
+    :param found: Найденные объявления.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    """
     try:
         more = await search(alternate)
         seen = {(item.source, item.external_id) for item in found}
@@ -294,7 +260,16 @@ async def _search_provider(
     diagnostics: OfferDiagnostics | None,
     codex_timeout: int | None,
 ) -> SearchResult:
-    """Ищет объявления на одной площадке с повтором временного сбоя."""
+    """Ищет объявления на одной площадке с повтором временного сбоя.
+
+    :param name: Имя для поиска или отображения.
+    :param provider: Клиент площадки объявлений.
+    :param filters: Условия поиска автомобиля.
+    :param search_filters: Условия поиска автомобиля.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param codex_timeout: Предел ожидания Codex в секундах.
+    :returns: Результат поиска с диагностикой.
+    """
     if len(model_alternatives(search_filters.model)) > 1:
         return await _search_alternative_models(
             name, provider, filters, search_filters, diagnostics, codex_timeout,
@@ -305,7 +280,12 @@ async def _search_provider(
     deadline = asyncio.get_running_loop().time() + timeout
 
     async def search(criteria: CarSearchFilters) -> list[CarListing]:
-        """Делит срок между первой попыткой, повтором и альтернативным названием."""
+        """Делит срок между первой попыткой, повтором и альтернативным названием.
+
+        :param criteria: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises TimeoutError: Истекло время ожидания.
+        """
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError
         async with asyncio.timeout_at(deadline):
@@ -327,7 +307,17 @@ async def search_marketplaces(
     provider_factory: ProviderFactory | None = None,
     codex_timeout: int | None = None,
 ) -> dict[str, SearchResult]:
-    """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок."""
+    """Возвращает и пустые успешные выдачи, прерывая поиск лишь при отказе всех площадок.
+
+    :param names: Варианты имён.
+    :param filters: Условия поиска автомобиля.
+    :param report_progress: Сохранение прогресса обработки.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param provider_factory: Создание клиента площадки.
+    :param codex_timeout: Предел ожидания Codex в секундах.
+    :returns: Результаты по площадкам.
+    :raises OfferPreparationError: Подготовка предложения прервана.
+    """
     search_filters = marketplace_filters(filters)
     if diagnostics is not None:
         diagnostics.record_search(search_filters.model_copy(update={"color": filters.color}))
@@ -344,7 +334,11 @@ async def search_marketplaces(
         await report_progress(OfferStage.SEARCHING, states.copy())
 
     async def search_with_progress(name: str) -> SearchResult | Exception:
-        """Выполняет поиск и обновляет статус одной площадки."""
+        """Выполняет поиск и обновляет статус одной площадки.
+
+        :param name: Имя для поиска или отображения.
+        :returns: Результат поиска или исключение площадки.
+        """
         started = time.monotonic()
         try:
             provider = (provider_factory or get_provider)(name)
@@ -382,23 +376,7 @@ async def search_marketplaces(
     failed_sources = []
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
-            if isinstance(result, CodexSearchError):
-                failed_sources.append(str(result))
-                continue
-            source = PROVIDER_LABELS.get(name, name)
-            if isinstance(result, ProviderAccessRestricted):
-                reason = "площадка ограничила доступ"
-            elif isinstance(result, (TimeoutError, httpx.TimeoutException)) or isinstance(
-                result.__cause__, (TimeoutError, httpx.TimeoutException)
-            ):
-                reason = "площадка не ответила вовремя"
-            elif isinstance(result, ProviderRequestRejected):
-                reason = "площадка отклонила запрос"
-                if result.status_code is not None:
-                    reason += f" (HTTP {result.status_code})"
-            else:
-                reason = "ошибка поиска на площадке"
-            failed_sources.append(f"{source} — {reason}")
+            failed_sources.append(_failure_message(name, result))
         else:
             successful[name] = result
     if failed_sources and not successful:
@@ -408,8 +386,47 @@ async def search_marketplaces(
     return successful
 
 
+def _is_timeout(error: BaseException) -> bool:
+    """Распознаёт таймаут площадки и обёрнутый таймаут транспорта.
+
+    :param error: Сведения о сбое.
+    :returns: True, если превышено время ожидания.
+    """
+    timeouts = (TimeoutError, httpx.TimeoutException)
+    return isinstance(error, timeouts) or isinstance(error.__cause__, timeouts)
+
+
+def _failure_message(name: str, error: BaseException) -> str:
+    """Формирует причину для истории заявки при отказе всех источников.
+
+    :param name: Имя для поиска или отображения.
+    :param error: Сведения о сбое.
+    :returns: Сообщение об ошибке.
+    """
+    if isinstance(error, CodexSearchError):
+        return str(error)
+    source = PROVIDER_LABELS.get(name, name)
+    if isinstance(error, ProviderAccessRestricted):
+        reason = "площадка ограничила доступ"
+    elif _is_timeout(error):
+        reason = "площадка не ответила вовремя"
+    elif isinstance(error, ProviderRequestRejected):
+        reason = "площадка отклонила запрос"
+        if error.status_code is not None:
+            reason += f" (HTTP {error.status_code})"
+    else:
+        reason = "ошибка поиска на площадке"
+    return f"{source} — {reason}"
+
+
 def _failure_fields(name: str, error: BaseException, outcome: str) -> dict[str, str | int]:
-    """Собирает безопасные поля отказа для повтора и итоговой записи поиска."""
+    """Собирает безопасные поля отказа для повтора и итоговой записи поиска.
+
+    :param name: Имя для поиска или отображения.
+    :param error: Сведения о сбое.
+    :param outcome: Исход операции.
+    :returns: Параметры запроса или диагностики.
+    """
     fields: dict[str, str | int] = {
         "event": "marketplace_search",
         "provider": name,
@@ -423,7 +440,12 @@ def _failure_fields(name: str, error: BaseException, outcome: str) -> dict[str, 
 
 
 def _log_search_result(name: str, result: SearchResult | Exception, duration_ms: int) -> None:
-    """Фиксирует итог поиска с повторами до ожидания остальных площадок."""
+    """Фиксирует итог поиска с повторами до ожидания остальных площадок.
+
+    :param name: Имя для поиска или отображения.
+    :param result: Результат выполнения операции.
+    :param duration_ms: Длительность в мс.
+    """
     if isinstance(result, Exception):
         fields = _failure_fields(name, result, "failed")
         fields["duration_ms"] = duration_ms
@@ -453,13 +475,16 @@ def _log_search_result(name: str, result: SearchResult | Exception, duration_ms:
 
 
 def provider_failure_reason(error: BaseException) -> str:
-    """Возвращает безопасную категорию отказа без текста исключения и данных запроса."""
+    """Возвращает безопасную категорию отказа без текста исключения и данных запроса.
+
+    :param error: Сведения о сбое.
+    :returns: Причина отказа площадки.
+    """
     if isinstance(error, ProviderAccessRestricted):
         return "access_restricted"
     if isinstance(error, ProviderRequestRejected):
         return f"request_rejected_http_{error.status_code or 'unknown'}"
-    timeouts = (TimeoutError, httpx.TimeoutException)
-    if isinstance(error, timeouts) or isinstance(error.__cause__, timeouts):
+    if _is_timeout(error):
         return "timeout"
     if isinstance(error, ProviderUnavailable):
         return error.reason.value
@@ -467,7 +492,11 @@ def provider_failure_reason(error: BaseException) -> str:
 
 
 def exception_types(error: BaseException) -> str:
-    """Возвращает типы цепочки причин без потенциально закрытых сообщений."""
+    """Возвращает типы цепочки причин без потенциально закрытых сообщений.
+
+    :param error: Сведения о сбое.
+    :returns: Имена типов исключений.
+    """
     types: list[str] = []
     current: BaseException | None = error
     while current is not None and len(types) < 5:

@@ -8,28 +8,52 @@ from redis.exceptions import RedisError, WatchError
 
 
 class StreamQueue:
-    """Публикует задания заявок в Redis Streams."""
+    """Публикует задания заявок в Redis Streams.
+
+    :ivar broker: Брокер сообщений.
+    :ivar stream: Поток Redis.
+    """
 
     def __init__(self, broker: RedisBroker, stream: str) -> None:
-        """Принимает брокер и имя потока."""
+        """Принимает брокер и имя потока.
+
+        :param broker: Брокер сообщений.
+        :param stream: Поток Redis.
+        """
         self.broker, self.stream = broker, stream
 
     async def publish(self, quote_id: UUID, attempt: int) -> None:
-        """Публикует идентификатор заявки и номер попытки."""
+        """Публикует идентификатор заявки и номер попытки.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        """
         await self.broker.publish(
             {"quote_id": str(quote_id), "attempt": attempt}, stream=self.stream
         )
 
 
 class RedisCache:
-    """Читает и пишет необязательный кеш с префиксом пространства имён."""
+    """Читает и пишет необязательный кеш с префиксом пространства имён.
+
+    :ivar client: Клиент внешнего сервиса.
+    :ivar prefix: Префикс ключа.
+    """
 
     def __init__(self, client: Redis, prefix: str = "ast:cache:") -> None:
-        """Принимает клиент Redis и префикс ключей."""
+        """Принимает клиент Redis и префикс ключей.
+
+        :param client: Клиент Redis.
+        :param prefix: Префикс ключа.
+        """
         self.client, self.prefix = client, prefix
 
     async def get(self, key: str) -> bytes | None:
-        """Читает значение и скрывает временные ошибки Redis."""
+        """Читает значение и скрывает временные ошибки Redis.
+
+        :param key: Ключ записи.
+        :returns: Содержимое файла, если есть, иначе None.
+        """
         try:
             return await self.client.get(self.prefix + key)
         except RedisError:
@@ -41,7 +65,12 @@ class RedisCache:
         value: bytes,
         ttl: int,
     ) -> None:
-        """Пишет значение с TTL и скрывает временные ошибки Redis."""
+        """Пишет значение с TTL и скрывает временные ошибки Redis.
+
+        :param key: Ключ записи.
+        :param value: Исходное значение для проверки.
+        :param ttl: Срок хранения в секундах.
+        """
         try:
             await self.client.set(self.prefix + key, value, ex=ttl)
         except RedisError:
@@ -49,7 +78,11 @@ class RedisCache:
 
 
 def _stream_millis(value: bytes | str) -> int:
-    """Извлекает миллисекунды из ID потока для обоих режимов декодирования Redis."""
+    """Извлекает миллисекунды из ID потока для обоих режимов декодирования Redis.
+
+    :param value: Исходное значение для проверки.
+    :returns: Метка времени записи в миллисекундах.
+    """
     text = value.decode("ascii") if isinstance(value, bytes) else value
     return int(text.partition("-")[0])
 
@@ -59,6 +92,11 @@ async def trim_confirmed(redis: Redis, stream: str, days: int) -> int:
 
     Сохраняет всю миллисекунду пограничной записи. При изменении потока или групп
     между чтением и удалением пропускает проход. Нулевой срок отключает очистку.
+
+    :param redis: Клиент Redis.
+    :param stream: Поток Redis.
+    :param days: Количество дней.
+    :returns: Число удалённых записей потока Redis.
     """
     if days <= 0:
         return 0

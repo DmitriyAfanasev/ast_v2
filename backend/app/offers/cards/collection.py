@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 
 from app.domain.generations import matches_generation
@@ -10,20 +11,19 @@ from app.domain.location import matches_listing_city
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_exclusions import SellerRules
 from app.domain.vehicle_request import matches_model_year
-from app.offers.cards.loading import ExcludedDetail, load_detail
+from app.offers.batch_tasks import gather_batch
+from app.offers.cards.loading import ExcludedDetail, LoadDetail
 from app.offers.cards.rules import (
     OUT_OF_STOCK_REASON,
     outside_production_year,
     outside_publication_period,
     seller_exclusion_reason,
 )
-from app.offers.search.contracts import SearchResult
-from app.providers.base import Provider
-from app.providers.registry import detail_batch
-from app.services.offer_diagnostics import (
+from app.offers.diagnostics.report import (
     OfferDiagnostics,
     describe_filter_rejection,
 )
+from app.offers.search.contracts import Provider, SearchResult
 
 
 def _available_detail(
@@ -32,7 +32,14 @@ def _available_detail(
     diagnostics: OfferDiagnostics,
     excluded_sellers: SellerRules,
 ) -> bool:
-    """Проверяет доступность загруженной карточки для текущей попытки поиска."""
+    """Проверяет доступность загруженной карточки для текущей попытки поиска.
+
+    :param detail: Подробная карточка.
+    :param filters: Условия поиска автомобиля.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param excluded_sellers: Правила исключения продавцов.
+    :returns: True, если карточка доступна для отбора.
+    """
     # Площадки подмешивают другие города. Сохраняем их для поиска по России.
     if filters.city and detail.city and not matches_listing_city(detail, filters.city):
         diagnostics.record_skip(
@@ -73,8 +80,21 @@ def _available_detail(
 
 @dataclass
 class CardCollection:
-    """Хранит карточки и их источники до завершения подбора по одному письму."""
+    """Хранит карточки и их источники до завершения подбора по одному письму.
 
+    :ivar load_detail: Загрузка подробной карточки.
+    :ivar detail_batch: Пакет подробных карточек.
+    :ivar originals: Исходные значения до нормализации.
+    :ivar details: Подробные сведения об объявлениях.
+    :ivar providers: Площадки текущего поиска.
+    :ivar examined: Число рассмотренных вариантов.
+    :ivar analyzed: Число проанализированных вариантов.
+    :ivar attempted: Число попыток.
+    :ivar load_failed: Число ошибок загрузки.
+    """
+
+    load_detail: LoadDetail
+    detail_batch: Callable[[Provider], AbstractAsyncContextManager[None]]
     originals: dict[tuple[str, str], CarListing] = field(default_factory=dict)
     details: dict[tuple[str, str], CarListing] = field(default_factory=dict)
     providers: dict[tuple[str, str], Provider] = field(default_factory=dict)
@@ -91,14 +111,20 @@ class CardCollection:
         *,
         refresh: bool,
     ) -> None:
-        """Объединяет новые карточки и обновления из выдачи без повторной загрузки."""
+        """Объединяет новые карточки и обновления из выдачи без повторной загрузки.
+
+        :param results: Результаты обработки в исходном порядке.
+        :param batch: Партия для совместной обработки.
+        :param diagnostics: Накопленные результаты и причины отсева.
+        :param refresh: Обновлять ли сохранённые данные.
+        """
         names = {id(provider): name for name, (provider, _) in results.items()}
         selected: dict[str, list[CarListing]] = {name: [] for name in results}
         for provider, car in batch:
             selected[names[id(provider)]].append(car)
             self.attempted.add((car.source, car.external_id))
         limit = asyncio.Semaphore(3)
-        loaded = await asyncio.gather(
+        loaded = await gather_batch(
             *(
                 self.fetch(name, (provider, selected[name]), diagnostics, limit)
                 for name, (provider, _) in results.items()
@@ -123,14 +149,25 @@ class CardCollection:
         diagnostics: OfferDiagnostics,
         limit: asyncio.Semaphore,
     ) -> list[CarListing]:
-        """Читает уже отобранные карточки в пределах общего лимита параллелизма."""
+        """Читает уже отобранные карточки в пределах общего лимита параллелизма.
+
+        :param name: Имя для поиска или отображения.
+        :param result: Результат поиска на площадке.
+        :param diagnostics: Накопленные результаты и причины отсева.
+        :param limit: Ограничитель числа одновременных запросов.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         provider, listings = result
         if not listings:
             return []
         local = asyncio.Semaphore(1 if name in {"auto_ru", "avito"} else 2)
 
         async def fetch_one(listing: CarListing) -> CarListing | None:
-            """Использует уже сверенную подробную карточку до финального обновления."""
+            """Использует уже сверенную подробную карточку до финального обновления.
+
+            :param listing: Карточка объявления.
+            :returns: Карточка объявления, если есть, иначе None.
+            """
             if (
                 name == "drom"
                 and listing.source == name
@@ -138,7 +175,7 @@ class CardCollection:
             ):
                 return listing
             async with local:
-                detail = await load_detail(provider, listing, limit)
+                detail = await self.load_detail(provider, listing, limit)
             if isinstance(detail, ExcludedDetail):
                 diagnostics.observe(listing, reason=detail.reason)
                 return None
@@ -147,12 +184,15 @@ class CardCollection:
                 diagnostics.observe(listing, reason="Не удалось загрузить и сверить карточку.")
             return detail
 
-        async with detail_batch(provider):
-            loaded = await asyncio.gather(*(fetch_one(item) for item in listings))
+        async with self.detail_batch(provider):
+            loaded = await gather_batch(*(fetch_one(item) for item in listings))
         return [item for item in loaded if item is not None]
 
     def _replace(self, detail: CarListing) -> None:
-        """Сбрасывает выводы по старой версии, включая причины пропуска при расширении."""
+        """Сбрасывает выводы по старой версии, включая причины пропуска при расширении.
+
+        :param detail: Подробная карточка.
+        """
         key = (detail.source, detail.external_id)
         if self.originals.get(key) == detail:
             return
@@ -166,7 +206,12 @@ class CardCollection:
         details: list[CarListing],
         diagnostics: OfferDiagnostics,
     ) -> set[tuple[str, str]]:
-        """Обновляет цены и признаки НДС до ранжирования, исключает сбои из сравнения."""
+        """Обновляет цены и признаки НДС до ранжирования, исключает сбои из сравнения.
+
+        :param details: Подробные сведения об объявлениях.
+        :param diagnostics: Накопленные результаты и причины отсева.
+        :returns: Снимок цен для сравнения.
+        """
         limit = asyncio.Semaphore(3)
         groups: dict[str, dict[int, list[CarListing]]] = {}
         confirmed: set[tuple[str, str]] = set()
@@ -179,16 +224,19 @@ class CardCollection:
                 groups.setdefault(car.source, {}).setdefault(id(provider), []).append(car)
 
         async def refresh_source(batches: dict[int, list[CarListing]]) -> None:
-            """Использует по одному браузерному контексту на источник за раз."""
+            """Использует по одному браузерному контексту на источник за раз.
+
+            :param batches: Партии для обработки.
+            """
             for batch in batches.values():
                 first = batch[0]
                 provider = self.providers[first.source, first.external_id]
                 width = 1 if first.source in {"auto_ru", "avito"} else 2
-                async with detail_batch(provider):
+                async with self.detail_batch(provider):
                     for start in range(0, len(batch), width):
                         chunk = batch[start : start + width]
-                        loaded = await asyncio.gather(
-                            *(load_detail(provider, car, limit, fresh_only=True) for car in chunk)
+                        loaded = await gather_batch(
+                            *(self.load_detail(provider, car, limit, fresh_only=True) for car in chunk)
                         )
                         for car, fresh in zip(chunk, loaded, strict=True):
                             if isinstance(fresh, ExcludedDetail):
@@ -203,7 +251,7 @@ class CardCollection:
                             self._replace(fresh)
                             confirmed.add((fresh.source, fresh.external_id))
 
-        await asyncio.gather(*(refresh_source(group) for group in groups.values()))
+        await gather_batch(*(refresh_source(group) for group in groups.values()))
         return confirmed
 
     def merge(
@@ -211,7 +259,11 @@ class CardCollection:
         results: dict[str, SearchResult],
         batches: dict[str, list[CarListing]],
     ) -> None:
-        """Объединяет источники в порядке настройки независимо от времени ответа."""
+        """Объединяет источники в порядке настройки независимо от времени ответа.
+
+        :param results: Результаты обработки в исходном порядке.
+        :param batches: Партии для обработки.
+        """
         for name, (provider, _) in results.items():
             for detail in batches[name]:
                 key = (detail.source, detail.external_id)
@@ -227,7 +279,13 @@ class CardCollection:
         diagnostics: OfferDiagnostics,
         excluded_sellers: SellerRules,
     ) -> list[CarListing]:
-        """Повторно допускает карточку при расширении периода, пробега или снятии пожеланий."""
+        """Повторно допускает карточку при расширении периода, пробега или снятии пожеланий.
+
+        :param filters: Условия поиска автомобиля.
+        :param diagnostics: Накопленные результаты и причины отсева.
+        :param excluded_sellers: Правила исключения продавцов.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         details = []
         for key, detail in self.details.items():
             if (*key, filters.sort_by_price) in self.examined:
@@ -242,7 +300,13 @@ class CardCollection:
         filters: CarSearchFilters,
         analyze_detail: Callable[[CarListing], Awaitable[CarListing]],
     ) -> CarListing:
-        """Повторно использует разбор описания, сохраняя уточнённые год и пробег."""
+        """Повторно использует разбор описания, сохраняя уточнённые год и пробег.
+
+        :param listing: Карточка объявления.
+        :param filters: Условия поиска автомобиля.
+        :param analyze_detail: Анализ описания подробной карточки.
+        :returns: Карточка автомобиля с данными источника.
+        """
         key = (listing.source, listing.external_id)
         if key not in self.analyzed:
             self.details[key] = await analyze_detail(listing)

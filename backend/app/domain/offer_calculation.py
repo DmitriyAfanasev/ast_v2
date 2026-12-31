@@ -8,12 +8,22 @@ from app.domain.markup import Markup
 
 
 def exceeds_offer_limit(price: Decimal, budget: Decimal | None) -> bool:
-    """Запрещает автоматическое КП при превышении бюджета на 15% и более, суммы в рублях."""
+    """Запрещает автоматическое КП при превышении бюджета на 15% и более, суммы в рублях.
+
+    :param price: Цена автомобиля.
+    :param budget: Бюджет покупателя.
+    :returns: True, если лимит предложения превышен.
+    """
     return budget is not None and price >= budget * Decimal("1.15")
 
 
 class VatStatus(StrEnum):
-    """Описывает сведения о НДС в исходной цене объявления."""
+    """Описывает сведения о НДС в исходной цене объявления.
+
+    :cvar INCLUDED: НДС включён в цену.
+    :cvar EXCLUDED: Цена без НДС.
+    :cvar UNKNOWN: Значение не определено.
+    """
 
     INCLUDED = "included"
     EXCLUDED = "excluded"
@@ -22,7 +32,15 @@ class VatStatus(StrEnum):
 
 @dataclass(frozen=True)
 class OfferCalculation:
-    """Сохраняет расчёт в рублях и фактически применённую ставку в долях единицы."""
+    """Сохраняет расчёт в рублях и фактически применённую ставку в долях единицы.
+
+    :ivar listing_price_rub: Цена объявления в рублях.
+    :ivar markup_rub: Сумма наценки в рублях.
+    :ivar vat_status: Подтверждение включения НДС.
+    :ivar applied_vat_rate: Применённая ставка НДС.
+    :ivar added_vat_rub: Добавленный НДС в рублях.
+    :ivar total_rub: Итоговая стоимость в рублях.
+    """
 
     listing_price_rub: Decimal
     markup_rub: Decimal
@@ -38,7 +56,15 @@ def calculate_offer(
     vat_rate: Decimal,
     markup: Markup,
 ) -> OfferCalculation:
-    """Рассчитывает цену КП, сохраняя неизвестный статус даже при добавлении НДС."""
+    """Рассчитывает цену КП, сохраняя неизвестный статус даже при добавлении НДС.
+
+    :param purchase: Стоимость покупки.
+    :param vat_status: Подтверждение включения НДС.
+    :param vat_rate: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :returns: Состав цены и итог в рублях.
+    :raises ValueError: Ставка НДС должна быть конечной и неотрицательной.
+    """
     if not vat_rate.is_finite() or vat_rate < 0:
         raise ValueError("Ставка НДС должна быть конечной и неотрицательной")
     margin = markup.amount(purchase)

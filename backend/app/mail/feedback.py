@@ -24,7 +24,11 @@ FEEDBACK_TEXT = (
 
 
 async def recover_feedback(session: AsyncSession, mailbox: str) -> None:
-    """Оставляет прерванные попытки для ручной проверки, исключая повтор SMTP."""
+    """Оставляет прерванные попытки для ручной проверки, исключая повтор SMTP.
+
+    :param session: Сессия базы данных для текущей операции.
+    :param mailbox: Почтовый ящик для операции.
+    """
     async with session.begin():
         recovered = await session.scalars(
             update(MailFeedback)
@@ -46,7 +50,13 @@ async def send_feedback(
     address: str,
     followups: FollowupSender | None = None,
 ) -> None:
-    """Разрешает звонки и проверяет очередь касаний после сверки IMAP."""
+    """Разрешает звонки и проверяет очередь касаний после сверки IMAP.
+
+    :param session: Сессия базы данных для текущей операции.
+    :param mailbox: Почтовый ящик для операции.
+    :param address: Адрес для проверки.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
+    """
     async with session.begin():
         await session.execute(
             update(MailFeedback)

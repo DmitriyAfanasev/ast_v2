@@ -3,8 +3,9 @@
 import asyncio
 import logging
 from hashlib import sha256
-from typing import Protocol, runtime_checkable
 
+from app.offers.batch_tasks import gather_batch
+from app.offers.ports import ImageReviewer
 from app.services.photo_rules import (
     PhotoReview,
     parse_review_response,
@@ -18,23 +19,6 @@ log = logging.getLogger("app.services.photo_review")
 VERIFIED_TTL = 30 * 24 * 60 * 60
 
 
-class ImageReviewer(Protocol):
-    """Описывает клиент модели, принимающий изображения и инструкцию."""
-
-    async def run(self, messages: list[dict[str, str]], images: list[bytes]) -> str:
-        """Возвращает ответ модели по инструкции и приложенным изображениям."""
-        ...
-
-
-@runtime_checkable
-class ImageEditor(Protocol):
-    """Описывает дополнительную возможность отредактировать фотографию."""
-
-    async def edit_image(self, prompt: str, image: bytes) -> bytes:
-        """Возвращает растровый результат ретуши."""
-        ...
-
-
 async def review_images(
     images: list[bytes],
     client: ImageReviewer,
@@ -42,7 +26,14 @@ async def review_images(
     cache: AnalysisCache | None = None,
     already_masked: bool = False,
 ) -> list[PhotoReview]:
-    """Запрашивает у модели разметку фотографий и разбирает её ответ."""
+    """Запрашивает у модели разметку фотографий и разбирает её ответ.
+
+    :param images: Снимки в порядке обработки.
+    :param client: Клиент проверки фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :param already_masked: Скрыты ли номера до проверки.
+    :returns: Оценки в порядке фотографий.
+    """
     messages = review_messages(len(images), already_masked=already_masked)
     if cache is not None:
         hashes = [sha256(image).hexdigest() for image in images]
@@ -68,11 +59,22 @@ async def review_in_batches(
     cache: AnalysisCache | None = None,
     already_masked: bool = False,
 ) -> list[PhotoReview]:
-    """Ограничивает размер запроса и изолирует ошибку отдельной группы."""
+    """Ограничивает размер запроса и изолирует ошибку отдельной группы.
+
+    :param images: Снимки в порядке обработки.
+    :param client: Клиент проверки фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :param already_masked: Скрыты ли номера до проверки.
+    :returns: Оценки в порядке фотографий.
+    """
     semaphore = asyncio.Semaphore(2)
 
     async def review(batch: list[bytes]) -> list[PhotoReview]:
-        """Проверяет одну партию изображений через модель."""
+        """Проверяет одну партию изображений через модель.
+
+        :param batch: Партия для совместной обработки.
+        :returns: Оценки в порядке фотографий.
+        """
         try:
             async with semaphore:
                 return await review_images(
@@ -92,5 +94,5 @@ async def review_in_batches(
             return [PhotoReview(False, False, True, [], review_failed=True) for _ in batch]
 
     batches = [images[i : i + 3] for i in range(0, len(images), 3)]
-    results = await asyncio.gather(*(review(batch) for batch in batches))
+    results = await gather_batch(*(review(batch) for batch in batches))
     return [item for batch in results for item in batch]

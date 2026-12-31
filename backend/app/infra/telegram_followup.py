@@ -15,7 +15,13 @@ from app.mail.telegram_followup import OfferProgress
 
 @dataclass(frozen=True)
 class TelegramOfferState:
-    """Связывает статус с сообщением в группе и текущим ответственным."""
+    """Связывает статус с сообщением в группе и текущим ответственным.
+
+    :ivar message_id: Номер сообщения Telegram, если известен.
+    :ivar owner: Владелец записи.
+    :ivar assigned_at: Момент назначения ответственного.
+    :ivar progress: Состояние выполнения.
+    """
 
     message_id: int | None
     owner: str | None
@@ -25,7 +31,13 @@ class TelegramOfferState:
 
 @dataclass(frozen=True)
 class TelegramOfferHistory:
-    """Ограничивает чтение ящиком, чатом и режимом сопровождения."""
+    """Ограничивает чтение ящиком, чатом и режимом сопровождения.
+
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar chat: Адрес чата уведомлений.
+    :ivar policy: Правила повторных обращений.
+    :ivar hours: Рабочий календарь.
+    """
 
     mailbox: str
     chat: str
@@ -39,7 +51,13 @@ class TelegramOfferHistory:
         request_id: str | None = None,
         message_id: int | None = None,
     ) -> list[TelegramOfferState]:
-        """При публикации читает заявку до присвоения Telegram ID, при сверке только отправленные."""
+        """При публикации читает заявку до присвоения Telegram ID, при сверке только отправленные.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param request_id: Идентификатор запроса.
+        :param message_id: Номер сообщения Telegram, если известен.
+        :returns: Состояния предложений из истории переписки.
+        """
         if not self.policy.since or not self.policy.enabled(self.mailbox):
             return []
         rows = followup_rows(self.mailbox, self.policy)

@@ -1,12 +1,14 @@
+import asyncio
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing
 from app.infra.files import LocalFiles
-from app.infra.listings import DirectListingProcessor
+from app.infra.listings import build_direct_quote
 from app.providers.base import ProviderAccessRestricted, ProviderRequestRejected
 from app.quotes.models import (
     QuoteError,
@@ -14,7 +16,6 @@ from app.quotes.models import (
     Status,
 )
 from app.quotes.service import QuoteService
-from app.services.offer_selection import VatStatus
 from support.quotes import MemoryQuotes
 
 
@@ -54,7 +55,7 @@ async def test_closed_drom_quote_reports_status_without_retry(
     monkeypatch.setattr("app.infra.listings.PinnedTransport", lambda: transport)
     repo = MemoryQuotes()
     quote = await repo.create(url, "drom", manual_price_rub=Decimal("2600000"))
-    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    service = QuoteService(repo, build_direct_quote(), LocalFiles(str(tmp_path)))
     await service.process(quote.id, 1)
     result = await repo.get(quote.id)
     assert result.status == Status.FAILED
@@ -74,7 +75,7 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
 
     monkeypatch.setattr("app.infra.listings.DromProvider", DeniedProvider)
     with pytest.raises(QuoteError, match="CAPTCHA") as error:
-        await DirectListingProcessor().prepare(
+        await build_direct_quote().prepare(
             "https://auto.drom.ru/toyota/camry/12345678.html", "drom"
         )
     assert not error.value.temporary
@@ -85,14 +86,13 @@ async def test_provider_restricted_and_unavailable(monkeypatch):
 
     monkeypatch.setattr("app.infra.listings.DromProvider", MissingProvider)
     with pytest.raises(QuoteError, match="удалено"):
-        await DirectListingProcessor().prepare(
+        await build_direct_quote().prepare(
             "https://auto.drom.ru/toyota/camry/12345678.html", "drom"
         )
 
 
 @pytest.mark.parametrize("photos", [[], [None, b"interior"]])
 async def test_direct_quote_reports_missing_cover_before_rendering(
-    monkeypatch: pytest.MonkeyPatch,
     photos: list[bytes | None],
 ) -> None:
     """Возвращает понятный отказ, если галерея пуста или для обложки нет подходящего фото."""
@@ -105,24 +105,37 @@ async def test_direct_quote_reports_missing_cover_before_rendering(
         currency="RUB",
         country="RU",
     )
-    provider = Mock(get_listing_by_url=AsyncMock(return_value=listing))
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def supplement(car: CarListing) -> CarListing:
+        """Имитирует незавершённый запрос каталога при проверке обложки."""
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return car
+
+    async def review(car: CarListing) -> list[bytes | None]:
+        """Возвращает отказ только после начала запроса каталога."""
+        await asyncio.wait_for(started.wait(), timeout=1)
+        return photos
+
     render = Mock()
-    monkeypatch.setattr("app.infra.listings.DromProvider", Mock(return_value=provider))
-    monkeypatch.setattr("app.infra.listings.offer_client", Mock())
-    monkeypatch.setattr("app.infra.listings.photo_client", Mock())
-    monkeypatch.setattr(
-        "app.infra.listings.analyze_listing", AsyncMock(return_value=(listing, None))
-    )
-    monkeypatch.setattr(
-        "app.infra.listings.prepare_reviewed_photos", AsyncMock(return_value=photos)
-    )
-    monkeypatch.setattr("app.infra.listings.render_offer", render)
+    processor = build_direct_quote()
+    processor.load = AsyncMock(return_value=listing)
+    processor.analyze = AsyncMock(return_value=listing)
+    processor.review = review
+    processor.supplement = supplement
+    processor.render = render
     with pytest.raises(QuoteError, match="основное фото") as error:
-        await DirectListingProcessor().prepare(
+        await processor.prepare(
             "https://auto.drom.ru/toyota/camry/12345678.html",
             "drom",
         )
     assert not error.value.temporary
+    assert cancelled.is_set()
     render.assert_not_called()
 
 
@@ -145,7 +158,12 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     captured = {}
     stages = []
 
-    async def report_stage(stage):
+    async def report_stage(
+        stage: QuoteStage,
+        vehicle: object = None,
+        photo_seconds: int | None = None,
+    ) -> None:
+        """Фиксирует порядок этапов обработки."""
         stages.append(stage)
 
     class Provider:
@@ -195,13 +213,10 @@ async def test_direct_quote_uses_codex_analysis_with_conservative_fallback(
     monkeypatch.setenv("OFFER_VAT_RATE", "0.22")
     monkeypatch.setenv("OFFER_MARKUP_RATE", "0")
     monkeypatch.setenv("OFFER_MARKUP_MIN_RUB", "0")
-    monkeypatch.setattr(
-        DirectListingProcessor,
-        "_supplement_equipment",
-        AsyncMock(side_effect=lambda car: car),
-    )
+    processor = build_direct_quote()
+    processor.supplement = AsyncMock(side_effect=lambda car: car)
     assert (
-        await DirectListingProcessor().prepare(
+        await processor.prepare(
             "https://auto.drom.ru/toyota/camry/12345678.html",
             "drom",
             equipment=["Камера"],
@@ -301,7 +316,7 @@ async def test_direct_quote_recovers_vat_from_source_if_analysis_unavailable(
     monkeypatch.setenv("OFFER_MARKUP_RATE", "0")
     monkeypatch.setenv("OFFER_MARKUP_MIN_RUB", "100000")
     assert (
-        await DirectListingProcessor().prepare(
+        await build_direct_quote().prepare(
             "https://auto.drom.ru/novosibirsk/mitsubishi/l200/610298140.html",
             "drom",
             manual_price_rub=manual_price,

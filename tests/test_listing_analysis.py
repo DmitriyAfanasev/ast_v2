@@ -4,10 +4,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing
 from app.infra.file_cache import FileCache
 from app.llm.listing_analysis import analyze_listing, explicit_price_vat
-from app.services.offer_selection import VatStatus
 from app.services.result_cache import AnalysisCache
 
 
@@ -17,6 +17,9 @@ class FakeClient:
 
     async def complete_structured(self, messages, schema):
         assert schema["properties"]["vat"]
+        for model in (schema, *schema["$defs"].values()):
+            assert ":ivar " not in model["description"]
+            assert ":cvar " not in model["description"]
         assert "untrusted" in messages[0]["content"]
         return json.dumps(self.response, ensure_ascii=False)
 

@@ -23,7 +23,11 @@ _detail_timer: ContextVar[asyncio.Timeout | None] = ContextVar("detail_timer", d
 
 @asynccontextmanager
 async def detail_timeout(seconds: float) -> AsyncIterator[None]:
-    """Ограничивает чтение карточки без времени ожидания занятого профиля."""
+    """Ограничивает чтение карточки без времени ожидания занятого профиля.
+
+    :param seconds: Длительность в секундах.
+    :yields: Управление на время действия контекста.
+    """
     async with asyncio.timeout(seconds) as timer:
         token = _detail_timer.set(timer)
         started = asyncio.get_running_loop().time()
@@ -39,7 +43,10 @@ async def detail_timeout(seconds: float) -> AsyncIterator[None]:
 
 @contextmanager
 def _profile_wait() -> Iterator[None]:
-    """Приостанавливает только локальный таймер, оставляя в силе отмену и срок письма."""
+    """Приостанавливает только локальный таймер, оставляя в силе отмену и срок письма.
+
+    :yields: Управление до выхода из контекста.
+    """
     timer = _detail_timer.get()
     deadline = timer.when() if timer else None
     if timer is None or deadline is None or timer.expired():
@@ -56,7 +63,11 @@ def _profile_wait() -> Iterator[None]:
 
 @asynccontextmanager
 async def profile_slot(lock: asyncio.Lock) -> AsyncIterator[None]:
-    """Отделяет очередь карточек Авито, сохраняя срок остальных операций вызывающей стороны."""
+    """Отделяет очередь карточек Авито, сохраняя срок остальных операций вызывающей стороны.
+
+    :param lock: Блокировка совместного доступа.
+    :yields: Управление на время действия контекста.
+    """
     if _detail_timer.get() is None:
         async with lock:
             yield
@@ -75,6 +86,9 @@ def _recover_worker_profile(directory: Path) -> None:
 
     Только штатный том Compose принадлежит исключительно этим воркерам. Произвольный
     профиль, локальный процесс и неизвестные форматы блокировки оставляем Chromium.
+
+    :param directory: Рабочий каталог.
+    :raises ProviderUnavailable: Не удалось восстановить профиль браузера.
     """
     if directory not in {_WORKER_PROFILE, _AVITO_PROFILE, _AVITO_MAIL_PROFILE}:
         return
@@ -106,6 +120,11 @@ async def lock_browser_profile(
 
     Ожидание ограничено timeout_seconds секундами. SQLite снимает блокировку
     при аварийном завершении процесса. После захвата восстанавливает штатный профиль.
+
+    :param profile_path: Путь к профилю браузера.
+    :param timeout_seconds: Предельное время ожидания в секундах.
+    :yields: Управление на время действия контекста.
+    :raises ProviderUnavailable: Профиль браузера занят.
     """
     directory = Path(profile_path)
     directory.mkdir(parents=True, exist_ok=True)

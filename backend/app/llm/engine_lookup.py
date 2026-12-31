@@ -3,17 +3,21 @@
 import json
 import logging
 
+from app.core.schema_docs import keep_public_description
 from app.domain.catalog_engine import CatalogEngine, CatalogModelYear
 from app.domain.schemas import CarSearchFilters
-from app.llm.listing_analysis import StructuredClient
+from app.offers.ports import StructuredClient
 from app.quotes.ports import Cache
 from app.services.result_cache import read_result, result_key, save_result
 
 log = logging.getLogger(__name__)
 
 
-class _CatalogEngineResponse(CatalogEngine):
-    """Требует явно вернуть поколение или null в структурированном ответе."""
+class _CatalogEngineResponse(CatalogEngine, json_schema_extra=keep_public_description):
+    """Требует явно вернуть поколение или null в структурированном ответе.
+
+    :ivar model_year_generation: Поколение для модельного года.
+    """
 
     model_year_generation: CatalogModelYear | None
 
@@ -24,7 +28,13 @@ async def lookup_engine(
     *,
     cache: Cache | None = None,
 ) -> CatalogEngine | None:
-    """Уточняет параметры по идентичности и годам без передачи текста письма или контактов."""
+    """Уточняет параметры по идентичности и годам без передачи текста письма или контактов.
+
+    :param filters: Условия поиска автомобиля.
+    :param client: Клиент структурированных запросов к модели.
+    :param cache: Кэш повторно используемых результатов.
+    :returns: Характеристики двигателя, если есть, иначе None.
+    """
     identity = filters.model_dump(
         mode="json",
         include={

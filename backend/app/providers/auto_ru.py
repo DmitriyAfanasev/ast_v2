@@ -66,7 +66,12 @@ STEERING_GROUPS = {
 
 
 def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> tuple[str, str]:
-    """Возвращает базовый адрес выдачи и адрес страницы марки."""
+    """Возвращает базовый адрес выдачи и адрес страницы марки.
+
+    :param filters: Условия поиска автомобиля.
+    :param base_path: Базовый путь.
+    :returns: Путь марки и модели.
+    """
     brand = (filters.brand or "").casefold()
     brand_slug = catalog_brand_slug(filters.brand, "auto_ru") or brand.replace("-", "_")
     if filters.catalog_engine:
@@ -77,7 +82,11 @@ def build_brand_path(filters: CarSearchFilters, base_path: str = BASE_PATH) -> t
 
 
 def search_section(filters: CarSearchFilters) -> str:
-    """Выбирает секцию новых, подержанных или всех объявлений."""
+    """Выбирает секцию новых, подержанных или всех объявлений.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Раздел поиска.
+    """
     if filters.vehicle_condition == "new":
         return "new"
     if filters.vehicle_condition == "used":
@@ -86,7 +95,11 @@ def search_section(filters: CarSearchFilters) -> str:
 
 
 def search_suffix(filters: CarSearchFilters) -> str:
-    """Строит сегменты пути категориальных фильтров в требуемом площадкой порядке."""
+    """Строит сегменты пути категориальных фильтров в требуемом площадкой порядке.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Окончание пути поиска.
+    """
     engine_path = (
         None if allows_petrol_hybrids(filters) else ENGINE_PATHS.get(filters.fuel_type or "")
     )
@@ -103,8 +116,12 @@ def search_suffix(filters: CarSearchFilters) -> str:
 
 
 def search_query(filters: CarSearchFilters) -> str:
-    """Кодирует query-параметры поиска Auto.ru."""
-    params: dict[str, object] = {"with_discount": "false"}
+    """Кодирует query-параметры поиска Auto.ru.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Строка запроса.
+    """
+    params: dict[str, str | int | list[str]] = {"with_discount": "false"}
     if filters.sort_by_price:
         params["sort"] = "price-asc"
     if filters.engine_volume_cm3:
@@ -147,12 +164,24 @@ def search_query(filters: CarSearchFilters) -> str:
 
 
 class AutoRuProvider:
-    """Ищет и импортирует объявления Auto.ru через доступный транспорт."""
+    """Ищет и импортирует объявления Auto.ru через доступный транспорт.
+
+    :cvar name: Имя для поиска или отображения.
+    :ivar _transport: Транспорт запросов площадки.
+    :ivar _browser: Браузер текущего процесса.
+    :ivar _visible_browser: Браузер с видимым окном.
+    :ivar _urls: Адреса ресурсов в порядке обхода.
+    :ivar _search_html: Разметка поисковой выдачи.
+    :ivar search_pages: Страницы поиска.
+    """
 
     name = "auto_ru"
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        """Создаёт загрузчики и пустые индексы ссылок и выдачи."""
+        """Создаёт загрузчики и пустые индексы ссылок и выдачи.
+
+        :param transport: Транспорт запросов площадки.
+        """
         self._transport = transport
         self._browser = BrowserPageLoader(host="auto.ru", label="Auto.ru")
         self._visible_browser = VisibleAutoRuLoader()
@@ -161,11 +190,19 @@ class AutoRuProvider:
         self.search_pages: dict[str, str] | None = None
 
     def batch(self) -> AbstractAsyncContextManager[None]:
-        """Ограничивает жизнь общего браузера серией загрузок одной заявки."""
+        """Ограничивает жизнь общего браузера серией загрузок одной заявки.
+
+        :returns: Контекст совместной загрузки карточек.
+        """
         return self._visible_browser.batch()
 
     async def fetch_listings(self, url: str) -> list[CarListing]:
-        """Загружает страницу через Playwright или HTTP и разбирает карточки."""
+        """Загружает страницу через Playwright или HTTP и разбирает карточки.
+
+        :param url: Адрес ресурса.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises ProviderUnavailable: Не удалось разобрать страницу Auto.ru.
+        """
         is_search = not re.search(r"/cars/(?:new/group|used/sale)/", urlsplit(url).path)
         if is_search and self.search_pages is not None and url in self.search_pages:
             return self._parse_listings(self.search_pages[url], page_url=url)
@@ -176,7 +213,10 @@ class AutoRuProvider:
                 listings: list[CarListing] = []
 
                 def validate(page: AutoRuPage) -> None:
-                    """Разбирает страницу до закрытия браузера для диагностики ошибок."""
+                    """Разбирает страницу до закрытия браузера для диагностики ошибок.
+
+                    :param page: Страница площадки.
+                    """
                     listings.extend(
                         self._parse_listings(
                             page.html,
@@ -202,7 +242,10 @@ class AutoRuProvider:
                 browser_listings: list[CarListing] = []
 
                 def validate_html(html: str) -> None:
-                    """Разбирает HTML до закрытия браузера для диагностики ошибок."""
+                    """Разбирает HTML до закрытия браузера для диагностики ошибок.
+
+                    :param html: Исходная разметка страницы.
+                    """
                     browser_listings.extend(self._parse_listings(html, page_url=url))
 
                 await self._browser.load(url, validate=validate_html)
@@ -215,7 +258,14 @@ class AutoRuProvider:
         return await self._fetch_http(url)
 
     async def _fetch_http(self, url: str) -> list[CarListing]:
-        """Читает ограниченный по размеру HTML через HTTP без перехода по редиректам."""
+        """Читает ограниченный по размеру HTML через HTTP без перехода по редиректам.
+
+        :param url: Адрес ресурса.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises ProviderAccessRestricted: Площадка ограничила доступ.
+        :raises ProviderRequestRejected: Площадка отклонила запрос.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         try:
             async with asyncio.timeout(22):
                 async with httpx.AsyncClient(
@@ -291,7 +341,13 @@ class AutoRuProvider:
         page_url: str | None = None,
         catalog_specs: dict[str, str] | None = None,
     ) -> list[CarListing]:
-        """Разбирает HTML и запоминает ссылки и характеристики карточек."""
+        """Разбирает HTML и запоминает ссылки и характеристики карточек.
+
+        :param html: Исходная разметка страницы.
+        :param page_url: Адрес страницы для разрешения ссылок.
+        :param catalog_specs: Характеристики каталога.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         self._search_html = html
         path = urlsplit(page_url).path if page_url else ""
         if not re.search(r"/cars/(?:new/group|used/sale)/", path) and is_empty_search(
@@ -318,7 +374,12 @@ class AutoRuProvider:
         return listings
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Строит адрес поиска, загружает выдачу и фильтрует результаты."""
+        """Строит адрес поиска, загружает выдачу и фильтрует результаты.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+        """
         if (
             filters.price_min is not None or filters.price_max is not None
         ) and not filters.currency:
@@ -332,7 +393,11 @@ class AutoRuProvider:
         return listings[: filters.limit]
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Читает выдачу Авто.ру для одного набора условий."""
+        """Читает выдачу Авто.ру для одного набора условий.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         http = self._transport is not None or (
             get_settings().auto_ru_transport == "default"
             and get_settings().marketplace_transport == "http"
@@ -340,7 +405,12 @@ class AutoRuProvider:
         parallel = http and len(requested_cities(filters.city)) > 1
 
         async def isolated_city(scoped: CarSearchFilters, slug: str | None) -> list[CarListing]:
-            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса."""
+            """Изолирует HTML маршрута и пагинацию каждого одновременного HTTP-запроса.
+
+            :param scoped: Условия поиска автомобиля.
+            :param slug: Сегмент пути площадки.
+            :returns: Карточки объявлений в порядке выдачи.
+            """
             adapter = AutoRuProvider(transport=self._transport)
             adapter.search_pages = self.search_pages
             return await adapter._search_city(scoped, slug)
@@ -356,7 +426,12 @@ class AutoRuProvider:
         return candidates
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
-        """Запрашивает выдачу города или явно указанную общероссийскую выдачу."""
+        """Запрашивает выдачу города или явно указанную общероссийскую выдачу.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         routes = tuple(dict.fromkeys(auto_ru_generation_paths(filters)))
         if not routes:
             return await self._search_page(filters, slug, catalog_search_path(filters, "auto_ru"))
@@ -372,7 +447,13 @@ class AutoRuProvider:
         slug: str | None,
         route: str | None,
     ) -> list[CarListing]:
-        """Читает страницу выпуска с возвратом к более общей выдаче при HTTP 404."""
+        """Читает страницу выпуска с возвратом к более общей выдаче при HTTP 404.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :param route: Маршрут запроса.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         base_path, brand_path = build_brand_path(
             filters,
             f"https://auto.ru/{slug}/cars/" if slug else BASE_PATH,
@@ -439,7 +520,12 @@ class AutoRuProvider:
         return matched
 
     async def get_listing_by_url(self, url: str) -> CarListing:
-        """Проверяет ссылку и импортирует конкретное объявление."""
+        """Проверяет ссылку и импортирует конкретное объявление.
+
+        :param url: Адрес ресурса.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         url = validate_listing_url(url)
         listings = await self.fetch_listings(url)
         for listing in listings:
@@ -451,7 +537,14 @@ class AutoRuProvider:
         )
 
     async def get_listing(self, listing_id: str) -> CarListing:
-        """Импортирует ранее найденное объявление по идентификатору."""
+        """Импортирует ранее найденное объявление по идентификатору.
+
+        :param listing_id: Идентификатор объявления на площадке.
+        :returns: Карточка автомобиля с данными источника.
+        :raises InvalidListing: Некорректный идентификатор Auto.ru.
+        :raises ProviderUnavailable: Для импорта Auto.ru нужна полная ссылка: используйте
+            get_listing_by_url(url).
+        """
         if not re.fullmatch(r"[0-9]{8,16}-[a-zA-Z0-9]{6,32}", listing_id):
             raise InvalidListing("Некорректный идентификатор Auto.ru")
         url = self._urls.get(listing_id)

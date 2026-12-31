@@ -12,7 +12,14 @@ from app.infra.models.base import Base
 
 
 class MailPendingSentCopy(Base):
-    """Хранит копию отправленного письма до архивации в папке Sent."""
+    """Хранит копию отправленного письма до архивации в папке Sent.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar message_id: Идентификатор сообщения.
+    :ivar message: Сообщение для обработки.
+    :ivar created_at: Момент создания записи.
+    """
 
     __tablename__ = "mail_pending_sent_copies"
     mailbox: Mapped[str] = mapped_column(Text, primary_key=True)

@@ -5,12 +5,13 @@ from io import BytesIO
 import pytest
 from app.core.config import Settings
 from app.documents.offer import proposal_features, render_offer
+from app.domain.equipment import clean_equipment
 from app.domain.markup import Markup
+from app.domain.offer_calculation import VatStatus
 from app.domain.quote_contacts import QuoteContacts
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.llm.equipment import clean_equipment
+from app.offers.models import OfferCandidate
 from app.quotes.models import QuoteBranding
-from app.services.offer_selection import OfferCandidate, VatStatus
 from app.services.offer_workflow import prepare_offer
 from PIL import Image
 from pypdf import PdfReader

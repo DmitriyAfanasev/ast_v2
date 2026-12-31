@@ -20,11 +20,15 @@ _DIESEL = re.compile(r"\b(?:дизел\w*|diesel|дт)\b", re.I)
 
 
 def requires_hybrid(text: str) -> bool:
-    """Распознаёт обязательный гибрид отдельно от разрешений и альтернатив."""
+    """Распознаёт обязательный гибрид отдельно от разрешений и альтернатив.
+
+    :param text: Обрабатываемый текст.
+    :returns: True, если обязателен гибрид.
+    """
     if _EXCLUDE_HYBRIDS.search(" ".join(text.split())):
         return False
     for match in re.finditer(r"\b(?:гибрид(?:ный|ная|ное|ную)?|hybrid|phev|hev)\b", text, re.I):
-        before, after = text[: match.start()], text[match.end() :]
+        before, after = text[: match.start()], text[match.end():]
         if re.search(
             r"(?:\b(?:или|либо|можно|допустим\w*|желательно|предпочтительно|возможно|"
             r"включая|также|необязательно|в том числе|в\s*т\.?\s*ч\.?|не|без|кроме)|/)"
@@ -44,12 +48,20 @@ def requires_hybrid(text: str) -> bool:
 
 
 def allows_petrol_hybrids(filters: CarSearchFilters) -> bool:
-    """Разрешает бензиновые гибриды, если клиент не ограничил поиск чистым бензином."""
+    """Разрешает бензиновые гибриды, если клиент не ограничил поиск чистым бензином.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если допустим бензиновый гибрид.
+    """
     return filters.fuel_type == "petrol" and not excludes_hybrids(filters)
 
 
 def excludes_hybrids(filters: CarSearchFilters) -> bool:
-    """Проверяет явный запрет гибридов в исходном тексте и пожеланиях."""
+    """Проверяет явный запрет гибридов в исходном тексте и пожеланиях.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если гибриды исключены.
+    """
     return any(
         _EXCLUDE_HYBRIDS.search(" ".join(text.split()))
         for text in (filters.search_request, filters.preferences)
@@ -57,7 +69,11 @@ def excludes_hybrids(filters: CarSearchFilters) -> bool:
 
 
 def fuel_alternatives(fuel_type: str | None) -> tuple[str, ...]:
-    """Возвращает допустимые типы топлива в порядке заявки."""
+    """Возвращает допустимые типы топлива в порядке заявки.
+
+    :param fuel_type: Тип топлива.
+    :returns: Допустимые обозначения топлива.
+    """
     return tuple(
         fuel
         for token in re.split(r"\s+(?:или|либо|or)\s+|\s*/\s*", fuel_type or "")
@@ -71,7 +87,13 @@ def matches_fuel(
     *,
     allow_missing: bool = False,
 ) -> bool:
-    """Допускает неизвестное топливо гибрида лишь до проверки подробной карточки."""
+    """Допускает неизвестное топливо гибрида лишь до проверки подробной карточки.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если тип топлива подходит.
+    """
     fuels = fuel_alternatives(filters.fuel_type)
     if not fuels or listing.fuel_type in fuels:
         return True

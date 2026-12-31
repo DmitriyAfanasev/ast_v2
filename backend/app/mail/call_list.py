@@ -9,7 +9,16 @@ from app.domain.followups import SAMARA
 
 @dataclass(frozen=True)
 class CallItem:
-    """Содержит только проверенные контакты и реквизиты одной заявки для группы."""
+    """Содержит только проверенные контакты и реквизиты одной заявки для группы.
+
+    :ivar request_id: Идентификатор запроса.
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar email: Адрес электронной почты.
+    :ivar phone: Контактный номер телефона.
+    :ivar reminded: Признак отправки напоминания.
+    :ivar link: Ссылка на ресурс.
+    """
 
     request_id: str
     uid: int
@@ -22,14 +31,23 @@ class CallItem:
 
 @dataclass(frozen=True)
 class CallPage:
-    """Связывает одну публикацию в Telegram со списком включённых заявок."""
+    """Связывает одну публикацию в Telegram со списком включённых заявок.
+
+    :ivar text: Обрабатываемый текст.
+    :ivar requests: Заявки по отдельным автомобилям.
+    """
 
     text: str
     requests: tuple[str, ...]
 
 
 def _contact(email: str, items: list[CallItem]) -> str:
-    """Выделяет единственный номер менеджера, при неоднозначности оставляет почту."""
+    """Выделяет единственный номер менеджера, при неоднозначности оставляет почту.
+
+    :param email: Адрес электронной почты.
+    :param items: Элементы выборки.
+    :returns: Контактная строка.
+    """
     numbers = {item.phone for item in items if item.phone}
     if len(numbers) == 1:
         return f"📱 <b>{escape(numbers.pop())}</b>\n✉️ {escape(email)}"
@@ -37,7 +55,11 @@ def _contact(email: str, items: list[CallItem]) -> str:
 
 
 def _offer(item: CallItem) -> str:
-    """Разносит ссылку на КП и время напоминания по двум строкам."""
+    """Разносит ссылку на КП и время напоминания по двум строкам.
+
+    :param item: Элемент текущей выборки.
+    :returns: Описание предложения.
+    """
     title = f"№{item.uid} · {escape(item.vehicle[:120])}"
     if item.link:
         title = f'<a href="{escape(item.link)}">{title}</a>'
@@ -46,7 +68,12 @@ def _offer(item: CallItem) -> str:
 
 
 def call_page(items: list[CallItem], now: datetime) -> CallPage | None:
-    """Собирает страницу с отдельным блоком на менеджера и счётчиками видимых заявок."""
+    """Собирает страницу с отдельным блоком на менеджера и счётчиками видимых заявок.
+
+    :param items: Элементы выборки.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Страница напоминаний о звонках, если есть, иначе None.
+    """
     if not items:
         return None
     grouped: dict[str, list[CallItem]] = {}

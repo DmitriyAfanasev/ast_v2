@@ -7,7 +7,12 @@ from app.infra.models.base import Base
 
 
 class UserRole(Base):
-    """Связывает пользователя с назначенной ролью."""
+    """Связывает пользователя с назначенной ролью.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :ivar user_id: Идентификатор пользователя.
+    :ivar role_name: Имя роли.
+    """
 
     __tablename__ = "auth_user_roles"
     user_id: Mapped[UUID] = mapped_column(

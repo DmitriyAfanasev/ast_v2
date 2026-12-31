@@ -42,7 +42,13 @@ async def search_pool(
     mailbox: Mailbox,
     processing: MailProcessing,
 ) -> None:
-    """Пополняет свободные места независимо от длительности остальных подборов."""
+    """Пополняет свободные места независимо от длительности остальных подборов.
+
+    :param open_store: Открытие хранилища в отдельной сессии.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :param mailbox: Почтовый ящик для операции.
+    :param processing: Зависимости обработки почтовой заявки.
+    """
 
     async def consume() -> None:
         """Берёт следующее задание в отдельной сессии, пока доступна очередь."""
@@ -60,7 +66,13 @@ async def receive_once(
     mailbox: Mailbox,
     followups: FollowupSender | None = None,
 ) -> bool:
-    """Запускает звонки и сопровождение КП только после полной сверки входящих."""
+    """Запускает звонки и сопровождение КП только после полной сверки входящих.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
+    :returns: True, если сверка входящих завершена.
+    """
     validity, cursor = await store.cursor()
     if validity is None:
         generation, uid = await asyncio.to_thread(mailbox.latest_uid)
@@ -73,7 +85,12 @@ async def receive_once(
 
 
 async def deliver_once(store: MailStore, mailbox: Mailbox) -> None:
-    """Сверяет поколение ящика перед доставкой и не трогает очередь при сбое IMAP."""
+    """Сверяет поколение ящика перед доставкой и не трогает очередь при сбое IMAP.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :raises StateConflict: Сменилось поколение почтового ящика, отправка остановлена.
+    """
     validity, _ = await store.cursor()
     if validity is None:
         return
@@ -97,7 +114,14 @@ async def transport_loop(
     interval: int,
     followups: FollowupSender | None,
 ) -> None:
-    """Повторяет временные сбои транспорта, сохраняя задания между попытками."""
+    """Повторяет временные сбои транспорта, сохраняя задания между попытками.
+
+    :param role: Роль пользователя.
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param interval: Интервал между операциями.
+    :param followups: Отправитель повторных писем или None для отключения отправки.
+    """
     failures = 0
     while True:
         try:
@@ -115,7 +139,10 @@ async def transport_loop(
 
 
 async def heartbeat(session: AsyncSession) -> None:
-    """Останавливает группу задач при потере подключения с блокировкой роли."""
+    """Останавливает группу задач при потере подключения с блокировкой роли.
+
+    :param session: Сессия базы данных для текущей операции.
+    """
     while True:
         await asyncio.sleep(2)
         await session.execute(select(1))
@@ -127,11 +154,20 @@ async def run_role(
     role: str,
     lock: AsyncSession,
 ) -> None:
-    """Восстанавливает только задания своей роли под блокировкой ящика."""
+    """Восстанавливает только задания своей роли под блокировкой ящика.
+
+    :param container: Контейнер зависимостей процесса.
+    :param work_scope: Область жизни зависимостей задания.
+    :param role: Роль пользователя.
+    :param lock: Сессия базы данных для текущей операции.
+    """
 
     @asynccontextmanager
     async def open_store() -> AsyncIterator[MailStore]:
-        """Открывает короткую сессию для одного задания или проверки отмены."""
+        """Открывает короткую сессию для одного задания или проверки отмены.
+
+        :yields: Хранилище на время работы с сессией.
+        """
         async with container() as scope:
             yield await scope.get(MailStore)
 
@@ -170,7 +206,11 @@ async def run_role(
 
 
 async def main(role: str) -> None:
-    """Исключает смешивание единого и раздельного режимов и повторный запуск роли."""
+    """Исключает смешивание единого и раздельного режимов и повторный запуск роли.
+
+    :param role: Роль пользователя.
+    :raises StateConflict: Уже запущен несовместимый почтовый процесс.
+    """
     container = make_async_container(ApplicationProvider(), MailWorkerProvider())
     try:
         async with container() as lock_scope, container() as scope:

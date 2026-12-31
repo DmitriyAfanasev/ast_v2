@@ -22,7 +22,10 @@ from app.services.mailbox import IncomingMail
 
 @dataclass(frozen=True)
 class MailFeedbackRepository:
-    """Сверка ответов в транзакции приёма почты."""
+    """Сверка ответов в транзакции приёма почты.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
@@ -31,7 +34,12 @@ class MailFeedbackRepository:
         message: IncomingMail,
         validity: int,
     ) -> ColumnElement[bool] | None:
-        """Сопоставляет точные ссылки, при их отсутствии ищет возможный ответ для проверки."""
+        """Сопоставляет точные ссылки, при их отсутствии ищет возможный ответ для проверки.
+
+        :param message: Входящее письмо с заголовками и текстом.
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :returns: Условие привязки ответа к заявке, если есть, иначе None.
+        """
         f, m = MailFeedback, MailMessage
         references = message.references.split()
         enabled = self.context.followups.enabled(self.context.mailbox)
@@ -57,7 +65,12 @@ class MailFeedbackRepository:
         messages: Sequence[IncomingMail],
         validity: int,
     ) -> set[str]:
-        """Связывает ответы с цепочкой КП и ставит уведомления в текущей транзакции."""
+        """Связывает ответы с цепочкой КП и ставит уведомления в текущей транзакции.
+
+        :param messages: Сообщения в порядке обработки.
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :returns: Уникальные значения из источника.
+        """
         handled: set[str] = set()
         f, m = MailFeedback, MailMessage
         for message in messages:
@@ -108,7 +121,17 @@ class MailFeedbackRepository:
         original_subject: str | None,
         body: str | None,
     ) -> bool:
-        """Обновляет цепочку и сообщает, нужно ли исключить письмо из новых заявок."""
+        """Обновляет цепочку и сообщает, нужно ли исключить письмо из новых заявок.
+
+        :param entry: Запись сопровождения заявки.
+        :param message: Входящее письмо с заголовками и текстом.
+        :param references: Ссылки на сообщения цепочки.
+        :param sender: Адрес отправителя письма.
+        :param sent: Сведения об отправке письма.
+        :param original_subject: Исходная тема письма.
+        :param body: Содержимое сообщения.
+        :returns: True, если ответ применён.
+        """
         handled = False
         original = EmailSearchRequest(original_subject or "", body or "")
         tracked = entry.first_id is not None or (
@@ -155,7 +178,14 @@ class MailFeedbackRepository:
         references: list[str],
         original: EmailSearchRequest,
     ) -> bool:
-        """Регистрирует ответ на напоминание или отменяет ожидающий запрос обратной связи."""
+        """Регистрирует ответ на напоминание или отменяет ожидающий запрос обратной связи.
+
+        :param entry: Запись сопровождения заявки.
+        :param message: Входящее письмо с заголовками и текстом.
+        :param references: Ссылки на сообщения цепочки.
+        :param original: Заявка на подбор из переписки.
+        :returns: True, если состояние сопровождения обновлено.
+        """
         handled = False
         if entry.followup_id and entry.followup_id in references:
             handled = True
@@ -189,7 +219,13 @@ class MailFeedbackRepository:
         sender: str,
         original: EmailSearchRequest,
     ) -> None:
-        """Останавливает касания, отдельно учитывает недоставку и ответы исходного получателя."""
+        """Останавливает касания, отдельно учитывает недоставку и ответы исходного получателя.
+
+        :param entry: Запись сопровождения заявки.
+        :param message: Входящее письмо с заголовками и текстом.
+        :param sender: Адрес отправителя письма.
+        :param original: Заявка на подбор из переписки.
+        """
         now = message.received_at or datetime.now(UTC)
         if message.delivery_failure:
             entry.stop_reason = "bounce"

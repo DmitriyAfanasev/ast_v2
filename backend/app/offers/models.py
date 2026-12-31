@@ -9,7 +9,12 @@ from app.domain.schemas import CarListing
 
 @dataclass(frozen=True)
 class OfferCandidate:
-    """Содержит карточку, статус НДС и оценку совпадения."""
+    """Содержит карточку, статус НДС и оценку совпадения.
+
+    :ivar listing: Карточка объявления.
+    :ivar vat: Статус включения НДС в цену.
+    :ivar score: Оценка соответствия.
+    """
 
     listing: CarListing
     vat: VatStatus

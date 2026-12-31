@@ -26,7 +26,15 @@ RECIPIENT = re.compile(r"^[a-z0-9_.%+'-]+@[a-z0-9_.-]+\.[a-z]{2,63}\Z", re.ASCII
 
 
 class FollowupIssue(StrEnum):
-    """Причины остановки или переноса касания, видимые в сводке."""
+    """Причины остановки или переноса напоминания, видимые в сводке.
+
+    :cvar MISMATCH: Несоответствие условиям.
+    :cvar SENT: Отправленное письмо.
+    :cvar REQUEST: Заявка на подбор.
+    :cvar HEADERS: Заголовки письма.
+    :cvar MANAGER: Данные менеджера.
+    :cvar IMAP: Данные сервера IMAP.
+    """
 
     MISMATCH = "КП требует исправления"
     SENT = "Проверьте исходящую ветку и адрес"
@@ -38,7 +46,17 @@ class FollowupIssue(StrEnum):
 
 @dataclass(frozen=True)
 class FollowupThread:
-    """Идентификаторы исходной заявки и подтверждённых исходящих в одной ветке."""
+    """Идентификаторы исходной заявки и подтверждённых исходящих в одной ветке.
+
+    :ivar uid: Номер письма в текущем поколении ящика.
+    :ivar validity: Поколение ящика IMAP (UIDVALIDITY).
+    :ivar request_id: Идентификатор запроса.
+    :ivar offer_id: Идентификатор предложения.
+    :ivar first_id: Идентификатор первого сообщения.
+    :ivar recipient: Адрес получателя.
+    :ivar subject: Тема письма.
+    :ivar original_sender: Отправитель исходного письма.
+    """
 
     uid: int
     validity: int
@@ -51,13 +69,23 @@ class FollowupThread:
 
     @property
     def chain(self) -> tuple[str, ...]:
-        """Перечисляет письма от заявки до последнего подтверждённого касания."""
+        """Перечисляет письма от заявки до последнего подтверждённого касания.
+
+        :returns: Идентификаторы писем цепочки.
+        """
         return (self.request_id, self.offer_id) + ((self.first_id,) if self.first_id else ())
 
 
 @dataclass(frozen=True)
 class FollowupCandidate:
-    """Снимок заявки и курсора для сверки без удержания транзакции во время IMAP."""
+    """Снимок заявки и курсора для сверки без удержания транзакции во время IMAP.
+
+    :ivar thread: Цепочка писем для повторного обращения.
+    :ivar cursor: Позиция продолжения выборки.
+    :ivar sent: Время отправки письма.
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar mismatch: Обнаруженное расхождение.
+    """
 
     thread: FollowupThread
     cursor: int
@@ -72,7 +100,14 @@ def needs_correction(
     summary: str | None,
     response: str | None,
 ) -> bool:
-    """Исключает неполное КП, ошибку подготовки и известное превышение бюджета."""
+    """Исключает неполное КП, ошибку подготовки и известное превышение бюджета.
+
+    :param vehicle: Обозначение автомобиля.
+    :param processing_error: Описание ошибки обработки.
+    :param summary: Краткое описание результата.
+    :param response: Ответ внешнего сервиса.
+    :returns: True, если требуется исправление.
+    """
     return (
         not vehicle.strip()
         or bool(processing_error)
@@ -83,7 +118,13 @@ def needs_correction(
 
 @dataclass(frozen=True)
 class FollowupPolicy:
-    """Ограничивает запуск датой отправки КП и адресом контрольного клиента."""
+    """Ограничивает запуск датой отправки КП и адресом контрольного клиента.
+
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar mode: Режим сопровождения заявок.
+    :ivar since: Начало периода выборки.
+    :ivar control: Контрольный адрес.
+    """
 
     mailbox: str = ""
     mode: FollowupMode = "off"
@@ -91,7 +132,11 @@ class FollowupPolicy:
     control: str = ""
 
     def enabled(self, mailbox: str) -> bool:
-        """Разрешает только настроенный ящик и однозначный режим отправки."""
+        """Разрешает только настроенный ящик и однозначный режим отправки.
+
+        :param mailbox: Почтовый ящик для операции.
+        :returns: True, если режим включён.
+        """
         if not mailbox or mailbox != self.mailbox or self.since is None:
             return False
         return (self.mode == "control" and bool(self.control)) or (
@@ -105,7 +150,14 @@ class FollowupPolicy:
         subject: str,
         body: str,
     ) -> bool:
-        """Исключает тесты и служебные адреса, никогда не перенаправляет контрольные письма."""
+        """Исключает тесты и служебные адреса, никогда не перенаправляет контрольные письма.
+
+        :param mailbox: Почтовый ящик для операции.
+        :param sender: Адрес отправителя письма.
+        :param subject: Тема письма.
+        :param body: Содержимое сообщения.
+        :returns: True, если адрес допускает повторную отправку.
+        """
         target = sender.casefold()
         if not self.enabled(mailbox) or target == mailbox or SERVICE_MAIL.match(target):
             return False
@@ -116,7 +168,12 @@ class FollowupPolicy:
         return not TEST_MAIL.search(f"{target} {subject} {body}")
 
     def recipient(self, sender: str, request: EmailSearchRequest) -> str | None:
-        """Для пересылки требует поле «От», контрольный режим оставляет только тестовый ящик."""
+        """Для пересылки требует поле «От», контрольный режим оставляет только тестовый ящик.
+
+        :param sender: Адрес отправителя письма.
+        :param request: Заявка на подбор из переписки.
+        :returns: Адрес получателя, если есть, иначе None.
+        """
         if not self.accepts(self.mailbox, sender, request.subject, request.body):
             return None
         if self.control:
@@ -133,7 +190,15 @@ def reminder_due(
     pause: bool,
     hours: WorkHours,
 ) -> datetime:
-    """Назначает письмо на 17:00, после отправки возвращает срок попадания в список звонков."""
+    """Назначает письмо на 17:00, после отправки возвращает срок попадания в список звонков.
+
+    :param sent: Время отправки письма.
+    :param first: Первый элемент последовательности.
+    :param pause: Пауза между попытками.
+    :param hours: Рабочий календарь.
+    :returns: Срок следующего действия.
+    :raises ValueError: Для расписания нужен часовой пояс.
+    """
     if sent.utcoffset() is None or (first is not None and first.utcoffset() is None):
         raise ValueError("Для расписания нужен часовой пояс")
     if first is None:
@@ -146,12 +211,21 @@ def reminder_due(
 
 
 def reminder_text(vehicle: str, sent: datetime) -> str:
-    """Указывает модель и время отправки КП по Самаре в единственном напоминании."""
+    """Указывает модель и время отправки КП по Самаре в единственном напоминании.
+
+    :param vehicle: Обозначение автомобиля.
+    :param sent: Время отправки письма.
+    :returns: Текст напоминания.
+    """
     return f"{QUESTION}.\n\nКП от {sent.astimezone(SAMARA):%d.%m.%Y %H:%M} — {vehicle}"
 
 
 def replacement_requested(body: str) -> bool:
-    """Выделяет явные запросы замены в новой части письма для отчёта."""
+    """Выделяет явные запросы замены в новой части письма для отчёта.
+
+    :param body: Содержимое сообщения.
+    :returns: True, если запрошена замена.
+    """
     return bool(
         re.search(
             r"\b(?:замен(?:ите|ить|у|а)|подберите друг\w*|друг(?:ой|ую|ие) (?:вариант|авто|машин)\w*"

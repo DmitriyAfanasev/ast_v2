@@ -7,6 +7,7 @@ import pytest
 from app.core.config import Settings
 from app.domain.errors import ListingExcluded
 from app.domain.schemas import CarListing
+from app.offers.location import confirm_offer_location
 from app.parsers.avito import parse_avito_listing
 from app.providers.avito import (
     AvitoProvider,
@@ -15,7 +16,6 @@ from app.providers.base import (
     ProviderUnavailable,
 )
 from app.providers.browser_profile import lock_browser_profile
-from app.services.offer_location import confirm_offer_location
 from patchright.sync_api import Page, Route
 from scrapling import Selector
 from scrapling.engines.toolbelt.custom import Response

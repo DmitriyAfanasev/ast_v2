@@ -8,10 +8,10 @@ from decimal import Decimal
 from app.domain.schemas import CarSearchFilters
 from app.offers.cards.prioritization import detail_batches, prioritize_details
 from app.offers.contracts import NoPreparedOffer, OfferRequest, PreparedOffer
+from app.offers.progress import OfferStage
 from app.offers.search.attempts import offer_search_attempts
 from app.offers.search.contracts import OfferPreparationError, SearchResult
-from app.services.offer_progress import OfferStage
-from app.services.trim_review import TrimReview
+from app.offers.trim_review import TrimReview
 
 log = logging.getLogger("app.services.offer_workflow")
 
@@ -24,7 +24,15 @@ type PrepareBatch = Callable[
 
 @dataclass
 class OfferSelection:
-    """Хранит лучшее проверенное КП по одной машине между партиями и расширениями поиска."""
+    """Хранит лучшее проверенное КП по одной машине между партиями и расширениями поиска.
+
+    :ivar request: Обрабатываемый запрос.
+    :ivar trim_review: Правила проверки комплектации.
+    :ivar on_prepared: Обратный вызов для готового предложения.
+    :ivar prepare_batch: Подготовка пакета предложений.
+    :ivar failure: Причина отказа.
+    :ivar best: Лучший вариант.
+    """
 
     request: OfferRequest
     trim_review: TrimReview | None
@@ -35,7 +43,10 @@ class OfferSelection:
 
     @property
     def best_price(self) -> Decimal | None:
-        """Возвращает цену готового КП в рублях для сравнения со следующей партией."""
+        """Возвращает цену готового КП в рублях для сравнения со следующей партией.
+
+        :returns: Лучшая найденная цена, если есть, иначе None.
+        """
         return self.best.price_rub if self.best else None
 
     async def try_results(
@@ -43,7 +54,12 @@ class OfferSelection:
         results: dict[str, SearchResult],
         attempt: CarSearchFilters,
     ) -> PreparedOffer | None:
-        """Возвращает КП в бюджете, сохраняя допустимое превышение для конца поиска."""
+        """Возвращает КП в бюджете, сохраняя допустимое превышение для конца поиска.
+
+        :param results: Результаты обработки в исходном порядке.
+        :param attempt: Условия поиска автомобиля.
+        :returns: Подготовленное КП или None, если подходящий вариант не найден.
+        """
         request = self.request
         cards = request.cards
         ranked = prioritize_details(
@@ -95,7 +111,12 @@ class OfferSelection:
         return self.best
 
     def finish(self) -> PreparedOffer | None:
-        """Возвращает запасной вариант либо сообщает об отказе загрузки или проверки."""
+        """Возвращает запасной вариант либо сообщает об отказе загрузки или проверки.
+
+        :returns: Подготовленное КП или None, если подходящий вариант не найден.
+        :raises OfferPreparationError: Поиск нашёл объявления, но не удалось загрузить их карточки
+            для подготовки КП.
+        """
         if self.best is not None:
             return self.best
         if self.request.cards.load_failed and not self.request.cards.details:
@@ -116,7 +137,11 @@ type AdditionalSearch = Callable[
 
 @dataclass(frozen=True)
 class PrepareOffer:
-    """Расширяет поиск, сохраняя проверенный вариант при отказе площадок."""
+    """Расширяет поиск, сохраняя проверенный вариант при отказе площадок.
+
+    :ivar search: Операция поиска объявлений.
+    :ivar additional: Дополнительные варианты.
+    """
 
     search: RunSearch
     additional: AdditionalSearch
@@ -126,7 +151,12 @@ class PrepareOffer:
         filters: CarSearchFilters,
         selection: OfferSelection,
     ) -> PreparedOffer | None:
-        """Проверяет обычную и дополнительную выдачу каждой попытки по порядку."""
+        """Проверяет обычную и дополнительную выдачу каждой попытки по порядку.
+
+        :param filters: Условия поиска автомобиля.
+        :param selection: Результат отбора.
+        :returns: Подготовленное КП или None, если подходящий вариант не найден.
+        """
         for attempt in offer_search_attempts(filters):
             try:
                 results = await self.search(attempt)

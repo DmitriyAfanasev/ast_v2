@@ -14,7 +14,15 @@ from app.domain.urls import validate_public_url
 
 
 def download_photo(url: str, deadline: float, client: httpx.Client | None = None) -> bytes:
-    """Загружает фотографию с ограничением срока и размера."""
+    """Загружает фотографию с ограничением срока и размера.
+
+    :param url: Адрес ресурса.
+    :param deadline: Предельный момент по монотонным часам цикла событий.
+    :param client: Клиент внешнего сервиса.
+    :returns: Байты загруженной фотографии.
+    :raises ValueError: Адрес непубличный или превышен лимит загрузки.
+    :raises TimeoutError: Истекло время ожидания.
+    """
     remote = httpx.URL(validate_public_url(url))
     addresses = socket.getaddrinfo(remote.host, 443, type=socket.SOCK_STREAM)
     ips = [ipaddress.ip_address(str(entry[4][0])) for entry in addresses]
@@ -43,7 +51,12 @@ def download_photo(url: str, deadline: float, client: httpx.Client | None = None
 
 
 def proposal_photo(urls: list[str], client: httpx.Client | None = None) -> bytes | None:
-    """Возвращает первую пригодную фотографию объявления."""
+    """Возвращает первую пригодную фотографию объявления.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param client: Клиент внешнего сервиса.
+    :returns: Содержимое файла, если есть, иначе None.
+    """
     deadline = monotonic() + 8
     for url in urls[:3]:
         if monotonic() >= deadline:

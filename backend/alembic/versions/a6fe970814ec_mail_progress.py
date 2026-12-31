@@ -22,6 +22,7 @@ TIMESTAMPS = (
 
 
 def upgrade() -> None:
+    """Добавляет хранение прогресса почтовой заявки."""
     op.add_column("mail_messages", sa.Column("processing_stage", sa.Text(), nullable=True))
     op.add_column("mail_messages", sa.Column("search_providers", postgresql.JSONB(), nullable=True))
     for column in TIMESTAMPS:
@@ -29,6 +30,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Отменяет добавление прогресса почтовой заявки."""
     for column in reversed(TIMESTAMPS):
         op.drop_column("mail_messages", column)
     op.drop_column("mail_messages", "search_providers")

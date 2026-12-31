@@ -17,7 +17,13 @@ from app.domain.markup import Markup
 
 
 class OfferPricing(BaseSettings):
-    """Читает параметры автоматического расчёта КП для почты и заявок по ссылке."""
+    """Читает параметры автоматического расчёта КП для почты и заявок по ссылке.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar offer_vat_rate: Ставка НДС в долях единицы.
+    :ivar offer_markup_min_rub: Минимальная наценка в рублях.
+    :ivar offer_markup_rate: Ставка наценки в долях единицы.
+    """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -42,12 +48,79 @@ class OfferPricing(BaseSettings):
 
     @property
     def markup(self) -> Markup:
-        """Возвращает правило наценки для всех этапов одного расчёта."""
+        """Возвращает правило наценки для всех этапов одного расчёта.
+
+        :returns: Правила расчёта наценки.
+        """
         return Markup(self.offer_markup_min_rub, self.offer_markup_rate)
 
 
 class Settings(BaseSettings):
-    """Настройки поиска, обработки почты и подготовки предложений."""
+    """Настройки поиска, обработки почты и подготовки предложений.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar enabled_providers: Включённые источники объявлений.
+    :ivar avtonika_api_url: Адрес API Автоники.
+    :ivar avtonika_device_id: Идентификатор устройства Автоники.
+    :ivar browser_headless: Запускать ли браузер без окна.
+    :ivar browser_disk_cache_mib: Размер дискового кэша браузера в МиБ.
+    :ivar browser_session_max_pages: Предел числа страниц за сессию.
+    :ivar browser_executable_path: Путь к исполняемому файлу браузера.
+    :ivar browser_error_screenshot_dir: Каталог снимков экрана при ошибках.
+    :ivar marketplace_interval_seconds: Интервал между обращениями к площадке в секундах.
+    :ivar marketplace_spacing_db: База для координации обращений к площадкам.
+    :ivar marketplace_transport: Способ доступа к площадкам.
+    :ivar auto_ru_transport: Способ доступа к Авто.ру.
+    :ivar auto_ru_proxy_server: Адрес прокси Авто.ру.
+    :ivar auto_ru_proxy_username: Логин прокси Авто.ру.
+    :ivar auto_ru_proxy_password: Пароль прокси Авто.ру.
+    :ivar auto_ru_browser_profile_path: Путь к профилю браузера Авто.ру.
+    :ivar avito_proxy_server: Адрес прокси Авито.
+    :ivar avito_proxy_username: Логин прокси Авито.
+    :ivar avito_proxy_password: Пароль прокси Авито.
+    :ivar avito_browser_profile_path: Путь к профилю браузера Авито.
+    :ivar avito_wayland: Использовать ли Wayland для Авито.
+    :ivar avito_check_attempts: Число попыток проверки Авито.
+    :ivar avito_session_idle_seconds: Допустимый простой сессии Авито в секундах.
+    :ivar storage_path: Каталог хранения документов.
+    :ivar codex_executable: Путь к исполняемому файлу Codex.
+    :ivar codex_text_model: Модель для работы с текстом.
+    :ivar codex_text_reasoning_effort: Глубина рассуждений при обработке текста.
+    :ivar codex_photo_model: Модель для обработки снимков.
+    :ivar codex_photo_reasoning_effort: Глубина рассуждений при обработке снимков.
+    :ivar offer_search_timeout_seconds: Лимит поиска в секундах.
+    :ivar offer_photo_mode: Режим обработки фотографий КП.
+    :ivar offer_gallery_timeout_seconds: Лимит работы с галереей в секундах.
+    :ivar offer_retouch_timeout_seconds: Лимит ретуши в секундах.
+    :ivar codex_timeout_seconds: Тайм-аут Codex в секундах.
+    :ivar codex_photo_timeout_seconds: Тайм-аут обработки снимков Codex в секундах.
+    :ivar reference_search_engine: Поисковик для справочных запросов.
+    :ivar mail_address: Адрес рабочего ящика.
+    :ivar mail_app_password: Пароль приложения для почты.
+    :ivar mail_imap_host: Сервер чтения почты.
+    :ivar mail_imap_port: Порт IMAP.
+    :ivar mail_smtp_host: Сервер отправки почты.
+    :ivar mail_smtp_port: Порт SMTP.
+    :ivar mail_sent_folder: Папка отправленных сообщений.
+    :ivar mail_followups_mode: Режим повторных обращений.
+    :ivar mail_followups_from: Начальная дата сопровождения заявок.
+    :ivar mail_followups_control_recipient: Контрольный адрес повторных писем.
+    :ivar mail_poll_interval_seconds: Интервал проверки почты в секундах.
+    :ivar mail_processing_concurrency: Число одновременно обрабатываемых писем.
+    :ivar mail_work_start: Начало рабочего дня.
+    :ivar mail_work_end: Конец рабочего дня.
+    :ivar mail_work_timezone: Часовой пояс почтового расписания.
+    :ivar mail_days_off: Дополнительные выходные.
+    :ivar mail_working_days: Дополнительные рабочие дни.
+    :ivar telegram_bot_token: Токен бота Telegram.
+    :ivar telegram_manual_search_chat_id: Чат ручного подбора.
+    :ivar telegram_reports_chat_id: Чат отчётов.
+    :ivar telegram_call_reminders_enabled: Отправлять ли напоминания о звонках.
+    :ivar telegram_report_time: Время ежедневного отчёта.
+    :ivar telegram_report_timezone: Часовой пояс отчётов.
+    :ivar auth_public_url: Публичный адрес для ссылок авторизации.
+    :ivar auth_verification_daily_limit: Суточный лимит подтверждений.
+    """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -143,7 +216,10 @@ class Settings(BaseSettings):
 
     @property
     def followups(self) -> FollowupPolicy:
-        """Без даты запуска клиентские напоминания отключены."""
+        """Без даты запуска клиентские напоминания отключены.
+
+        :returns: Условия сопровождения заявок.
+        """
         return FollowupPolicy(
             mailbox=self.mail_address.strip().casefold(),
             mode=self.mail_followups_mode,
@@ -153,13 +229,20 @@ class Settings(BaseSettings):
 
     @field_validator("mail_followups_from", mode="before")
     @classmethod
-    def empty_followups_date(cls, value: object) -> object:
-        """Считает пустую переменную окружения выключателем."""
+    def empty_followups_date(cls, value: str | date | None) -> str | date | None:
+        """Считает пустую переменную окружения выключателем.
+
+        :param value: Исходное значение для проверки.
+        :returns: Дата начала или None для пустой настройки.
+        """
         return None if value == "" else value
 
     @property
     def work_hours(self) -> WorkHours:
-        """Строит рабочий календарь для сроков звонков по КП."""
+        """Строит рабочий календарь для сроков звонков по КП.
+
+        :returns: Рабочее расписание с исключениями.
+        """
         return WorkHours(
             self.mail_work_start,
             self.mail_work_end,
@@ -171,21 +254,35 @@ class Settings(BaseSettings):
     @field_validator("telegram_report_time")
     @classmethod
     def local_report_time(cls, value: time) -> time:
-        """Принимает местное время без смещения, зона задаётся отдельно."""
+        """Принимает местное время без смещения, зона задаётся отдельно.
+
+        :param value: Исходное значение для проверки.
+        :returns: Локальное время отчёта.
+        :raises ValueError: Укажите местное время отчёта без часового пояса.
+        """
         if value.tzinfo is not None:
             raise ValueError("Укажите местное время отчёта без часового пояса")
         return value
 
     @field_validator("auth_public_url", mode="before")
     @classmethod
-    def empty_public_url(cls, value: object) -> object:
-        """Пустой адрес отключает отправку писем регистрации и восстановления."""
+    def empty_public_url(cls, value: str | AnyHttpUrl | None) -> str | AnyHttpUrl | None:
+        """Пустой адрес отключает отправку писем регистрации и восстановления.
+
+        :param value: Исходное значение для проверки.
+        :returns: Адрес сайта или None для пустой настройки.
+        """
         return None if value == "" else value
 
     @field_validator("auth_public_url")
     @classmethod
     def public_origin_only(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
-        """Требует публичный origin сайта для сборки ссылок независимо от HTTP-запроса."""
+        """Требует публичный origin сайта для сборки ссылок независимо от HTTP-запроса.
+
+        :param value: Исходное значение для проверки.
+        :returns: Публичный адрес сайта или None без настройки.
+        :raises ValueError: Адрес содержит недопустимые части помимо источника сайта.
+        """
         if value is not None and (
             value.path not in ("", "/")
             or value.query is not None
@@ -198,7 +295,18 @@ class Settings(BaseSettings):
 
 
 class RuntimeSettings(BaseSettings):
-    """Параметры подключения из окружения процесса."""
+    """Параметры подключения из окружения процесса.
+
+    :ivar quote_database_url: Строка подключения к базе КП.
+    :ivar quote_postgres_password: Пароль PostgreSQL.
+    :ivar quote_postgres_user: Пользователь PostgreSQL.
+    :ivar quote_postgres_db: Имя базы PostgreSQL.
+    :ivar quote_postgres_host: Адрес сервера PostgreSQL.
+    :ivar quote_postgres_port: Порт PostgreSQL.
+    :ivar quote_queue_redis_url: Адрес Redis для очереди КП.
+    :ivar quote_queue_stream: Имя потока заданий.
+    :ivar quote_queue_retention_days: Срок хранения заданий в днях.
+    """
 
     quote_database_url: SecretStr = SecretStr("")
     quote_postgres_password: SecretStr = SecretStr("")
@@ -216,6 +324,9 @@ class RuntimeSettings(BaseSettings):
 
         Явный ``QUOTE_DATABASE_URL`` имеет приоритет. Без него требуется пароль,
         а компоненты адреса кодируются для использования в URL.
+
+        :returns: Строка подключения к базе.
+        :raises RuntimeError: Укажите QUOTE_DATABASE_URL или QUOTE_POSTGRES_PASSWORD.
         """
         url = self.quote_database_url.get_secret_value()
         if url:
@@ -235,16 +346,25 @@ class RuntimeSettings(BaseSettings):
 
     @property
     def queue_url(self) -> str:
-        """Возвращает URL Redis для очереди заявок."""
+        """Возвращает URL Redis для очереди заявок.
+
+        :returns: Адрес Redis очереди.
+        """
         return self.quote_queue_redis_url.get_secret_value()
 
     @property
     def queue_stream(self) -> str:
-        """Возвращает имя потока заявок Redis."""
+        """Возвращает имя потока заявок Redis.
+
+        :returns: Имя потока Redis.
+        """
         return self.quote_queue_stream
 
 
 @lru_cache
 def get_settings() -> Settings:
-    """Возвращает настройки приложения с приоритетом окружения над файлом .env."""
+    """Возвращает настройки приложения с приоритетом окружения над файлом .env.
+
+    :returns: Настройки приложения.
+    """
     return Settings()

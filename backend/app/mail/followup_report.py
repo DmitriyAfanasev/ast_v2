@@ -17,7 +17,12 @@ from app.mail.search_parameters import saved_searches
 
 @dataclass(frozen=True)
 class ReportEvent:
-    """Одно событие сводки с фактическим временем и безопасным пояснением."""
+    """Одно событие сводки с фактическим временем и безопасным пояснением.
+
+    :ivar at: Момент события.
+    :ivar label: Подпись для отображения.
+    :ivar detail: Пояснение к результату.
+    """
 
     at: datetime
     label: str
@@ -26,7 +31,13 @@ class ReportEvent:
 
 @dataclass(frozen=True)
 class OfferEvents:
-    """Группирует события одного КП и хранит привязку к исходному уведомлению."""
+    """Группирует события одного КП и хранит привязку к исходному уведомлению.
+
+    :ivar key: Ключ записи.
+    :ivar vehicle: Обозначение автомобиля.
+    :ivar link: Ссылка на ресурс.
+    :ivar events: События в порядке обработки.
+    """
 
     key: str
     vehicle: str
@@ -45,7 +56,11 @@ _SECTIONS = {
 
 
 def _status(group: OfferEvents) -> str:
-    """Выбирает один раздел по последнему результату, сохраняя события в истории заявки."""
+    """Выбирает один раздел по последнему результату, сохраняя события в истории заявки.
+
+    :param group: Группа для обработки.
+    :returns: Подпись состояния.
+    """
     outcomes = {"Ошибка", "Запрошена замена", "Получен ответ"}
     result = max(
         (event for event in group.events if event.label in outcomes),
@@ -59,7 +74,12 @@ def _status(group: OfferEvents) -> str:
 
 
 def _vehicle(summary: str | None, offer: str | None) -> str:
-    """Показывает запрошенные модели и предложенную версию без темы и текста письма."""
+    """Показывает запрошенные модели и предложенную версию без темы и текста письма.
+
+    :param summary: Краткое описание результата.
+    :param offer: Подготовленное коммерческое предложение.
+    :returns: Название автомобиля.
+    """
     requested = ", ".join(dict.fromkeys(item["vehicle"] for item in saved_searches(summary)))
     vehicle = " ".join((offer or "").split())
     if requested and vehicle and not vehicle.lower().replace("-", "").startswith(
@@ -71,7 +91,11 @@ def _vehicle(summary: str | None, offer: str | None) -> str:
 
 
 def _block(group: OfferEvents) -> str:
-    """Оставляет номер заявки и ссылку на сообщение с КП рядом с автомобилем."""
+    """Оставляет номер заявки и ссылку на сообщение с КП рядом с автомобилем.
+
+    :param group: Группа для обработки.
+    :returns: Блок уведомления.
+    """
     link = f' · <a href="{escape(group.link)}">Открыть КП</a>' if group.link else ""
     lines = [f"<p><b>{escape(group.vehicle)}</b></p>", f"<p>Заявка #{group.key}{link}</p>"]
     paired = {
@@ -94,7 +118,12 @@ def _block(group: OfferEvents) -> str:
 
 
 def _pages(groups: list[OfferEvents], now: datetime) -> list[str]:
-    """Считает события отдельно от заявок и повторяет заголовок раздела при переносе."""
+    """Считает события отдельно от заявок и повторяет заголовок раздела при переносе.
+
+    :param groups: Группы результатов.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: Страницы сообщения.
+    """
     counts = Counter(event.label for group in groups for event in group.events)
     title = f"<h2>Сопровождение КП · {now.astimezone(SAMARA):%d.%m.%Y} · Самара</h2>"
     page = (
@@ -131,7 +160,15 @@ def _events(
     start: datetime,
     now: datetime,
 ) -> list[ReportEvent]:
-    """Считает события за период и добавляет открытые КП независимо от даты отправки."""
+    """Считает события за период и добавляет открытые КП независимо от даты отправки.
+
+    :param feedback: Запись сопровождения заявки.
+    :param sent: Время отправки письма.
+    :param status: Состояние обработки.
+    :param start: Начальная граница.
+    :param now: Момент, относительно которого выполняется проверка.
+    :returns: События отчёта.
+    """
     events = [
         ReportEvent(at, label)
         for at, label in (
@@ -172,7 +209,16 @@ async def followup_report(
     *,
     chat: str = "",
 ) -> list[str]:
-    """Привязывает каждую группу к КП только в том чате, куда доставили уведомление."""
+    """Привязывает каждую группу к КП только в том чате, куда доставили уведомление.
+
+    :param session: Сессия базы данных для текущей операции.
+    :param mailbox: Почтовый ящик для операции.
+    :param policy: Правила повторных обращений.
+    :param start: Начальная граница.
+    :param now: Момент, относительно которого выполняется проверка.
+    :param chat: Адрес чата уведомлений.
+    :returns: Части отчёта о сопровождении.
+    """
     if not policy.since or not policy.enabled(mailbox):
         return []
     f, m = MailFeedback, MailMessage

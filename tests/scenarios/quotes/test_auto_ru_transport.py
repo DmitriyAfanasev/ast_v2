@@ -7,7 +7,7 @@ import httpx
 import pytest
 from app.documents.offer import proposal_features
 from app.infra.files import LocalFiles
-from app.infra.listings import DirectListingProcessor, PinnedTransport
+from app.infra.listings import PinnedTransport, build_direct_quote
 from app.providers.base import ProviderAccessRestricted
 from app.providers.playwright_pages import AutoRuPage
 from app.quotes.models import (
@@ -69,7 +69,7 @@ async def test_auto_ru_failure_in_quote_history(
     monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader.load", AsyncMock(return_value=page))
     repo = MemoryQuotes()
     quote = await repo.create(URL, "auto_ru", include_company_details=True)
-    service = QuoteService(repo, DirectListingProcessor(), LocalFiles(str(tmp_path)))
+    service = QuoteService(repo, build_direct_quote(), LocalFiles(str(tmp_path)))
     await service.process(quote.id, 1)
     result = await repo.get(quote.id)
     assert result.status == Status.FAILED
@@ -139,7 +139,7 @@ async def test_direct_auto_ru_quote_includes_catalog_options(
     monkeypatch.setattr("app.infra.listings.render_offer", render)
     monkeypatch.setattr("app.infra.listings.offer_client", lambda settings: None)
     monkeypatch.setattr("app.infra.listings.photo_client", lambda settings: None)
-    result = await DirectListingProcessor().prepare(URL, "auto_ru")
+    result = await build_direct_quote().prepare(URL, "auto_ru")
     assert result.content == b"pdf"
 
 
@@ -150,7 +150,7 @@ async def test_auto_ru_browser_rejects_private_dns(monkeypatch):
 
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     with pytest.raises(QuoteError, match="Не удалось получить объявление"):
-        await DirectListingProcessor().prepare(
+        await build_direct_quote().prepare(
             "https://auto.ru/cars/used/sale/bmw/x5/123456789-abcdef/", "auto_ru"
         )
 
@@ -170,7 +170,7 @@ async def test_auto_ru_browser_reports_captcha(monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     monkeypatch.setattr("app.infra.listings.VisibleAutoRuLoader", Browser)
     with pytest.raises(QuoteError, match="CAPTCHA") as error:
-        await DirectListingProcessor().prepare(
+        await build_direct_quote().prepare(
             "https://auto.ru/cars/used/sale/bmw/x5/123456789-abcdef/", "auto_ru"
         )
     assert not error.value.temporary

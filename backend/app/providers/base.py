@@ -1,6 +1,10 @@
-from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from app.catalog.model_identity import (
+    avito_escalade_v,
+    catalog_listing_model,
+    matches_land_cruiser_300,
+)
 from app.domain.enums import CalculationMode
 from app.domain.errors import InvalidProviderFilters
 from app.domain.fuel import matches_fuel
@@ -11,64 +15,12 @@ from app.domain.mercedes import is_e_class
 from app.domain.model_alternatives import model_alternatives
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import lexus_search_variant, matches_model_name, matches_transmission
+from app.offers.search.contracts import Provider as Provider
+from app.offers.search.contracts import ProviderAccessRestricted as ProviderAccessRestricted
+from app.offers.search.contracts import ProviderFailure as ProviderFailure
+from app.offers.search.contracts import ProviderRequestRejected as ProviderRequestRejected
+from app.offers.search.contracts import ProviderUnavailable as ProviderUnavailable
 from app.pricing.engine import PricingEngine
-from app.providers.model_identity import (
-    avito_escalade_v,
-    catalog_listing_model,
-    matches_land_cruiser_300,
-)
-
-
-class ProviderFailure(StrEnum):
-    """Категория отказа, безопасная для логов без содержимого ответа площадки."""
-
-    UNAVAILABLE = "provider_unavailable"
-    LOAD = "load_or_parse_failed"
-    BROWSER = "browser_failed"
-    SIZE = "html_too_large"
-    STATUS = "http_status_unknown"
-    HTTP = "http_unavailable"
-    CHALLENGE = "access_challenge"
-    MISSING = "listing_missing"
-    FORMAT = "not_html"
-
-
-class ProviderUnavailable(RuntimeError):
-    """Сообщает о недоступности площадки, сохраняя категорию отдельно от текста."""
-
-    def __init__(
-        self,
-        message: str = "",
-        *,
-        status_code: int | None = None,
-        reason: ProviderFailure = ProviderFailure.UNAVAILABLE,
-    ) -> None:
-        """Сохраняет сообщение адаптера, код HTTP и категорию для диагностики."""
-        super().__init__(message)
-        self.status_code = status_code
-        self.reason = reason
-
-
-class ProviderRequestRejected(ProviderUnavailable):
-    """Сообщает, что тот же запрос не сможет успешно повториться без изменений."""
-
-
-class ProviderAccessRestricted(ProviderUnavailable):
-    """Останавливает автоматические повторы до восстановления доступа."""
-
-
-class Provider(Protocol):
-    """Описывает поиск и импорт объявлений площадки."""
-
-    name: str
-
-    async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Возвращает объявления по параметрам запроса."""
-        ...
-
-    async def get_listing(self, listing_id: str) -> CarListing:
-        """Возвращает подробности объявления по идентификатору."""
-        ...
 
 
 @runtime_checkable
@@ -76,17 +28,32 @@ class SupplementalSearchProvider(Protocol):
     """Описывает поиск новых карточек после исчерпания исходной выдачи."""
 
     async def search_additional(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Возвращает только дополнительные проверенные карточки."""
+        """Возвращает только дополнительные проверенные карточки.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         ...
 
 
 def matches_stock(listing: CarListing, filters: CarSearchFilters) -> bool:
-    """Исключает карточки, которые площадка пометила как недоступные, при поиске в наличии."""
+    """Исключает карточки, которые площадка пометила как недоступные, при поиске в наличии.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если наличие соответствует запросу.
+    """
     return not filters.search_in_stock or not is_out_of_stock(listing)
 
 
 def matches(listing: CarListing, filters: CarSearchFilters, *, allow_missing: bool = False) -> bool:
-    """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля."""
+    """Проверяет карточку по фильтрам и решает, допустимы ли отсутствующие поля.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если выполнены условия сопоставления.
+    """
     if not matches_generation(listing, filters, allow_missing=allow_missing):
         return False
     if not matches_stock(listing, filters) or not matches_fuel(
@@ -107,7 +74,13 @@ def _matches_identity(
     filters: CarSearchFilters,
     allow_missing: bool,
 ) -> bool:
-    """Проверяет марку, модель и цвет по доступным данным выдачи."""
+    """Проверяет марку, модель и цвет по доступным данным выдачи.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если совпадают идентифицирующие признаки.
+    """
     for field, wanted, actual in (
         ("brand", filters.brand, listing.brand),
         ("model", filters.model, listing.model),
@@ -144,7 +117,13 @@ def _matches_identity(
 
 
 def _matches_specs(listing: CarListing, filters: CarSearchFilters, allow_missing: bool) -> bool:
-    """Сверяет город, трансмиссию и минимальные параметры двигателя."""
+    """Сверяет город, трансмиссию и минимальные параметры двигателя.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если характеристики подходят.
+    """
     if filters.city and not (
         (not listing.city and allow_missing) or matches_listing_city(listing, filters.city)
     ):
@@ -171,7 +150,14 @@ def _matches_specs(listing: CarListing, filters: CarSearchFilters, allow_missing
 
 
 def _matches_ranges(listing: CarListing, filters: CarSearchFilters, allow_missing: bool) -> bool:
-    """Проверяет рынок, диапазоны и бюджет, требуя валюту для сравнения цен."""
+    """Проверяет рынок, диапазоны и бюджет, требуя валюту для сравнения цен.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если значения попадают в диапазоны.
+    :raises InvalidProviderFilters: Условия поиска не поддерживаются площадкой.
+    """
     if filters.countries and listing.country not in filters.countries:
         return False
     if filters.currency and listing.currency != filters.currency:
@@ -200,7 +186,11 @@ def _matches_ranges(listing: CarListing, filters: CarSearchFilters, allow_missin
 
 
 def remember_listing_urls(urls: dict[str, str], listings: list[CarListing]) -> None:
-    """Сохраняет последние 200 ссылок для загрузки карточки по идентификатору."""
+    """Сохраняет последние 200 ссылок для загрузки карточки по идентификатору.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param listings: Карточки объявлений для обработки.
+    """
     for listing in listings:
         if listing.source_url:
             urls[listing.external_id] = listing.source_url
@@ -209,7 +199,12 @@ def remember_listing_urls(urls: dict[str, str], listings: list[CarListing]) -> N
 
 
 def remember_search_page(pages: dict[str, str] | None, url: str, html: str) -> None:
-    """Ограничивает объём кэша выдачи заявки шестью миллионами символов."""
+    """Ограничивает объём кэша выдачи заявки шестью миллионами символов.
+
+    :param pages: Страницы выдачи.
+    :param url: Адрес ресурса.
+    :param html: Исходная разметка страницы.
+    """
     if pages is None or len(html) > 6_000_000:
         return
     if url in pages and pages[url] == html:

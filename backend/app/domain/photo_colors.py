@@ -74,7 +74,11 @@ _FINISH = re.compile(
 
 @dataclass(frozen=True)
 class PaintFinish:
-    """Различает блеск поверхности и эффект краски, которые могут сочетаться."""
+    """Различает блеск поверхности и эффект краски, которые могут сочетаться.
+
+    :ivar sheen: Степень блеска покрытия.
+    :ivar effect: Эффект окраски.
+    """
 
     sheen: str | None = None
     effect: str | None = None
@@ -85,25 +89,40 @@ class PaintFinish:
             object.__setattr__(self, "sheen", "matte")
 
     def matches(self, observed: "PaintFinish") -> bool:
-        """Проверяет только запрошенные признаки, требуя подтверждения каждого."""
+        """Проверяет только запрошенные признаки, требуя подтверждения каждого.
+
+        :param observed: Значение, полученное при проверке.
+        :returns: True, если выполнены условия сопоставления.
+        """
         return (not self.sheen or self.sheen == observed.sheen) and (
             not self.effect or self.effect == observed.effect
         )
 
     def conflicts(self, observed: "PaintFinish") -> bool:
-        """Отличает подтверждённое несовпадение от нехватки ракурсов."""
+        """Отличает подтверждённое несовпадение от нехватки ракурсов.
+
+        :param observed: Значение, полученное при проверке.
+        :returns: True, если данные противоречат друг другу.
+        """
         return any(
             wanted is not None and actual is not None and wanted != actual
             for wanted, actual in ((self.sheen, observed.sheen), (self.effect, observed.effect))
         )
 
     def description(self) -> str:
-        """Возвращает понятное оператору описание покрытия."""
+        """Возвращает понятное оператору описание покрытия.
+
+        :returns: Описание для отображения.
+        """
         return ", ".join(FINISH_NAMES[key] for key in (self.sheen, self.effect) if key)
 
 
 def _paint_option(value: str) -> tuple[str, PaintFinish]:
-    """Отделяет покрытие от базового цвета независимо от порядка слов."""
+    """Отделяет покрытие от базового цвета независимо от порядка слов.
+
+    :param value: Исходное значение для проверки.
+    :returns: Цвет и тип покрытия.
+    """
     tags = {match.lastgroup for match in _FINISH.finditer(value)}
     if not tags:
         return value, PaintFinish()
@@ -117,29 +136,49 @@ def _paint_option(value: str) -> tuple[str, PaintFinish]:
 
 
 def base_body_colors(value: str | None) -> list[str]:
-    """Оставляет площадкам только базовые цвета без требований к покрытию."""
+    """Оставляет площадкам только базовые цвета без требований к покрытию.
+
+    :param value: Исходное значение для проверки.
+    :returns: Базовые цвета кузова.
+    """
     return list(dict.fromkeys(_paint_option(part)[0] for part in color_alternatives(value)))
 
 
 @dataclass(frozen=True)
 class ColorRule:
-    """Задаёт допустимые альтернативы и запреты для одной части машины."""
+    """Задаёт допустимые альтернативы и запреты для одной части машины.
+
+    :ivar allowed: Допустимые варианты.
+    :ivar excluded: Исключённые варианты.
+    :ivar coatings: Виды лакокрасочного покрытия.
+    """
 
     allowed: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
     coatings: tuple[tuple[str, PaintFinish], ...] = ()
 
     def finishes(self, color: str | None) -> tuple[PaintFinish, ...]:
-        """Возвращает допустимые покрытия конкретного цвета из альтернатив заявки."""
+        """Возвращает допустимые покрытия конкретного цвета из альтернатив заявки.
+
+        :param color: Цвет кузова.
+        :returns: Допустимые виды покрытия.
+        """
         return tuple(finish for base, finish in self.coatings if base == color)
 
     @property
     def requested(self) -> bool:
-        """Показывает, требуется ли подтверждение по снимкам."""
+        """Показывает, требуется ли подтверждение по снимкам.
+
+        :returns: True, если требование задано.
+        """
         return bool(self.allowed or self.excluded)
 
     def accepts(self, observed: str | None) -> bool:
-        """Требует известный разрешённый цвет только при наличии пожеланий."""
+        """Требует известный разрешённый цвет только при наличии пожеланий.
+
+        :param observed: Значение, полученное при проверке.
+        :returns: True, если вариант удовлетворяет условиям.
+        """
         return not self.requested or (
             observed in COLORS
             and observed not in self.excluded
@@ -149,31 +188,51 @@ class ColorRule:
 
 @dataclass(frozen=True)
 class PhotoColorRequirements:
-    """Хранит независимые условия для кузова и салона."""
+    """Хранит независимые условия для кузова и салона.
+
+    :ivar body: Требования к цвету кузова.
+    :ivar interior: Требования к салону.
+    :ivar catalog_interior: Цвет салона по каталогу.
+    """
 
     body: ColorRule = ColorRule()
     interior: ColorRule = ColorRule()
     catalog_interior: str | None = None
 
     def for_listing(self, listing: CarListing) -> "PhotoColorRequirements":
-        """Допускает тёмный салон как чёрный только для конкретной непротиворечивой карточки."""
+        """Допускает тёмный салон как чёрный только для конкретной непротиворечивой карточки.
+
+        :param listing: Карточка объявления.
+        :returns: Требования к цветам конкретной карточки.
+        """
         requested = "black" in self.interior.allowed and self.interior.accepts("black")
         color = "black" if requested and _dark_interior(listing) else None
         return replace(self, catalog_interior=color)
 
     @property
     def requested(self) -> bool:
-        """Показывает, нужен ли контроль цвета до формирования КП."""
+        """Показывает, нужен ли контроль цвета до формирования КП.
+
+        :returns: True, если требование задано.
+        """
         return self.body.requested or self.interior.requested
 
 
 def _canonical(values: list[str]) -> tuple[str, ...]:
-    """Нормализует список и сохраняет незнакомые оттенки без догадок о совпадении."""
+    """Нормализует список и сохраняет незнакомые оттенки без догадок о совпадении.
+
+    :param values: Значения для обработки.
+    :returns: Варианты для сопоставления.
+    """
     return tuple(dict.fromkeys(color for value in values for color in color_alternatives(value)))
 
 
 def _seat_colors(values: list[str]) -> tuple[str, ...]:
-    """Раскрывает пожелание к светлой обивке, в том числе в сохранённых фильтрах."""
+    """Раскрывает пожелание к светлой обивке, в том числе в сохранённых фильтрах.
+
+    :param values: Значения для обработки.
+    :returns: Цвета обивки.
+    """
     colors: list[str] = []
     for color in _canonical(values):
         if color in {"light", "светлый", "светлая", "светлые"}:
@@ -184,7 +243,11 @@ def _seat_colors(values: list[str]) -> tuple[str, ...]:
 
 
 def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirements:
-    """Собирает условия проверки, не сужая выдачу площадок по необязательным цветам."""
+    """Собирает условия проверки, не сужая выдачу площадок по необязательным цветам.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Требования к цветам для проверки снимков.
+    """
     values = tuple(color_alternatives(filters.color)) or _canonical(filters.preferred_body_colors)
     options = tuple(_paint_option(value) for value in values)
     return PhotoColorRequirements(
@@ -201,7 +264,11 @@ def photo_color_requirements(filters: CarSearchFilters) -> PhotoColorRequirement
 
 
 def _named_colors(fragment: str) -> list[str]:
-    """Распознаёт русские падежные формы и канонические названия в пожеланиях."""
+    """Распознаёт русские падежные формы и канонические названия в пожеланиях.
+
+    :param fragment: Фрагмент исходного текста.
+    :returns: Распознанные названия цветов.
+    """
     result = []
     for word in re.findall(r"\w+", fragment):
         match = _COLOR.fullmatch(word)
@@ -212,7 +279,11 @@ def _named_colors(fragment: str) -> list[str]:
 
 
 def _dark_interior(listing: CarListing) -> bool:
-    """Сверяет опцию «Тёмный салон» с цветом обивки в карточке и тексте продавца."""
+    """Сверяет опцию «Тёмный салон» с цветом обивки в карточке и тексте продавца.
+
+    :param listing: Карточка объявления.
+    :returns: True, если салон тёмный.
+    """
     catalog = listing.extra.get("catalog_equipment")
     options = list(listing.equipment)
     if isinstance(catalog, list):
@@ -242,7 +313,11 @@ def _dark_interior(listing: CarListing) -> bool:
 
 
 def _interior_from_text(text: str) -> list[str]:
-    """Восстанавливает явное пожелание к обивке, когда оно пропущено при разборе."""
+    """Восстанавливает явное пожелание к обивке, когда оно пропущено при разборе.
+
+    :param text: Обрабатываемый текст.
+    :returns: Цвета салона из текста.
+    """
     for fragment in re.split(r"[\n;.!?,]", text):
         if (
             not _INTERIOR.search(fragment)
@@ -261,7 +336,12 @@ def _interior_from_text(text: str) -> list[str]:
 
 
 def _restore_paint(value: str, text: str) -> str:
-    """Возвращает пропущенное при извлечении покрытие рядом с цветом кузова."""
+    """Возвращает пропущенное при извлечении покрытие рядом с цветом кузова.
+
+    :param value: Исходное значение для проверки.
+    :param text: Обрабатываемый текст.
+    :returns: Восстановленное обозначение окраски.
+    """
     if value not in COLORS:
         return value
     for fragment in re.split(r"[\n;.!?,]", text):
@@ -279,7 +359,10 @@ def _restore_paint(value: str, text: str) -> str:
 
 
 def complete_color_request(filters: CarSearchFilters) -> None:
-    """Дополняет разбор письма по паре «кузов на салоне» и пожеланиям старого формата."""
+    """Дополняет разбор письма по паре «кузов на салоне» и пожеланиям старого формата.
+
+    :param filters: Условия поиска автомобиля.
+    """
     text = filters.search_request.casefold().replace("ё", "е")
     for match in _COLOR.finditer(text):
         link = re.match(r"\s+на\s+", text[match.end() :])
@@ -312,7 +395,11 @@ def complete_color_request(filters: CarSearchFilters) -> None:
 
 
 def _complete_preferences(filters: CarSearchFilters, text: str) -> None:
-    """Восстанавливает пожелания к цветам из свободного текста заявки."""
+    """Восстанавливает пожелания к цветам из свободного текста заявки.
+
+    :param filters: Условия поиска автомобиля.
+    :param text: Обрабатываемый текст.
+    """
     preferences = filters.preferences.casefold().replace("ё", "е")
     if not filters.interior_colors and not filters.excluded_interior_colors:
         filters.interior_colors = _interior_from_text(text) or _interior_from_text(preferences)

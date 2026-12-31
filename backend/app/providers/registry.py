@@ -17,7 +17,13 @@ PROVIDER_ALIASES = {"auto.ru": "auto_ru", "autoru": "auto_ru"}
 
 
 def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
-    """Возвращает провайдера по каноническому имени площадки."""
+    """Возвращает провайдера по каноническому имени площадки.
+
+    :param name: Имя для поиска или отображения.
+    :param avito: Клиент площадки Авито.
+    :returns: Источник объявлений для указанной площадки.
+    :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+    """
     name = PROVIDER_ALIASES.get(name, name)
     if name == "avito":
         return AvitoSearchProvider(avito)
@@ -35,17 +41,29 @@ def get_provider(name: str, *, avito: AvitoProvider | None = None) -> Provider:
 
 
 def detail_batch(provider: Provider) -> AbstractAsyncContextManager[None]:
-    """Объединяет загрузки одного источника на время обработки его выдачи."""
+    """Объединяет загрузки одного источника на время обработки его выдачи.
+
+    :param provider: Клиент площадки объявлений.
+    :returns: Контекст совместной загрузки карточек.
+    """
     return provider.batch() if isinstance(provider, AutoRuProvider) else nullcontext()
 
 
 def request_providers(factory: Callable[[str], Provider]) -> Callable[[str], Provider]:
-    """Делит успешные страницы выдачи только между попытками одного письма."""
+    """Делит успешные страницы выдачи только между попытками одного письма.
+
+    :param factory: Фабрика зависимостей.
+    :returns: Фабрика источников на время запроса.
+    """
     pages: dict[str, str] = {}
     details: dict[str, tuple[Decimal, CarListing]] = {}
 
     def create(name: str) -> Provider:
-        """Сохраняет независимые индексы карточек каждого этапа."""
+        """Сохраняет независимые индексы карточек каждого этапа.
+
+        :param name: Имя для поиска или отображения.
+        :returns: Источник объявлений для указанной площадки.
+        """
         provider = factory(name)
         if isinstance(provider, (AutoRuProvider, DromProvider)):
             provider.search_pages = pages

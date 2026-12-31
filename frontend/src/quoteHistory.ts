@@ -1,9 +1,30 @@
 import { useEffect, useReducer, useState } from 'react';
 import { ApiError, request } from './api';
 
+type QuoteStatus = 'queued' | 'processing' | 'ready' | 'failed';
+type QuoteStage = 'loading_listing' | 'analyzing_listing' | 'preparing_photos' | 'creating_pdf' | 'saving_pdf';
+export type Quote = {
+  id: string;
+  url: string;
+  platform: string;
+  status: QuoteStatus;
+  created_at: string;
+  error: string | null;
+  result_key: string | null;
+  include_company_details: boolean;
+  vehicle_make: string | null;
+  vehicle_model: string | null;
+  vehicle_year: number | null;
+  processing_stage: QuoteStage | null;
+  processing_started_at: string | null;
+  search_finished_at: string | null;
+  photo_seconds?: number | null;
+  processing_finished_at: string | null;
+};
+
 type QuoteQuota = { limit: number; remaining: number };
 type EquipmentWarnings = { counts: Record<string, number> };
-type DocumentStatus = { id: string; status: string; result_key: string | null };
+type DocumentStatus = Pick<Quote, 'id' | 'status' | 'result_key'>;
 type SessionExpired = (expired: true) => void;
 
 export function useQuoteQuota(sessionExpired: boolean, setSessionExpired: SessionExpired) {

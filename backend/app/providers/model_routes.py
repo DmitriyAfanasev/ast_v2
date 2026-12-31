@@ -6,6 +6,9 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from app.catalog.auto_ru_catalog import AUTO_RU_E_CLASS_INDEXES, AUTO_RU_MODELS
+from app.catalog.drom_catalog import DROM_MODELS
+from app.catalog.model_identity import resolve_catalog_model, variant_key
 from app.domain.generation_catalog import model_generations
 from app.domain.mercedes import (
     E_CLASS,
@@ -22,9 +25,6 @@ from app.domain.taxonomy import (
     normalize_brand,
 )
 from app.domain.vehicle_request import catalog_model_year
-from app.providers.auto_ru_catalog import AUTO_RU_E_CLASS_INDEXES, AUTO_RU_MODELS
-from app.providers.drom_catalog import DROM_MODELS
-from app.providers.model_identity import resolve_catalog_model, variant_key
 
 type Marketplace = Literal["auto_ru", "drom"]
 
@@ -46,7 +46,12 @@ _BRAND_SLUGS = {
 
 
 def catalog_brand_slug(brand: str | None, provider: Marketplace) -> str | None:
-    """Возвращает сегмент URL марки из справочника площадки."""
+    """Возвращает сегмент URL марки из справочника площадки.
+
+    :param brand: Марка автомобиля.
+    :param provider: Источник объявлений.
+    :returns: Марка в формате каталога, если есть, иначе None.
+    """
     return _BRAND_SLUGS[provider].get(normalize_brand(brand) or "")
 
 
@@ -57,7 +62,14 @@ def catalog_model_path(
     *,
     modification: str | None = None,
 ) -> str | None:
-    """Возвращает относительный путь из справочника выбранной площадки."""
+    """Возвращает относительный путь из справочника выбранной площадки.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :param provider: Источник объявлений.
+    :param modification: Модификация автомобиля.
+    :returns: Путь модели, если есть, иначе None.
+    """
     brand = normalize_brand(brand)
     if not brand or not model:
         return None
@@ -84,7 +96,11 @@ def catalog_model_path(
 
 
 def _route_filters(filters: CarSearchFilters) -> CarSearchFilters:
-    """Дополняет маршрут по подтверждённому индексу модельного года при отсутствии явного."""
+    """Дополняет маршрут по подтверждённому индексу модельного года при отсутствии явного.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     filters = resolve_catalog_model(filters)
     if filters.generation or not filters.brand or not filters.model:
         return filters
@@ -101,7 +117,11 @@ def _route_filters(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def auto_ru_generation_paths(filters: CarSearchFilters) -> tuple[str, ...]:
-    """Возвращает выпуски одного поколения от последнего рестайлинга к исходному."""
+    """Возвращает выпуски одного поколения от последнего рестайлинга к исходному.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Варианты для сопоставления.
+    """
     filters = _route_filters(filters)
     generation = filters.generation
     if not generation:
@@ -121,7 +141,12 @@ def auto_ru_generation_paths(filters: CarSearchFilters) -> tuple[str, ...]:
 
 
 def catalog_search_path(filters: CarSearchFilters, provider: Marketplace) -> str | None:
-    """Выбирает проверенный маршрут семейства, поколения или модификации."""
+    """Выбирает проверенный маршрут семейства, поколения или модификации.
+
+    :param filters: Условия поиска автомобиля.
+    :param provider: Источник объявлений.
+    :returns: Путь поиска в каталоге, если есть, иначе None.
+    """
     filters = _route_filters(filters)
     if filters.generation:
         if provider == "auto_ru":
@@ -152,7 +177,11 @@ def catalog_search_path(filters: CarSearchFilters, provider: Marketplace) -> str
 
 
 def _key(value: str) -> str:
-    """Нормализует название марки или модели для сравнения."""
+    """Нормализует название марки или модели для сравнения.
+
+    :param value: Исходное значение для проверки.
+    :returns: Ключ записи.
+    """
     return re.sub(r"[\s_-]+", "", value.casefold())
 
 
@@ -163,7 +192,14 @@ def find_model_route(
     model: str,
     provider: str,
 ) -> str | None:
-    """Ищет опубликованный площадкой маршрут модели в HTML."""
+    """Ищет опубликованный площадкой маршрут модели в HTML.
+
+    :param html: Исходная разметка страницы.
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :param provider: Имя источника объявлений.
+    :returns: Маршрут к модели, если есть, иначе None.
+    """
     host = "auto.drom.ru" if provider == "drom" else "auto.ru"
     base = f"https://{host}/"
     wanted = _key(model)

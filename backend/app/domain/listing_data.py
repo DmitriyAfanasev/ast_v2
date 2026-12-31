@@ -10,17 +10,30 @@ LISTING_IN_STOCK_FIELD = "listing_in_stock"
 
 
 def is_out_of_stock(listing: CarListing) -> bool:
-    """Проверяет, отметила ли площадка объявление как недоступное для покупки из наличия."""
+    """Проверяет, отметила ли площадка объявление как недоступное для покупки из наличия.
+
+    :param listing: Карточка объявления.
+    :returns: True, если автомобиля нет в наличии.
+    """
     return listing.extra.get(LISTING_IN_STOCK_FIELD) is False
 
 
 def _mapping(value: JsonValue) -> dict[str, JsonValue]:
-    """Возвращает значение как словарь или пустой словарь для остальных типов."""
+    """Возвращает значение как словарь или пустой словарь для остальных типов.
+
+    :param value: Исходное значение для проверки.
+    :returns: Поля записи в формате JSON.
+    """
     return dict(value) if isinstance(value, dict) else {}
 
 
 def merge_listing_data(existing: ListingData, incoming: ListingData) -> ListingData:
-    """Сливает данные объявления, не теряя ранее загруженные характеристики детальной карточки."""
+    """Сливает данные объявления, не теряя ранее загруженные характеристики детальной карточки.
+
+    :param existing: Ранее сохранённые данные.
+    :param incoming: Входящие данные.
+    :returns: Объединённые характеристики объявления.
+    """
     result: ListingData = dict(existing)
     for key, value in incoming.items():
         if key in {"extra", "provenance", "originals"}:

@@ -16,14 +16,23 @@ log = logging.getLogger(__name__)
 
 
 class SmtpVerificationMail:
-    """Собирает письмо и использует SMTP без чтения входящих писем."""
+    """Собирает письмо и использует SMTP без чтения входящих писем.
+
+    :ivar settings: Настройки текущего процесса.
+    """
 
     def __init__(self, settings: Settings) -> None:
-        """Принимает настройки текущего почтового ящика и публичный адрес сайта."""
+        """Принимает настройки текущего почтового ящика и публичный адрес сайта.
+
+        :param settings: Настройки приложения.
+        """
         self.settings = settings
 
     def ensure_available(self) -> None:
-        """Сообщает об отсутствии адреса сайта или учётных данных SMTP."""
+        """Сообщает об отсутствии адреса сайта или учётных данных SMTP.
+
+        :raises VerificationUnavailable: Подтверждение временно недоступно.
+        """
         if not (
             self.settings.auth_public_url
             and self.settings.mail_address
@@ -32,7 +41,11 @@ class SmtpVerificationMail:
             raise VerificationUnavailable
 
     async def send_verification(self, email: str, token: str) -> None:
-        """Отправляет письмо подтверждения со ссылкой на 24 часа."""
+        """Отправляет письмо подтверждения со ссылкой на 24 часа.
+
+        :param email: Адрес электронной почты.
+        :param token: Токен подтверждения операции.
+        """
         url = self._link("verify", token)
         await self._send(
             email,
@@ -43,7 +56,11 @@ class SmtpVerificationMail:
         )
 
     async def send_password_reset(self, email: str, token: str) -> None:
-        """Отправляет письмо для восстановления пароля со ссылкой на 30 минут."""
+        """Отправляет письмо для восстановления пароля со ссылкой на 30 минут.
+
+        :param email: Адрес электронной почты.
+        :param token: Токен подтверждения операции.
+        """
         url = self._link("reset", token)
         await self._send(
             email,
@@ -54,7 +71,12 @@ class SmtpVerificationMail:
         )
 
     def _link(self, mode: Literal["verify", "reset"], token: str) -> str:
-        """Подставляет настроенный адрес сайта и держит токен во фрагменте ссылки."""
+        """Подставляет настроенный адрес сайта и держит токен во фрагменте ссылки.
+
+        :param mode: Режим выполнения операции.
+        :param token: Токен подтверждения операции.
+        :returns: Ссылка для пользователя.
+        """
         self.ensure_available()
         return f"{str(self.settings.auth_public_url).rstrip('/')}/auth?mode={mode}#token={token}"
 
@@ -64,7 +86,13 @@ class SmtpVerificationMail:
         subject: str,
         body: str,
     ) -> None:
-        """Формирует письмо и переводит отказ SMTP в ошибку отправки аккаунта."""
+        """Формирует письмо и переводит отказ SMTP в ошибку отправки аккаунта.
+
+        :param email: Адрес электронной почты.
+        :param subject: Тема письма.
+        :param body: Содержимое сообщения.
+        :raises VerificationUnavailable: Подтверждение временно недоступно.
+        """
         mailbox = Mailbox.from_settings(self.settings)
         message = EmailMessage()
         message["From"] = mailbox.settings.address

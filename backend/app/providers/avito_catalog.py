@@ -2,22 +2,27 @@
 
 import re
 
-from app.domain.errors import InvalidListing
-from app.domain.generations import generation_search_label, split_generation
-from app.domain.mercedes import e_class_search_indexes
-from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import lexus_search_variant, model_comparison_key
-from app.providers.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
-from app.providers.model_identity import (
+from app.catalog.avito_paths import AVITO_BRAND_PATHS, AVITO_MODEL_PATHS
+from app.catalog.model_identity import (
     avito_escalade_v,
     catalog_listing_model,
     catalog_models,
     resolve_catalog_model,
 )
+from app.domain.errors import InvalidListing
+from app.domain.generations import generation_search_label, split_generation
+from app.domain.mercedes import e_class_search_indexes
+from app.domain.schemas import CarListing, CarSearchFilters
+from app.domain.taxonomy import lexus_search_variant, model_comparison_key
 
 
 def _search_name(brand: str, model: str) -> str:
-    """Приводит имена семейств к написанию для текстового запроса."""
+    """Приводит имена семейств к написанию для текстового запроса.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: Название для поиска.
+    """
     if brand == "BMW":
         return model.replace("-Series", " серия")
     if brand == "Mercedes-Benz":
@@ -43,17 +48,29 @@ _KNOWN_PATHS = frozenset(_CATALOG_PATHS.values())
 
 
 def avito_catalog_path(query: str) -> str | None:
-    """Возвращает только точный путь из каталога, не теряя уточнения текстового запроса."""
+    """Возвращает только точный путь из каталога, не теряя уточнения текстового запроса.
+
+    :param query: Параметры запроса.
+    :returns: Путь каталога Авито, если есть, иначе None.
+    """
     return _CATALOG_PATHS.get(query.casefold())
 
 
 def is_avito_catalog_path(path: str) -> bool:
-    """Проверяет путь марки или модели вместе с идентификатором площадки."""
+    """Проверяет путь марки или модели вместе с идентификатором площадки.
+
+    :param path: Путь к ресурсу.
+    :returns: True, если путь относится к каталогу Авито.
+    """
     return path in _KNOWN_PATHS
 
 
 def _model_name(filters: CarSearchFilters) -> str:
-    """Учитывает отдельный индекс Lexus или Mercedes-Benz и сохраняет незнакомые модели."""
+    """Учитывает отдельный индекс Lexus или Mercedes-Benz и сохраняет незнакомые модели.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Название модели.
+    """
     brand, model = filters.brand, filters.model
     if not brand or not model:
         return model or ""
@@ -67,7 +84,12 @@ def _model_name(filters: CarSearchFilters) -> str:
 
 
 def avito_search_text(filters: CarSearchFilters) -> str:
-    """Строит запрос только из названия автомобиля и явно запрошенного выпуска."""
+    """Строит запрос только из названия автомобиля и явно запрошенного выпуска.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Запрос для Авито.
+    :raises InvalidListing: Для поиска Avito нужна марка или модель.
+    """
     resolved = resolve_catalog_model(filters)
     identity = " ".join(part for part in (resolved.brand, _model_name(resolved)) if part)
     if not identity:
@@ -84,7 +106,11 @@ def avito_search_text(filters: CarSearchFilters) -> str:
 
 
 def avito_listing_model(listing: CarListing) -> str:
-    """Уточняет семейство по заголовку, сохраняя исходные имена неизвестных моделей."""
+    """Уточняет семейство по заголовку, сохраняя исходные имена неизвестных моделей.
+
+    :param listing: Карточка объявления.
+    :returns: Модель в обозначениях Авито.
+    """
     # В JSON-LD модель иногда служит единственным подтверждением кузова.
     if split_generation(listing.brand, listing.model)[1]:
         return listing.model

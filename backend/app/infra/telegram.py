@@ -5,19 +5,28 @@ import re
 from dataclasses import dataclass
 
 import httpx
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 
 
 @dataclass(frozen=True)
 class TelegramTarget:
-    """Адрес чата и необязательная тема форума для Bot API."""
+    """Адрес чата и необязательная тема форума для Bot API.
+
+    :ivar chat_id: Идентификатор чата.
+    :ivar thread_id: Идентификатор ветки обсуждения.
+    :ivar general_topic: Основная тема чата.
+    """
 
     chat_id: str
     thread_id: int | None = None
     general_topic: bool = False
 
     def message_link(self, message_id: int) -> str | None:
-        """Строит ссылку на сообщение группы или темы без подстановки произвольного URL."""
+        """Строит ссылку на сообщение группы или темы без подстановки произвольного URL.
+
+        :param message_id: Номер сообщения Telegram.
+        :returns: Ссылка на сообщение, если есть, иначе None.
+        """
         if message_id <= 0:
             return None
         if re.fullmatch(r"@[a-zA-Z][a-zA-Z0-9_]{3,31}", self.chat_id):
@@ -31,7 +40,11 @@ class TelegramTarget:
 
 
 def telegram_target(value: str) -> TelegramTarget:
-    """Разбирает ID, имя или ссылку на тему, включая ссылку на сообщение внутри неё."""
+    """Разбирает ID, имя или ссылку на тему, включая ссылку на сообщение внутри неё.
+
+    :param value: Исходное значение для проверки.
+    :returns: Чат и тема уведомлений.
+    """
     value = value.strip()
     link = re.fullmatch(
         r"https://t\.me/(?P<chat>c/[0-9]+|[a-zA-Z][a-zA-Z0-9_]{3,31})"
@@ -48,10 +61,16 @@ def telegram_target(value: str) -> TelegramTarget:
 
 
 class TelegramUnavailable(Exception):
-    """Задаёт задержку в секундах до повторной отправки без раскрытия токена."""
+    """Задаёт задержку в секундах до повторной отправки без раскрытия токена.
+
+    :ivar retry_after: Задержка до повтора в секундах.
+    """
 
     def __init__(self, retry_after: int = 60) -> None:
-        """Принимает паузу, рекомендованную Telegram."""
+        """Принимает паузу, рекомендованную Telegram.
+
+        :param retry_after: Задержка до повтора в секундах.
+        """
         super().__init__("Telegram не подтвердил отправку сообщения")
         self.retry_after = retry_after
 
@@ -65,7 +84,12 @@ class TelegramDocumentRejected(Exception):
 
 
 def _call_keyboard(label: str, active: bool) -> dict[str, list[list[dict[str, str]]]]:
-    """Оставляет у закрытой задачи только кнопку со статусом."""
+    """Оставляет у закрытой задачи только кнопку со статусом.
+
+    :param label: Подпись для отображения.
+    :param active: Признак активности.
+    :returns: Разметка кнопок Telegram.
+    """
     rows = [[{"text": label[:64], "callback_data": "claim"}]]
     if active:
         rows.append([
@@ -77,28 +101,49 @@ def _call_keyboard(label: str, active: bool) -> dict[str, list[list[dict[str, st
 
 @dataclass(frozen=True)
 class OfferKeyboard:
-    """Кнопка ответственного и строки сопровождения непосредственно под КП."""
+    """Кнопка ответственного и строки сопровождения непосредственно под КП.
+
+    :ivar owner: Владелец записи.
+    :ivar reminders: Напоминания о звонках.
+    """
 
     owner: str = "Взять в работу"
     reminders: tuple[str, ...] = ()
 
     def markup(self) -> dict[str, list[list[dict[str, str]]]]:
-        """Отделяет просмотр истории от принятия заявки в работу."""
+        """Отделяет просмотр истории от принятия заявки в работу.
+
+        :returns: Разметка кнопок Telegram.
+        """
         rows = [[{"text": self.owner[:64], "callback_data": "claim"}]]
         rows.extend([{"text": line, "callback_data": "followup"}] for line in self.reminders)
         return {"inline_keyboard": rows}
 
 
 class TelegramBot:
-    """Отправляет сообщения без предварительного просмотра ссылок."""
+    """Отправляет сообщения без предварительного просмотра ссылок.
+
+    :ivar client: Клиент внешнего сервиса.
+    :ivar token: Токен подтверждения операции.
+    """
 
     def __init__(self, client: httpx.AsyncClient, token: SecretStr) -> None:
-        """Использует клиент с временем жизни воркера."""
+        """Использует клиент с временем жизни воркера.
+
+        :param client: Асинхронный клиент HTTP.
+        :param token: Токен подтверждения операции.
+        """
         self.client = client
         self.token = token
 
     async def _group_id(self, endpoint: str, chat: str) -> str:
-        """Разрешает отправку только в подтверждённую группу или супергруппу."""
+        """Разрешает отправку только в подтверждённую группу или супергруппу.
+
+        :param endpoint: Адрес метода сервиса.
+        :param chat: Адрес чата уведомлений.
+        :returns: Идентификатор группы.
+        :raises TelegramUnavailable: Сервис Telegram недоступен.
+        """
         try:
             response = await self.client.post(f"{endpoint}/getChat", json={"chat_id": chat})
         except httpx.HTTPError as error:
@@ -117,7 +162,13 @@ class TelegramBot:
         message_id: int,
         markup: dict[str, list[list[dict[str, str]]]],
     ) -> None:
-        """Заменяет только кнопки существующего КП, повтор той же разметки безопасен."""
+        """Заменяет только кнопки существующего КП, повтор той же разметки безопасен.
+
+        :param chat: Адрес чата уведомлений.
+        :param message_id: Номер сообщения Telegram.
+        :param markup: Разметка кнопок сообщения.
+        :raises TelegramUnavailable: Сервис Telegram недоступен.
+        """
         endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
         group = await self._group_id(endpoint, telegram_target(chat).chat_id)
         try:
@@ -141,7 +192,12 @@ class TelegramBot:
         message_id: int,
         keyboard: OfferKeyboard,
     ) -> None:
-        """Обновляет сопровождение без пересылки документа или изменения подписи."""
+        """Обновляет сопровождение без пересылки документа или изменения подписи.
+
+        :param chat: Адрес чата уведомлений.
+        :param message_id: Номер сообщения Telegram.
+        :param keyboard: Клавиатура сообщения.
+        """
         await self._update_markup(chat, message_id, keyboard.markup())
 
     async def update_call(
@@ -151,7 +207,13 @@ class TelegramBot:
         label: str,
         active: bool,
     ) -> None:
-        """Обновляет состояние звонка в группе без повторной публикации."""
+        """Обновляет состояние звонка в группе без повторной публикации.
+
+        :param chat: Адрес чата уведомлений.
+        :param message_id: Номер сообщения Telegram.
+        :param label: Подпись для отображения.
+        :param active: Признак активности.
+        """
         await self._update_markup(chat, message_id, _call_keyboard(label, active))
 
     async def send(
@@ -166,7 +228,21 @@ class TelegramBot:
         call_owner: str | None = None,
         offer_keyboard: OfferKeyboard | None = None,
     ) -> int | None:
-        """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке."""
+        """Отправляет сообщение и возвращает его ID, не раскрывая токен при ошибке.
+
+        :param chat: Адрес чата уведомлений.
+        :param text: Обрабатываемый текст.
+        :param rich: Вариант сообщения с разметкой.
+        :param pdf: Содержимое PDF в байтах.
+        :param reply_to: Сообщение для ответа.
+        :param claim_button: Кнопка назначения ответственного.
+        :param call_owner: Ответственный за звонок.
+        :param offer_keyboard: Клавиатура действий с КП.
+        :returns: Идентификатор сообщения, если есть, иначе None.
+        :raises TelegramDocumentRejected: Telegram отклонил документ.
+        :raises TelegramUnavailable: Сервис Telegram недоступен.
+        :raises TelegramSubmissionUnknown: Исход отправки в Telegram неизвестен.
+        """
         target = telegram_target(chat)
         endpoint = f"https://api.telegram.org/bot{self.token.get_secret_value()}"
         destination: dict[str, str | int | bool] = {
@@ -226,8 +302,13 @@ class TelegramBot:
         return message_id if type(message_id) is int else None
 
 
-def _telegram_result(response: httpx.Response) -> object:
-    """Извлекает результат Bot API или сообщает срок повтора в секундах."""
+def _telegram_result(response: httpx.Response) -> JsonValue:
+    """Извлекает результат Bot API или сообщает срок повтора в секундах.
+
+    :param response: Ответ HTTP-сервиса.
+    :returns: Поле результата ответа Telegram.
+    :raises TelegramUnavailable: Сервис Telegram недоступен.
+    """
     try:
         data = response.json()
     except ValueError as error:

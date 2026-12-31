@@ -8,6 +8,7 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+from pydantic import JsonValue
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -33,7 +34,20 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TelegramReports:
-    """Обслуживает очередь одного ящика и одного внутреннего чата."""
+    """Обслуживает очередь одного ящика и одного внутреннего чата.
+
+    :ivar sessions: Фабрика сессий базы данных.
+    :ivar bot: Клиент Telegram Bot API.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar chat: Адрес чата уведомлений.
+    :ivar report_time: Время отчёта.
+    :ivar timezone: Часовой пояс расчёта.
+    :ivar work_hours: Рабочий календарь.
+    :ivar call_reminders_enabled: Включены ли напоминания о звонках.
+    :ivar followups: Правила повторных обращений.
+    :ivar _shown: Последние клавиатуры по идентификаторам сообщений.
+    :ivar _retry: Сроки следующей попытки обновления по сообщениям.
+    """
 
     sessions: async_sessionmaker[AsyncSession]
     bot: TelegramBot
@@ -49,18 +63,30 @@ class TelegramReports:
 
     @property
     def offers(self) -> TelegramOfferHistory:
-        """Использует тот же календарь и область отправки, что и воркер сопровождения."""
+        """Использует тот же календарь и область отправки, что и воркер сопровождения.
+
+        :returns: История предложений для Telegram.
+        """
         return TelegramOfferHistory(self.mailbox, self.chat, self.followups, self.work_hours)
 
     def _keyboard(self, state: TelegramOfferState) -> OfferKeyboard:
-        """Сохраняет кнопку ответственного при смене статуса сопровождения."""
+        """Сохраняет кнопку ответственного при смене статуса сопровождения.
+
+        :param state: Текущее состояние операции.
+        :returns: Кнопки управления предложением.
+        """
         return OfferKeyboard(
             self._owner_label(state.owner, state.assigned_at),
             state.progress.labels(),
         )
 
     def _owner_label(self, owner: str | None, assigned_at: datetime | None) -> str:
-        """Отображает время закрепления заявки в часовом поясе отчёта."""
+        """Отображает время закрепления заявки в часовом поясе отчёта.
+
+        :param owner: Владелец записи.
+        :param assigned_at: Момент назначения ответственного.
+        :returns: Подпись ответственного.
+        """
         if not owner:
             return "Взять в работу"
         if not assigned_at:
@@ -73,7 +99,10 @@ class TelegramReports:
         return f"В работе: {owner[:34]} · {assigned_at.astimezone(zone):%d.%m.%Y %H:%M}"
 
     async def sync_offers(self, now: datetime) -> None:
-        """Сверяет кнопки без блокировок почты. Перезапуск лишь повторяет установку разметки."""
+        """Сверяет кнопки без блокировок почты. Перезапуск лишь повторяет установку разметки.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        """
         async with self.sessions() as session:
             states = await self.offers.read(session)
         for state in states:
@@ -95,7 +124,10 @@ class TelegramReports:
             await asyncio.sleep(1)
 
     async def schedule(self, now: datetime) -> None:
-        """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки."""
+        """Фиксирует срез на момент запуска один раз за местную дату, включая поздние заявки.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        """
         if now.time() < self.report_time:
             return
         day = now.date()
@@ -175,7 +207,12 @@ class TelegramReports:
             log.info("Сводка Telegram за %s поставлена в очередь, заявок %s", day, len(rows))
 
     async def _send_part(self, session: AsyncSession, entry: TelegramOutbox) -> int | None:
-        """Прикладывает сохранённое КП только к первой части уведомления своего ящика."""
+        """Прикладывает сохранённое КП только к первой части уведомления своего ящика.
+
+        :param session: Сессия базы данных для текущей операции.
+        :param entry: Обрабатываемая запись.
+        :returns: Идентификатор сообщения, если есть, иначе None.
+        """
         assert entry.parts
         text = entry.parts[0]
         keyboard = None
@@ -216,7 +253,11 @@ class TelegramReports:
         )
 
     async def deliver(self, now: datetime) -> int:
-        """Отправляет одну часть и возвращает паузу до следующей попытки в секундах."""
+        """Отправляет одну часть и возвращает паузу до следующей попытки в секундах.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: Пауза до следующей попытки в секундах.
+        """
         if self.chat and self.followups.enabled(self.mailbox):
             morning = TelegramCallList(
                 self.sessions, self.bot, self.followups, self.chat, self.work_hours,
@@ -296,8 +337,11 @@ class TelegramReports:
             log.info("Отправлено сообщение Telegram %s", entry.id)
             return 4
 
-    async def handle_claim(self, callback: dict[str, object]) -> None:
-        """Атомарно закрепляет заявку и сообщает результат нажатия в Telegram."""
+    async def handle_claim(self, callback: dict[str, JsonValue]) -> None:
+        """Атомарно закрепляет заявку и сообщает результат нажатия в Telegram.
+
+        :param callback: Обработчик события.
+        """
         message = callback.get("message")
         user = callback.get("from")
         callback_id = callback.get("id")
@@ -404,7 +448,10 @@ class TelegramReports:
             await asyncio.sleep(30)
 
     async def poll_claims(self) -> None:
-        """Принимает нажатия одним процессом на токен, пока доступна блокировка БД."""
+        """Принимает нажатия одним процессом на токен, пока доступна блокировка БД.
+
+        :raises TelegramUnavailable: Сервис Telegram недоступен.
+        """
         if not self.chat:
             return
         endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"

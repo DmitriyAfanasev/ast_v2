@@ -2,6 +2,7 @@
 
 import logging
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -15,8 +16,9 @@ from app.domain.photo_colors import (
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.urls import validate_public_url
 from app.offers.diagnostics.formatting import attempt_details, has_preferences, initial_search
-from app.services.offer_progress import ComparedListing, ProviderResults
+from app.offers.progress import ComparedListing, ProviderResults
 
+_DEFAULT_FINISH = PaintFinish()
 _SOURCES = {"auto_ru": "Авто.ру", "drom": "Дром", "avito": "Авито", "avtonika": "Авито"}
 log = logging.getLogger(__name__)
 _LISTING_HOSTS = {"auto.ru", "auto.drom.ru", "www.avito.ru"}
@@ -51,7 +53,13 @@ def describe_filter_rejection(
     listing_city: str | None = None,
     requested_city: str | None = None,
 ) -> str:
-    """Переводит коды проверки фильтров в короткие объяснения для админки."""
+    """Переводит коды проверки фильтров в короткие объяснения для админки.
+
+    :param reasons: Причины отклонения.
+    :param listing_city: Город из объявления.
+    :param requested_city: Город из заявки.
+    :returns: Причина отклонения по фильтрам.
+    """
     messages = []
     for reason in reasons:
         if reason == "demonstration=True":
@@ -81,7 +89,13 @@ def describe_interior_rejection(
     checked_photos: bool = False,
     photo_color: str | None = None,
 ) -> str:
-    """Различает запрещённый цвет салона и отсутствие подтверждения."""
+    """Различает запрещённый цвет салона и отсутствие подтверждения.
+
+    :param reason: Причина принятого решения.
+    :param checked_photos: Проверенные снимки.
+    :param photo_color: Цвет по результату проверки фотографии.
+    :returns: Причина отклонения по салону.
+    """
     if reason == "interior_color_excluded":
         if not checked_photos:
             return "В объявлении указан запрещённый цвет салона."
@@ -100,9 +114,16 @@ def describe_photo_color_rejection(
     colors: PhotoColorRequirements,
     body: str | None,
     interior: str | None,
-    finish: PaintFinish = PaintFinish(),
+    finish: PaintFinish = _DEFAULT_FINISH,
 ) -> str | None:
-    """Различает несовпадение, прямой запрет и отсутствие подтверждения по снимкам."""
+    """Различает несовпадение, прямой запрет и отсутствие подтверждения по снимкам.
+
+    :param colors: Требования к цвету кузова и салона.
+    :param body: Цвет кузова по снимкам.
+    :param interior: Цвет салона по снимкам.
+    :param finish: Характер покрытия кузова.
+    :returns: Причина отклонения по снимку, если есть, иначе None.
+    """
     for part, rule, observed in (
         ("кузова", colors.body, body),
         ("салона", colors.interior, interior),
@@ -133,7 +154,11 @@ def describe_photo_color_rejection(
 
 
 def legacy_review_urls(summary: str) -> list[str]:
-    """Читает только ссылки из строк карточек старой сводки, исключая текст отказов."""
+    """Читает только ссылки из строк карточек старой сводки, исключая текст отказов.
+
+    :param summary: Краткое описание результата.
+    :returns: Ссылки из прежнего формата проверки.
+    """
     urls = []
     remaining = 0
     for line in summary.splitlines():
@@ -155,7 +180,16 @@ def legacy_review_urls(summary: str) -> list[str]:
 
 @dataclass(frozen=True)
 class ListingDecision:
-    """Хранит видимое обозначение объявления и причину, по которой не подготовлено КП."""
+    """Хранит видимое обозначение объявления и причину, по которой не подготовлено КП.
+
+    :ivar caption: Подпись к изображению.
+    :ivar reason: Причина принятого решения.
+    :ivar manual_review: Требуется ли проверка оператором.
+    :ivar preliminary_match: Предварительное совпадение.
+    :ivar url: Адрес ресурса.
+    :ivar title: Заголовок для отображения.
+    :ivar price_rub: Цена предложения в рублях.
+    """
 
     caption: str
     reason: str | None = None
@@ -168,7 +202,17 @@ class ListingDecision:
 
 @dataclass
 class OfferDiagnostics:
-    """Собирает решения по объявлениям одного поиска без записи в базу."""
+    """Собирает решения по объявлениям одного поиска без записи в базу.
+
+    :ivar _entries: Накопленные записи.
+    :ivar _prices: Собранные цены.
+    :ivar _skipped: Пропущенные варианты.
+    :ivar _search_lines: Строки отчёта о поиске.
+    :ivar _requested_options: Запрошенные опции.
+    :ivar _found: Найденные варианты.
+    :ivar _failures: Ошибки обработки.
+    :ivar budget_rub: Бюджет клиента в рублях.
+    """
 
     _entries: dict[tuple[str, str], ListingDecision] = field(default_factory=dict)
     _prices: dict[tuple[str, str], Decimal] = field(default_factory=dict)
@@ -181,22 +225,36 @@ class OfferDiagnostics:
     budget_rub: Decimal | None = None
 
     def record_listings(self, name: str, listings: list[CarListing]) -> None:
-        """Объединяет выдачи при расширении поиска до фильтрации и проверки карточек."""
+        """Объединяет выдачи при расширении поиска до фильтрации и проверки карточек.
+
+        :param name: Имя для поиска или отображения.
+        :param listings: Карточки объявлений для обработки.
+        """
         identifiers = self._found.setdefault(name, set())
         identifiers.update((item.source, item.external_id) for item in listings)
 
     def record_failure(self, name: str, reason: str) -> None:
-        """Запоминает безопасную причину отказа, не обнуляя частичную выдачу."""
+        """Запоминает безопасную причину отказа, не обнуляя частичную выдачу.
+
+        :param name: Имя для поиска или отображения.
+        :param reason: Причина принятого решения.
+        """
         self._failures[name] = reason
 
     def include_results(self, other: "OfferDiagnostics") -> None:
-        """Добавляет выдачу автомобиля к итогам письма без повторного подсчёта объявлений."""
+        """Добавляет выдачу автомобиля к итогам письма без повторного подсчёта объявлений.
+
+        :param other: Второй вариант для сравнения.
+        """
         for name, found in other._found.items():
             self._found.setdefault(name, set()).update(found)
         self._failures.update(other._failures)
 
     def search_results(self) -> ProviderResults:
-        """Отличает пустую выдачу от сбоя без единого успешного поиска."""
+        """Отличает пустую выдачу от сбоя без единого успешного поиска.
+
+        :returns: Итоги поиска по площадкам.
+        """
         return {
             name: {
                 "count": len(self._found[name]) if name in self._found else None,
@@ -206,7 +264,10 @@ class OfferDiagnostics:
         }
 
     def record_search(self, filters: CarSearchFilters) -> None:
-        """Сохраняет исходные условия и краткую историю расширения поиска."""
+        """Сохраняет исходные условия и краткую историю расширения поиска.
+
+        :param filters: Условия поиска автомобиля.
+        """
         requested = photo_color_requirements(filters)
         options = has_preferences(filters, requested)
         attempt = attempt_details(filters)
@@ -226,7 +287,13 @@ class OfferDiagnostics:
         manual_review: bool = False,
         preliminary_match: bool = False,
     ) -> None:
-        """Добавляет найденную карточку или сохраняет последнюю причину отказа."""
+        """Добавляет найденную карточку или сохраняет последнюю причину отказа.
+
+        :param listing: Карточка объявления.
+        :param reason: Причина принятого решения.
+        :param manual_review: Требуется ли проверка оператором.
+        :param preliminary_match: Предварительное совпадение.
+        """
         key = (listing.source, listing.external_id)
         if reason is None and key in self._entries:
             return
@@ -248,31 +315,49 @@ class OfferDiagnostics:
         manual_review: bool = False,
         preliminary_match: bool = False,
     ) -> ListingDecision:
-        """Фиксирует проверенную версию объявления без произвольных внешних ссылок."""
+        """Фиксирует проверенную версию объявления без произвольных внешних ссылок.
+
+        :param listing: Карточка объявления.
+        :param reason: Причина принятого решения.
+        :param manual_review: Требуется ли проверка оператором.
+        :param preliminary_match: Предварительное совпадение.
+        :returns: Причина выбора или отклонения.
+        """
         vehicle = " ".join((listing.title or f"{listing.brand} {listing.model}").split())[:140]
         source = _SOURCES.get(listing.source, listing.source)
         reference = f"№ {listing.external_id}"
         url = None
         if listing.source_url:
-            try:
+            with suppress(InvalidListing):
                 url = reference = validate_public_url(listing.source_url, _LISTING_HOSTS)
-            except InvalidListing:
-                pass
         caption = f"{vehicle}, {source} {reference}"
         if listing.price > 0 and listing.currency == "RUB":
             price = f"{listing.price:,.0f}".replace(",", " ")
             caption += f", {price} ₽"
         return ListingDecision(
-            caption, reason, manual_review, preliminary_match, url, vehicle,
+            caption,
+            reason,
+            manual_review,
+            preliminary_match,
+            url,
+            vehicle,
             str(listing.price) if listing.price > 0 and listing.currency == "RUB" else None,
         )
 
     def record_skip(self, listing: CarListing, reason: str) -> None:
-        """Объясняет пропуск, не затирая отказ по проверенной карточке при расширении поиска."""
+        """Объясняет пропуск, не затирая отказ по проверенной карточке при расширении поиска.
+
+        :param listing: Карточка объявления.
+        :param reason: Причина принятого решения.
+        """
         self._skipped[(listing.source, listing.external_id)] = reason
 
     def record_price(self, listing: CarListing, total: Decimal) -> None:
-        """Отмечает только карточки с рассчитанной ценой КП, исключая дубли проверок."""
+        """Отмечает только карточки с рассчитанной ценой КП, исключая дубли проверок.
+
+        :param listing: Карточка объявления.
+        :param total: Итоговая стоимость в рублях.
+        """
         key = (listing.source, listing.external_id)
         self._prices[key] = total
         self._skipped.pop(key, None)
@@ -280,7 +365,12 @@ class OfferDiagnostics:
             self._entries[key] = self._decision(listing)
 
     def comparison(self, vehicle: str, selected_url: str | None) -> list[ComparedListing]:
-        """Возвращает объявления с проверенными ссылками без текста исходного письма."""
+        """Возвращает объявления с проверенными ссылками без текста исходного письма.
+
+        :param vehicle: Обозначение автомобиля.
+        :param selected_url: Ссылка выбранного объявления.
+        :returns: Сравнение рассмотренных объявлений.
+        """
         rows: list[ComparedListing] = []
         for key, entry in self._entries.items():
             selected = bool(selected_url and entry.url == selected_url)
@@ -300,23 +390,37 @@ class OfferDiagnostics:
         return rows
 
     def review_urls(self) -> list[str]:
-        """Возвращает только ссылки показанных карточек, без ссылок в названиях и причинах."""
+        """Возвращает только ссылки показанных карточек, без ссылок в названиях и причинах.
+
+        :returns: Ссылки для проверки.
+        """
         return [entry.url for entry in self._entries.values() if entry.url]
 
     def request_summary(self) -> str:
-        """Возвращает только условия заявки без ссылок и данных найденных объявлений."""
+        """Возвращает только условия заявки без ссылок и данных найденных объявлений.
+
+        :returns: Сводка заявки.
+        """
         return "\n".join(self._search_lines)
 
     def summary(self, message: str | None = None) -> str:
-        """Формирует текст для истории заявок и различает пустую выборку и отказы."""
+        """Формирует текст для истории заявок и различает пустую выборку и отказы.
+
+        :param message: Сообщение для обработки.
+        :returns: Краткое описание результата.
+        """
         lines = [*self._search_lines, ""] if self._search_lines and message is None else []
         pending = sum(entry.manual_review for entry in self._entries.values())
         preliminary = sum(entry.preliminary_match for entry in self._entries.values())
         if message or not pending:
-            lines.append(message or (
-                f"Предварительно подходят по оснащению: {preliminary}."
-                if preliminary else "Подходящих вариантов не найдено."
-            ))
+            lines.append(
+                message
+                or (
+                    f"Предварительно подходят по оснащению: {preliminary}."
+                    if preliminary
+                    else "Подходящих вариантов не найдено."
+                )
+            )
         if pending:
             lines.append(f"Карточек для ручной проверки комплектации — {pending}.")
         if not self._entries:

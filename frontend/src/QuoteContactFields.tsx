@@ -1,18 +1,6 @@
 import './quote-contacts.css';
 import { useState } from 'react';
-import { contactError, formatManagerPhone } from './quoteContacts';
-
-export type QuoteContacts = {
-  manager_name: string | null;
-  manager_phone: string | null;
-  manager_email: string | null;
-};
-
-export const emptyQuoteContacts: QuoteContacts = {
-  manager_name: null,
-  manager_phone: null,
-  manager_email: null,
-};
+import { contactError, formatManagerPhone, type QuoteContacts } from './quoteContacts';
 
 type Props = {
   contacts: QuoteContacts;

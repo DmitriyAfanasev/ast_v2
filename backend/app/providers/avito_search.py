@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from decimal import Decimal
 
+from app.catalog.model_identity import resolve_catalog_model
 from app.core.config import get_settings
 from app.domain.errors import InvalidListing, InvalidProviderFilters
 from app.domain.publication import is_recent_publication, publication_sort_key
@@ -12,24 +13,35 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.providers.avito import AvitoProvider
 from app.providers.base import matches
 from app.providers.city_routes import search_city_pages
-from app.providers.model_identity import resolve_catalog_model
 from app.providers.search_variants import search_e_class_variants
 
 
 class AvitoSearchProvider:
-    """Хранит ссылки одной заявки независимо от общего браузера почтового воркера."""
+    """Хранит ссылки одной заявки независимо от общего браузера почтового воркера.
+
+    :cvar name: Имя для поиска или отображения.
+    :ivar _browser: Браузер текущего процесса.
+    :ivar _urls: Адреса ресурсов в порядке обхода.
+    :ivar _no_damage: Исключать ли повреждённые автомобили.
+    """
 
     name = "avito"
 
     def __init__(self, browser: AvitoProvider | None = None) -> None:
-        """Принимает управляемый воркером браузер или открывает разовые сессии."""
+        """Принимает управляемый воркером браузер или открывает разовые сессии.
+
+        :param browser: Браузер текущего процесса.
+        """
         self._browser = browser
         self._urls: dict[str, str] = {}
         self._no_damage = False
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[AvitoProvider]:
-        """Закрывает только собственный браузер, в том числе при отмене операции."""
+        """Закрывает только собственный браузер, в том числе при отмене операции.
+
+        :yields: Клиент Авито на время работы.
+        """
         if self._browser is not None:
             yield self._browser
         else:
@@ -37,7 +49,12 @@ class AvitoSearchProvider:
                 yield browser
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Объединяет выдачу городов и оставляет ссылки для проверки и обновления карточек."""
+        """Объединяет выдачу городов и оставляет ссылки для проверки и обновления карточек.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises InvalidProviderFilters: Условия поиска не поддерживаются площадкой.
+        """
         if (
             filters.price_min is not None or filters.price_max is not None
         ) and not filters.currency:
@@ -56,11 +73,20 @@ class AvitoSearchProvider:
         return selected
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Ищет одну модификацию по всем городам заявки."""
+        """Ищет одну модификацию по всем городам заявки.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         return await search_city_pages(filters, "avito", self._search_city)
 
     async def _search_city(self, filters: CarSearchFilters, slug: str | None) -> list[CarListing]:
-        """Просматривает до пяти страниц по явному признаку продолжения выдачи."""
+        """Просматривает до пяти страниц по явному признаку продолжения выдачи.
+
+        :param filters: Условия поиска автомобиля.
+        :param slug: Сегмент пути площадки.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         found: dict[str, CarListing] = {}
         async with self._session() as browser:
             for number in range(1, 6):
@@ -85,7 +111,12 @@ class AvitoSearchProvider:
         return list(found.values())
 
     async def get_listing(self, listing_id: str) -> CarListing:
-        """Заново открывает только карточку из выдачи, включая перепроверку перед КП."""
+        """Заново открывает только карточку из выдачи, включая перепроверку перед КП.
+
+        :param listing_id: Идентификатор объявления на площадке.
+        :returns: Карточка автомобиля с данными источника.
+        :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+        """
         url = self._urls.get(listing_id)
         if not url:
             raise InvalidListing("Объявления нет в выдаче Авито")

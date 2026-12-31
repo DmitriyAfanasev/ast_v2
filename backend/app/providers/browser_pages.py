@@ -23,15 +23,29 @@ log = logging.getLogger(__name__)
 
 
 class BrowserPageLoader:
-    """Загружает HTML площадки через Playwright и проверяет адрес."""
+    """Загружает HTML площадки через Playwright и проверяет адрес.
+
+    :ivar host: Имя узла сервиса.
+    :ivar label: Подпись для отображения.
+    """
 
     def __init__(self, *, host: str, label: str) -> None:
-        """Запоминает разрешённый сайт и имя для сообщений."""
+        """Запоминает разрешённый сайт и имя для сообщений.
+
+        :param host: Имя узла сервиса.
+        :param label: Подпись для отображения.
+        """
         self.host = host
         self.label = label
 
     async def load(self, url: str, *, validate: Callable[[str], None] | None = None) -> str:
-        """Загружает HTML в отдельном браузере и проверяет его до закрытия страницы."""
+        """Загружает HTML в отдельном браузере и проверяет его до закрытия страницы.
+
+        :param url: Адрес ресурса.
+        :param validate: Проверка загруженных данных.
+        :returns: Содержимое страницы.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         self.check_url(url)
         settings = get_settings()
         try:
@@ -66,7 +80,15 @@ class BrowserPageLoader:
         url: str,
         validate: Callable[[str], None] | None,
     ) -> str:
-        """Проверяет конечный адрес, статус документа и разметку, сохраняя снимок при сбое."""
+        """Проверяет конечный адрес, статус документа и разметку, сохраняя снимок при сбое.
+
+        :param page: Страница площадки.
+        :param url: Адрес ресурса.
+        :param validate: Проверка загруженных данных.
+        :returns: Текст страницы.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        :raises ProviderAccessRestricted: Площадка ограничила доступ.
+        """
         try:
             response = await page.goto(url, timeout=25_000)
             self.check_url(page.url)
@@ -100,7 +122,13 @@ class BrowserPageLoader:
             raise
 
     def check_http_status(self, status: int | None) -> None:
-        """Различает ограничение доступа, отказ в запросе и недоступность площадки."""
+        """Различает ограничение доступа, отказ в запросе и недоступность площадки.
+
+        :param status: Код HTTP или None при отсутствии ответа.
+        :raises ProviderAccessRestricted: Площадка ограничила доступ.
+        :raises ProviderRequestRejected: Площадка отклонила запрос.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         if status in {401, 403, 429, 439}:
             raise ProviderAccessRestricted(
                 f"{self.label} ограничил доступ (HTTP {status})",
@@ -119,7 +147,10 @@ class BrowserPageLoader:
             )
 
     async def _save_error_screenshot(self, page: Page) -> None:
-        """Сохраняет экран при сбое, не подменяя исходное исключение."""
+        """Сохраняет экран при сбое, не подменяя исходное исключение.
+
+        :param page: Страница площадки.
+        """
         provider = "drom" if self.host == "auto.drom.ru" else "auto_ru"
         path = screenshot_path(f"{provider}-error")
         if path is None:
@@ -131,7 +162,11 @@ class BrowserPageLoader:
             log.warning("Browser error screenshot failed: %s", type(exc).__name__)
 
     def check_url(self, url: str) -> None:
-        """Не даёт браузеру уйти на чужой сайт."""
+        """Не даёт браузеру уйти на чужой сайт.
+
+        :param url: Адрес ресурса.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         parsed = urlsplit(url)
         if (
             parsed.scheme != "https"

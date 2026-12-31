@@ -9,7 +9,13 @@ from app.domain.quote_contacts import QuoteContacts
 
 
 class QuoteContactsFields(BaseModel):
-    """Проверяет и нормализует контакты, которые могут попасть в PDF."""
+    """Проверяет и нормализует контакты, которые могут попасть в PDF.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar manager_name: Имя менеджера.
+    :ivar manager_phone: Телефон менеджера.
+    :ivar manager_email: Электронная почта менеджера.
+    """
 
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
@@ -26,7 +32,12 @@ class QuoteContactsFields(BaseModel):
     @field_validator("manager_name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
-        """Принимает необязательное имя для одной строки подписи."""
+        """Принимает необязательное имя для одной строки подписи.
+
+        :param value: Исходное значение для проверки.
+        :returns: Проверенное имя, если есть, иначе None.
+        :raises ValueError: Укажите имя в одной строке.
+        """
         if value and not value.isprintable():
             raise ValueError("Укажите имя в одной строке")
         return value or None
@@ -34,7 +45,12 @@ class QuoteContactsFields(BaseModel):
     @field_validator("manager_email")
     @classmethod
     def validate_email(cls, value: str | None) -> str | None:
-        """Отклоняет адрес без имени получателя или домена."""
+        """Отклоняет адрес без имени получателя или домена.
+
+        :param value: Исходное значение для проверки.
+        :returns: Проверенный адрес, если есть, иначе None.
+        :raises ValueError: Укажите корректный email.
+        """
         if not value:
             return None
         if not re.fullmatch(
@@ -46,7 +62,12 @@ class QuoteContactsFields(BaseModel):
     @field_validator("manager_phone")
     @classmethod
     def validate_phone(cls, value: str | None) -> str | None:
-        """Принимает телефон из 7–15 цифр с обычными разделителями."""
+        """Принимает телефон из 7–15 цифр с обычными разделителями.
+
+        :param value: Исходное значение для проверки.
+        :returns: Проверенный телефон, если есть, иначе None.
+        :raises ValueError: Укажите телефон из 7–15 цифр.
+        """
         if not value:
             return None
         if (
@@ -57,7 +78,10 @@ class QuoteContactsFields(BaseModel):
         return value
 
     def to_contacts(self) -> QuoteContacts:
-        """Собирает проверенные контакты для сохранения и печати."""
+        """Собирает проверенные контакты для сохранения и печати.
+
+        :returns: Контакты для печати в КП.
+        """
         return QuoteContacts(
             manager_name=self.manager_name,
             manager_phone=self.manager_phone,

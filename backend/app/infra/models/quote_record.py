@@ -18,7 +18,32 @@ from app.infra.models.base import Base
 
 
 class QuoteRecord(Base):
-    """Хранит заявку на КП, её состояние, попытки и этапы обработки."""
+    """Хранит заявку на КП, её состояние, попытки и этапы обработки.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar id: Идентификатор записи.
+    :ivar url: Адрес ресурса.
+    :ivar platform: Площадка объявления.
+    :ivar status: Состояние обработки.
+    :ivar attempt: Номер попытки обработки.
+    :ivar error: Сведения о сбое.
+    :ivar result_key: Ключ итогового файла в хранилище.
+    :ivar manual_price_rub: Цена менеджера в рублях или None для расчёта.
+    :ivar equipment: Опции оснащения автомобиля.
+    :ivar branding: Вариант оформления КП.
+    :ivar include_company_details: Добавлять ли страницу с реквизитами компании.
+    :ivar manager_name: Имя менеджера.
+    :ivar manager_phone: Телефон менеджера.
+    :ivar manager_email: Электронная почта менеджера.
+    :ivar processing_stage: Текущий этап обработки.
+    :ivar processing_started_at: Момент начала обработки.
+    :ivar search_finished_at: Момент окончания поиска.
+    :ivar processing_finished_at: Момент завершения обработки.
+    :ivar created_at: Момент создания записи.
+    :ivar photo_seconds: Длительность подготовки снимков в секундах.
+    :ivar updated_at: Момент последнего изменения.
+    """
 
     __tablename__ = "quotes"
     __table_args__ = (
@@ -49,4 +74,5 @@ class QuoteRecord(Base):
     search_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     processing_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    photo_seconds: Mapped[int | None] = mapped_column(Integer)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

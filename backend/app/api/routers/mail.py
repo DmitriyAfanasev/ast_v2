@@ -41,7 +41,14 @@ async def classify_request(
     decisions: FromDishka[MailDecisions],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailDecisionResponse:
-    """Принимает решение по неопределённому письму или возвращает пропущенное в очередь."""
+    """Принимает решение по неопределённому письму или возвращает пропущенное в очередь.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param decisions: Сервис решений оператора по письмам.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Принятое решение по заявке.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     try:
         await decisions.decide(body.message_id, body.category)
     except EntityNotFound as exc:
@@ -59,7 +66,14 @@ async def cancel_request(
     cancellations: FromDishka[MailCancellations],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailCancelResponse:
-    """Снимает заявку с очереди или останавливает обработку до постановки ответа на отправку."""
+    """Снимает заявку с очереди или останавливает обработку до постановки ответа на отправку.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param cancellations: Обработчик отмены заданий.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Результат отмены обработки.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     try:
         await cancellations.cancel_request(body.message_id)
     except EntityNotFound as exc:
@@ -79,7 +93,14 @@ async def preview_listings(
     choices: FromDishka[MailListingChoices],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailListingChoiceResponse:
-    """Запускает подготовку выбранных КП без отправки письма."""
+    """Запускает подготовку выбранных КП без отправки письма.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param choices: Доступные варианты выбора.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Состояние выбора объявлений.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     try:
         await choices.preview_listings(body.message_id, body.picks)
     except EntityNotFound as exc:
@@ -99,7 +120,14 @@ async def confirm_preview(
     choices: FromDishka[MailListingChoices],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailListingChoiceResponse:
-    """Подтверждает версию расчёта для отправки всех вложений одним письмом."""
+    """Подтверждает версию расчёта для отправки всех вложений одним письмом.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param choices: Доступные варианты выбора.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Состояние выбора объявлений.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     try:
         await choices.confirm_preview(body.message_id, body.preview_id)
     except EntityNotFound as exc:
@@ -119,7 +147,14 @@ async def select_listing(
     choices: FromDishka[MailListingChoices],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailListingChoiceResponse:
-    """Заказывает подготовку и отправку КП по одной карточке без нового поиска."""
+    """Заказывает подготовку и отправку КП по одной карточке без нового поиска.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param choices: Доступные варианты выбора.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Состояние выбора объявлений.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     try:
         await choices.select_listing(body.message_id, body.listing_url)
     except EntityNotFound as exc:
@@ -140,7 +175,14 @@ async def retry_request(
     retries: FromDishka[MailRetries],
     _: Annotated[SessionUser, Depends(require_mail_history)],
 ) -> MailRetryResponse:
-    """Ставит упавшую заявку без подготовленного ответа в очередь повторной обработки."""
+    """Ставит упавшую заявку без подготовленного ответа в очередь повторной обработки.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param retries: Повторные попытки обработки.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :returns: Результат повторного запуска.
+    :raises HTTPException: Заявка не найдена или её состояние не допускает операцию.
+    """
     result = await retries.retry_failed_request(body.message_id)
     if result == MailRetryResult.QUEUED:
         return MailRetryResponse(status=result)
@@ -165,7 +207,15 @@ async def request_comparison(
     _: Annotated[SessionUser, Depends(require_mail_history)],
     message_id: Annotated[str, Query(min_length=1, max_length=1000)],
 ) -> MailComparison:
-    """Показывает сотруднику сохранённые результаты без повторного поиска."""
+    """Показывает сотруднику сохранённые результаты без повторного поиска.\f
+
+    :param history: Доступ к истории почтовых заявок.
+    :param response: Ответ на входящее письмо.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :param message_id: Идентификатор сообщения.
+    :returns: Сравнение вариантов по заявке.
+    :raises HTTPException: Детали подбора не сохранены.
+    """
     snapshot = await history.comparison(message_id)
     if snapshot is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Детали подбора не сохранены")
@@ -179,7 +229,14 @@ async def response_attachment(
     _: Annotated[SessionUser, Depends(require_mail_history)],
     message_id: Annotated[str, Query(min_length=1, max_length=1000)],
 ) -> Response:
-    """Возвращает PDF почтового ответа для просмотра в браузере."""
+    """Возвращает PDF почтового ответа для просмотра в браузере.\f
+
+    :param history: Доступ к истории почтовых заявок.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :param message_id: Идентификатор сообщения.
+    :returns: Ответ с файлом для скачивания.
+    :raises HTTPException: Вложение не найдено.
+    """
     content = await history.attachment(message_id)
     if content is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Вложение не найдено")
@@ -206,7 +263,21 @@ async def requests_history(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     before: Annotated[str | None, Query(max_length=1000)] = None,
 ) -> MailHistoryResponse:
-    """Возвращает страницу заявок и статистику за выбранный период."""
+    """Возвращает страницу заявок и статистику за выбранный период.\f
+
+    :param history: Доступ к истории почтовых заявок.
+    :param response: Ответ на входящее письмо.
+    :param _: Пользователь с правом просмотра почтовых заявок.
+    :param day: Календарная дата.
+    :param day_to: Последняя дата периода.
+    :param status_filter: Фильтр по состоянию обработки.
+    :param followup: Данные сопровождения КП.
+    :param tz: Часовой пояс расчёта.
+    :param limit: Максимальное число элементов.
+    :param before: Верхняя граница предыдущей страницы.
+    :returns: Страница истории заявок.
+    :raises HTTPException: Некорректные параметры выборки истории.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         page = await history.page(day, tz, limit, before, day_to, status_filter, followup)

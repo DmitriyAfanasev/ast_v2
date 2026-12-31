@@ -18,17 +18,16 @@ from app.offers.cards.rules import (
     outside_production_year,
     seller_exclusion_reason,
 )
+from app.offers.diagnostics.report import (
+    OfferDiagnostics,
+    describe_filter_rejection,
+)
 from app.offers.models import OfferCandidate
-from app.offers.search.contracts import SearchResult
+from app.offers.search.contracts import Provider, SearchResult
 from app.offers.selection.model_matching import matches_mercedes_diesel
 from app.offers.selection.pricing import final_price
 from app.offers.selection.ranking import score_listing
 from app.offers.selection.vat import listing_vat
-from app.providers.base import Provider
-from app.services.offer_diagnostics import (
-    OfferDiagnostics,
-    describe_filter_rejection,
-)
 
 _NO_EXCLUSIONS = SellerRules()
 _DEFAULT_MARKUP = Markup()
@@ -41,7 +40,14 @@ def _eligible_summary(
     excluded_sellers: SellerRules,
     diagnostics: OfferDiagnostics,
 ) -> bool:
-    """Записывает первичную причину отсева до загрузки полной карточки."""
+    """Записывает первичную причину отсева до загрузки полной карточки.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param excluded_sellers: Правила исключения продавцов.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :returns: True, если краткая карточка прошла отбор.
+    """
     if seller_reason := seller_exclusion_reason(listing, excluded_sellers):
         diagnostics.observe(listing, reason=seller_reason)
         return False
@@ -89,7 +95,17 @@ def prioritize_details(
     markup: Markup = _DEFAULT_MARKUP,
     excluded_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Provider, CarListing]]:
-    """Сортирует подходящую выдачу по модельному году и оценке цены КП."""
+    """Сортирует подходящую выдачу по модельному году и оценке цены КП.
+
+    :param results: Результаты обработки в исходном порядке.
+    :param filters: Условия поиска автомобиля.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param excluded_sellers: Правила исключения продавцов.
+    :param vat: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :param excluded_keys: Ключи исключённых вариантов.
+    :returns: Площадки и карточки в порядке приоритета.
+    """
     available: dict[tuple[str, str], tuple[Provider, CarListing]] = {}
     for provider, listings in results.values():
         for listing in listings:
@@ -104,7 +120,11 @@ def prioritize_details(
     def priority(
         item: tuple[Provider, CarListing],
     ) -> tuple[bool, bool, bool, bool, Decimal, bool, str, str]:
-        """Оставляет шанс уточнить НДС даже при предварительном превышении бюджета."""
+        """Оставляет шанс уточнить НДС даже при предварительном превышении бюджета.
+
+        :param item: Элемент текущей выборки.
+        :returns: Ключ сортировки карточек по приоритету.
+        """
         car = item[1]
         status = listing_vat(car)
         price = final_price(OfferCandidate(car, status, Decimal(0)), vat, markup)
@@ -126,7 +146,12 @@ def detail_batches(
     ranked: list[tuple[Provider, CarListing]],
     markup: Markup,
 ) -> Iterator[tuple[list[tuple[Provider, CarListing]], Decimal | None]]:
-    """Даёт партии и нижнюю границу цены оставшихся машин при включённом НДС."""
+    """Даёт партии и нижнюю границу цены оставшихся машин при включённом НДС.
+
+    :param ranked: Кандидаты по приоритету.
+    :param markup: Правило расчёта наценки.
+    :yields: Партии карточек с площадками и ценой оставшихся вариантов.
+    """
     if not ranked:
         # При расширении условий проверяем уже загруженные карточки даже без новых.
         yield [], None
@@ -142,7 +167,14 @@ def analysis_batches(
     vat: Decimal,
     markup: Markup,
 ) -> Iterator[tuple[list[CarListing], Decimal | None]]:
-    """Выдаёт пятёрки источников и минимальную цену ещё не разобранных карточек."""
+    """Выдаёт пятёрки источников и минимальную цену ещё не разобранных карточек.
+
+    :param details: Подробные сведения об объявлениях.
+    :param filters: Условия поиска автомобиля.
+    :param vat: Ставка НДС в долях единицы.
+    :param markup: Правило расчёта наценки.
+    :yields: Партии для анализа и ценовой ориентир остатка.
+    """
     unique = {
         (listing.source, listing.external_id): listing
         for listing in details
@@ -157,7 +189,11 @@ def analysis_batches(
     sources: dict[str, list[tuple[str, str]]] = {}
 
     def priority(key: tuple[str, str]) -> tuple[Decimal, bool, tuple[str, str]]:
-        """При равной цене сначала проверяет карточки с подтверждёнными параметрами."""
+        """При равной цене сначала проверяет карточки с подтверждёнными параметрами.
+
+        :param key: Площадка и идентификатор объявления.
+        :returns: Ключ упорядочивания кандидатов.
+        """
         return prices[key], score_listing(unique[key], filters) is None, key
 
     for key in sorted(unique, key=priority):

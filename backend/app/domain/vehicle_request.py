@@ -45,7 +45,11 @@ _MODEL_YEAR_CATALOG = {
 
 
 def _normalize_year(filters: CarSearchFilters, text: str) -> None:
-    """Исправляет перенос явно указанного модельного года в границы года выпуска."""
+    """Исправляет перенос явно указанного модельного года в границы года выпуска.
+
+    :param filters: Условия поиска автомобиля.
+    :param text: Обрабатываемый текст.
+    """
     years = _model_years(text)
     if len(years) != 1:
         return
@@ -60,7 +64,11 @@ def _normalize_year(filters: CarSearchFilters, text: str) -> None:
 
 
 def _model_years(text: str) -> set[int]:
-    """Извлекает явно подписанные модельные годы."""
+    """Извлекает явно подписанные модельные годы.
+
+    :param text: Обрабатываемый текст.
+    :returns: Уникальные числовые значения.
+    """
     return {
         year
         for match in _MODEL_YEAR.finditer(text)
@@ -69,7 +77,11 @@ def _model_years(text: str) -> set[int]:
 
 
 def catalog_model_year(filters: CarSearchFilters) -> CatalogModelYear | None:
-    """Возвращает подтверждённую связь модельного года с поколением запрошенной модели."""
+    """Возвращает подтверждённую связь модельного года с поколением запрошенной модели.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Модельный год по каталогу, если есть, иначе None.
+    """
     if filters.model_year is None or not filters.brand or not filters.model:
         return None
     key = (filters.brand, model_comparison_key(filters.brand, filters.model), filters.model_year)
@@ -80,7 +92,12 @@ def catalog_model_year(filters: CarSearchFilters) -> CatalogModelYear | None:
 
 
 def matches_model_year(listing: CarListing, filters: CarSearchFilters) -> bool:
-    """Сверяет явно указанный модельный год или подтверждённое каталогом поколение."""
+    """Сверяет явно указанный модельный год или подтверждённое каталогом поколение.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если модельный год подходит.
+    """
     if filters.model_year is None:
         return True
     years = _model_years(f"{listing.title}\n{listing.description_original or ''}")
@@ -107,7 +124,11 @@ def matches_model_year(listing: CarListing, filters: CarSearchFilters) -> bool:
 
 
 def _normalize_displacement(filters: CarSearchFilters, text: str) -> None:
-    """Восстанавливает номинальный литраж, если модель преобразовала его в точный объём."""
+    """Восстанавливает номинальный литраж, если модель преобразовала его в точный объём.
+
+    :param filters: Условия поиска автомобиля.
+    :param text: Обрабатываемый текст.
+    """
     volume = filters.engine_volume_cm3
     if volume is None or re.search(rf"\b{volume}\s*(?:см[³3]|cc\b|cm[³3])", text, re.I):
         return
@@ -126,7 +147,10 @@ def _normalize_displacement(filters: CarSearchFilters, text: str) -> None:
 
 
 def normalize_search_constraints(filters: CarSearchFilters) -> None:
-    """Уточняет географию и убирает дублирующий литраж из свежих и сохранённых параметров."""
+    """Уточняет географию и убирает дублирующий литраж из свежих и сохранённых параметров.
+
+    :param filters: Условия поиска автомобиля.
+    """
     filters.city = requested_location(filters.city, filters.search_request)
     if filters.nominal_engine_volume_cm3 and filters.modification:
         litres = filters.modification.replace(",", ".")
@@ -138,7 +162,11 @@ def normalize_search_constraints(filters: CarSearchFilters) -> None:
 
 
 def _maximum_requested(text: str) -> bool:
-    """Отличает требование к оснащению от пожелания и ограничения цены или мощности."""
+    """Отличает требование к оснащению от пожелания и ограничения цены или мощности.
+
+    :param text: Обрабатываемый текст.
+    :returns: True, если запрошена максимальная комплектация.
+    """
     for match in _LEVEL.finditer(text):
         before, after = text[: match.start()], text[match.end() :]
         if _OPTIONAL.search(before) or re.match(
@@ -162,7 +190,10 @@ def _maximum_requested(text: str) -> bool:
 
 
 def _normalize_lexus_lm(filters: CarSearchFilters) -> None:
-    """Раскрывает сокращение LM 350 для заявок от 2024 года до обращения к каталогу."""
+    """Раскрывает сокращение LM 350 для заявок от 2024 года до обращения к каталогу.
+
+    :param filters: Условия поиска автомобиля.
+    """
     if filters.brand != "Lexus" or not filters.model:
         return
     year = filters.year_from or filters.model_year
@@ -183,7 +214,10 @@ def _normalize_lexus_lm(filters: CarSearchFilters) -> None:
 
 
 def normalize_vehicle_request(filters: CarSearchFilters) -> None:
-    """Исправляет неоднозначные поля модели по явным указаниям клиента."""
+    """Исправляет неоднозначные поля модели по явным указаниям клиента.
+
+    :param filters: Условия поиска автомобиля.
+    """
     text = filters.search_request
     _normalize_year(filters, text)
     _normalize_displacement(filters, text)
@@ -230,7 +264,11 @@ def normalize_vehicle_request(filters: CarSearchFilters) -> None:
 
 
 def generation_labels(listing: CarListing) -> list[str]:
-    """Собирает обозначения поколения из карточки без произвольного описания продавца."""
+    """Собирает обозначения поколения из карточки без произвольного описания продавца.
+
+    :param listing: Карточка объявления.
+    :returns: Названия поколений.
+    """
     labels = [listing.title, listing.model]
     attributes = listing.extra.get("attributes")
     if isinstance(attributes, dict):
@@ -246,7 +284,11 @@ def generation_labels(listing: CarListing) -> list[str]:
 
 
 def camry_generation(listing: CarListing) -> str | None:
-    """Определяет семейство Camry по индексу или нумерации конкретной площадки."""
+    """Определяет семейство Camry по индексу или нумерации конкретной площадки.
+
+    :param listing: Карточка объявления.
+    :returns: Поколение Camry, если есть, иначе None.
+    """
     if listing.brand != "Toyota" or not re.match(r"^(?:camry|камри|кэмри)\b", listing.model, re.I):
         return None
     label = " ".join(generation_labels(listing))
@@ -265,7 +307,11 @@ def camry_generation(listing: CarListing) -> str | None:
 
 
 def engine_volume(listing: CarListing) -> int | None:
-    """Возвращает рабочий объём в см³, включая округлённые литры из карточки."""
+    """Возвращает рабочий объём в см³, включая округлённые литры из карточки.
+
+    :param listing: Карточка объявления.
+    :returns: Рабочий объём двигателя в см³, если есть, иначе None.
+    """
     if listing.engine_volume_cm3 is not None:
         return listing.engine_volume_cm3
     display = str(listing.extra.get("engine_volume_display", ""))

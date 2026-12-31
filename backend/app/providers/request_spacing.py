@@ -16,7 +16,14 @@ type Marketplace = Literal["avito", "auto_ru", "drom"]
 
 
 def _reserve(path: Path, source: Marketplace, interval: float) -> float:
-    """Занимает текущий момент или возвращает ожидание в секундах без брони на будущее."""
+    """Занимает текущий момент или возвращает ожидание в секундах без брони на будущее.
+
+    :param path: Путь к ресурсу.
+    :param source: Источник данных.
+    :param interval: Интервал между операциями.
+    :returns: Задержка до обращения в секундах.
+    :raises ProviderUnavailable: Не удалось согласовать интервал запросов площадки.
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=2)) as db, db:
@@ -34,7 +41,11 @@ def _reserve(path: Path, source: Marketplace, interval: float) -> float:
 
 
 async def wait_for_marketplace(source: Marketplace, settings: Settings) -> None:
-    """Разносит старты загрузок, освобождая SQLite до сна и повторной проверки."""
+    """Разносит старты загрузок, освобождая SQLite до сна и повторной проверки.
+
+    :param source: Источник данных.
+    :param settings: Настройки приложения.
+    """
     interval = settings.marketplace_interval_seconds
     if not interval:
         return

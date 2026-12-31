@@ -5,8 +5,8 @@ import logging
 from decimal import Decimal
 from typing import Protocol
 
-from app.documents.offer import display_vehicle
 from app.domain.photo_colors import PaintFinish, PhotoColorRequirements, photo_color_requirements
+from app.domain.reviewed_photos import ReviewedPhotos
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType, seller_type
 from app.offers.contracts import (
@@ -14,14 +14,14 @@ from app.offers.contracts import (
     PreparedOffer,
     ReportStage,
 )
-from app.offers.models import OfferCandidate
-from app.offers.ports import OfferRenderer
-from app.services.offer_diagnostics import (
+from app.offers.diagnostics.report import (
     OfferDiagnostics,
     describe_photo_color_rejection,
 )
-from app.services.offer_progress import OfferStage
-from app.services.photo_review import ReviewedPhotos
+from app.offers.models import OfferCandidate
+from app.offers.ports import OfferRenderer
+from app.offers.progress import OfferStage
+from app.offers.vehicle import display_vehicle
 
 log = logging.getLogger("app.services.offer_workflow")
 
@@ -30,7 +30,11 @@ class CandidatePhotos(Protocol):
     """Проверяет галерею кандидата перед печатью."""
 
     async def get(self, listing: CarListing) -> ReviewedPhotos:
-        """Возвращает снимки с результатами проверки цветов."""
+        """Возвращает снимки с результатами проверки цветов.
+
+        :param listing: Карточка объявления.
+        :returns: Снимки с результатами проверки.
+        """
         ...
 
 
@@ -39,7 +43,13 @@ def _color_rejection(
     colors: PhotoColorRequirements,
     selected_photos: list[bytes | None],
 ) -> str | None:
-    """Сверяет проверенные цвета, учитывая подтверждённую обивку из каталога."""
+    """Сверяет проверенные цвета, учитывая подтверждённую обивку из каталога.
+
+    :param chosen: Выбранный кандидат.
+    :param colors: Требования к цвету кузова и салона.
+    :param selected_photos: Снимки для КП.
+    :returns: Причина отказа по цвету, если есть, иначе None.
+    """
     body = (
         selected_photos.verified_body_color if isinstance(selected_photos, ReviewedPhotos) else None
     )
@@ -81,7 +91,18 @@ async def render_candidate(
     photos: CandidatePhotos,
     render: OfferRenderer,
 ) -> PreparedOffer | CandidatePhotoRejection:
-    """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF."""
+    """Проверяет пожелания по цветам и обложку по фотографиям до формирования PDF.
+
+    :param chosen: Выбранный кандидат.
+    :param total: Итоговая стоимость в рублях.
+    :param filters: Условия поиска автомобиля.
+    :param report_stage: Сохранение текущего этапа обработки.
+    :param diagnostics: Накопленные результаты и причины отсева.
+    :param photos: Фотографии автомобиля.
+    :param render: Формирование PDF.
+    :returns: Готовое предложение или причина отказа по снимкам.
+    :raises ValueError: Пустой PDF.
+    """
     await report_stage(OfferStage.PREPARING_PHOTOS)
     colors = photo_color_requirements(filters)
     for attempt in range(2):

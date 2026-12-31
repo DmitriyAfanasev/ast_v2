@@ -13,10 +13,16 @@ from app.quotes.quota import QUOTE_QUOTA_TIMEZONE
 
 
 class PostgresManagedAccounts:
-    """Читает профили и статистику заявок, атомарно блокирует аккаунты."""
+    """Читает профили и статистику заявок, атомарно блокирует аккаунты.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
-        """Принимает сессию БД на время запроса."""
+        """Принимает сессию БД на время запроса.
+
+        :param session: Сессия базы данных для текущей операции.
+        """
         self.session = session
 
     async def list_accounts(
@@ -28,7 +34,15 @@ class PostgresManagedAccounts:
         active: bool | None = None,
         email_confirmed: bool | None = None,
     ) -> AccountPage:
-        """Считает созданные заявки за всё время и текущий месяц по времени Самары."""
+        """Считает созданные заявки за всё время и текущий месяц по времени Самары.
+
+        :param query: Параметры запроса.
+        :param offset: Смещение от начала выборки.
+        :param limit: Максимальное число элементов.
+        :param active: Отбор по активности или None без фильтра.
+        :param email_confirmed: Отбор по подтверждению почты или None без фильтра.
+        :returns: Страница учётных записей.
+        """
         fields = (
             User.email,
             User.first_name,
@@ -106,7 +120,12 @@ class PostgresManagedAccounts:
         return AccountPage(items=items, total=total or 0)
 
     async def set_active(self, user_id: UUID, active: bool) -> None:
-        """Меняет активность и отзывает сессии под блокировкой строки аккаунта."""
+        """Меняет активность и отзывает сессии под блокировкой строки аккаунта.
+
+        :param user_id: Идентификатор пользователя.
+        :param active: Признак активности.
+        :raises EntityNotFound: Пользователь не найден.
+        """
         async with self.session.begin():
             saved = await self.session.scalar(
                 update(User).where(User.id == user_id).values(active=active).returning(User.id),
@@ -118,7 +137,13 @@ class PostgresManagedAccounts:
 
 
 def _to_account(user: User, roles: list[str], counts: tuple[int, int]) -> ManagedAccount:
-    """Собирает публичные данные аккаунта без пароля и токенов."""
+    """Собирает публичные данные аккаунта без пароля и токенов.
+
+    :param user: Пользователь, выполняющий операцию.
+    :param roles: Назначенные роли.
+    :param counts: Количество по каждому идентификатору.
+    :returns: Карточка учётной записи.
+    """
     return ManagedAccount(
         id=user.id,
         email=user.email,

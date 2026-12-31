@@ -19,19 +19,27 @@ from app.infra.models import (
 )
 from app.mail.models import NO_OFFER_STATUS, MailDecision, MailRetryResult
 from app.mail.review import ListingPick, OfferBatch, review_groups
+from app.offers.diagnostics.report import legacy_review_urls
+from app.offers.progress import OfferStage
 from app.quotes.links import resolve_link
-from app.services.offer_diagnostics import legacy_review_urls
-from app.services.offer_progress import OfferStage
 
 
 @dataclass(frozen=True)
 class MailReviewRepository:
-    """Решения сотрудника, отмена и повторная подготовка."""
+    """Решения сотрудника, отмена и повторная подготовка.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def cancel_request(self, message_id: str) -> None:
-        """Атомарно отзывает захват до отправки и сохраняет историю при повторной отмене."""
+        """Атомарно отзывает захват до отправки и сохраняет историю при повторной отмене.
+
+        :param message_id: Идентификатор сообщения.
+        :raises EntityNotFound: Заявка не найдена.
+        :raises StateConflict: Обработка заявки уже завершена. Отменить поиск нельзя.
+        """
         target = self.context.message_filter(MailMessage, message_id)
         async with self.context.session.begin():
             cancelled = await self.context.session.scalar(
@@ -63,7 +71,11 @@ class MailReviewRepository:
                 raise StateConflict("Обработка заявки уже завершена. Отменить поиск нельзя.")
 
     async def is_cancelled(self, message_id: str) -> bool:
-        """Читает признак отмены в отдельной короткой транзакции воркера."""
+        """Читает признак отмены в отдельной короткой транзакции воркера.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: True, если поступила отмена.
+        """
         async with self.context.session.begin():
             current = await self.context.session.scalar(
                 select(MailMessage.status).where(
@@ -73,7 +85,13 @@ class MailReviewRepository:
             return current == "cancelled"
 
     async def decide(self, message_id: str, category: MailDecision) -> None:
-        """Атомарно подтверждает тип письма или возвращает пропущенное в очередь один раз."""
+        """Атомарно подтверждает тип письма или возвращает пропущенное в очередь один раз.
+
+        :param message_id: Идентификатор сообщения.
+        :param category: Категория обращения.
+        :raises StateConflict: Ящик не готов, данные неполны или решение уже принято.
+        :raises EntityNotFound: Письмо не найдено.
+        """
         target = self.context.message_filter(MailMessage, message_id)
         async with self.context.session.begin():
             cursor = await self.context.session.get(MailCursor, self.context.mailbox)
@@ -128,7 +146,13 @@ class MailReviewRepository:
             )
 
     async def _lock_review(self, message_id: str) -> MailMessage:
-        """Блокирует доступную для выбора заявку до завершения текущей транзакции."""
+        """Блокирует доступную для выбора заявку до завершения текущей транзакции.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: Заблокированная запись заявки.
+        :raises StateConflict: Ящик недоступен или состояние заявки не допускает выбора.
+        :raises EntityNotFound: Заявка не найдена.
+        """
         target = self.context.message_filter(MailMessage, message_id)
         cursor = await self.context.session.get(MailCursor, self.context.mailbox)
         if cursor is None or cursor.validity is None:
@@ -157,7 +181,10 @@ class MailReviewRepository:
 
     @staticmethod
     def _schedule_choice(row: MailMessage) -> None:
-        """Начинает попытку без удаления прежней выдачи и адресатов."""
+        """Начинает попытку без удаления прежней выдачи и адресатов.
+
+        :param row: Строка выборки.
+        """
         row.review_text = row.review_text or row.processing_error
         row.processing_error = None
         row.status = "pending_processing"
@@ -168,7 +195,12 @@ class MailReviewRepository:
         row.updated_at = func.now()
 
     async def select_listing(self, message_id: str, url: str) -> None:
-        """Поддерживает прежнее подтверждение одной ссылки без замены готового черновика."""
+        """Поддерживает прежнее подтверждение одной ссылки без замены готового черновика.
+
+        :param message_id: Идентификатор сообщения.
+        :param url: Адрес ресурса.
+        :raises StateConflict: КП уже готово или ссылка недопустима для этой заявки.
+        """
         async with self.context.session.begin():
             row = await self._lock_review(message_id)
             if row.manual_batch:
@@ -187,7 +219,11 @@ class MailReviewRepository:
             self._schedule_choice(row)
 
     async def preview_listings(self, message_id: str, picks: list[ListingPick]) -> None:
-        """Заказывает расчёт выбранных вариантов без разрешения на отправку."""
+        """Заказывает расчёт выбранных вариантов без разрешения на отправку.
+
+        :param message_id: Идентификатор сообщения.
+        :param picks: Выбранные оператором объявления.
+        """
         async with self.context.session.begin():
             row = await self._lock_review(message_id)
             groups = review_groups(
@@ -208,7 +244,13 @@ class MailReviewRepository:
         batch: OfferBatch,
         documents: list[bytes],
     ) -> None:
-        """Фиксирует все расчёты и PDF одним обновлением без создания исходящего письма."""
+        """Фиксирует все расчёты и PDF одним обновлением без создания исходящего письма.
+
+        :param claim: Захваченное письмо с токеном обработки.
+        :param batch: Партия для совместной обработки.
+        :param documents: PDF в порядке позиций заявки.
+        :raises StateConflict: Состав КП изменился при подготовке.
+        """
         if len(documents) != len(batch.picks) or len(documents) != len(batch.prices):
             raise StateConflict("Состав КП изменился при подготовке.")
         async with self.context.session.begin():
@@ -225,7 +267,12 @@ class MailReviewRepository:
             )
 
     async def confirm_preview(self, message_id: str, preview_id: UUID) -> None:
-        """Разрешает отправить только текущую версию подготовленных файлов и только один раз."""
+        """Разрешает отправить только текущую версию подготовленных файлов и только один раз.
+
+        :param message_id: Идентификатор сообщения.
+        :param preview_id: Идентификатор подтверждаемого предпросмотра.
+        :raises StateConflict: Нет готового КП или расчёт изменился после предпросмотра.
+        """
         async with self.context.session.begin():
             row = await self._lock_review(message_id)
             if not row.manual_batch or not row.manual_pdfs or row.status != NO_OFFER_STATUS:
@@ -236,7 +283,11 @@ class MailReviewRepository:
             self._schedule_choice(row)
 
     async def retry_failed_request(self, message_id: str) -> MailRetryResult:
-        """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора."""
+        """Повторяет поиск или прерванную классификацию, не подтверждая тип письма за оператора.
+
+        :param message_id: Идентификатор сообщения.
+        :returns: Статус повторной обработки.
+        """
         async with self.context.session.begin():
             cursor = await self.context.session.get(MailCursor, self.context.mailbox)
             if cursor is None or cursor.validity is None:

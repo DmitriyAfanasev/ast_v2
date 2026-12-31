@@ -4,14 +4,20 @@ import logging
 from decimal import Decimal
 from uuid import UUID
 
-from app.quotes.models import Quote, QuoteError, QuoteStage
+from app.quotes.models import Quote, QuoteError, QuoteStage, VehicleInfo
 from app.quotes.ports import Files, ListingProcessor, Quotes
 
 log = logging.getLogger(__name__)
 
 
 class QuoteService:
-    """Ведёт заявку от начала попытки до готового PDF или ошибки."""
+    """Ведёт заявку от начала попытки до готового PDF или ошибки.
+
+    :ivar quotes: Коммерческие предложения.
+    :ivar processor: Обработчик заявок.
+    :ivar files: Хранилище документов.
+    :ivar max_attempts: Предел числа попыток.
+    """
 
     def __init__(
         self,
@@ -20,7 +26,13 @@ class QuoteService:
         files: Files,
         max_attempts: int = 3,
     ) -> None:
-        """Принимает хранилище, обработчик объявления и файловое хранилище."""
+        """Принимает хранилище, обработчик объявления и файловое хранилище.
+
+        :param quotes: Коммерческие предложения.
+        :param processor: Обработчик заявок.
+        :param files: Хранилище документов.
+        :param max_attempts: Предел числа попыток.
+        """
         self.quotes, self.processor, self.files = quotes, processor, files
         self.max_attempts = max_attempts
 
@@ -31,19 +43,39 @@ class QuoteService:
         *,
         manual_price_rub: Decimal | None = None,
     ) -> Quote:
-        """Создаёт заявку без запуска обработки."""
+        """Создаёт заявку без запуска обработки.
+
+        :param url: Адрес ресурса.
+        :param platform: Площадка объявления.
+        :param manual_price_rub: Цена менеджера в рублях или None для расчёта.
+        :returns: Заявка на подготовку КП.
+        """
         return await self.quotes.create(url, platform, manual_price_rub=manual_price_rub)
 
     async def process(self, quote_id: UUID, attempt: int) -> None:
-        """Выполняет одну попытку и фиксирует её результат."""
+        """Выполняет одну попытку и фиксирует её результат.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        :raises QuoteError: Не удалось сформировать PDF.
+        """
         quote = await self.quotes.begin(quote_id, attempt)
         if quote is None:
             return
         log.info("Начата обработка заявки")
 
-        async def report_stage(stage: QuoteStage) -> None:
-            """Сохраняет текущий этап обработки заявки."""
-            await self.quotes.set_stage(quote_id, attempt, stage)
+        async def report_stage(
+            stage: QuoteStage,
+            vehicle: VehicleInfo | None = None,
+            photo_seconds: int | None = None,
+        ) -> None:
+            """Сохраняет текущий этап обработки заявки.
+
+            :param stage: Этап обработки заявки.
+            :param vehicle: Обозначение автомобиля.
+            :param photo_seconds: Длительность подготовки снимков в секундах.
+            """
+            await self.quotes.set_stage(quote_id, attempt, stage, vehicle, photo_seconds)
 
         try:
             prepared = await self.processor.prepare(

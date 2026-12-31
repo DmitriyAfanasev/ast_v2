@@ -13,7 +13,11 @@ from app.infra.container import ApplicationProvider
 
 
 async def create(email: str, password: str) -> None:
-    """Создаёт пользователя через адаптер текущей сессии БД."""
+    """Создаёт пользователя через адаптер текущей сессии БД.
+
+    :param email: Адрес электронной почты.
+    :param password: Пароль для проверки учётных данных.
+    """
     container = make_async_container(ApplicationProvider())
     try:
         async with container() as scope:

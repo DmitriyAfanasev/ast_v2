@@ -10,7 +10,13 @@ from app.providers.base import (
 
 
 def retry_delay(source: str, error: Exception, attempt: int) -> int | None:
-    """Возвращает паузу в секундах после попытки с номером от нуля или запрещает повтор."""
+    """Возвращает паузу в секундах после попытки с номером от нуля или запрещает повтор.
+
+    :param source: Источник данных.
+    :param error: Сведения о сбое.
+    :param attempt: Номер попытки обработки.
+    :returns: Задержка до повтора в секундах, если есть, иначе None.
+    """
     if isinstance(error, (ProviderAccessRestricted, ProviderRequestRejected)):
         return None
     if isinstance(error, ProviderUnavailable) and error.status_code in {401, 403, 429, 439}:

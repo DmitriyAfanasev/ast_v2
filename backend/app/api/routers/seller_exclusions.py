@@ -24,7 +24,12 @@ router = APIRouter(
 
 
 class SellerExclusionInput(BaseModel):
-    """Принимает название и по умолчанию сохраняет точное совпадение."""
+    """Принимает название и по умолчанию сохраняет точное совпадение.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar name: Имя для поиска или отображения.
+    :ivar match_type: Способ сопоставления имени продавца.
+    """
 
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=SELLER_NAME_LIMIT)
@@ -32,7 +37,13 @@ class SellerExclusionInput(BaseModel):
 
 
 class SellerExclusionResponse(BaseModel):
-    """Возвращает название продавца и способ его сравнения."""
+    """Возвращает название продавца и способ его сравнения.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar id: Уникальный идентификатор записи.
+    :ivar name: Имя для поиска или отображения.
+    :ivar match_type: Способ сопоставления имени продавца.
+    """
 
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -45,7 +56,12 @@ async def list_sellers(
     exclusions: FromDishka[SellerExclusions],
     response: Response,
 ) -> list[SellerExclusionResponse]:
-    """Возвращает актуальный список без кеширования."""
+    """Возвращает актуальный список без кеширования.\f
+
+    :param exclusions: Список исключений.
+    :param response: Ответ внешнего сервиса.
+    :returns: Исключения продавцов.
+    """
     response.headers["Cache-Control"] = "no-store"
     return [SellerExclusionResponse.model_validate(entry) for entry in await exclusions.list()]
 
@@ -57,7 +73,15 @@ async def _save_seller(
     *,
     create: bool,
 ) -> SellerExclusionResponse:
-    """Сохраняет запись и переводит ожидаемые отказы в HTTP-ответы."""
+    """Сохраняет запись и переводит ожидаемые отказы в HTTP-ответы.
+
+    :param exclusions: Хранилище исключений продавцов.
+    :param entry_id: Идентификатор элемента списка.
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param create: Создавать ли отсутствующую запись.
+    :returns: Сохранённое правило исключения.
+    :raises HTTPException: Данные недопустимы, запись отсутствует или правило уже существует.
+    """
     try:
         entry = SellerExclusion(entry_id, body.name, body.match_type)
         await exclusions.save(entry, create=create)
@@ -75,7 +99,12 @@ async def create_seller(
     body: SellerExclusionInput,
     exclusions: FromDishka[SellerExclusions],
 ) -> SellerExclusionResponse:
-    """Добавляет продавца в список исключений."""
+    """Добавляет продавца в список исключений.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param exclusions: Список исключений.
+    :returns: Сохранённое правило исключения.
+    """
     return await _save_seller(exclusions, uuid4(), body, create=True)
 
 
@@ -85,7 +114,13 @@ async def update_seller(
     body: SellerExclusionInput,
     exclusions: FromDishka[SellerExclusions],
 ) -> SellerExclusionResponse:
-    """Заменяет название и способ сравнения существующей записи."""
+    """Заменяет название и способ сравнения существующей записи.\f
+
+    :param entry_id: Идентификатор элемента списка.
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param exclusions: Список исключений.
+    :returns: Сохранённое правило исключения.
+    """
     return await _save_seller(exclusions, entry_id, body, create=False)
 
 
@@ -95,7 +130,12 @@ async def update_seller(
     dependencies=[Depends(same_origin)],
 )
 async def delete_seller(entry_id: UUID, exclusions: FromDishka[SellerExclusions]) -> None:
-    """Удаляет продавца из списка исключений."""
+    """Удаляет продавца из списка исключений.\f
+
+    :param entry_id: Идентификатор элемента списка.
+    :param exclusions: Список исключений.
+    :raises HTTPException: Правило исключения не найдено.
+    """
     try:
         await exclusions.delete(entry_id)
     except EntityNotFound as exc:

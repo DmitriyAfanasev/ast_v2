@@ -24,7 +24,14 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TelegramCallList:
-    """Доставляет по одной странице в текущую рабочую группу после полной проверки входящих."""
+    """Доставляет по одной странице в текущую рабочую группу после полной проверки входящих.
+
+    :ivar sessions: Фабрика сессий базы данных.
+    :ivar bot: Клиент Telegram Bot API.
+    :ivar policy: Правила повторных обращений.
+    :ivar chat: Адрес чата уведомлений.
+    :ivar hours: Рабочий календарь.
+    """
 
     sessions: async_sessionmaker[AsyncSession]
     bot: TelegramBot
@@ -33,7 +40,11 @@ class TelegramCallList:
     hours: WorkHours
 
     async def deliver(self, now: datetime) -> bool:
-        """Не повторяет отправку при потере подтверждения или остановке после резерва."""
+        """Не повторяет отправку при потере подтверждения или остановке после резерва.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: True, если доставка завершена.
+        """
         local = now.astimezone(SAMARA)
         if local.hour != 9 or not self.hours.is_workday(local.date()):
             return False
@@ -55,7 +66,11 @@ class TelegramCallList:
         return True
 
     async def _reserve(self, now: datetime) -> CallPage | None:
-        """Под блокировкой исключает ответы и остановки между опросом IMAP и отправкой."""
+        """Под блокировкой исключает ответы и остановки между опросом IMAP и отправкой.
+
+        :param now: Момент, относительно которого выполняется проверка.
+        :returns: Страница напоминаний о звонках, если есть, иначе None.
+        """
         if not self.policy.since:
             return None
         f, m, c = MailFeedback, MailMessage, MailCursor
@@ -122,7 +137,11 @@ class TelegramCallList:
             return page
 
     async def _finish(self, page: CallPage, state: str) -> None:
-        """Снимает резерв после подтверждения или однозначного отказа без отмены ответа."""
+        """Снимает резерв после подтверждения или однозначного отказа без отмены ответа.
+
+        :param page: Страница для обработки.
+        :param state: Текущее состояние операции.
+        """
         f = MailFeedback
         async with self.sessions.begin() as session:
             await session.execute(

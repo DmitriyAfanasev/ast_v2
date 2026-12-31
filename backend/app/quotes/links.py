@@ -4,15 +4,17 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from app.domain.errors import InvalidListing
+from app.domain.listing_urls import AVITO_HOSTS, auto_ru_url, avito_url, drom_url
 from app.domain.urls import validate_public_url
-from app.parsers.auto_ru import validate_listing_url as auto_url
-from app.parsers.avito import LISTING_HOSTS as AVITO_HOSTS
-from app.parsers.avito import validate_listing_url as avito_url
-from app.parsers.drom import validate_listing_url as drom_url
 
 
 def resolve_link(url: str) -> tuple[str, str]:
-    """Определяет площадку и нормализует URL конкретного объявления."""
+    """Определяет площадку и нормализует URL конкретного объявления.
+
+    :param url: Адрес ресурса.
+    :returns: Площадка и проверенная ссылка.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     try:
         host = urlsplit(validate_public_url(url)).hostname or ""
     except InvalidListing as exc:
@@ -21,7 +23,7 @@ def resolve_link(url: str) -> tuple[str, str]:
         ) from exc
     validate: Callable[[str], str]
     if host == "auto.ru":
-        platform, name, validate = "auto_ru", "Auto.ru", auto_url
+        platform, name, validate = "auto_ru", "Auto.ru", auto_ru_url
     elif host in AVITO_HOSTS:
         platform, name, validate = "avito", "Авито", avito_url
     elif host == "drom.ru" or host.endswith(".drom.ru"):

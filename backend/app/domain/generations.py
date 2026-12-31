@@ -21,13 +21,23 @@ _OPTIONAL = re.compile(r"\b(?:не|без|кроме|желательно|пре
 
 @lru_cache(maxsize=256)
 def _body_codes(entries: tuple[Generation, ...]) -> re.Pattern[str]:
-    """Ограничивает поиск кодов кузова известными обозначениями одной модели."""
+    """Ограничивает поиск кодов кузова известными обозначениями одной модели.
+
+    :param entries: Записи для обработки.
+    :returns: Шаблон распознавания.
+    """
     codes = [re.escape(code) for entry in entries for code in entry.codes]
     return re.compile(r"(?<!\w)(?:" + "|".join(codes) + r")(?!\w)" if codes else r"(?!)", re.I)
 
 
 def _codes(text: str, entries: tuple[Generation, ...], *, request: bool) -> set[str]:
-    """Собирает индексы кузова, исключая из свободного текста заявки цены и пожелания."""
+    """Собирает индексы кузова, исключая из свободного текста заявки цены и пожелания.
+
+    :param text: Обрабатываемый текст.
+    :param entries: Записи для обработки.
+    :param request: Обрабатываемый запрос.
+    :returns: Уникальные значения из источника.
+    """
     codes = set()
     for match in _body_codes(entries).finditer(text):
         before = text[max(0, match.start() - 40) : match.start()]
@@ -44,7 +54,13 @@ def _codes(text: str, entries: tuple[Generation, ...], *, request: bool) -> set[
 
 
 def _numbers(text: str, entries: tuple[Generation, ...], *, request: bool) -> set[int]:
-    """Сопоставляет явные номера поколений и индексы кузова внутри одной модели."""
+    """Сопоставляет явные номера поколений и индексы кузова внутри одной модели.
+
+    :param text: Обрабатываемый текст.
+    :param entries: Записи для обработки.
+    :param request: Обрабатываемый запрос.
+    :returns: Уникальные числовые значения.
+    """
     codes = _codes(text, entries, request=request)
     numbers = {entry.number for entry in entries if codes.intersection(entry.codes)}
     for match in _NUMBER.finditer(text):
@@ -57,7 +73,12 @@ def _numbers(text: str, entries: tuple[Generation, ...], *, request: bool) -> se
 
 
 def _requested_code(filters: CarSearchFilters, generation: Generation) -> str | None:
-    """Определяет конкретный кузов до отделения индекса от модели и модификации."""
+    """Определяет конкретный кузов до отделения индекса от модели и модификации.
+
+    :param filters: Условия поиска автомобиля.
+    :param generation: Поколение автомобиля.
+    :returns: Код из заявки, если есть, иначе None.
+    """
     entries = (generation,)
     codes = _codes(filters.search_request, entries, request=True)
     for value in (filters.model, filters.modification, filters.trim):
@@ -67,14 +88,23 @@ def _requested_code(filters: CarSearchFilters, generation: Generation) -> str | 
 
 
 def generation_search_label(filters: CarSearchFilters) -> str:
-    """Подставляет в текстовый поиск только явно выбранный кузов или номер поколения."""
+    """Подставляет в текстовый поиск только явно выбранный кузов или номер поколения.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Название поколения для поиска.
+    """
     if filters.generation:
         return filters.body_code or _ROMAN[filters.generation.number]
     return filters.generation_code or ""
 
 
 def _suffix_number(value: str, entries: tuple[Generation, ...]) -> int | None:
-    """Распознаёт отдельный индекс, римский номер или их согласованную комбинацию."""
+    """Распознаёт отдельный индекс, римский номер или их согласованную комбинацию.
+
+    :param value: Исходное значение для проверки.
+    :param entries: Записи для обработки.
+    :returns: Найденное числовое значение, если есть, иначе None.
+    """
     value = value.strip(" ,()").upper()
     rest = _body_codes(entries).sub("", value)
     rest = _NUMBER.sub("", rest)
@@ -85,7 +115,12 @@ def _suffix_number(value: str, entries: tuple[Generation, ...]) -> int | None:
 
 
 def split_generation(brand: str, model: str) -> tuple[str, Generation | None]:
-    """Отделяет от полного имени только известное для этой модели поколение."""
+    """Отделяет от полного имени только известное для этой модели поколение.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: Модель и найденное поколение, если оно указано.
+    """
     if brand == "Toyota" and re.fullmatch(
         r"(?:Land\s+Cruiser\s+)?Prado\s+(?:J?250)(?:\s+Series)?", model, re.I,
     ):
@@ -115,7 +150,11 @@ def split_generation(brand: str, model: str) -> tuple[str, Generation | None]:
 
 
 def resolve_generation(filters: CarSearchFilters) -> CarSearchFilters:
-    """Отделяет однозначное поколение от названия, сохраняя исходные параметры при сомнении."""
+    """Отделяет однозначное поколение от названия, сохраняя исходные параметры при сомнении.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     if filters.generation or filters.generation_code:
         return filters
     filters = normalize_mercedes_request(filters)
@@ -166,7 +205,13 @@ def matches_generation(
     *,
     allow_missing: bool = False,
 ) -> bool:
-    """Проверяет поколение по карточке, допуская неполную сводку до загрузки деталей."""
+    """Проверяет поколение по карточке, допуская неполную сводку до загрузки деталей.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: True, если поколение подходит.
+    """
     if not filters.generation or not filters.brand or not filters.model:
         return True
     entries = model_generations(filters.brand, filters.model)

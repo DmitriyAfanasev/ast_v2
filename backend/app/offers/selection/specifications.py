@@ -11,7 +11,11 @@ from app.domain.vehicle_request import engine_volume
 
 
 def _normalize_drive(value: str) -> str:
-    """Приводит название привода к общему значению."""
+    """Приводит название привода к общему значению.
+
+    :param value: Исходное значение для проверки.
+    :returns: Обозначение привода для сравнения.
+    """
     value = value.casefold().strip().replace("ё", "е")
     aliases = {
         "полный": "full",
@@ -29,7 +33,12 @@ def _normalize_drive(value: str) -> str:
 
 
 def specification_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
-    """Проверяет двигатель, коробку, привод, кузов и ограничения пробега."""
+    """Проверяет двигатель, коробку, привод, кузов и ограничения пробега.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :yields: Причины отклонения объявления.
+    """
     yield from _engine_rejections(listing, filters)
     yield from _body_rejections(listing, filters)
     if (
@@ -41,7 +50,12 @@ def specification_rejections(listing: CarListing, filters: CarSearchFilters) -> 
 
 
 def _engine_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
-    """Проверяет двигатель, топливо, коробку и мощность."""
+    """Проверяет двигатель, топливо, коробку и мощность.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :yields: Причины отклонения объявления.
+    """
     if bounds := filters.nominal_displacement_bounds:
         volume = engine_volume(listing)
         if volume is None or not bounds[0] <= volume <= bounds[1]:
@@ -76,7 +90,12 @@ def _engine_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterat
 
 
 def _body_rejections(listing: CarListing, filters: CarSearchFilters) -> Iterator[str]:
-    """Проверяет цвет, привод, тип кузова и расположение руля."""
+    """Проверяет цвет, привод, тип кузова и расположение руля.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :yields: Причины отклонения объявления.
+    """
     if (
         filters.color
         and not set(base_body_colors(listing.color)).intersection(base_body_colors(filters.color))

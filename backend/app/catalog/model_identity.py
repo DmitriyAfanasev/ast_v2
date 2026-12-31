@@ -4,17 +4,20 @@ import re
 from collections.abc import Iterator
 from functools import lru_cache
 
+from app.catalog.auto_ru_catalog import AUTO_RU_MODELS
+from app.catalog.drom_catalog import DROM_MODELS
 from app.domain.generations import resolve_generation, split_generation
 from app.domain.mercedes import s_class_listing_family
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import model_comparison_key
 from app.domain.vehicle_request import generation_labels
-from app.providers.auto_ru_catalog import AUTO_RU_MODELS
-from app.providers.drom_catalog import DROM_MODELS
 
 
 def _catalog_names() -> dict[str, dict[str, str]]:
-    """Индексирует имена внутри марки, оставляя выбор URL конкретной площадке."""
+    """Индексирует имена внутри марки, оставляя выбор URL конкретной площадке.
+
+    :returns: Названия моделей по маркам.
+    """
     names: dict[str, dict[str, str]] = {}
     for brand, model in AUTO_RU_MODELS | DROM_MODELS:
         names.setdefault(brand, {}).setdefault(model_comparison_key(brand, model), model)
@@ -25,7 +28,10 @@ _NAMES = _catalog_names()
 
 
 def separate_model_trim(filters: CarSearchFilters) -> None:
-    """Разделяет «модель / комплектация» в распознанной заявке, сохраняя явные поля."""
+    """Разделяет «модель / комплектация» в распознанной заявке, сохраняя явные поля.
+
+    :param filters: Условия поиска автомобиля.
+    """
     brand, combined = filters.brand, filters.model
     if not brand or not combined or combined.count("/") != 1:
         return
@@ -42,14 +48,20 @@ def separate_model_trim(filters: CarSearchFilters) -> None:
 
 
 def catalog_models() -> Iterator[tuple[str, str]]:
-    """Перечисляет пары марки и модели без повторов из-за разного написания."""
+    """Перечисляет пары марки и модели без повторов из-за разного написания.
+
+    :yields: Пары марки и модели.
+    """
     for brand, names in _NAMES.items():
         for model in names.values():
             yield brand, model
 
 
 def _catalog_slugs() -> dict[tuple[str, str, str], str]:
-    """Сопоставляет код из URL с моделью, если у страницы нет нескольких названий."""
+    """Сопоставляет код из URL с моделью, если у страницы нет нескольких названий.
+
+    :returns: Обозначения моделей в адресах каталога.
+    """
     slugs: dict[tuple[str, str, str], str] = {}
     for source, catalog in (("auto_ru", AUTO_RU_MODELS), ("drom", DROM_MODELS)):
         for (brand, name), path in catalog.items():
@@ -65,7 +77,10 @@ _SLUGS = _catalog_slugs()
 
 
 def _model_families() -> dict[tuple[str, str], set[str]]:
-    """Связывает полные имена с их префиксами по границам слов, включая Pro Max."""
+    """Связывает полные имена с их префиксами по границам слов, включая Pro Max.
+
+    :returns: Варианты названий по семействам.
+    """
     families: dict[tuple[str, str], set[str]] = {}
     for brand, names in _NAMES.items():
         for key, name in names.items():
@@ -87,12 +102,23 @@ _VARIANTS = {
 
 
 def is_catalog_variant(brand: str | None, model: str | None) -> bool:
-    """Проверяет, что запрос уже указывает конкретную версию семейства."""
+    """Проверяет, что запрос уже указывает конкретную версию семейства.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: True, если вариант найден в каталоге.
+    """
     return bool(brand and model and (brand, model_comparison_key(brand, model)) in _VARIANTS)
 
 
 def variant_key(brand: str, model: str, suffix: str) -> str | None:
-    """Возвращает ключ только для зарегистрированного продолжения модели данной марки."""
+    """Возвращает ключ только для зарегистрированного продолжения модели данной марки.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :param suffix: Окончание имени.
+    :returns: Ключ модификации, если есть, иначе None.
+    """
     base = model_comparison_key(brand, model)
     combined = model_comparison_key(brand, f"{model} {suffix}")
     return combined if combined in _FAMILIES.get((brand, base), ()) else None
@@ -100,7 +126,12 @@ def variant_key(brand: str, model: str, suffix: str) -> str | None:
 
 @lru_cache(maxsize=1024)
 def _variant_pattern(brand: str, base: str) -> re.Pattern[str]:
-    """Ставит длинные названия первыми, чтобы Pro не перекрывал Pro Max."""
+    """Ставит длинные названия первыми, чтобы Pro не перекрывал Pro Max.
+
+    :param brand: Марка автомобиля.
+    :param base: Исходное значение для расчёта.
+    :returns: Шаблон распознавания.
+    """
     versions = _FAMILIES[brand, base]
     expressions = []
     for key in sorted(versions, key=len, reverse=True):
@@ -116,7 +147,13 @@ def _variant_pattern(brand: str, base: str) -> re.Pattern[str]:
 
 
 def _explicit_variant(brand: str, base: str, text: str) -> str | None:
-    """Уточняет семейство только при однозначном упоминании версии в тексте."""
+    """Уточняет семейство только при однозначном упоминании версии в тексте.
+
+    :param brand: Марка автомобиля.
+    :param base: Исходное значение для расчёта.
+    :param text: Обрабатываемый текст.
+    :returns: Явно указанная модификация, если есть, иначе None.
+    """
     if not text or (brand, base) not in _FAMILIES:
         return None
     if brand == "Toyota" and base == "landcruiser":
@@ -158,12 +195,20 @@ def _explicit_variant(brand: str, base: str, text: str) -> str | None:
 
 
 def resolve_catalog_model(filters: CarSearchFilters) -> CarSearchFilters:
-    """Уточняет модель до поиска, сохраняя исходные фильтры и отдельные условия по мотору."""
+    """Уточняет модель до поиска, сохраняя исходные фильтры и отдельные условия по мотору.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     return _resolve_variant(resolve_generation(filters))
 
 
 def _resolve_variant(filters: CarSearchFilters) -> CarSearchFilters:
-    """Выбирает вариант семейства до привязки выпусков к окончательной модели."""
+    """Выбирает вариант семейства до привязки выпусков к окончательной модели.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     brand, model = filters.brand, filters.model
     if not brand or not model or brand in {"Lexus", "Ferrari"}:
         return filters
@@ -214,7 +259,13 @@ _LC_SERIES = re.compile(
 def matches_land_cruiser_300(
     listing: CarListing, wanted: str, *, allow_missing: bool = False
 ) -> bool | None:
-    """Проверяет серию LC300 по данным машины, допуская неполную сводку до чтения карточки."""
+    """Проверяет серию LC300 по данным машины, допуская неполную сводку до чтения карточки.
+
+    :param listing: Карточка объявления.
+    :param wanted: Требуемое значение.
+    :param allow_missing: Допускать ли отсутствие данных в краткой карточке.
+    :returns: Признак совпадения или None, если правило неприменимо.
+    """
     if listing.brand != "Toyota" or model_comparison_key("Toyota", wanted) != "landcruiser300":
         return None
     model = model_comparison_key("Toyota", listing.model)
@@ -245,7 +296,11 @@ def matches_land_cruiser_300(
 
 
 def avito_escalade_v(filters: CarSearchFilters) -> bool:
-    """Отличает мощную версию Авито от обычного Escalade пятого поколения."""
+    """Отличает мощную версию Авито от обычного Escalade пятого поколения.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: True, если распознана версия Escalade V.
+    """
     return (
         filters.brand == "Cadillac"
         and filters.model == "Escalade"
@@ -256,7 +311,11 @@ def avito_escalade_v(filters: CarSearchFilters) -> bool:
 
 
 def catalog_listing_model(listing: CarListing) -> str:
-    """Уточняет модель из URL семейства по заголовку самой карточки."""
+    """Уточняет модель из URL семейства по заголовку самой карточки.
+
+    :param listing: Карточка объявления.
+    :returns: Обозначение модели для каталога.
+    """
     brand = listing.brand
     name, _ = split_generation(brand, listing.model)
     if brand == "Mercedes-Benz":

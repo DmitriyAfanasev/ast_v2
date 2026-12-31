@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -8,13 +9,15 @@ from app.domain.errors import InvalidInput
 
 
 @pytest.mark.asyncio
-async def test_busy_quote_does_not_consume_a_slot_or_ack(monkeypatch):
+async def test_busy_quote_does_not_consume_a_slot_or_ack() -> None:
+    """Занятая заявка остаётся без ACK и освобождает слот для других доставок."""
     session = AsyncMock()
     session.scalar.return_value = False
     message = AsyncMock()
 
     @asynccontextmanager
-    async def scope():
+    async def scope() -> AsyncIterator[AsyncMock]:
+        """Предоставляет сессию с занятой блокировкой."""
         container = AsyncMock()
         container.get.return_value = session
         yield container
@@ -25,8 +28,7 @@ async def test_busy_quote_does_not_consume_a_slot_or_ack(monkeypatch):
         files=AsyncMock(),
         redis=AsyncMock(),
     )
-    monkeypatch.setattr(quote_worker.state, "worker", worker)
-    await quote_worker.handle_quote({"quote_id": str(uuid4()), "attempt": 1}, message)
+    await worker.handle({"quote_id": str(uuid4()), "attempt": 1}, message)
 
     session.scalar.assert_awaited_once()
     session.execute.assert_not_awaited()

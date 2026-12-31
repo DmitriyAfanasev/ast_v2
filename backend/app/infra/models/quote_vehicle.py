@@ -7,7 +7,14 @@ from app.infra.models.base import Base
 
 
 class QuoteVehicle(Base):
-    """Содержит марку, модель и год автомобиля из готового КП."""
+    """Содержит марку, модель и год автомобиля из объявления.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :ivar quote_id: Идентификатор заявки на КП.
+    :ivar make: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar year: Год выпуска автомобиля.
+    """
 
     __tablename__ = "quote_vehicles"
     quote_id: Mapped[UUID] = mapped_column(

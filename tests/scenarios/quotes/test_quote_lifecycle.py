@@ -8,7 +8,7 @@ from app.api.main import app
 from app.api.schemas.quotes import CreateQuote
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.files import LocalFiles
-from app.infra.listings import resolve_link
+from app.quotes.links import resolve_link
 from app.quotes.models import (
     PreparedQuote,
     QuoteBranding,

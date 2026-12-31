@@ -14,19 +14,31 @@ _RESTYLING_MARKER = re.compile(
 
 
 def _restyling_value(marker: re.Match[str]) -> Restyling:
-    """Возвращает номер рестайлинга или отмечает наличие без номера."""
+    """Возвращает номер рестайлинга или отмечает наличие без номера.
+
+    :param marker: Признак для распознавания.
+    :returns: Обозначение рестайлинга.
+    """
     number = marker["after"] or marker["before"]
     return int(number) if number else "any"
 
 
 def restyling_from_label(label: str) -> Restyling | None:
-    """Распознаёт рестайлинг в заголовке объявления или поле поколения."""
+    """Распознаёт рестайлинг в заголовке объявления или поле поколения.
+
+    :param label: Подпись для отображения.
+    :returns: Признак рестайлинга из названия, если есть, иначе None.
+    """
     marker = _RESTYLING_MARKER.search(label)
     return _restyling_value(marker) if marker else None
 
 
 def split_model_restyling(model: str) -> tuple[str, Restyling | None]:
-    """Отделяет обозначение рестайлинга в конце названия модели."""
+    """Отделяет обозначение рестайлинга в конце названия модели.
+
+    :param model: Модель автомобиля.
+    :returns: Модель и уточнение рестайлинга, если оно есть.
+    """
     label = model.strip().rstrip(".")
     for marker in _RESTYLING_MARKER.finditer(label):
         if marker.end() == len(label):
@@ -108,7 +120,12 @@ TABLES = {
 
 
 def matches_transmission(requested: str, actual: str | None) -> bool:
-    """Сопоставляет автоматическую группу и конкретные типы коробок передач."""
+    """Сопоставляет автоматическую группу и конкретные типы коробок передач.
+
+    :param requested: Требование из заявки.
+    :param actual: Фактически обнаруженное значение.
+    :returns: True, если коробка передач подходит.
+    """
     if actual is None:
         return False
     wanted = normalize_taxonomy("transmission", requested)
@@ -119,7 +136,11 @@ def matches_transmission(requested: str, actual: str | None) -> bool:
 
 
 def color_alternatives(value: str | None) -> list[str]:
-    """Нормализует перечисленные варианты цвета, сохраняя порядок без повторов."""
+    """Нормализует перечисленные варианты цвета, сохраняя порядок без повторов.
+
+    :param value: Исходное значение для проверки.
+    :returns: Альтернативные названия цвета.
+    """
     if not value:
         return []
     parts = re.split(r"\s*(?:,|;|/|\bили\b|\bлибо\b|\bor\b)\s*", value.casefold())
@@ -575,7 +596,12 @@ _FERRARI_FAMILIES = {
 
 
 def normalize_taxonomy(field: str, value: str | None) -> str | None:
-    """Приводит значение поля к каноническому виду или None."""
+    """Приводит значение поля к каноническому виду или None.
+
+    :param field: Имя проверяемого поля.
+    :param value: Исходное значение для проверки.
+    :returns: Нормализованное обозначение, если есть, иначе None.
+    """
     if value is None:
         return None
     token = " ".join(value.split()).casefold()
@@ -586,7 +612,11 @@ def normalize_taxonomy(field: str, value: str | None) -> str | None:
 
 
 def _brand_spacing(value: str) -> str:
-    """Убирает лишние пробелы вокруг дефиса в составном названии Mercedes-Benz."""
+    """Убирает лишние пробелы вокруг дефиса в составном названии Mercedes-Benz.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название с исправленными пробелами.
+    """
     return re.sub(
         r"^(mercedes|мерседес)\s*[-‑–]\s*(benz|бенц|бенз)\b",
         r"\1-\2",
@@ -596,7 +626,11 @@ def _brand_spacing(value: str) -> str:
 
 
 def normalize_brand(value: str | None) -> str | None:
-    """Нормализует марку автомобиля."""
+    """Нормализует марку автомобиля.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название марки, если есть, иначе None.
+    """
     if value is None:
         return None
     value = _brand_spacing(value)
@@ -604,7 +638,11 @@ def normalize_brand(value: str | None) -> str | None:
 
 
 def split_brand_model(value: str) -> tuple[str, str | None]:
-    """Разделяет слитную строку марки и модели."""
+    """Разделяет слитную строку марки и модели.
+
+    :param value: Исходное значение для проверки.
+    :returns: Марка и модель, если её удалось выделить.
+    """
     value = _brand_spacing(value)
     if brand := BRANDS.get(value.casefold()):
         return brand, None
@@ -615,7 +653,11 @@ def split_brand_model(value: str) -> tuple[str, str | None]:
 
 
 def normalize_model(value: str | None) -> str | None:
-    """Нормализует модель автомобиля."""
+    """Нормализует модель автомобиля.
+
+    :param value: Исходное значение для проверки.
+    :returns: Название модели, если есть, иначе None.
+    """
     if value is None:
         return None
     value = " ".join(value.split())
@@ -627,7 +669,12 @@ def normalize_model(value: str | None) -> str | None:
 
 
 def model_comparison_key(brand: str | None, model: str) -> str:
-    """Убирает различия в написании модели с учётом марки."""
+    """Убирает различия в написании модели с учётом марки.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: Ключ сопоставления модели.
+    """
     brand = normalize_brand(brand)
     key = re.sub(r"[\s_\-‑–]+", "", model.casefold())
     if brand == "BMW":
@@ -679,18 +726,31 @@ def model_comparison_key(brand: str | None, model: str) -> str:
 
 
 def lexus_model_family(model_key: str) -> str | None:
-    """Возвращает семейство индекса Lexus, например RX для RX 350h."""
+    """Возвращает семейство индекса Lexus, например RX для RX 350h.
+
+    :param model_key: Нормализованный ключ модели.
+    :returns: Семейство Lexus, если есть, иначе None.
+    """
     variant = _LEXUS_VARIANT.fullmatch(model_key)
     return variant[1] if variant else None
 
 
 def ferrari_model_family(model_key: str) -> str | None:
-    """Возвращает семейство Ferrari, объединяющее несколько версий в выдаче."""
+    """Возвращает семейство Ferrari, объединяющее несколько версий в выдаче.
+
+    :param model_key: Нормализованный ключ модели.
+    :returns: Семейство Ferrari, если есть, иначе None.
+    """
     return _FERRARI_FAMILIES.get(model_key)
 
 
 def lexus_search_variant(model: str, modification: str | None) -> str | None:
-    """Распознаёт индекс Lexus, переданный отдельно от семейства."""
+    """Распознаёт индекс Lexus, переданный отдельно от семейства.
+
+    :param model: Модель автомобиля.
+    :param modification: Модификация автомобиля.
+    :returns: Поисковый вариант Lexus, если есть, иначе None.
+    """
     if not modification:
         return None
     family = model_comparison_key("Lexus", model)
@@ -699,7 +759,14 @@ def lexus_search_variant(model: str, modification: str | None) -> str | None:
 
 
 def matches_model_name(brand: str | None, wanted: str, actual: str, title: str = "") -> bool:
-    """Сверяет названия модели и подтверждает указанный индекс по заголовку."""
+    """Сверяет названия модели и подтверждает указанный индекс по заголовку.
+
+    :param brand: Марка автомобиля.
+    :param wanted: Требуемое значение.
+    :param actual: Фактически обнаруженное значение.
+    :param title: Заголовок для отображения.
+    :returns: True, если название модели совпадает.
+    """
     brand = normalize_brand(brand)
     expected = model_comparison_key(brand, wanted)
     found = model_comparison_key(brand, actual)

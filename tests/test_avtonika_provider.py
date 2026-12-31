@@ -10,10 +10,12 @@ from app.domain.errors import InvalidListing
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType, seller_type
 from app.offers.cards.collection import CardCollection
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.selection.eligibility import listing_rejections
 from app.providers.avtonika import AvtonikaProvider
 from app.providers.base import ProviderUnavailable
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_selection import listing_rejections
+from app.providers.registry import detail_batch
+from app.services.listing_details import load_detail
 
 
 def ad(identifier: str, price: int, **updates: object) -> dict[str, object]:
@@ -315,7 +317,7 @@ async def test_closed_and_order_only_are_not_loading_errors() -> None:
     )
     filters = CarSearchFilters(search_in_stock=True)
     results = (provider, await provider.search(filters))
-    cards = CardCollection()
+    cards = CardCollection(load_detail, detail_batch)
     diagnostics = OfferDiagnostics()
     batch = await cards.fetch(
         provider.name, results, diagnostics, asyncio.Semaphore(2),

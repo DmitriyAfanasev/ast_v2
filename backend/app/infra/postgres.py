@@ -17,7 +17,10 @@ from app.quotes.quota import DAILY_QUOTE_LIMIT, QUOTE_QUOTA_TIMEZONE, QuoteQuota
 
 
 def _quota_local_date() -> ColumnElement[date]:
-    """Определяет календарный день квоты по времени начала SQL-запроса."""
+    """Определяет календарный день квоты по времени начала SQL-запроса.
+
+    :returns: Выражение локальной даты для квоты.
+    """
     return cast(
         func.timezone(QUOTE_QUOTA_TIMEZONE, func.statement_timestamp()),
         Date,
@@ -25,15 +28,26 @@ def _quota_local_date() -> ColumnElement[date]:
 
 
 class PostgresQuotes:
-    """Реализует хранение и переходы состояний заявок в PostgreSQL."""
+    """Реализует хранение и переходы состояний заявок в PostgreSQL.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
-        """Принимает сессию БД, транзакциями которой управляет сам."""
+        """Принимает сессию БД, транзакциями которой управляет сам.
+
+        :param session: Сессия базы данных для текущей операции.
+        """
         self.session = session
 
     @staticmethod
     def to_quote(record: QuoteRecord, vehicle: QuoteVehicle | None = None) -> Quote:
-        """Собирает доменную заявку из строки БД и необязательных данных автомобиля."""
+        """Собирает доменную заявку из строки БД и необязательных данных автомобиля.
+
+        :param record: Запись для обработки.
+        :param vehicle: Обозначение автомобиля.
+        :returns: Заявка на подготовку КП.
+        """
         contacts = QuoteContacts(
             manager_name=record.manager_name,
             manager_phone=record.manager_phone,
@@ -62,11 +76,16 @@ class PostgresQuotes:
             processing_started_at=record.processing_started_at,
             search_finished_at=record.search_finished_at,
             processing_finished_at=record.processing_finished_at,
+            photo_seconds=record.photo_seconds,
             contacts=contacts if contacts.has_values else None,
         )
 
     async def get_daily_usage(self, user_id: UUID) -> int:
-        """Читает дневной счётчик пользователя, возвращая ноль при отсутствии записи."""
+        """Читает дневной счётчик пользователя, возвращая ноль при отсутствии записи.
+
+        :param user_id: Идентификатор пользователя.
+        :returns: Число заявок за сутки.
+        """
         async with self.session.begin():
             used = await self.session.scalar(
                 select(QuoteDailyUsage.used).where(
@@ -77,7 +96,11 @@ class PostgresQuotes:
         return used or 0
 
     async def _consume_quota(self, user_id: UUID) -> None:
-        """Списывает один запрос в транзакции заявки или сообщает об исчерпанной квоте."""
+        """Списывает один запрос в транзакции заявки или сообщает об исчерпанной квоте.
+
+        :param user_id: Идентификатор пользователя.
+        :raises QuoteQuotaExceeded: Исчерпана квота на КП.
+        """
         used = await self.session.scalar(
             insert(QuoteDailyUsage)
             .values(user_id=user_id, local_date=_quota_local_date(), used=1)
@@ -104,7 +127,19 @@ class PostgresQuotes:
         enforce_daily_limit: bool = False,
         contacts: QuoteContacts | None = None,
     ) -> Quote:
-        """Создаёт заявку, владельца и outbox в одной транзакции со списанием квоты."""
+        """Создаёт заявку, владельца и outbox в одной транзакции со списанием квоты.
+
+        :param url: Адрес ресурса.
+        :param platform: Площадка объявления.
+        :param user_id: Идентификатор пользователя.
+        :param manual_price_rub: Цена менеджера в рублях или None для расчёта.
+        :param equipment: Опции оснащения автомобиля.
+        :param branding: Вариант оформления КП.
+        :param include_company_details: Добавлять ли страницу с реквизитами компании.
+        :param enforce_daily_limit: Применять ли суточное ограничение.
+        :param contacts: Контакты менеджера или None без персональных данных.
+        :returns: Заявка на подготовку КП.
+        """
         async with self.session.begin():
             if enforce_daily_limit and user_id is not None:
                 await self._consume_quota(user_id)
@@ -131,7 +166,12 @@ class PostgresQuotes:
             return self.to_quote(record)
 
     async def owned_by(self, quote_id: UUID, user_id: UUID) -> bool:
-        """Проверяет принадлежность заявки аккаунту."""
+        """Проверяет принадлежность заявки аккаунту.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param user_id: Идентификатор пользователя.
+        :returns: True, если владелец совпадает.
+        """
         async with self.session.begin():
             return bool(
                 await self.session.scalar(
@@ -147,7 +187,13 @@ class PostgresQuotes:
         limit: int,
         before: UUID | None = None,
     ) -> list[Quote]:
-        """Возвращает страницу заявок пользователя по курсору времени и UUID."""
+        """Возвращает страницу заявок пользователя по курсору времени и UUID.
+
+        :param user_id: Идентификатор пользователя.
+        :param limit: Максимальное число элементов.
+        :param before: Курсор предыдущей страницы или None для первой.
+        :returns: Заявки пользователя.
+        """
         query = (
             select(QuoteRecord, QuoteVehicle)
             .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
@@ -172,7 +218,12 @@ class PostgresQuotes:
             ]
 
     async def get_many_for_user(self, user_id: UUID, quote_ids: list[UUID]) -> list[Quote]:
-        """Возвращает только заявки пользователя из запрошенного набора."""
+        """Возвращает только заявки пользователя из запрошенного набора.
+
+        :param user_id: Идентификатор пользователя.
+        :param quote_ids: Идентификаторы заявок на КП.
+        :returns: Заявки пользователя.
+        """
         query = (
             select(QuoteRecord, QuoteVehicle)
             .join(QuoteOwner, QuoteOwner.quote_id == QuoteRecord.id)
@@ -186,7 +237,11 @@ class PostgresQuotes:
             ]
 
     async def get(self, quote_id: UUID) -> Quote | None:
-        """Читает заявку и сведения об автомобиле."""
+        """Читает заявку и сведения об автомобиле.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :returns: Заявка на КП, если есть, иначе None.
+        """
         async with self.session.begin():
             row = (
                 await self.session.execute(
@@ -198,7 +253,12 @@ class PostgresQuotes:
             return self.to_quote(*row) if row else None
 
     async def retry(self, quote_id: UUID, *, quota_user_id: UUID | None = None) -> Quote | None:
-        """Ставит упавшую заявку в очередь, списывая квоту при указанном пользователе."""
+        """Ставит упавшую заявку в очередь, списывая квоту при указанном пользователе.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param quota_user_id: Пользователь, для которого учитывается квота.
+        :returns: Заявка на КП, если есть, иначе None.
+        """
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -211,6 +271,7 @@ class PostgresQuotes:
                     processing_started_at=None,
                     search_finished_at=None,
                     processing_finished_at=None,
+                    photo_seconds=None,
                     updated_at=func.now(),
                 )
                 .returning(QuoteRecord)
@@ -223,7 +284,12 @@ class PostgresQuotes:
             return None
 
     async def begin(self, quote_id: UUID, attempt: int) -> Quote | None:
-        """Начинает совпадающую попытку и сбрасывает прежнее завершение поиска."""
+        """Начинает совпадающую попытку и сбрасывает прежнее завершение поиска.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        :returns: Заявка на КП, если есть, иначе None.
+        """
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -239,6 +305,7 @@ class PostgresQuotes:
                         QuoteRecord.processing_started_at, func.now()
                     ),
                     search_finished_at=None,
+                    photo_seconds=None,
                     updated_at=func.now(),
                 )
                 .returning(QuoteRecord)
@@ -250,8 +317,17 @@ class PostgresQuotes:
         quote_id: UUID,
         attempt: int,
         stage: QuoteStage,
+        vehicle: VehicleInfo | None = None,
+        photo_seconds: int | None = None,
     ) -> None:
-        """Сохраняет этап и время завершения поиска для текущей попытки."""
+        """Сохраняет этап и время завершения поиска для текущей попытки.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        :param stage: Этап обработки заявки.
+        :param vehicle: Обозначение автомобиля.
+        :param photo_seconds: Длительность подготовки снимков в секундах.
+        """
         async with self.session.begin():
             statement = (
                 update(QuoteRecord)
@@ -266,7 +342,11 @@ class PostgresQuotes:
                 statement = statement.values(
                     search_finished_at=func.coalesce(QuoteRecord.search_finished_at, func.now())
                 )
-            await self.session.execute(statement)
+            if photo_seconds is not None:
+                statement = statement.values(photo_seconds=photo_seconds)
+            changed = await self.session.scalar(statement.returning(QuoteRecord.id))
+            if changed and vehicle is not None:
+                await self._save_vehicle(quote_id, vehicle)
 
     async def complete(
         self,
@@ -275,7 +355,13 @@ class PostgresQuotes:
         key: str,
         vehicle: VehicleInfo | None = None,
     ) -> None:
-        """Фиксирует готовый PDF и заменяет сведения об автомобиле."""
+        """Фиксирует готовый PDF и заменяет сведения об автомобиле.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        :param key: Ключ записи.
+        :param vehicle: Обозначение автомобиля.
+        """
         async with self.session.begin():
             changed = await self.session.scalar(
                 update(QuoteRecord)
@@ -295,19 +381,27 @@ class PostgresQuotes:
                 .returning(QuoteRecord.id)
             )
             if changed and vehicle is not None:
-                statement = insert(QuoteVehicle).values(
-                    quote_id=quote_id, make=vehicle.make, model=vehicle.model, year=vehicle.year
-                )
-                await self.session.execute(
-                    statement.on_conflict_do_update(
-                        index_elements=[QuoteVehicle.quote_id],
-                        set_={
-                            "make": statement.excluded.make,
-                            "model": statement.excluded.model,
-                            "year": statement.excluded.year,
-                        },
-                    )
-                )
+                await self._save_vehicle(quote_id, vehicle)
+
+    async def _save_vehicle(self, quote_id: UUID, vehicle: VehicleInfo) -> None:
+        """Обновляет автомобиль в транзакции активной попытки.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param vehicle: Обозначение автомобиля.
+        """
+        statement = insert(QuoteVehicle).values(
+            quote_id=quote_id, make=vehicle.make, model=vehicle.model, year=vehicle.year
+        )
+        await self.session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[QuoteVehicle.quote_id],
+                set_={
+                    "make": statement.excluded.make,
+                    "model": statement.excluded.model,
+                    "year": statement.excluded.year,
+                },
+            )
+        )
 
     async def fail(
         self,
@@ -316,7 +410,13 @@ class PostgresQuotes:
         message: str,
         retry: bool,
     ) -> None:
-        """Завершает попытку ошибкой и при повторе создаёт задание outbox."""
+        """Завершает попытку ошибкой и при повторе создаёт задание outbox.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param attempt: Номер попытки обработки.
+        :param message: Сообщение для обработки.
+        :param retry: Разрешён ли повтор.
+        """
         async with self.session.begin():
             record = await self.session.scalar(
                 update(QuoteRecord)
@@ -334,6 +434,7 @@ class PostgresQuotes:
                     search_finished_at=(
                         None if retry else func.coalesce(QuoteRecord.search_finished_at, func.now())
                     ),
+                    photo_seconds=None if retry else QuoteRecord.photo_seconds,
                     processing_finished_at=None if retry else func.now(),
                     updated_at=func.now(),
                 )

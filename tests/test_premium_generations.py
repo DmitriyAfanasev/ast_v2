@@ -6,22 +6,23 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
+from app.catalog.auto_ru_catalog import AUTO_RU_MODELS
+from app.catalog.model_identity import resolve_catalog_model
 from app.core.config import Settings
 from app.domain.generation_catalog import model_generations
 from app.domain.mail_thread import EmailSearchRequest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.offers.cards.rules import rejection_reasons
+from app.offers.search.attempts import offer_search_attempts
+from app.offers.search.filters import marketplace_filters
+from app.offers.selection.ranking import score_listing
 from app.parsers.auto_ru import parse_auto_ru_html
 from app.providers.auto_ru import AutoRuProvider
-from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.avito_catalog import avito_search_text
 from app.providers.base import matches
 from app.providers.drom import DromProvider
-from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import auto_ru_generation_paths, catalog_search_path
 from app.services import offer_workflow as workflow
-from app.services.marketplace_search import marketplace_filters
-from app.services.offer_selection import offer_search_attempts, score_listing
 from pydantic import JsonValue
 
 
@@ -144,7 +145,7 @@ async def test_old_generation_from_email(monkeypatch: pytest.MonkeyPatch) -> Non
     engine = AsyncMock(return_value=None)
     monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", engine)
-    filters = await workflow._extract_filters("Подберите BMW X5 F15", Settings())
+    filters = await workflow.request_extractor(Settings()).filters("Подберите BMW X5 F15")
     assert filters.year_from is None and filters.generation is not None
     assert engine.await_args is not None
     assert engine.await_args.args[0].generation == filters.generation
@@ -182,9 +183,9 @@ async def test_rav4_xa60_from_forwarded_mail(monkeypatch: pytest.MonkeyPatch, ca
     if cache is not None:
         cache.get.return_value = client.complete.return_value.encode()
         client.complete.side_effect = AssertionError("Ожидался разбор из кэша")
-    (request,) = await workflow.mail_requests(message, settings, cache)
+    (request,) = await workflow.request_extractor(settings, cache).many(message)
     assert request is not None
-    filters = await workflow._extract_filters(request, settings)
+    filters = await workflow.request_extractor(settings).filters(request)
     attempts = list(offer_search_attempts(filters))
     assert all(item.city == "ЦФО" and item.body_code == "XA60" for item in attempts)
     search = marketplace_filters(attempts[0])
@@ -304,10 +305,7 @@ async def test_s_class_long_from_mail(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", AsyncMock(return_value=None))
-    filters = await workflow._extract_filters(
-        "Mercedes - Benz S -Класс Long 223 > дизель, полный привод, салон не черный > новый",
-        Settings(_env_file=None),
-    )
+    filters = await workflow.request_extractor(Settings(_env_file=None)).filters("Mercedes - Benz S -Класс Long 223 > дизель, полный привод, салон не черный > новый")
     title = "Mercedes-Benz S-Класс 450 d Long 4MATIC VII (W223) Рестайлинг, 2026"
     car = _listing(title).model_copy(
         update={

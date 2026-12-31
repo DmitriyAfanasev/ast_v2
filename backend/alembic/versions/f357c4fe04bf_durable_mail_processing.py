@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение состояния обработки почты."""
     op.add_column("mail_messages", sa.Column("processing_claim", sa.Uuid(), nullable=True))
     op.add_column("mail_messages", sa.Column("incoming_references", sa.Text(), nullable=True))
     op.add_column("mail_messages", sa.Column("incoming_automated", sa.Boolean(), nullable=True))
@@ -27,6 +28,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Отменяет добавление состояния обработки почты."""
     op.drop_index("mail_messages_pending_processing", table_name="mail_messages")
     op.execute(
         "UPDATE mail_messages SET status = 'failed_or_delivery_unknown', "

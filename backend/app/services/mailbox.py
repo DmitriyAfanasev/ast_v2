@@ -21,13 +21,25 @@ from app.core.config import Settings
 from app.domain.followups import FollowupThread
 from app.domain.mail_thread import EMAIL_ADDRESS as _EMAIL
 from app.domain.mail_thread import EmailSearchRequest
+from app.mail.messages import IncomingMail as IncomingMail
 
 _ADDRESS_HEADERS = ("From", "Reply-To", "To", "Cc", "Resent-From", "Resent-To", "Resent-Cc")
 
 
 @dataclass(frozen=True)
 class MailSettings:
-    """Содержит параметры подключения к почтовому ящику."""
+    """Содержит параметры подключения к почтовому ящику.
+
+    :ivar address: Адрес для проверки.
+    :ivar password: Пароль для проверки учётных данных.
+    :ivar imap_host: Сервер IMAP.
+    :ivar imap_port: Порт IMAP.
+    :ivar smtp_host: Сервер SMTP.
+    :ivar smtp_port: Порт SMTP.
+    :ivar folder: Папка почтового ящика.
+    :ivar sent_folder: Папка отправленных писем.
+    :ivar timeout: Предельное время ожидания в секундах.
+    """
 
     address: str
     password: str = field(repr=False)
@@ -40,27 +52,12 @@ class MailSettings:
     timeout: int = 30
 
 
-@dataclass(frozen=True)
-class IncomingMail:
-    """Содержит разобранное входящее письмо."""
-
-    uid: int
-    sender: str
-    subject: str
-    message_id: str
-    text: str
-    automated: bool = False
-    parse_error: bool = False
-    references: str = ""
-    received_at: datetime | None = None
-    participants: tuple[str, ...] = ()
-    delivery_failure: bool = False
-    unsafe_followup: bool = False
-    direct_recipients: tuple[str, ...] = ()
-
-
 def internal_date(parts: list) -> datetime | None:
-    """Берёт время получения сервером, а не управляемый отправителем заголовок Date."""
+    """Берёт время получения сервером, а не управляемый отправителем заголовок Date.
+
+    :param parts: Части сообщения.
+    :returns: Дата и время с часовым поясом, если есть, иначе None.
+    """
     for part in parts:
         metadata = part[0] if isinstance(part, tuple) and part else part
         if not isinstance(metadata, bytes):
@@ -89,7 +86,12 @@ class PartialDeliveryError(smtplib.SMTPException):
 
 
 def _address_sources(message: MIMEPart, primary: MIMEPart) -> Iterator[str]:
-    """Читает адресные поля, пересланные письма и дополнительные версии текста."""
+    """Читает адресные поля, пересланные письма и дополнительные версии текста.
+
+    :param message: Сообщение для обработки.
+    :param primary: Основной вариант.
+    :yields: Источники адресов.
+    """
     for name in _ADDRESS_HEADERS:
         for header in message.get_all(name, []):
             for _, address in getaddresses([str(header)]):
@@ -119,7 +121,11 @@ def _address_sources(message: MIMEPart, primary: MIMEPart) -> Iterator[str]:
 
 
 def _html_body(content: str) -> BeautifulSoup:
-    """Оставляет содержимое HTML-письма без скриптов, стилей и метаданных."""
+    """Оставляет содержимое HTML-письма без скриптов, стилей и метаданных.
+
+    :param content: Содержимое документа.
+    :returns: Разобранная HTML-часть письма.
+    """
     soup = BeautifulSoup(content, "html.parser")
     for element in soup(["script", "style", "head"]):
         element.decompose()
@@ -127,7 +133,11 @@ def _html_body(content: str) -> BeautifulSoup:
 
 
 def _mailto_links(soup: BeautifulSoup) -> Iterator[str]:
-    """Извлекает адреса ссылок без параметров темы и текста письма."""
+    """Извлекает адреса ссылок без параметров темы и текста письма.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :yields: Почтовые ссылки.
+    """
     for link in soup.find_all("a", href=True):
         href = str(link["href"]).strip()
         if href.lower().startswith("mailto:"):
@@ -135,7 +145,12 @@ def _mailto_links(soup: BeautifulSoup) -> Iterator[str]:
 
 
 def _reply_copies(original: IncomingMail, mailbox: str) -> list[str]:
-    """Собирает адреса из заголовков, темы и текста без дублей, отправителя и своего ящика."""
+    """Собирает адреса из заголовков, темы и текста без дублей, отправителя и своего ящика.
+
+    :param original: Входящее письмо с заголовками и текстом.
+    :param mailbox: Почтовый ящик для операции.
+    :returns: Копии ответа.
+    """
     seen = {mailbox.strip().casefold(), original.sender.strip().casefold()}
     copies = []
     for address in (
@@ -156,7 +171,11 @@ def _reply_copies(original: IncomingMail, mailbox: str) -> list[str]:
 
 
 def _failure_references(message: EmailMessage) -> list[str]:
-    """Извлекает Message-ID недоставленного письма из отчёта DSN и вложенных заголовков."""
+    """Извлекает Message-ID недоставленного письма из отчёта DSN и вложенных заголовков.
+
+    :param message: Сообщение для обработки.
+    :returns: Ссылки на недоставленные сообщения.
+    """
     identifiers = []
     for part in message.walk():
         if part is not message and part.get("Message-ID"):
@@ -173,7 +192,13 @@ def _failure_references(message: EmailMessage) -> list[str]:
 
 
 def parse_message(uid: int, data: bytes) -> IncomingMail:
-    """Разбирает письмо, текст запроса и служебные заголовки."""
+    """Разбирает письмо, текст запроса и служебные заголовки.
+
+    :param uid: Номер письма в текущем поколении ящика.
+    :param data: Входные данные операции.
+    :returns: Входящее письмо с заголовками и текстом.
+    :raises ValueError: Повреждены заголовки, отсутствуют отправитель, Message-ID или текст.
+    """
     message = BytesParser(_class=EmailMessage, policy=policy.default).parsebytes(data)
     addresses = getaddresses(message.get_all("From", []))
     if len(addresses) != 1 or not addresses[0][1] or not message.get("Message-ID"):
@@ -235,7 +260,13 @@ def parse_message(uid: int, data: bytes) -> IncomingMail:
 
 
 def _parse_fetch(parts: list, validity: int) -> dict[int, IncomingMail]:
-    """Связывает литералы IMAP с UID и датой, включая метаданные после тела."""
+    """Связывает литералы IMAP с UID и датой, включая метаданные после тела.
+
+    :param parts: Части сообщения.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :returns: Письма по номерам UID.
+    :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+    """
     messages = {}
     for index, part in enumerate(parts):
         if not isinstance(part, tuple):
@@ -259,7 +290,12 @@ def _parse_fetch(parts: list, validity: int) -> dict[int, IncomingMail]:
 
 
 def _fetch_groups(client: imaplib.IMAP4_SSL, uids: list[int]) -> Iterator[list[int]]:
-    """Ограничивает группу пятью письмами и 10 МБ, крупные письма читает отдельно."""
+    """Ограничивает группу пятью письмами и 10 МБ, крупные письма читает отдельно.
+
+    :param client: Открытое соединение IMAP.
+    :param uids: Номера писем в поколении ящика.
+    :yields: Группы UID для пакетного чтения.
+    """
     if len(uids) <= 1:
         if uids:
             yield uids
@@ -293,7 +329,14 @@ def _fetch_messages(
     uids: list[int],
     validity: int,
 ) -> dict[int, IncomingMail]:
-    """Запрашивает одну группу писем без отметки прочтения."""
+    """Запрашивает одну группу писем без отметки прочтения.
+
+    :param client: Открытое соединение IMAP.
+    :param uids: Номера писем в поколении ящика.
+    :param validity: Поколение ящика IMAP (UIDVALIDITY).
+    :returns: Письма по номерам UID.
+    :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+    """
     status, parts = client.uid("fetch", ",".join(map(str, uids)), "(UID INTERNALDATE BODY.PEEK[])")
     if status != "OK":
         raise ImapReadError("IMAP fetch failed")
@@ -301,17 +344,28 @@ def _fetch_messages(
 
 
 class Mailbox:
-    """Выполняет операции IMAP и SMTP для одного ящика."""
+    """Выполняет операции IMAP и SMTP для одного ящика.
+
+    :ivar settings: Настройки текущего процесса.
+    """
 
     def __init__(self, settings: MailSettings) -> None:
-        """Принимает параметры почтового сервера."""
+        """Принимает параметры почтового сервера.
+
+        :param settings: Настройки текущего процесса.
+        :raises ValueError: Отсутствует адрес ящика или пароль приложения.
+        """
         if not settings.address or not settings.password:
             raise ValueError("Mail address and application password are required")
         self.settings = settings
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Mailbox":
-        """Создаёт клиент ящика из настроек приложения."""
+        """Создаёт клиент ящика из настроек приложения.
+
+        :param settings: Настройки приложения.
+        :returns: Клиент с настройками почты.
+        """
         return cls(
             MailSettings(
                 address=settings.mail_address,
@@ -326,7 +380,11 @@ class Mailbox:
 
     @contextmanager
     def _inbox(self) -> Iterator[tuple[imaplib.IMAP4_SSL, int]]:
-        """Открывает входящие только для чтения и определяет поколение ящика."""
+        """Открывает входящие только для чтения и определяет поколение ящика.
+
+        :yields: Соединение IMAP и поколение ящика.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -341,12 +399,21 @@ class Mailbox:
             yield client, int(validity[0])
 
     def current_validity(self) -> int:
-        """Сверяет поколение ящика перед SMTP без загрузки писем и изменения курсора."""
+        """Сверяет поколение ящика перед SMTP без загрузки писем и изменения курсора.
+
+        :returns: Текущее поколение почтового ящика.
+        """
         with self._inbox() as (_, generation):
             return generation
 
     def read_existing(self, validity: int, uids: list[int]) -> list[IncomingMail]:
-        """Читает сохранившиеся письма по UID, запрещая подмену поколения ящика."""
+        """Читает сохранившиеся письма по UID, запрещая подмену поколения ящика.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param uids: Номера писем в поколении ящика.
+        :returns: Письма, найденные по UID.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         with self._inbox() as (client, generation):
             if generation != validity:
                 raise ImapReadError("IMAP UIDVALIDITY changed")
@@ -357,7 +424,14 @@ class Mailbox:
             return messages
 
     def read_after(self, last_uid: int, *, limit: int = 50) -> tuple[int, list[IncomingMail]]:
-        """Читает новые письма, не меняя ящик; вызывающий сохраняет UIDVALIDITY и прогресс."""
+        """Читает новые письма, не меняя ящик; вызывающий сохраняет UIDVALIDITY и прогресс.
+
+        :param last_uid: Последний обработанный UID.
+        :param limit: Максимальное число элементов.
+        :returns: Поколение ящика и новые письма.
+        :raises ValueError: Некорректный курсор или лимит писем.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         if last_uid < 0 or not 1 <= limit <= 500:
             raise ValueError("Invalid cursor or limit")
         with self._inbox() as (client, generation):
@@ -383,7 +457,11 @@ class Mailbox:
             return generation, messages
 
     def latest_uid(self) -> tuple[int, int]:
-        """Снимает срез ящика для первого запуска, пропускающего уже имеющиеся письма."""
+        """Снимает срез ящика для первого запуска, пропускающего уже имеющиеся письма.
+
+        :returns: Поколение ящика и последний UID.
+        :raises RuntimeError: Не удалось открыть папку или получить снимок ящика.
+        """
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -401,7 +479,13 @@ class Mailbox:
             )
 
     def mark_read(self, uid: int, expected_validity: int) -> None:
-        """Отмечает одно обработанное письмо прочитанным, защищаясь от переиспользования UID."""
+        """Отмечает одно обработанное письмо прочитанным, защищаясь от переиспользования UID.
+
+        :param uid: Номер письма в текущем поколении ящика.
+        :param expected_validity: Ожидаемое поколение почтового ящика.
+        :raises ValueError: Недопустимый UID письма.
+        :raises RuntimeError: Изменилось поколение ящика или IMAP не подтвердил установку флага.
+        """
         if uid < 1:
             raise ValueError("Invalid UID")
         s = self.settings
@@ -427,7 +511,13 @@ class Mailbox:
         text: str,
         pdf: bytes | list[bytes] | None = None,
     ) -> EmailMessage:
-        """Собирает ответ участникам переписки без цитаты, сохраняя цепочку писем."""
+        """Собирает ответ участникам переписки без цитаты, сохраняя цепочку писем.
+
+        :param original: Входящее письмо с заголовками и текстом.
+        :param text: Обрабатываемый текст.
+        :param pdf: Содержимое PDF в байтах.
+        :returns: Письмо с заголовками для отправки.
+        """
         s = self.settings
         message = EmailMessage()
         message["From"] = s.address
@@ -456,7 +546,12 @@ class Mailbox:
         return message
 
     def build_followup(self, thread: FollowupThread, text: str) -> EmailMessage:
-        """Отвечает единственному проверенному получателю без вложений и копий из переписки."""
+        """Отвечает единственному проверенному получателю без вложений и копий из переписки.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :param text: Обрабатываемый текст.
+        :returns: Письмо с заголовками для отправки.
+        """
         message = EmailMessage()
         message["From"] = self.settings.address
         message["To"] = thread.recipient
@@ -469,7 +564,12 @@ class Mailbox:
         return message
 
     def send_prepared(self, message: EmailMessage) -> None:
-        """Отправляет уже собранное письмо и различает отказ до передачи."""
+        """Отправляет уже собранное письмо и различает отказ до передачи.
+
+        :param message: Сообщение для обработки.
+        :raises RetryableSendError: Отправку требуется повторить.
+        :raises PartialDeliveryError: Доставлена лишь часть сообщений.
+        """
         s = self.settings
         try:
             client = smtplib.SMTP_SSL(
@@ -502,7 +602,13 @@ class Mailbox:
 
     @staticmethod
     def _sent_candidates(client: imaplib.IMAP4_SSL, criteria: str) -> list[bytes]:
-        """Получает UID кандидатов или всей папки при отказе поиска по заголовкам."""
+        """Получает UID кандидатов или всей папки при отказе поиска по заголовкам.
+
+        :param client: Открытое соединение IMAP.
+        :param criteria: Критерии поиска.
+        :returns: Содержимое файлов в порядке обработки.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         try:
             status, result = client.uid("search", None, criteria)  # type: ignore[arg-type]
         except imaplib.IMAP4.abort:
@@ -524,7 +630,13 @@ class Mailbox:
         message_id: str,
         original_id: str | None = None,
     ) -> bool:
-        """Сверяет точные заголовки, при неполном ответе запрещает повтор SMTP и APPEND."""
+        """Сверяет точные заголовки, при неполном ответе запрещает повтор SMTP и APPEND.
+
+        :param client: Открытое соединение IMAP.
+        :param message_id: Идентификатор сообщения.
+        :param original_id: Идентификатор исходного сообщения.
+        :returns: True, если найдено отправленное письмо.
+        """
         criteria = f"HEADER Message-ID {_quoted_id(message_id)}"
         if original_id is not None:
             criteria = f"OR {criteria} HEADER In-Reply-To {_quoted_id(original_id)}"
@@ -540,7 +652,13 @@ class Mailbox:
 
     @classmethod
     def _sent_headers(cls, client: imaplib.IMAP4_SSL, criteria: str) -> Iterator[Message]:
-        """Выдаёт заголовки только после проверки полноты всей пачки IMAP."""
+        """Выдаёт заголовки только после проверки полноты всей пачки IMAP.
+
+        :param client: Открытое соединение IMAP.
+        :param criteria: Критерии поиска.
+        :yields: Заголовки отправленных писем.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         uids = cls._sent_candidates(client, criteria)
         for offset in range(0, len(uids), 100):
             batch = uids[offset : offset + 100]
@@ -579,7 +697,11 @@ class Mailbox:
             yield from headers
 
     def verified_sent_thread(self, thread: FollowupThread) -> bool:
-        """Требует точный адрес и цепочку исходящих без дублей и ручных продолжений."""
+        """Требует точный адрес и цепочку исходящих без дублей и ручных продолжений.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :returns: True, если подтверждена цепочка отправки.
+        """
         expected = dict(zip(thread.chain[1:], thread.chain[:-1], strict=True))
         criteria = [f"HEADER References {_quoted_id(thread.request_id)}"]
         criteria.extend(f"HEADER In-Reply-To {_quoted_id(mid)}" for mid in thread.chain)
@@ -612,7 +734,13 @@ class Mailbox:
         return not expected
 
     def verified_request(self, thread: FollowupThread, cursor: int) -> bool:
-        """Сверяет оригинал и останавливает отправку, если в INBOX есть ответ или новые UID."""
+        """Сверяет оригинал и останавливает отправку, если в INBOX есть ответ или новые UID.
+
+        :param thread: Цепочка писем для повторного обращения.
+        :param cursor: Позиция продолжения выборки.
+        :returns: True, если заявка подтверждена.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         with self._inbox() as (client, generation):
             if generation != thread.validity:
                 raise ImapReadError("Изменилось поколение почтового ящика")
@@ -666,7 +794,12 @@ class Mailbox:
 
     @contextmanager
     def _sent_folder(self) -> Iterator[tuple[imaplib.IMAP4_SSL, str]]:
-        """Открывает системную или заданную в настройках папку отправленных писем."""
+        """Открывает системную или заданную в настройках папку отправленных писем.
+
+        :yields: Соединение IMAP и папка отправленных.
+        :raises ValueError: Имя папки отправленных не закодировано для IMAP.
+        :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+        """
         s = self.settings
         with imaplib.IMAP4_SSL(
             s.imap_host, s.imap_port, timeout=s.timeout, ssl_context=ssl.create_default_context()
@@ -696,12 +829,21 @@ class Mailbox:
             yield client, folder
 
     def has_sent_reply(self, message_id: str, original_id: str) -> bool:
-        """Ищет отправленное письмо или другой прямой ответ на ту же заявку без записи."""
+        """Ищет отправленное письмо или другой прямой ответ на ту же заявку без записи.
+
+        :param message_id: Идентификатор сообщения.
+        :param original_id: Идентификатор исходного сообщения.
+        :returns: True, если ответ найден в отправленных.
+        """
         with self._sent_folder() as (client, _):
             return self._find_sent(client, message_id, original_id)
 
     def archive_sent(self, message: EmailMessage) -> None:
-        """Сохраняет уже отправленное письмо в папке Sent сервера ровно один раз."""
+        """Сохраняет уже отправленное письмо в папке Sent сервера ровно один раз.
+
+        :param message: Сообщение для обработки.
+        :raises RuntimeError: Сервер не сохранил копию в отправленных.
+        """
         with self._sent_folder() as (client, folder):
             if self._find_sent(client, str(message["Message-ID"])):
                 return
@@ -716,7 +858,12 @@ class Mailbox:
 
 
 def _quoted_id(value: str) -> str:
-    """Экранирует идентификатор для IMAP SEARCH, исключая пустые и управляющие строки."""
+    """Экранирует идентификатор для IMAP SEARCH, исключая пустые и управляющие строки.
+
+    :param value: Исходное значение для проверки.
+    :returns: Идентификатор в кавычках.
+    :raises ImapReadError: Сервер IMAP не подтвердил операцию.
+    """
     if not value.strip() or not value.isascii() or not value.isprintable():
         raise ImapReadError("Invalid message identifier for Sent search")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'

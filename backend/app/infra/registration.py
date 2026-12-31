@@ -18,10 +18,16 @@ from app.infra.session_tokens import issue_session
 
 
 class PostgresRegistration:
-    """Записывает только хеш ссылки и расход квоты подтверждения."""
+    """Записывает только хеш ссылки и расход квоты подтверждения.
+
+    :ivar session: Сессия базы данных для текущей операции.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
-        """Принимает сессию БД текущего запроса."""
+        """Принимает сессию БД текущего запроса.
+
+        :param session: Сессия базы данных для текущей операции.
+        """
         self.session = session
 
     async def issue_link(
@@ -32,7 +38,15 @@ class PostgresRegistration:
         create: bool,
         daily_limit: int,
     ) -> AccountIdentity | None:
-        """Резервирует попытку, меняет ссылку и при регистрации создаёт аккаунт."""
+        """Резервирует попытку, меняет ссылку и при регистрации создаёт аккаунт.
+
+        :param email: Адрес электронной почты.
+        :param token_hash: Хеш токена подтверждения.
+        :param create: Создавать ли отсутствующую запись.
+        :param daily_limit: Суточное ограничение числа операций.
+        :returns: Данные учётной записи, если есть, иначе None.
+        :raises AccountAlreadyExists: Учётная запись уже существует.
+        """
         async with self.session.begin():
             await lock_mail_quota(self.session)
             user = await self.session.scalar(
@@ -72,7 +86,13 @@ class PostgresRegistration:
         password: str,
         old_session: str | None,
     ) -> str | None:
-        """Однократно подтверждает адрес, сохраняет пароль и выдаёт сессию в одной транзакции."""
+        """Однократно подтверждает адрес, сохраняет пароль и выдаёт сессию в одной транзакции.
+
+        :param token_hash: Хеш токена подтверждения.
+        :param password: Пароль для проверки учётных данных.
+        :param old_session: Прежняя сессия пользователя.
+        :returns: Токен сессии, если есть, иначе None.
+        """
         async with self.session.begin():
             user = await self.session.scalar(
                 select(User)

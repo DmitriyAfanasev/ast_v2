@@ -13,14 +13,15 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.infra.models import MailCursor, MailMessage
 from app.mail.history import history
 from app.mail.store import MailStore
+from app.offers.contracts import PreparedOffer
+from app.offers.progress import OfferStage, ProviderProgress, ProviderSearchStatus
 from app.providers.base import (
     ProviderAccessRestricted,
     ProviderRequestRejected,
     ProviderUnavailable,
 )
 from app.services.mailbox import IncomingMail
-from app.services.offer_progress import OfferStage, ProviderProgress, ProviderSearchStatus
-from app.services.offer_workflow import PreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 

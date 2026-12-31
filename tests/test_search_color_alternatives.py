@@ -5,9 +5,9 @@ import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.taxonomy import color_alternatives
 from app.llm.vehicle_request import extract_request
+from app.offers.selection.ranking import score_listing
 from app.providers.auto_ru import AutoRuProvider
 from app.providers.drom import DromProvider
-from app.services.offer_selection import score_listing
 
 
 def test_required_colors_match_independently():

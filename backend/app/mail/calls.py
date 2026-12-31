@@ -17,7 +17,14 @@ def call_text(
     sent: datetime,
     hours: WorkHours,
 ) -> str:
-    """Показывает срок звонка без публикации текста переписки."""
+    """Показывает срок звонка без публикации текста переписки.
+
+    :param task: Задача звонка по заявке.
+    :param vehicle: Обозначение автомобиля.
+    :param sent: Время отправки письма.
+    :param hours: Рабочий календарь.
+    :returns: Текст уведомления о звонке.
+    """
     return (
         "📞 <b>Необходимо позвонить</b>\n"
         f"{escape(vehicle[:180])}\n"
@@ -36,7 +43,18 @@ async def deliver_call(
     *,
     reminders_enabled: bool,
 ) -> bool:
-    """Под блокировкой заявки публикует одну задачу или обновляет кнопки предыдущей."""
+    """Под блокировкой заявки публикует одну задачу или обновляет кнопки предыдущей.
+
+    :param session: Сессия базы данных для текущей операции.
+    :param bot: Клиент Telegram Bot API.
+    :param mailbox: Почтовый ящик для операции.
+    :param chat: Адрес чата уведомлений.
+    :param hours: Рабочий календарь.
+    :param now: Момент, относительно которого выполняется проверка.
+    :param reminders_enabled: Включены ли напоминания.
+    :returns: True, если уведомление обработано.
+    :raises TelegramUnavailable: Сервис Telegram недоступен.
+    """
     f = MailFeedback
     states = ("call_ready",) if reminders_enabled else ("call_pending", "call_ready")
     row = (

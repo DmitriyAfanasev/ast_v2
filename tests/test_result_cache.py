@@ -47,14 +47,14 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     ))
     monkeypatch.setattr(workflow, "extract_request", extract)
     settings = Settings(_env_file=None)
-    first = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    first = await workflow.request_extractor(settings, FileCache(tmp_path)).single("private-mail-body")
     wrong_engine = CarListing(
         brand="BMW", model="7 серии", title="BMW 7 серии 740d xDrive", engine_volume_cm3=3500,
         source="auto_ru", external_id="123456", price=1000000, currency="RUB", country="RU",
     )
     first.year_from = 2026
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 3599)
-    second = await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    second = await workflow.request_extractor(settings, FileCache(tmp_path)).single("private-mail-body")
     assert second.modification == "740d xDrive"
     assert second.year_from is None
     assert second.nominal_displacement_bounds == (2950, 3049)
@@ -63,10 +63,10 @@ async def test_retry_uses_parameters_without_saving_mail_body(
     assert second.search_request == "private-mail-body"
     extract.assert_awaited_once()
     assert all(b"private-mail-body" not in path.read_bytes() for path in tmp_path.iterdir())
-    await workflow._request_parameters("changed-body", settings, FileCache(tmp_path))
+    await workflow.request_extractor(settings, FileCache(tmp_path)).single("changed-body")
     assert extract.await_count == 2
     monkeypatch.setattr("app.infra.file_cache.time", lambda: 3600)
-    await workflow._request_parameters("private-mail-body", settings, FileCache(tmp_path))
+    await workflow.request_extractor(settings, FileCache(tmp_path)).single("private-mail-body")
     assert extract.await_count == 3
 
 
@@ -85,7 +85,7 @@ async def test_weekly_cache_is_ignored_after_upgrade(
     extract = AsyncMock(return_value=CarSearchFilters(brand="BMW", model="X5"))
     monkeypatch.setattr(workflow, "extract_request", extract)
 
-    result = await workflow._request_parameters("request", settings, cache)
+    result = await workflow.request_extractor(settings, cache).single("request")
     assert result.model == "X5"
 
 
@@ -98,9 +98,9 @@ async def test_extraction_failure_is_not_cached(
     monkeypatch.setattr(workflow, "extract_request", extract)
     settings = Settings(_env_file=None)
     with pytest.raises(TimeoutError):
-        await workflow._request_parameters("request", settings, FileCache(tmp_path))
+        await workflow.request_extractor(settings, FileCache(tmp_path)).single("request")
     assert list(tmp_path.iterdir()) == []
-    result = await workflow._request_parameters("request", settings, FileCache(tmp_path))
+    result = await workflow.request_extractor(settings, FileCache(tmp_path)).single("request")
     assert result.model == "X5"
     assert extract.await_count == 2
 

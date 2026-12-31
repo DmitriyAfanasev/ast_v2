@@ -1,4 +1,14 @@
-import type { QuoteContacts } from './QuoteContactFields';
+export type QuoteContacts = {
+  manager_name: string | null;
+  manager_phone: string | null;
+  manager_email: string | null;
+};
+
+export const emptyQuoteContacts: QuoteContacts = {
+  manager_name: null,
+  manager_phone: null,
+  manager_email: null,
+};
 
 export function formatManagerPhone(value: string): string {
   if (!/^[+\d\s().-]*$/.test(value)) return value;

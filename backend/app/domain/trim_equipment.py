@@ -36,7 +36,11 @@ _CAMRY_BODY = re.compile(
 
 
 def seller_claims_maximum(listing: CarListing) -> bool:
-    """Распознаёт прямое утверждение о машине, исключая отрицания и привоз под заказ."""
+    """Распознаёт прямое утверждение о машине, исключая отрицания и привоз под заказ.
+
+    :param listing: Карточка объявления.
+    :returns: True, если продавец заявляет максимальную комплектацию.
+    """
     description = listing.description_original
     for text in (description, trim_name(listing)):
         for part in re.split(r"[.!?;\n]", text):
@@ -53,7 +57,11 @@ def seller_claims_maximum(listing: CarListing) -> bool:
 
 
 def has_factory_name(listing: CarListing) -> bool:
-    """Отличает название конкретной комплектации от рекламной формулировки."""
+    """Отличает название конкретной комплектации от рекламной формулировки.
+
+    :param listing: Карточка объявления.
+    :returns: True, если есть заводское название.
+    """
     name = trim_name(listing)
     if camry_generation(listing) and _CAMRY_BODY.fullmatch(name):
         return False
@@ -62,7 +70,11 @@ def has_factory_name(listing: CarListing) -> bool:
 
 @dataclass(frozen=True)
 class TrimEquipment:
-    """Хранит название и штатные опции одной верхней версии из каталога."""
+    """Хранит название и штатные опции одной верхней версии из каталога.
+
+    :ivar name: Название комплектации.
+    :ivar features: Опции для печати в КП.
+    """
 
     name: str
     features: tuple[str, ...]
@@ -87,7 +99,12 @@ _CAMRY_HG = TrimEquipment(
 
 
 def camry_reference(listing: CarListing, scope: TrimScope | None) -> TrimEquipment | None:
-    """Разрешает сравнение с китайской HG без вывода о рынке конкретной машины."""
+    """Разрешает сравнение с китайской HG без вывода о рынке конкретной машины.
+
+    :param listing: Карточка объявления.
+    :param scope: Область действия операции.
+    :returns: Состав комплектации, если есть, иначе None.
+    """
     if scope:
         return _CAMRY_HG if known_trim_table(scope) else None
     if (
@@ -110,7 +127,12 @@ _ALIASES = {
 
 
 def matching_options(listing: CarListing, reference: TrimEquipment) -> list[str]:
-    """Сверяет названные продавцом опции с одной комплектацией, без подсчёта отсутствующих."""
+    """Сверяет названные продавцом опции с одной комплектацией, без подсчёта отсутствующих.
+
+    :param listing: Карточка объявления.
+    :param reference: Эталон для сравнения.
+    :returns: Совпадающие опции.
+    """
     text = "\n".join([listing.description_original, *listing.equipment])
     fragments = [
         re.sub(r"[\W_]+", " ", part.casefold()).strip()

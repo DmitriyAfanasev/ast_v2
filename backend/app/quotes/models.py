@@ -10,7 +10,13 @@ from app.domain.quote_contacts import QuoteContacts
 
 
 class Status(StrEnum):
-    """Описывает состояние заявки."""
+    """Описывает состояние заявки.
+
+    :cvar QUEUED: Ожидание в очереди.
+    :cvar PROCESSING: Заявка обрабатывается.
+    :cvar READY: КП готово.
+    :cvar FAILED: Операция завершилась ошибкой.
+    """
 
     QUEUED = "queued"
     PROCESSING = "processing"
@@ -19,14 +25,25 @@ class Status(StrEnum):
 
 
 class QuoteBranding(StrEnum):
-    """Определяет оформление предложения."""
+    """Определяет оформление предложения.
+
+    :cvar AST: Оформление AST.
+    :cvar ANONYMOUS: Обезличенное оформление.
+    """
 
     AST = "ast"
     ANONYMOUS = "anonymous"
 
 
 class QuoteStage(StrEnum):
-    """Описывает этап обработки заявки."""
+    """Описывает этап обработки заявки.
+
+    :cvar LOADING_LISTING: Загрузка карточки.
+    :cvar ANALYZING_LISTING: Анализ карточки.
+    :cvar PREPARING_PHOTOS: Подготовка снимков.
+    :cvar CREATING_PDF: Формирование документа.
+    :cvar SAVING_PDF: Сохранение файла КП.
+    """
 
     LOADING_LISTING = "loading_listing"
     ANALYZING_LISTING = "analyzing_listing"
@@ -37,7 +54,31 @@ class QuoteStage(StrEnum):
 
 @dataclass(frozen=True)
 class Quote:
-    """Содержит независимое от транспорта состояние заявки."""
+    """Содержит независимое от транспорта состояние заявки.
+
+    :ivar id: Уникальный идентификатор записи.
+    :ivar url: Ссылка на выбранное объявление.
+    :ivar platform: Площадка объявления.
+    :ivar status: Состояние обработки.
+    :ivar attempt: Номер попытки обработки.
+    :ivar created_at: Момент создания записи.
+    :ivar updated_at: Момент последнего изменения.
+    :ivar error: Причина сбоя или None при отсутствии ошибки.
+    :ivar result_key: Ключ PDF или None до сохранения документа.
+    :ivar vehicle_make: Марка автомобиля.
+    :ivar vehicle_model: Модель автомобиля.
+    :ivar vehicle_year: Год выпуска автомобиля.
+    :ivar manual_price_rub: Цена менеджера в рублях или None для расчёта.
+    :ivar equipment: Опции оснащения автомобиля.
+    :ivar branding: Вариант оформления КП.
+    :ivar processing_stage: Текущий этап обработки.
+    :ivar processing_started_at: Момент начала обработки.
+    :ivar search_finished_at: Момент окончания поиска.
+    :ivar processing_finished_at: Момент завершения обработки.
+    :ivar photo_seconds: Длительность подготовки снимков в секундах.
+    :ivar contacts: Контакты менеджера или None без персональных данных.
+    :ivar include_company_details: Добавлять ли страницу с реквизитами компании.
+    """
 
     id: UUID
     url: str
@@ -58,13 +99,19 @@ class Quote:
     processing_started_at: datetime | None = None
     search_finished_at: datetime | None = None
     processing_finished_at: datetime | None = None
+    photo_seconds: int | None = None
     contacts: QuoteContacts | None = None
     include_company_details: bool = False
 
 
 @dataclass(frozen=True)
 class VehicleInfo:
-    """Содержит марку, модель и год выбранного автомобиля."""
+    """Содержит марку, модель и год выбранного автомобиля.
+
+    :ivar make: Марка автомобиля.
+    :ivar model: Модель автомобиля.
+    :ivar year: Год выпуска автомобиля.
+    """
 
     make: str
     model: str
@@ -73,17 +120,28 @@ class VehicleInfo:
 
 @dataclass(frozen=True)
 class PreparedQuote:
-    """Содержит PDF предложения и сведения об автомобиле."""
+    """Содержит PDF предложения и сведения об автомобиле.
+
+    :ivar content: Содержимое документа.
+    :ivar vehicle: Сведения об автомобиле или None, если их нет.
+    """
 
     content: bytes
     vehicle: VehicleInfo | None = None
 
 
 class QuoteError(Exception):
-    """Безопасное для пользователя описание ожидаемой ошибки обработки."""
+    """Безопасное для пользователя описание ожидаемой ошибки обработки.
+
+    :ivar temporary: Допустим ли повтор после временного сбоя.
+    """
 
     def __init__(self, message: str, *, temporary: bool = False) -> None:
-        """Сохраняет безопасное сообщение и признак временной ошибки."""
+        """Сохраняет безопасное сообщение и признак временной ошибки.
+
+        :param message: Безопасное для пользователя описание ошибки.
+        :param temporary: Допустим ли повтор после временного сбоя.
+        """
         super().__init__(message)
         self.temporary = temporary
 

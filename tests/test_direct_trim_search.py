@@ -9,11 +9,11 @@ import pytest
 from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.trim import TrimScope
 from app.domain.trim_equipment import TrimEquipment, matching_options, seller_claims_maximum
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.trim_review import TrimReview
 from app.providers.base import ProviderUnavailable
 from app.providers.codex_search import CodexSearchProvider
 from app.providers.trim_catalog import DromTrimCatalog
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.trim_review import TrimReview
 
 
 def _listing(identifier: int, description: str = "") -> CarListing:

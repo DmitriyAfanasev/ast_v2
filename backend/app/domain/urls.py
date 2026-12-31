@@ -16,6 +16,11 @@ def validate_public_url(value: str, allowed_hosts: set[str] | None = None) -> st
     Отклоняет учётные данные в URL, нестандартные порты, локальные имена и
     непубличные IP. Проверка относится только к синтаксису и не заменяет
     закрепление адреса при сетевом запросе.
+
+    :param value: Исходное значение для проверки.
+    :param allowed_hosts: Разрешённые имена узлов.
+    :returns: Проверенный публичный адрес.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
     """
     if not isinstance(value, str) or len(value) > 4096:
         raise InvalidListing("invalid URL")

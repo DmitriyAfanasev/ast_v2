@@ -7,9 +7,10 @@ from app.core.config import Settings
 from app.domain.markup import Markup
 from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.contracts import PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.offers.ports import OfferAdapters
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_workflow import PreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from support.offers import NO_MARKUP
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")
@@ -153,7 +154,7 @@ async def test_model_year_in_description_after_first_batch(
     provider.search.return_value = cars
     provider.get_listing.side_effect = details.__getitem__
     monkeypatch.setattr(
-        "app.services.offer_workflow._extract_filters",
+        "app.offers.scenarios.extract_requests.ExtractVehicleRequests.filters",
         AsyncMock(return_value=filters),
     )
     adapters.analyze = AsyncMock(side_effect=lambda car, client: (car, VatStatus.UNKNOWN))

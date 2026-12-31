@@ -3,7 +3,8 @@
 import json
 
 import pytest
-from app.llm.equipment import clean_equipment, normalize_equipment
+from app.domain.equipment import clean_equipment
+from app.llm.equipment import normalize_equipment
 
 
 class EquipmentClient:

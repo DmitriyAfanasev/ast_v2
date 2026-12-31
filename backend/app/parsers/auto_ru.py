@@ -4,12 +4,15 @@ import re
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any, cast
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from pydantic import JsonValue
 
+from app.domain.city import parse_city
 from app.domain.errors import InvalidListing
+from app.domain.listing_urls import auto_ru_path as listing_path
+from app.domain.listing_urls import auto_ru_url as validate_listing_url
 from app.domain.publication import publication_date_iso
 from app.domain.schemas import CarListing
 from app.domain.seller_exclusions import SELLER_NAME_FIELD
@@ -21,44 +24,18 @@ from app.parsers.base import (
     mask_contacts,
     walk_json_objects,
 )
-from app.parsers.location import parse_city
 from app.parsers.normalization import normalize_listing
 from app.parsers.seller import organization_from_offer, record_seller_type, visible_seller_name
-
-SALE_PATH = re.compile(
-    r"/cars/used/sale/([a-z0-9_-]+)/([a-z0-9_-]+)/([0-9]{8,16}-[a-zA-Z0-9]{6,32})/"
-)
-NEW_PATH = re.compile(
-    r"/cars/new/group/([a-z0-9_-]+)/([a-z0-9_-]+)/[0-9]+/[0-9]+/"
-    r"([0-9]{8,16}-[a-zA-Z0-9]{6,32})/"
-)
-
-
-def listing_path(path: str) -> re.Match[str] | None:
-    """Возвращает разобранный путь объявления Auto.ru."""
-    return SALE_PATH.fullmatch(path) or NEW_PATH.fullmatch(path)
-
-
-def validate_listing_url(url: str) -> str:
-    """Проверяет HTTPS-ссылку на объявление и удаляет трекеры."""
-    validate_public_url(url, {"auto.ru"})
-    parts = urlsplit(url)
-    if (
-        parts.netloc != "auto.ru"
-        or any(
-            not (key.startswith("utm_") or key in {"from", "ysclid", "yclid", "itemFrom"})
-            for key, _ in parse_qsl(parts.query, keep_blank_values=True)
-        )
-        or not listing_path(parts.path)
-    ):
-        raise InvalidListing("Нужна прямая HTTPS-ссылка на объявление Auto.ru без параметров")
-    return urlunsplit(("https", "auto.ru", parts.path, "", ""))
 
 
 def sanitize_vehicle_data(value: JsonValue) -> JsonValue:
     # Retain source vehicle values, omit seller identity/contact and free text
     # (which can contain phone numbers). No full-page/session state is retained.
-    """Удаляет контакты и служебные поля из структурированных данных."""
+    """Удаляет контакты и служебные поля из структурированных данных.
+
+    :param value: Исходное значение для проверки.
+    :returns: Данные в формате JSON.
+    """
     if isinstance(value, dict):
         return {
             k: sanitize_vehicle_data(v)
@@ -81,7 +58,11 @@ def sanitize_vehicle_data(value: JsonValue) -> JsonValue:
 
 
 def extract_photo_urls(value: JsonValue) -> list[str]:
-    """Извлекает уникальные ссылки на фотографии в исходном порядке."""
+    """Извлекает уникальные ссылки на фотографии в исходном порядке.
+
+    :param value: Исходное значение для проверки.
+    :returns: Ссылки на снимки.
+    """
     result: dict[str | tuple[str, str], tuple[int, str]] = {}
     for item in value if isinstance(value, list) else [value]:
         url = item.get("contentUrl") if isinstance(item, dict) else item
@@ -103,7 +84,12 @@ def extract_photo_urls(value: JsonValue) -> list[str]:
 
 
 def parse_jsonld_listings(html: str) -> list[CarListing]:
-    """Разбирает JSON-LD и возвращает найденные карточки."""
+    """Разбирает JSON-LD и возвращает найденные карточки.
+
+    :param html: Исходная разметка страницы.
+    :returns: Карточки объявлений в порядке выдачи.
+    :raises InvalidListing: В HTML Auto.ru не найдена поддерживаемая JSON-LD разметка объявлений.
+    """
     parser = JsonLdParser()
     parser.feed(html)
     listings: dict[str, CarListing] = {}
@@ -177,7 +163,16 @@ def parse_jsonld_listings(html: str) -> list[CarListing]:
 
 
 class VehicleFactsParser(HTMLParser):
-    """Читает только явные DOM-контейнеры автомобиля, не весь текст страницы и state."""
+    """Читает только явные DOM-контейнеры автомобиля, не весь текст страницы и state.
+
+    :ivar stack: Стек открытых элементов.
+    :ivar cards: Карточки результатов поиска.
+    :ivar rows: Строки выборки.
+    :ivar attributes: Характеристики объявления.
+    :ivar description: Описание объявления.
+    :ivar equipment: Опции оснащения автомобиля.
+    :ivar heading: Заголовок раздела.
+    """
 
     def __init__(self) -> None:
         """Начинает разбор с пустым состоянием."""
@@ -191,7 +186,11 @@ class VehicleFactsParser(HTMLParser):
         self.heading: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Обновляет состояние при открытии тега."""
+        """Обновляет состояние при открытии тега.
+
+        :param tag: Элемент HTML.
+        :param attrs: Атрибуты карточки.
+        """
         attributes = dict(attrs)
         classes = (attributes.get("class") or "").split()
         prefixes = (
@@ -234,12 +233,19 @@ class VehicleFactsParser(HTMLParser):
                     break
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Обрабатывает самозакрывающийся тег."""
+        """Обрабатывает самозакрывающийся тег.
+
+        :param tag: Элемент HTML.
+        :param attrs: Атрибуты карточки.
+        """
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
 
     def handle_data(self, text: str) -> None:
-        """Добавляет видимый текст к текущему полю."""
+        """Добавляет видимый текст к текущему полю.
+
+        :param text: Обрабатываемый текст.
+        """
         if any(frame["blocked"] for frame in self.stack):
             return
         for frame in self.stack:
@@ -247,7 +253,10 @@ class VehicleFactsParser(HTMLParser):
                 frame["text"].append(text)
 
     def handle_endtag(self, tag: str) -> None:
-        """Завершает текущее поле при закрытии тега."""
+        """Завершает текущее поле при закрытии тега.
+
+        :param tag: Элемент HTML.
+        """
         index = next(
             (i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i]["tag"] == tag), None
         )
@@ -285,7 +294,11 @@ class VehicleFactsParser(HTMLParser):
 
 
 def _visible_price(container: Any) -> int | None:
-    """Извлекает видимую цену из карточки."""
+    """Извлекает видимую цену из карточки.
+
+    :param container: Контейнер зависимостей процесса.
+    :returns: Цена, видимая на странице, если есть, иначе None.
+    """
     if container is None:
         return None
     # Conditional "от" prices require discounts; use the explicit undiscounted price.
@@ -302,7 +315,11 @@ def _visible_price(container: Any) -> int | None:
 
 
 def _catalog_specs(soup: Any) -> dict[str, str]:
-    """Собирает характеристики каталога со страницы."""
+    """Собирает характеристики каталога со страницы.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Значения полей по именам.
+    """
     result = {}
     for row in soup.select('[class*="ModificationInfo__option-"]'):
         name = row.select_one('[class*="ModificationInfo__optionName-"]')
@@ -316,7 +333,11 @@ def _catalog_specs(soup: Any) -> dict[str, str]:
 
 
 def _seller_equipment(soup: Any) -> list[str]:
-    """Берёт только явно выделенный продавцом список оснащения, не рекламный текст."""
+    """Берёт только явно выделенный продавцом список оснащения, не рекламный текст.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Оснащение продавца.
+    """
     text = _seller_description(soup)
     if not text:
         return []
@@ -343,7 +364,11 @@ def _seller_equipment(soup: Any) -> list[str]:
 
 
 def _seller_description(soup: Any) -> str:
-    """Читает полное видимое описание продавца по известным вариантам разметки Auto.ru."""
+    """Читает полное видимое описание продавца по известным вариантам разметки Auto.ru.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :returns: Описание от продавца.
+    """
     description = (
         soup.select_one('[class*="CardDescriptionHTML-"]')
         or soup.select_one('[class*="CardDescription-"]')
@@ -356,7 +381,11 @@ def _seller_description(soup: Any) -> str:
 
 
 def _read_detail_seller(page: BeautifulSoup, listing: CarListing) -> None:
-    """Дополняет основную карточку именем и метками продавца в обоих форматах Авто.ру."""
+    """Дополняет основную карточку именем и метками продавца в обоих форматах Авто.ру.
+
+    :param page: Страница для обработки.
+    :param listing: Карточка объявления.
+    """
     owner = page.select_one(".CardSellerNamePlace2__owner-info") or page
     name = owner.select_one(
         '.CardSellerNamePlace2__name, [class*="CardSellerNamePlace2__name-"], '
@@ -379,7 +408,11 @@ def _read_detail_seller(page: BeautifulSoup, listing: CarListing) -> None:
 
 
 def _detail_photos(card: BeautifulSoup) -> list[str]:
-    """Выбирает до тридцати фотографий из галереи основной карточки."""
+    """Выбирает до тридцати фотографий из галереи основной карточки.
+
+    :param card: Карточка объявления.
+    :returns: Ссылки на снимки карточки.
+    """
     photo_urls: list[JsonValue] = []
     for image in card.select(".ImageGalleryDesktop__image-container img"):
         candidates = [
@@ -396,7 +429,12 @@ def _detail_photos(card: BeautifulSoup) -> list[str]:
 
 
 def _visible_attributes(car: CarListing, card: Any, detail: bool) -> None:
-    """Дополняет автомобиль данными подробной страницы или строки выдачи."""
+    """Дополняет автомобиль данными подробной страницы или строки выдачи.
+
+    :param car: Карточка автомобиля.
+    :param card: Карточка объявления.
+    :param detail: Нужны ли подробные данные карточки.
+    """
     if detail:
         _read_detail_seller(card, car)
         facts_parser = VehicleFactsParser()
@@ -435,7 +473,13 @@ def _visible_attributes(car: CarListing, card: Any, detail: bool) -> None:
 
 
 def _visible_listings(soup: BeautifulSoup, page_url: str | None) -> list[CarListing]:
-    """Разбирает видимые карточки выдачи."""
+    """Разбирает видимые карточки выдачи.
+
+    :param soup: Дерево разобранной HTML-страницы.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :returns: Карточки объявлений в порядке выдачи.
+    :raises InvalidListing: В HTML Auto.ru не найдены поддерживаемые карточки объявлений.
+    """
     cards: list[Any] = list(soup.select('[class*="ListingItemUniversal-"]'))
     # A detail page has no listing wrapper; its address establishes the identity.
     if page_url:
@@ -516,7 +560,12 @@ class AutoRuListingSold(InvalidListing):
 
 
 def _check_sale_status(page: BeautifulSoup, page_url: str | None) -> None:
-    """Проверяет только заголовок статуса самой карточки, исключая текст продавца."""
+    """Проверяет только заголовок статуса самой карточки, исключая текст продавца.
+
+    :param page: Страница для обработки.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :raises AutoRuListingSold: Автомобиль уже продан.
+    """
     if not page_url or not listing_path(urlsplit(page_url).path):
         return
     title = page.select_one('[class*="CardSold__title"]')
@@ -529,7 +578,12 @@ def _check_sale_status(page: BeautifulSoup, page_url: str | None) -> None:
 
 
 def _primary_listing(listings: list[CarListing], page_url: str | None) -> CarListing | None:
-    """Определяет, к какому объявлению относятся данные детальной страницы."""
+    """Определяет, к какому объявлению относятся данные детальной страницы.
+
+    :param listings: Карточки объявлений для обработки.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :returns: Карточка объявления, если есть, иначе None.
+    """
     primary = next(
         (item for item in listings if page_url and item.source_url == page_url),
         None,
@@ -547,7 +601,11 @@ def _primary_listing(listings: list[CarListing], page_url: str | None) -> CarLis
 
 
 def _listing_cities(locations: BeautifulSoup) -> dict[str, str | None]:
-    """Сопоставляет города из выдачи с нормализованными адресами объявлений."""
+    """Сопоставляет города из выдачи с нормализованными адресами объявлений.
+
+    :param locations: Допустимые места поиска.
+    :returns: Города по объявлениям, если известны.
+    """
     cities = {}
     for location_card in locations.select(
         '.ListingItem, [class^="ListingItem-"], [class*=" ListingItem-"]'
@@ -566,7 +624,12 @@ def _visible_prices(
     locations: BeautifulSoup,
     primary: CarListing | None,
 ) -> dict[str, int | None]:
-    """Сохраняет видимые цены, включая явно неподтверждённые значения."""
+    """Сохраняет видимые цены, включая явно неподтверждённые значения.
+
+    :param locations: Допустимые места поиска.
+    :param primary: Карточка объявления или None, если она недоступна.
+    :returns: Видимые цены по объявлениям, если указаны.
+    """
     visible_prices: dict[str, int | None] = {}
     for listing_card in locations.select('[class*="ListingItemUniversal-"]'):
         link = listing_card.select_one("a.ListingItemTitle__link[href]")
@@ -589,7 +652,13 @@ def _apply_vehicle_facts(
     locations: BeautifulSoup,
     is_primary: bool,
 ) -> None:
-    """Заполняет характеристики из своей строки или основной страницы без рекомендаций."""
+    """Заполняет характеристики из своей строки или основной страницы без рекомендаций.
+
+    :param listing: Карточка объявления.
+    :param facts: Подтверждённые сведения.
+    :param locations: Допустимые места поиска.
+    :param is_primary: Признак основного варианта.
+    """
     card = facts.cards.get(listing.source_url or "")
     attributes: dict[str, str] = {}
     text = None
@@ -632,7 +701,12 @@ def _apply_vehicle_facts(
 
 
 def parse_auto_ru_html(html: str, *, page_url: str | None = None) -> list[CarListing]:
-    """Разбирает JSON-LD и HTML, отклоняя карточки с явной отметкой о продаже."""
+    """Разбирает JSON-LD и HTML, отклоняя карточки с явной отметкой о продаже.
+
+    :param html: Исходная разметка страницы.
+    :param page_url: Адрес страницы для разрешения ссылок.
+    :returns: Карточки объявлений в порядке выдачи.
+    """
     locations = BeautifulSoup(html, "html.parser")
     for hidden in locations.select('script, style, [hidden], [aria-hidden="true"]'):
         hidden.decompose()

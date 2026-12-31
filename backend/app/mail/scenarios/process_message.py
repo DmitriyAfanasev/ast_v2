@@ -4,32 +4,37 @@ import asyncio
 import logging
 from enum import Enum, auto
 
-from sqlalchemy.exc import SQLAlchemyError
-
 from app.core.logging import log_context
+from app.domain.mail_thread import EmailSearchRequest
 from app.domain.seller_exclusions import SellerRules
-from app.llm.vehicle_request import EmailSearchRequest
+from app.mail.messages import ClaimedMail
 from app.mail.models import NO_OFFER_STATUS
 from app.mail.offers import VehicleResult
+from app.mail.processing_ports import ProcessingStore
 from app.mail.scenarios.classify import needs_offer
 from app.mail.scenarios.dependencies import MailProcessing
 from app.mail.scenarios.reply import finish_search, queue_offers
 from app.mail.scenarios.review import confirmed_results, prepare_choice, prepare_preview
 from app.mail.scenarios.search import search_vehicles
 from app.mail.search_parameters import extracted_parameters
-from app.mail.store import ClaimedMail, MailStore
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.progress import OfferStage
 from app.offers.search.contracts import OfferPreparationError
 from app.quotes.models import QuoteError
 from app.services.mailbox import Mailbox
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_progress import OfferStage
-from app.services.offer_workflow import mail_requests
+from app.services.offer_workflow import request_extractor
 
 log = logging.getLogger("app.mail.worker")
 
 
 class MessageMode(Enum):
-    """Определяет действие по сохранённому заданию."""
+    """Определяет действие по сохранённому заданию.
+
+    :cvar CONFIRMED: Подтверждённое решение.
+    :cvar PREVIEW: Предварительный просмотр.
+    :cvar SELECTED: Выбранный вариант.
+    :cvar SEARCH: Этап поиска.
+    """
 
     CONFIRMED = auto()
     PREVIEW = auto()
@@ -38,19 +43,29 @@ class MessageMode(Enum):
 
 
 def message_mode(claim: ClaimedMail) -> MessageMode:
-    """Отдаёт приоритет подтверждённому пакету, затем предпросмотру и ручному выбору."""
+    """Отдаёт приоритет подтверждённому пакету, затем предпросмотру и ручному выбору.
+
+    :param claim: Захваченное письмо с токеном обработки.
+    :returns: Режим обработки письма.
+    """
     if claim.batch:
         return MessageMode.CONFIRMED if claim.documents else MessageMode.PREVIEW
     return MessageMode.SELECTED if claim.selected_listing_url else MessageMode.SEARCH
 
 
 async def process_message(
-    store: MailStore,
+    store: ProcessingStore,
     mailbox: Mailbox,
     claim: ClaimedMail,
     processing: MailProcessing,
 ) -> None:
-    """Классифицирует письмо один раз и выполняет подбор по каждой позиции по порядку."""
+    """Классифицирует письмо один раз и выполняет подбор по каждой позиции по порядку.
+
+    :param store: Хранилище состояния почтового ящика.
+    :param mailbox: Почтовый ящик для операции.
+    :param claim: Захваченное письмо с токеном обработки.
+    :param processing: Зависимости обработки почтовой заявки.
+    """
     message = claim.message
     settings = processing.settings
     failure_reason = "Не удалось определить тип обращения."
@@ -88,14 +103,16 @@ async def process_message(
                     await queue_offers(store, mailbox, claim, [choice])
                     return
                 await store.set_progress(claim, OfferStage.EXTRACTING_REQUEST)
-                requests = await mail_requests(
+                requests = await request_extractor(
+                    settings,
+                    processing.result_cache,
+                    processing.adapters,
+                ).many(
                     EmailSearchRequest(
                         subject=message.subject,
                         body=message.text,
                         is_reply=bool(message.references.strip()),
                     ),
-                    settings,
-                    processing.result_cache,
                 )
                 await store.save_parameters(
                     claim,
@@ -110,9 +127,9 @@ async def process_message(
                 deadline,
             )
             failure_reason = "Не удалось подготовить ответ к отправке."
-            await finish_search(store, mailbox, claim, settings, results)
+            await finish_search(store, mailbox, claim, processing.notify_manual_search, results)
             return
-        except SQLAlchemyError:
+        except processing.storage_errors:
             # Восстановление после неопределённого коммита требует блокировки ящика.
             raise
         except (OfferPreparationError, QuoteError) as exc:

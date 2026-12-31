@@ -47,7 +47,11 @@ _LISTING_INDEX = re.compile(
 
 
 def normalize_mercedes_request(filters: CarSearchFilters) -> CarSearchFilters:
-    """Отделяет модификацию G-Класса и уточняет кузов и базу S-Класса."""
+    """Отделяет модификацию G-Класса и уточняет кузов и базу S-Класса.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     if filters.brand != "Mercedes-Benz" or not filters.model:
         return filters
     if not filters.modification and (
@@ -61,7 +65,11 @@ def normalize_mercedes_request(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def normalize_s_class_request(filters: CarSearchFilters) -> CarSearchFilters:
-    """Отделяет базу Long и индекс кузова S-Класса до поиска по каталогу."""
+    """Отделяет базу Long и индекс кузова S-Класса до поиска по каталогу.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     if filters.brand != "Mercedes-Benz" or not filters.model:
         return filters
     match = _S_MODEL.fullmatch(filters.model)
@@ -92,7 +100,11 @@ def normalize_s_class_request(filters: CarSearchFilters) -> CarSearchFilters:
 
 
 def s_class_listing_family(model: str) -> str:
-    """Отделяет Long от имени семейства, сохраняя исходные признаки в карточке."""
+    """Отделяет Long от имени семейства, сохраняя исходные признаки в карточке.
+
+    :param model: Модель автомобиля.
+    :returns: Семейство модели S-класса.
+    """
     match = _S_MODEL.fullmatch(model)
     if match and (match["long"] or match["after"] or match["code"]):
         return "S-Class"
@@ -100,7 +112,11 @@ def s_class_listing_family(model: str) -> str:
 
 
 def s_class_long_confirmed(listing: CarListing) -> bool:
-    """Ищет длинную базу в названии и характеристиках самой машины."""
+    """Ищет длинную базу в названии и характеристиках самой машины.
+
+    :param listing: Карточка объявления.
+    :returns: True, если подтверждена длинная база S-класса.
+    """
     labels = [listing.title, listing.model, listing.extra.get("equipment_display")]
     attributes = listing.extra.get("attributes")
     if isinstance(attributes, dict):
@@ -110,7 +126,12 @@ def s_class_long_confirmed(listing: CarListing) -> bool:
 
 
 def g_class_amg_model(model: str | None, modification: str | None) -> str | None:
-    """Возвращает AMG-семейство G-Class для явной AMG-модификации."""
+    """Возвращает AMG-семейство G-Class для явной AMG-модификации.
+
+    :param model: Модель автомобиля.
+    :param modification: Модификация автомобиля.
+    :returns: Модификация AMG, если есть, иначе None.
+    """
     if not model or not modification:
         return None
     if model_comparison_key("Mercedes-Benz", model) != "g":
@@ -122,21 +143,34 @@ def g_class_amg_model(model: str | None, modification: str | None) -> str | None
 
 
 def is_e_class(brand: str | None, model: str | None) -> bool:
-    """Распознаёт название семейства Mercedes-Benz на обеих площадках."""
+    """Распознаёт название семейства Mercedes-Benz на обеих площадках.
+
+    :param brand: Марка автомобиля.
+    :param model: Модель автомобиля.
+    :returns: True, если модель относится к E-классу.
+    """
     return (brand or "").casefold() == "mercedes-benz" and bool(
         re.fullmatch(rf"(?:[eе]|{_FAMILY})", model or "", re.IGNORECASE),
     )
 
 
 def e_class_search_indexes(filters: CarSearchFilters) -> tuple[str, ...]:
-    """Читает допустимые индексы из нормализованных параметров поиска."""
+    """Читает допустимые индексы из нормализованных параметров поиска.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Варианты для сопоставления.
+    """
     if not is_e_class(filters.brand, filters.model):
         return ()
     return _parse_indexes(filters.modification or "")
 
 
 def _parse_indexes(value: str) -> tuple[str, ...]:
-    """Распознаёт допустимые индексы без суффиксов двигателя и пакета оснащения."""
+    """Распознаёт допустимые индексы без суффиксов двигателя и пакета оснащения.
+
+    :param value: Исходное значение для проверки.
+    :returns: Варианты для сопоставления.
+    """
     indexes = []
     for part in re.split(r"\s*(?:\bили\b|\bor\b|/|,)\s*", value.strip(), flags=re.IGNORECASE):
         badge = re.fullmatch(rf"(?:[eе][\s-]*)?({_INDEX})", part, re.IGNORECASE)
@@ -147,7 +181,12 @@ def _parse_indexes(value: str) -> tuple[str, ...]:
 
 
 def normalize_e_class_request(filters: CarSearchFilters, text: str) -> CarSearchFilters:
-    """Разделяет семейство и индекс, сохраняя явные альтернативы из заявки."""
+    """Разделяет семейство и индекс, сохраняя явные альтернативы из заявки.
+
+    :param filters: Условия поиска автомобиля.
+    :param text: Обрабатываемый текст.
+    :returns: Условия подбора автомобиля.
+    """
     if (filters.brand or "").casefold() != "mercedes-benz":
         return filters
     model = filters.model or ""
@@ -178,7 +217,11 @@ def normalize_e_class_request(filters: CarSearchFilters, text: str) -> CarSearch
 
 
 def e_class_listing_index(listing: CarListing) -> str | None:
-    """Извлекает подтверждённый индекс из названия карточки и комплектации."""
+    """Извлекает подтверждённый индекс из названия карточки и комплектации.
+
+    :param listing: Карточка объявления.
+    :returns: Индекс E-класса, если есть, иначе None.
+    """
     if listing.brand.casefold() != "mercedes-benz" or not (
         is_e_class(listing.brand, listing.model) or _LISTING_INDEX.match(listing.model)
     ):

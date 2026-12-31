@@ -14,8 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Добавляет хранение ссылки выбранного объявления."""
     op.add_column("mail_messages", sa.Column("listing_url", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
+    """Отменяет добавление ссылки выбранного объявления."""
     op.drop_column("mail_messages", "listing_url")

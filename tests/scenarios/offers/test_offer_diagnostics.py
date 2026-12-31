@@ -6,8 +6,9 @@ import pytest
 from app.core.config import Settings
 from app.domain.markup import Markup
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.contracts import NoPreparedOffer
 from app.offers.ports import OfferAdapters
-from app.services.offer_workflow import NoPreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from app.services.photo_review import ReviewedPhotos
 from support.offers import NO_MARKUP
 

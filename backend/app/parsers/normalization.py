@@ -49,7 +49,12 @@ KW_TO_HP = Decimal("1.3596216173")
 
 
 def parse_decimal(value: Any) -> Decimal:
-    """Строго разбирает десятичное число; неоднозначные разделители требуют явного locale."""
+    """Строго разбирает десятичное число; неоднозначные разделители требуют явного locale.
+
+    :param value: Исходное значение для проверки.
+    :returns: Числовое значение для расчёта.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     if isinstance(value, bool):
         raise InvalidListing("boolean is not a monetary amount")
     try:
@@ -62,13 +67,23 @@ def parse_decimal(value: Any) -> Decimal:
 
 
 def normalize_currency(value: str) -> str:
-    """Приводит обозначение валюты к трёхбуквенному коду."""
+    """Приводит обозначение валюты к трёхбуквенному коду.
+
+    :param value: Исходное значение для проверки.
+    :returns: Код валюты.
+    """
     token = value.strip().casefold()
     return CURRENCIES.get(token, token.upper())
 
 
 def parse_number(value: Any, country: str = "", *, integer: bool = False) -> Decimal:
-    """Извлекает число из текста с учётом страны и целочисленности."""
+    """Извлекает число из текста с учётом страны и целочисленности.
+
+    :param value: Исходное значение для проверки.
+    :param country: Страна размещения объявления.
+    :param integer: Целая часть числа.
+    :returns: Числовое значение для расчёта.
+    """
     if not isinstance(value, str):
         return parse_decimal(value)
     token = re.sub(r"[\s\u00a0\u202f']", "", value)
@@ -90,7 +105,14 @@ def parse_price(
     *,
     country: str = "",
 ) -> tuple[Decimal, str]:
-    """Выделяет цену и валюту из текста или структуры."""
+    """Выделяет цену и валюту из текста или структуры.
+
+    :param value: Исходное значение для проверки.
+    :param currency: Валюта цены.
+    :param country: Страна размещения объявления.
+    :returns: Цена и валюта.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     explicit = normalize_currency(currency) if currency else None
     detected = None
     multiplier = Decimal(1)
@@ -116,7 +138,13 @@ def parse_price(
 
 
 def parse_mileage(value: Any, *, country: str = "") -> int:
-    """Преобразует пробег в километры."""
+    """Преобразует пробег в километры.
+
+    :param value: Исходное значение для проверки.
+    :param country: Страна размещения объявления.
+    :returns: Пробег в километрах.
+    :raises InvalidListing: Карточка не соответствует требованиям к объявлению.
+    """
     multiplier = Decimal(1)
     if isinstance(value, str):
         token = value.casefold().strip()
@@ -143,7 +171,13 @@ def normalize_listing(
     source: str,
     country: str | None = None,
 ) -> CarListing:
-    """Собирает и проверяет карточку объявления из нормализованных полей."""
+    """Собирает и проверяет карточку объявления из нормализованных полей.
+
+    :param payload: Данные операции до сериализации.
+    :param source: Источник данных.
+    :param country: Страна размещения объявления.
+    :returns: Карточка автомобиля с данными источника.
+    """
     raw, data = deepcopy(payload), deepcopy(payload)
     aliases = {
         "id": "external_id",

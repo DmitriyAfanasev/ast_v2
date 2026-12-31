@@ -6,8 +6,9 @@ import pytest
 from app.core.config import Settings
 from app.domain.offer_calculation import VatStatus
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.contracts import NoPreparedOffer
 from app.offers.ports import OfferAdapters
-from app.services.offer_workflow import NoPreparedOffer, prepare_offer
+from app.services.offer_workflow import prepare_offer
 from support.offers import NO_MARKUP
 
 pytestmark = pytest.mark.usefixtures("offline_engine_catalog")

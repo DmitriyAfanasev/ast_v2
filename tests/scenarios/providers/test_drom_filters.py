@@ -7,9 +7,9 @@ import httpx
 import pytest
 from app.core.config import Settings
 from app.domain.schemas import CarSearchFilters
+from app.offers.selection.ranking import score_listing
 from app.providers.base import ProviderUnavailable
 from app.providers.drom import DromProvider, append_search_filters
-from app.services.offer_selection import score_listing
 from support.drom import SEARCH_SPECS, SPECS, URL, ld, vehicle
 
 

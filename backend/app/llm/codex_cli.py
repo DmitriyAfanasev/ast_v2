@@ -7,14 +7,17 @@ import shutil
 import signal
 import tempfile
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import BinaryIO
 from uuid import UUID
 
 _MAX_GENERATED_IMAGE_BYTES = 12_000_000
 
 
 def _codex_environment() -> dict[str, str]:
-    """Возвращает только переменные, нужные для запуска и авторизации CLI."""
+    """Возвращает только переменные, нужные для запуска и авторизации CLI.
+
+    :returns: Переменные окружения процесса Codex.
+    """
     return {
         key: os.environ[key]
         for key in ("PATH", "HOME", "CODEX_HOME", "LANG", "TMPDIR")
@@ -23,7 +26,12 @@ def _codex_environment() -> dict[str, str]:
 
 
 def _image_session_directory(events: BinaryIO, image_root: Path) -> Path | None:
-    """Находит папку изображений по UUID потока, полученному от CLI."""
+    """Находит папку изображений по UUID потока, полученному от CLI.
+
+    :param events: События в порядке обработки.
+    :param image_root: Каталог изображений.
+    :returns: Путь к файлам текущей операции, если есть, иначе None.
+    """
     events.seek(0)
     for line in events.read(64_000).splitlines():
         try:
@@ -36,7 +44,12 @@ def _image_session_directory(events: BinaryIO, image_root: Path) -> Path | None:
 
 
 def _read_edited_image(folder: Path) -> bytes:
-    """Читает единственный растровый результат ограниченного размера."""
+    """Читает единственный растровый результат ограниченного размера.
+
+    :param folder: Папка почтового ящика.
+    :returns: Содержимое обработанного изображения.
+    :raises ValueError: Неверный размер или число изображений в ответе Codex.
+    """
     pictures = [
         path
         for path in folder.iterdir()
@@ -53,16 +66,15 @@ def _read_edited_image(folder: Path) -> bytes:
     return content
 
 
-class CompletionClient(Protocol):
-    """Описывает текстовый клиент модели."""
-
-    async def complete(self, messages: list[dict[str, str]]) -> str:
-        """Возвращает текст ответа на сообщения."""
-        ...
-
-
 class CodexClient:
-    """Вызывает Codex CLI для текста, структуры и изображений."""
+    """Вызывает Codex CLI для текста, структуры и изображений.
+
+    :ivar executable: Путь к исполняемому файлу.
+    :ivar timeout: Предельное время ожидания в секундах.
+    :ivar model: Название модели Codex.
+    :ivar reasoning_effort: Глубина рассуждений модели.
+    :ivar web_search: Разрешён ли веб-поиск.
+    """
 
     def __init__(
         self,
@@ -73,7 +85,14 @@ class CodexClient:
         reasoning_effort: str = "",
         web_search: bool = False,
     ) -> None:
-        """Запоминает исполняемый файл, таймаут и параметры окружения."""
+        """Запоминает исполняемый файл, таймаут и параметры окружения.
+
+        :param executable: Путь к исполняемому файлу.
+        :param timeout: Предельное время ожидания в секундах.
+        :param model: Название модели Codex.
+        :param reasoning_effort: Глубина рассуждений модели.
+        :param web_search: Разрешён ли веб-поиск.
+        """
         self.executable = executable
         self.timeout = timeout
         self.model = model
@@ -81,15 +100,31 @@ class CodexClient:
         self.web_search = web_search
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
-        """Возвращает текстовый ответ модели."""
+        """Возвращает текстовый ответ модели.
+
+        :param messages: Сообщения в порядке обработки.
+        :returns: Текст ответа модели.
+        """
         return await self.run(messages, [])
 
     async def complete_structured(self, messages: list[dict[str, str]], schema: dict) -> str:
-        """Возвращает структурированный JSON-ответ модели."""
+        """Возвращает структурированный JSON-ответ модели.
+
+        :param messages: Сообщения в порядке обработки.
+        :param schema: Схема структурированного ответа.
+        :returns: Структурированный ответ модели в формате JSON.
+        """
         return await self.run(messages, [], schema=schema)
 
     async def edit_image(self, prompt: str, image: bytes) -> bytes:
-        """Редактирует вложение встроенным инструментом и убирает файлы своего сеанса."""
+        """Редактирует вложение встроенным инструментом и убирает файлы своего сеанса.
+
+        :param prompt: Инструкция для модели.
+        :param image: Обрабатываемый снимок.
+        :returns: Содержимое обработанного изображения.
+        :raises ValueError: Недопустимый исходный снимок.
+        :raises RuntimeError: Codex не создал отредактированное изображение.
+        """
         if not image or len(image) > 6_000_000:
             raise ValueError("Invalid image input")
         env = _codex_environment()
@@ -147,7 +182,11 @@ class CodexClient:
                         shutil.rmtree(folder)
 
     async def _communicate(self, process: asyncio.subprocess.Process, prompt: str) -> None:
-        """Передаёт инструкцию и завершает группу CLI при отмене или истечении времени."""
+        """Передаёт инструкцию и завершает группу CLI при отмене или истечении времени.
+
+        :param process: Запущенный процесс.
+        :param prompt: Инструкция для модели.
+        """
         try:
             await asyncio.wait_for(process.communicate(prompt.encode()), self.timeout)
         except (TimeoutError, asyncio.CancelledError):
@@ -165,7 +204,15 @@ class CodexClient:
         *,
         schema: dict | None = None,
     ) -> str:
-        """Передаёт изображения и инструкцию модели и возвращает ответ."""
+        """Передаёт изображения и инструкцию модели и возвращает ответ.
+
+        :param messages: Сообщения в порядке обработки.
+        :param images: Снимки в порядке обработки.
+        :param schema: Схема структурированного ответа.
+        :returns: Текст результата выполнения.
+        :raises ValueError: Некорректное изображение на входе или пустой ответ Codex.
+        :raises RuntimeError: Codex завершился с ошибкой или не вернул результат.
+        """
         if len(images) > 16 or any(len(image) > 6_000_000 for image in images):
             raise ValueError("Invalid image input")
         with tempfile.TemporaryDirectory(prefix="ast-codex-") as directory:

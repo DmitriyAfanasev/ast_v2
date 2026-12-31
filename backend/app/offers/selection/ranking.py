@@ -9,14 +9,24 @@ from app.offers.selection.eligibility import listing_rejections
 
 
 def score_listing(listing: CarListing, filters: CarSearchFilters) -> Decimal | None:
-    """Возвращает баллы пожеланий только для подходящих автомобилей."""
+    """Возвращает баллы пожеланий только для подходящих автомобилей.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: Оценка объявления, если есть, иначе None.
+    """
     if next(listing_rejections(listing, filters), None) is not None:
         return None
     return preference_score(listing, filters)
 
 
 def preference_score(listing: CarListing, filters: CarSearchFilters) -> Decimal:
-    """Считает баллы пожеланий после проверки обязательных условий."""
+    """Считает баллы пожеланий после проверки обязательных условий.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :returns: Оценка соответствия предпочтениям.
+    """
     if not filters.preferences:
         return Decimal(0)
     score = Decimal(0)

@@ -10,6 +10,10 @@ router = APIRouter(tags=["health"], route_class=DishkaRoute)
 
 @router.get("/health")
 async def health(session: FromDishka[AsyncSession]) -> dict[str, str]:
-    """Проверяет доступность базы данных и возвращает статус готовности."""
+    """Проверяет доступность базы данных и возвращает статус готовности.\f
+
+    :param session: Сессия базы данных текущего запроса.
+    :returns: Состояние сервиса.
+    """
     await session.execute(select(literal(1)))
     return {"status": "ok"}

@@ -8,7 +8,14 @@ from app.infra.models.base import Base
 
 
 class QuoteDailyUsage(Base):
-    """Считает принятые запросы пользователя за календарный день."""
+    """Считает принятые запросы пользователя за календарный день.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar user_id: Идентификатор пользователя.
+    :ivar local_date: Дата в рабочем часовом поясе.
+    :ivar used: Израсходованная часть лимита.
+    """
 
     __tablename__ = "quote_daily_usage"
     __table_args__ = (CheckConstraint("used > 0", name="ck_quote_daily_usage_positive"),)

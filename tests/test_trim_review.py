@@ -16,13 +16,14 @@ from app.domain.trim import TrimRank, TrimScope
 from app.domain.trim_equipment import TrimEquipment
 from app.llm.vehicle_request import EmailSearchRequest, extract_request
 from app.offers.cards.rules import rejection_reasons
+from app.offers.contracts import PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.offers.search.filters import marketplace_filters
+from app.offers.selection.ranking import score_listing
+from app.offers.trim_review import TrimBenchmark, TrimReview
 from app.providers.codex_search import _search_pages
 from app.providers.trim_catalog import DromTrimCatalog, _download_pages, parse_trim_table
 from app.services import offer_workflow as workflow
-from app.services.marketplace_search import marketplace_filters
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_selection import score_listing
-from app.services.trim_review import TrimBenchmark, TrimReview
 
 REQUEST = EmailSearchRequest(
     subject="Camry",
@@ -225,9 +226,9 @@ async def test_unconfirmed_maximum_is_offered_only_as_an_alternative(
         [_car("Premium"), refreshed, refreshed] if changed is not None else [cards[0], refreshed]
     )
     provider.get_listing.side_effect = lambda key: first.pop(0) if key == "1" else cards[1]
-    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow.ExtractVehicleRequests, "filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
-    render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))
+    render = AsyncMock(return_value=PreparedOffer(b"pdf", None))
     monkeypatch.setattr(workflow, "_render_candidate", render)
     diagnostics = OfferDiagnostics()
     result = await workflow.prepare_offer(
@@ -264,7 +265,7 @@ async def test_other_generation_does_not_consume_description_analysis(
     provider.search.return_value = [car]
     provider.get_listing.return_value = car
     analyze = AsyncMock()
-    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow.ExtractVehicleRequests, "filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
     monkeypatch.setattr(workflow, "_analyze_detail", analyze)
     diagnostics = OfferDiagnostics()
@@ -286,10 +287,10 @@ async def test_confirmed_trim_in_next_batch(monkeypatch: pytest.MonkeyPatch) -> 
     provider = AsyncMock()
     provider.search.return_value = cards
     provider.get_listing.side_effect = [*cards, cards[-1]]
-    monkeypatch.setattr(workflow, "_extract_filters", AsyncMock(return_value=filters))
+    monkeypatch.setattr(workflow.ExtractVehicleRequests, "filters", AsyncMock(return_value=filters))
     monkeypatch.setattr(workflow, "get_provider", lambda _: provider)
     monkeypatch.setattr("app.offers.scenarios.evaluate_candidate.proposal_features", lambda _: ["Климат-контроль"])
-    render = AsyncMock(return_value=workflow.PreparedOffer(b"pdf", None))
+    render = AsyncMock(return_value=PreparedOffer(b"pdf", None))
     monkeypatch.setattr(workflow, "_render_candidate", render)
     result = await workflow.prepare_offer(
         REQUEST,

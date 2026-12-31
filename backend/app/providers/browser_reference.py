@@ -29,7 +29,11 @@ _AI = re.compile(r"обзор от ии|ответ алисы|ai overview|ai.gen
 
 
 def reference_link(value: str) -> str | None:
-    """Разворачивает ссылки поисковика, оставляя только публичный HTTPS-источник."""
+    """Разворачивает ссылки поисковика, оставляя только публичный HTTPS-источник.
+
+    :param value: Исходное значение для проверки.
+    :returns: Ссылка на источник, если есть, иначе None.
+    """
     try:
         parts = urlsplit(value)
     except ValueError:
@@ -55,7 +59,12 @@ def reference_link(value: str) -> str | None:
 
 
 def parse_reference(html: str, engine: SearchEngine) -> ReferenceAnswer | None:
-    """Отличает ИИ-ответ от обычных выдержек и не принимает капчу за справку."""
+    """Отличает ИИ-ответ от обычных выдержек и не принимает капчу за справку.
+
+    :param html: Исходная разметка страницы.
+    :param engine: Поисковая система для справочных запросов.
+    :returns: Ответ со ссылкой на источник, если есть, иначе None.
+    """
     soup = BeautifulSoup(html, "html.parser")
     if _CHALLENGE.search(soup.get_text(" ", strip=True)[:3000]):
         return None
@@ -85,13 +94,21 @@ def parse_reference(html: str, engine: SearchEngine) -> ReferenceAnswer | None:
 
 @dataclass(frozen=True)
 class BrowserReferenceSearch:
-    """Открывает одну выдачу с общим бюджетом 20 секунд и закрывает браузер."""
+    """Открывает одну выдачу с общим бюджетом 20 секунд и закрывает браузер.
+
+    :ivar engine: Поисковая система для справочных запросов.
+    :ivar executable_path: Путь к исполняемому файлу.
+    """
 
     engine: SearchEngine = "bing"
     executable_path: str = "/usr/bin/chromium"
 
     async def search(self, query: str) -> ReferenceAnswer | None:
-        """Ищет техническую справку; сетевой сбой или капча не останавливают заявку."""
+        """Ищет техническую справку; сетевой сбой или капча не останавливают заявку.
+
+        :param query: Параметры запроса.
+        :returns: Ответ со ссылкой на источник, если есть, иначе None.
+        """
         base, parameter, _ = _ENGINES[self.engine]
         started = monotonic()
         try:

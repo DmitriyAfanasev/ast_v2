@@ -13,6 +13,7 @@ import httpx
 from app.documents.drom_watermark import remove_drom_watermark
 from app.documents.photos import proposal_photo
 from app.domain.photo_colors import PhotoColorRequirements
+from app.offers.ports import ImageEditor, ImageReviewer
 from app.services.cover_cache import CoverCache
 from app.services.photo import inspection
 from app.services.photo.cover import ProcessedPhotos as ProcessedPhotos
@@ -23,7 +24,6 @@ from app.services.photo.gallery import (
     gallery_candidates,
     review_result,
 )
-from app.services.photo.inspection import ImageEditor, ImageReviewer
 from app.services.photo.inspection import review_images as review_images
 from app.services.photo.inspection import review_in_batches as review_in_batches
 from app.services.photo.retouch import (
@@ -45,7 +45,11 @@ log = logging.getLogger("app.services.photo_review")
 
 
 def _download_photos(urls: list[str]) -> list[bytes | None]:
-    """Делит соединения только между снимками одного хоста, сохраняя проверку адреса и TLS."""
+    """Делит соединения только между снимками одного хоста, сохраняя проверку адреса и TLS.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :returns: Снимки по позициям или None при ошибке загрузки.
+    """
     clients: dict[str, httpx.Client] = {}
     results: list[bytes | None] = []
     with ExitStack() as stack:
@@ -67,7 +71,13 @@ async def load_photo_batch(
     *,
     originals: bool = False,
 ) -> list[bytes]:
-    """Загружает уникальные снимки в исходном порядке и запоминает их до обработки."""
+    """Загружает уникальные снимки в исходном порядке и запоминает их до обработки.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param seen: Уже обработанные значения.
+    :param originals: Исходные значения до нормализации.
+    :returns: Содержимое файлов в порядке обработки.
+    """
     batch = []
     unique = list(dict.fromkeys(urls))
     # Две независимые очереди ограничивают память при декодировании больших снимков.
@@ -92,7 +102,12 @@ async def load_photo_batch(
 
 @dataclass
 class _ColorSample:
-    """Хранит проверенные оригиналы и оставшиеся снимки той же галереи."""
+    """Хранит проверенные оригиналы и оставшиеся снимки той же галереи.
+
+    :ivar images: Снимки в порядке обработки.
+    :ivar reviews: Результаты проверки снимков.
+    :ivar remaining: Оставшиеся снимки.
+    """
 
     images: list[bytes]
     reviews: list[PhotoReview]
@@ -100,7 +115,12 @@ class _ColorSample:
 
 
 def catalog_seats(colors: PhotoColorRequirements, reviews: list[PhotoReview]) -> str | None:
-    """Запрещает замену данными опций даже при одном снимке с другим цветом обивки."""
+    """Запрещает замену данными опций даже при одном снимке с другим цветом обивки.
+
+    :param colors: Требования к цвету кузова и салона.
+    :param reviews: Результаты проверки снимков.
+    :returns: Описание сидений, если есть, иначе None.
+    """
     if any(
         review.vehicle_photo
         and not review.review_failed
@@ -118,7 +138,14 @@ async def _check_colors(
     colors: PhotoColorRequirements,
     cache: AnalysisCache | None,
 ) -> _ColorSample | ReviewedPhotos:
-    """Проверяет выбранные ракурсы до подготовки КП, при отказе возвращает причину."""
+    """Проверяет выбранные ракурсы до подготовки КП, при отказе возвращает причину.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param client: Клиент проверки фотографий.
+    :param colors: Требования к цвету кузова и салона.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :returns: Данные для проверки цвета либо проверенные снимки.
+    """
     gallery = await load_photo_batch(urls[:30], set())
     indexes = await sample_indexes(gallery, client.run, cache)
     if indexes is None:
@@ -165,7 +192,17 @@ async def _extend_sample(
     limit: int,
     use_sample: bool,
 ) -> None:
-    """Добавляет до шести исходников и их оценок в одном порядке."""
+    """Добавляет до шести исходников и их оценок в одном порядке.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param sample: Выборка снимков.
+    :param client: Клиент проверки фотографий.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :param seen: Уже обработанные значения.
+    :param offset: Смещение от начала выборки.
+    :param limit: Максимальное число элементов.
+    :param use_sample: Использовать ли образец.
+    """
     started = monotonic()
     batch = (
         sample.remaining[offset : offset + 6]
@@ -191,7 +228,17 @@ async def _prepare_gallery(
     prioritize_cover: bool,
     colors: PhotoColorRequirements,
 ) -> tuple[list[int | None], dict[int, bytes | None]]:
-    """Проверяет запасные ракурсы до заполнения галереи и восстановления обложки."""
+    """Проверяет запасные ракурсы до заполнения галереи и восстановления обложки.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param sample: Выборка снимков.
+    :param client: Клиент проверки фотографий.
+    :param cover_cache: Кэш проверенных обложек.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :param prioritize_cover: Выбирать ли обложку в первую очередь.
+    :param colors: Требования к цвету кузова и салона.
+    :returns: Позиции галереи и обработанные снимки по индексам.
+    """
     images, reviews = sample.images, sample.reviews
     seen: set[bytes] = set()
     processed: dict[int, bytes | None] = {}
@@ -266,7 +313,16 @@ async def prepare_reviewed_photos(
     prioritize_cover: bool = False,
     colors: PhotoColorRequirements = PhotoColorRequirements(),
 ) -> ReviewedPhotos:
-    """Проверяет цвета до ретуши и отбирает до шести ракурсов для КП."""
+    """Проверяет цвета до ретуши и отбирает до шести ракурсов для КП.
+
+    :param urls: Адреса ресурсов в порядке обхода.
+    :param client: Клиент проверки фотографий.
+    :param cover_cache: Кэш проверенных обложек.
+    :param cache: Кэш анализа или None для работы без кэша.
+    :param prioritize_cover: Выбирать ли обложку в первую очередь.
+    :param colors: Требования к цвету кузова и салона.
+    :returns: Снимки с результатами проверки.
+    """
     sample = _ColorSample([], [], [])
     if colors.requested:
         checked = await _check_colors(urls, client, colors, cache)

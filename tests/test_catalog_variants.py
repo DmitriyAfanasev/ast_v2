@@ -8,19 +8,19 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
+from app.catalog.auto_ru_catalog import AUTO_RU_MODELS
+from app.catalog.drom_catalog import DROM_MODELS
+from app.catalog.model_identity import resolve_catalog_model
 from app.core.config import Settings
 from app.domain.catalog_engine import CatalogEngine
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.selection.ranking import score_listing
 from app.parsers.drom import validate_listing_url
 from app.providers.auto_ru import AutoRuProvider
-from app.providers.auto_ru_catalog import AUTO_RU_MODELS
 from app.providers.drom import DromProvider
-from app.providers.drom_catalog import DROM_MODELS
-from app.providers.model_identity import resolve_catalog_model
 from app.providers.model_routes import Marketplace, catalog_search_path
 from app.services import offer_workflow as workflow
 from app.services.marketplace_search import search_marketplaces
-from app.services.offer_selection import score_listing
 
 
 def test_catalog_names_round_trip() -> None:
@@ -154,7 +154,7 @@ async def test_email_resolves_longest_model_before_engine_lookup(
     engine = AsyncMock(return_value=None)
     monkeypatch.setattr(workflow, "offer_client", lambda *args, **kwargs: client)
     monkeypatch.setattr(workflow, "lookup_engine", engine)
-    filters = await workflow._extract_filters("Подберите Чери Тигго 7 Про Макс 1.6T", Settings())
+    filters = await workflow.request_extractor(Settings()).filters("Подберите Чери Тигго 7 Про Макс 1.6T")
     assert engine.await_args is not None
     assert engine.await_args.args[0].model == "Tiggo 7 Pro Max"
     assert filters.model == "Tiggo 7 Pro Max" and filters.modification == "1.6T"
@@ -229,7 +229,7 @@ async def test_teramont_variant_reaches_both_providers(monkeypatch: pytest.Monke
 @pytest.mark.parametrize("catalog", ["auto_ru_catalog", "drom_catalog", "avito_paths"])
 def test_unique_catalog_routes(catalog: str) -> None:
     """Выявляет перезаписанные при импорте ключи, в том числе с разными маршрутами."""
-    directory = Path(__file__).resolve().parents[1] / "backend/app/providers"
+    directory = Path(__file__).resolve().parents[1] / "backend/app/catalog"
     source = (directory / f"{catalog}.py").read_text(encoding="utf-8")
     assignments = [
         node for node in ast.parse(source).body

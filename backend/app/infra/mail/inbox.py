@@ -23,12 +23,20 @@ from app.services.mailbox import IncomingMail
 
 @dataclass(frozen=True)
 class MailInboxRepository:
-    """Приём входящих сообщений и восстановление содержимого."""
+    """Приём входящих сообщений и восстановление содержимого.
+
+    :ivar context: Сессия и настройки обработки почты.
+    """
 
     context: MailContext
 
     async def ingest(self, validity: int, messages: Sequence[IncomingMail]) -> None:
-        """Сохраняет новые письма и сдвигает курсор в одной транзакции."""
+        """Сохраняет новые письма и сдвигает курсор в одной транзакции.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param messages: Сообщения в порядке обработки.
+        :raises RuntimeError: Поколение ящика изменилось при сохранении почты.
+        """
         if not messages:
             return
         async with self.context.session.begin():
@@ -66,7 +74,11 @@ class MailInboxRepository:
                 raise RuntimeError("IMAP UIDVALIDITY changed while saving mail")
 
     def _missing_content(self, validity: int) -> ColumnElement[bool]:
-        """Находит старые записи, очищенные до появления ручного пересмотра."""
+        """Находит старые записи, очищенные до появления ручного пересмотра.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :returns: Условие отбора записей в базе.
+        """
         return and_(
             MailMessage.mailbox == self.context.mailbox,
             MailMessage.validity == validity,
@@ -77,7 +89,12 @@ class MailInboxRepository:
         )
 
     async def missing_uids(self, validity: int, before: int | None) -> list[int]:
-        """Читает до 20 UID для восстановления, начиная с последних писем."""
+        """Читает до 20 UID для восстановления, начиная с последних писем.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param before: Верхняя граница предыдущей страницы.
+        :returns: UID отсутствующих писем.
+        """
         query = select(MailMessage.uid).where(self._missing_content(validity))
         if before is not None:
             query = query.where(MailMessage.uid < before)
@@ -88,7 +105,11 @@ class MailInboxRepository:
             return list(uids)
 
     async def restore_ignored(self, validity: int, messages: Sequence[IncomingMail]) -> None:
-        """Восстанавливает совпавшие UID и Message-ID без изменения очереди и курсора."""
+        """Восстанавливает совпавшие UID и Message-ID без изменения очереди и курсора.
+
+        :param validity: Поколение ящика IMAP (UIDVALIDITY).
+        :param messages: Сообщения в порядке обработки.
+        """
         async with self.context.session.begin():
             for message in messages:
                 if message.parse_error or message.sender.strip().casefold() == self.context.mailbox:

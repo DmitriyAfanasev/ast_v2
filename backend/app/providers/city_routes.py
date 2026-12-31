@@ -1,12 +1,12 @@
 """Построение городских путей в публичной выдаче площадок."""
 
-import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from app.domain.location import CENTRAL_DISTRICT, requested_cities
 from app.domain.schemas import CarListing, CarSearchFilters
+from app.offers.batch_tasks import gather_batch
 from app.providers.base import ProviderRequestRejected
 
 _CYRILLIC = str.maketrans(
@@ -57,7 +57,12 @@ type CityProvider = Literal["auto_ru", "drom", "avito"]
 
 
 def city_slug(city: str, provider: CityProvider) -> str | None:
-    """Получает сегмент URL для нормализованного названия города."""
+    """Получает сегмент URL для нормализованного названия города.
+
+    :param city: Населённый пункт поиска.
+    :param provider: Источник объявлений.
+    :returns: Обозначение города в URL, если есть, иначе None.
+    """
     if city == CENTRAL_DISTRICT.casefold():
         return None
     overrides = _DROM_CITY_SLUGS if provider == "drom" else _AUTO_RU_CITY_SLUGS
@@ -73,13 +78,24 @@ async def search_city_pages(
     *,
     parallel: bool = False,
 ) -> list[CarListing]:
-    """Запрашивает выдачу по каждому городу и объединяет объявления по идентификатору."""
+    """Запрашивает выдачу по каждому городу и объединяет объявления по идентификатору.
+
+    :param filters: Условия поиска автомобиля.
+    :param provider: Источник объявлений.
+    :param search: Операция поиска объявлений.
+    :param parallel: Число параллельных операций.
+    :returns: Карточки объявлений в порядке выдачи.
+    """
     cities = requested_cities(filters.city)
     if not cities:
         return await search(filters, None)
 
     async def load(city: str) -> list[CarListing]:
-        """При отсутствии регионального маршрута проверяет общероссийскую выдачу."""
+        """При отсутствии регионального маршрута проверяет общероссийскую выдачу.
+
+        :param city: Населённый пункт поиска.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         scoped = filters.model_copy(update={"city": city})
         slug = city_slug(city, provider)
         try:
@@ -96,13 +112,7 @@ async def search_city_pages(
         if len(batch) == 1:
             groups = [await load(batch[0])]
         else:
-            tasks = [asyncio.create_task(load(city)) for city in batch]
-            try:
-                groups = list(await asyncio.gather(*tasks))
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+            groups = await gather_batch(*(load(city) for city in batch))
         for group in groups:
             for listing in group:
                 listings.setdefault(listing.external_id, listing)

@@ -16,6 +16,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import get_settings
+from app.core.schema_docs import keep_public_description
 from app.domain.errors import InvalidListing
 from app.domain.fuel import allows_petrol_hybrids, matches_fuel
 from app.domain.location import matches_listing_city, requested_cities
@@ -64,14 +65,22 @@ class CodexSearchError(ProviderUnavailable):
 
 @dataclass(frozen=True)
 class CardCheckFailure:
-    """Хранит площадку и безопасное объяснение сбоя проверки карточки."""
+    """Хранит площадку и безопасное объяснение сбоя проверки карточки.
+
+    :ivar platform: Площадка объявления.
+    :ivar reason: Причина принятого решения.
+    """
 
     platform: str
     reason: str
 
 
 def _card_failure_reason(error: Exception) -> str:
-    """Определяет причину по типу и известным признакам сбоя карточки."""
+    """Определяет причину по типу и известным признакам сбоя карточки.
+
+    :param error: Сведения о сбое.
+    :returns: Причина отказа карточки.
+    """
     cause = error.__cause__ or error
     if isinstance(error, BrowserStartupError):
         return str(error)
@@ -109,7 +118,12 @@ def _card_failure_reason(error: Exception) -> str:
 
 
 def _search_pages(filters: CarSearchFilters, *, city: str | None = None) -> list[str]:
-    """Строит страницы выдачи с общими фильтрами и необязательной привязкой к городу."""
+    """Строит страницы выдачи с общими фильтрами и необязательной привязкой к городу.
+
+    :param filters: Условия поиска автомобиля.
+    :param city: Населённый пункт поиска.
+    :returns: Страницы поиска.
+    """
     identity = engine_query(filters)
     route_filters = (
         identity
@@ -158,7 +172,12 @@ def _search_pages(filters: CarSearchFilters, *, city: str | None = None) -> list
 
 
 def _city_search_pages(cities: tuple[str, ...], filters: CarSearchFilters) -> dict[str, list[str]]:
-    """Подсказывает агенту городские страницы публичной выдачи обеих площадок."""
+    """Подсказывает агенту городские страницы публичной выдачи обеих площадок.
+
+    :param cities: Города поиска.
+    :param filters: Условия поиска автомобиля.
+    :returns: Страницы поиска по городам.
+    """
     return {city: _search_pages(filters, city=city) for city in cities}
 
 
@@ -167,7 +186,13 @@ def _matches_catalog_search(
     filters: CarSearchFilters,
     indexes: tuple[str, ...],
 ) -> bool:
-    """Сверяет топливо, известную дату публикации и запрошенный индекс E-Class."""
+    """Сверяет топливо, известную дату публикации и запрошенный индекс E-Class.
+
+    :param listing: Карточка объявления.
+    :param filters: Условия поиска автомобиля.
+    :param indexes: Индексы выбранных элементов.
+    :returns: True, если карточка соответствует условиям каталога.
+    """
     if (
         filters.fuel_type == "petrol"
         and listing.fuel_type == "hybrid"
@@ -184,15 +209,25 @@ def _matches_catalog_search(
 
 
 def codex_search_timeout(cli_timeout: int, *, variants: int = 1) -> int:
-    """Возвращает верхнюю границу поиска и проверки карточек в секундах."""
+    """Возвращает верхнюю границу поиска и проверки карточек в секундах.
+
+    :param cli_timeout: Тайм-аут командной строки.
+    :param variants: Варианты поиска.
+    :returns: Тайм-аут поиска в секундах.
+    """
     # Проверка города может разделить загрузку на две группы с неполной последней пачкой.
     detail_batches = (_MAX_RESULTS + _DETAIL_CONCURRENCY - 1) // _DETAIL_CONCURRENCY + 1
     catalog_timeout = max(_DIRECT_TIMEOUT, _AUTO_CATALOG_TIMEOUT)
     return variants * (2 * cli_timeout + detail_batches * _DETAIL_TIMEOUT + catalog_timeout) + 5
 
 
-class SearchResponse(BaseModel):
-    """Описывает найденные ссылки и доступность поиска по словам агента."""
+class SearchResponse(BaseModel, json_schema_extra=keep_public_description):
+    """Описывает найденные ссылки и доступность поиска по словам агента.
+
+    :cvar model_config: Параметры проверки и сериализации модели.
+    :ivar status: Состояние обработки.
+    :ivar urls: Адреса ресурсов в порядке обхода.
+    """
 
     model_config = ConfigDict(extra="forbid")
     status: Literal["ok", "unavailable"]
@@ -207,12 +242,21 @@ class SearchClient(Protocol):
         messages: list[dict[str, str]],
         schema: dict[str, Any],
     ) -> str:
-        """Возвращает JSON по схеме."""
+        """Возвращает JSON по схеме.
+
+        :param messages: Сообщения в порядке обработки.
+        :param schema: Схема структурированного ответа.
+        :returns: Структурированный ответ модели в формате JSON.
+        """
         ...
 
 
 def _discovery_request(filters: CarSearchFilters) -> dict[str, Any]:
-    """Дополняет сериализованные фильтры параметрами внутреннего поиска."""
+    """Дополняет сериализованные фильтры параметрами внутреннего поиска.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Поля запроса к модели.
+    """
     request = filters.model_dump(mode="json", exclude_none=True)
     if filters.catalog_engine:
         request["catalog_engine"] = filters.catalog_engine.model_dump(mode="json")
@@ -241,7 +285,11 @@ def _discovery_request(filters: CarSearchFilters) -> dict[str, Any]:
 
 
 def _listing_instructions(filters: CarSearchFilters) -> str:
-    """Составляет указания по модификации, топливу и доступности автомобиля."""
+    """Составляет указания по модификации, топливу и доступности автомобиля.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Инструкция для анализа карточки.
+    """
     fuel_search = ""
     if filters.fuel_type == "petrol":
         fuel_search = (
@@ -281,7 +329,12 @@ def _listing_instructions(filters: CarSearchFilters) -> str:
 
 
 def _interior_queries(filters: CarSearchFilters, cities: tuple[str, ...]) -> list[str]:
-    """Строит запросы по разрешённым цветам салона и городам клиента."""
+    """Строит запросы по разрешённым цветам салона и городам клиента.
+
+    :param filters: Условия поиска автомобиля.
+    :param cities: Города поиска.
+    :returns: Запросы для поиска салона.
+    """
     model = re.sub(r"\s+[ivx]{1,5}$", "", filters.model or "", flags=re.IGNORECASE)
     identity = " ".join(part for part in (filters.brand, model) if part)
     interior = photo_color_requirements(filters).interior
@@ -313,7 +366,13 @@ def _discovery_prompt(
     previous_urls: list[str] | None,
     focus_interior: bool,
 ) -> str:
-    """Задаёт географию и необходимые подтверждения для первого или повторного поиска."""
+    """Задаёт географию и необходимые подтверждения для первого или повторного поиска.
+
+    :param filters: Условия поиска автомобиля.
+    :param previous_urls: Ссылки предыдущей выборки.
+    :param focus_interior: Уделять ли приоритетное внимание салону.
+    :returns: Инструкция для поиска.
+    """
     request = _discovery_request(filters)
     cities = requested_cities(filters.city)
     if cities:
@@ -402,7 +461,15 @@ def _discovery_prompt(
 
 
 class CodexSearchProvider:
-    """Ищет ссылки агентом и проверяет карточки адаптерами площадок."""
+    """Ищет ссылки агентом и проверяет карточки адаптерами площадок.
+
+    :cvar name: Имя для поиска или отображения.
+    :ivar client: Клиент внешнего сервиса.
+    :ivar auto_ru: Источник Авто.ру.
+    :ivar drom: Источник Дром.
+    :ivar _listings: Карточки объявлений для обработки.
+    :ivar _searched_urls: Адреса уже выполненных запросов.
+    """
 
     name = "codex"
 
@@ -412,7 +479,12 @@ class CodexSearchProvider:
         auto_ru: AutoRuProvider | None = None,
         drom: DromProvider | None = None,
     ) -> None:
-        """Создаёт изолированный поиск и адаптеры загрузки карточек."""
+        """Создаёт изолированный поиск и адаптеры загрузки карточек.
+
+        :param client: Клиент поиска или None для стандартной реализации.
+        :param auto_ru: Источник Авто.ру.
+        :param drom: Источник Дром.
+        """
         settings = get_settings()
         self.client = client or CodexClient(
             settings.codex_executable,
@@ -433,7 +505,14 @@ class CodexSearchProvider:
         previous_urls: list[str] | None = None,
         focus_interior: bool = False,
     ) -> list[str]:
-        """Получает прямые ссылки от Codex, передавая ранее найденные при повторе."""
+        """Получает прямые ссылки от Codex, передавая ранее найденные при повторе.
+
+        :param filters: Условия поиска автомобиля.
+        :param previous_urls: Ссылки предыдущей выборки.
+        :param focus_interior: Уделять ли приоритетное внимание салону.
+        :returns: Найденные ссылки.
+        :raises CodexSearchError: Поиск через Codex не дал пригодного ответа.
+        """
         prompt = _discovery_prompt(filters, previous_urls, focus_interior)
         try:
             raw = await self.client.complete_structured(
@@ -453,7 +532,11 @@ class CodexSearchProvider:
         return response.urls
 
     async def search(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Ищет ссылки в интернете и возвращает проверенные карточки."""
+        """Ищет ссылки в интернете и возвращает проверенные карточки.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         self._listings.clear()
         self._searched_urls.clear()
         listings = await search_e_class_variants(filters, self._search_variant)
@@ -462,7 +545,11 @@ class CodexSearchProvider:
         return self._rank(filters)
 
     async def _search_variant(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Ищет и проверяет карточки для одного набора фильтров."""
+        """Ищет и проверяет карточки для одного набора фильтров.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         indexes = e_class_search_indexes(filters)
         if indexes:
             cards = await self._search_catalogs(filters, indexes)
@@ -492,7 +579,11 @@ class CodexSearchProvider:
         self,
         filters: CarSearchFilters,
     ) -> list[str] | ProviderUnavailable:
-        """Сохраняет сбой поиска ссылок до получения результатов обоих каталогов."""
+        """Сохраняет сбой поиска ссылок до получения результатов обоих каталогов.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Найденные ссылки или ошибка площадки.
+        """
         try:
             return await self._discover(filters)
         except ProviderUnavailable as error:
@@ -504,7 +595,14 @@ class CodexSearchProvider:
         indexes: tuple[str, ...],
         raw_urls: list[str],
     ) -> list[CarListing]:
-        """Проверяет ссылки веб-поиска, пропуская уже загруженные в каталогах карточки."""
+        """Проверяет ссылки веб-поиска, пропуская уже загруженные в каталогах карточки.
+
+        :param filters: Условия поиска автомобиля.
+        :param indexes: Индексы выбранных элементов.
+        :param raw_urls: Ссылки до нормализации.
+        :returns: Карточки объявлений в порядке выдачи.
+        :raises CodexSearchError: Поиск через Codex не дал пригодного ответа.
+        """
         urls = self._canonical_links(raw_urls)
         if raw_urls and not urls:
             raise CodexSearchError(
@@ -573,7 +671,11 @@ class CodexSearchProvider:
         ]
 
     def _rank(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Применяет порядок и лимит выдачи к подтверждённым карточкам текущего поиска."""
+        """Применяет порядок и лимит выдачи к подтверждённым карточкам текущего поиска.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         listings = list(self._listings.values())
         if filters.sort_by_price:
             listings.sort(key=lambda listing: listing.price)
@@ -586,13 +688,23 @@ class CodexSearchProvider:
         filters: CarSearchFilters,
         indexes: tuple[str, ...],
     ) -> list[CarListing]:
-        """Проверяет каталоги параллельно, сохраняя результат ответившей площадки."""
+        """Проверяет каталоги параллельно, сохраняя результат ответившей площадки.
+
+        :param filters: Условия поиска автомобиля.
+        :param indexes: Индексы выбранных элементов.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
 
         async def search_catalog(
             adapter: AutoRuProvider | DromProvider,
             platform: Literal["auto_ru", "drom"],
         ) -> list[CarListing]:
-            """Читает выдачу по семейству и догружает несколько подходящих карточек."""
+            """Читает выдачу по семейству и догружает несколько подходящих карточек.
+
+            :param adapter: Адаптер источника данных.
+            :param platform: Площадка объявления.
+            :returns: Карточки объявлений в порядке выдачи.
+            """
             confirmed: list[CarListing] = []
             settings = get_settings()
             serial = (
@@ -679,12 +791,20 @@ class CodexSearchProvider:
         return results[0] + results[1]
 
     async def search_additional(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Ищет новые карточки с указанным цветом обивки, сохраняя исходные результаты."""
+        """Ищет новые карточки с указанным цветом обивки, сохраняя исходные результаты.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         listings = await search_e_class_variants(filters, self._search_additional_variant)
         return listings[: filters.limit]
 
     async def _search_additional_variant(self, filters: CarSearchFilters) -> list[CarListing]:
-        """Ищет дополнительные карточки по одному набору условий."""
+        """Ищет дополнительные карточки по одному набору условий.
+
+        :param filters: Условия поиска автомобиля.
+        :returns: Карточки объявлений в порядке выдачи.
+        """
         raw_urls = await self._discover(
             filters,
             previous_urls=sorted(self._searched_urls),
@@ -718,7 +838,11 @@ class CodexSearchProvider:
 
     @staticmethod
     def _canonical_links(raw_urls: list[str]) -> list[tuple[str, str]]:
-        """Возвращает уникальные прямые ссылки и соответствующие площадки."""
+        """Возвращает уникальные прямые ссылки и соответствующие площадки.
+
+        :param raw_urls: Ссылки до нормализации.
+        :returns: Пары ссылок для сверки.
+        """
         urls: list[tuple[str, str]] = []
         seen: set[str] = set()
         for url in raw_urls:
@@ -735,11 +859,20 @@ class CodexSearchProvider:
         self,
         urls: Sequence[tuple[str, str]],
     ) -> list[CarListing | CardCheckFailure]:
-        """Проверяет публичные карточки с ограничением параллелизма и времени."""
+        """Проверяет публичные карточки с ограничением параллелизма и времени.
+
+        :param urls: Адреса ресурсов в порядке обхода.
+        :returns: Карточки или ошибки их проверки.
+        """
         semaphore = asyncio.Semaphore(_DETAIL_CONCURRENCY)
 
         async def load(platform: str, url: str) -> CarListing | CardCheckFailure:
-            """Загружает карточку с площадки, сохраняя изоляцию ошибок."""
+            """Загружает карточку с площадки, сохраняя изоляцию ошибок.
+
+            :param platform: Площадка объявления.
+            :param url: Адрес ресурса.
+            :returns: Карточка либо причина отказа.
+            """
             async with semaphore:
                 adapter = self.auto_ru if platform == "auto_ru" else self.drom
                 deadline = asyncio.timeout(_DETAIL_TIMEOUT)
@@ -770,7 +903,12 @@ class CodexSearchProvider:
         return await asyncio.gather(*(load(platform, url) for platform, url in urls))
 
     async def get_listing(self, listing_id: str) -> CarListing:
-        """Возвращает проверенную карточку из текущего поиска."""
+        """Возвращает проверенную карточку из текущего поиска.
+
+        :param listing_id: Идентификатор объявления на площадке.
+        :returns: Карточка автомобиля с данными источника.
+        :raises ProviderUnavailable: Площадка не вернула пригодный ответ.
+        """
         try:
             return self._listings[listing_id]
         except KeyError as exc:

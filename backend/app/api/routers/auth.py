@@ -40,7 +40,11 @@ router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=DishkaRoute)
 
 
 def _set_session_cookie(response: Response, session: str) -> None:
-    """Устанавливает cookie сессии и запрещает кеширование ответа."""
+    """Устанавливает cookie сессии и запрещает кеширование ответа.
+
+    :param response: Ответ внешнего сервиса.
+    :param session: Идентификатор пользовательской сессии.
+    """
     response.set_cookie(
         COOKIE_NAME,
         session,
@@ -64,7 +68,14 @@ async def register(
     response: Response,
     registration: FromDishka[Registration],
 ) -> LoginResponse:
-    """Регистрирует адрес, сохраняет ожидающий аккаунт и отправляет письмо."""
+    """Регистрирует адрес, сохраняет ожидающий аккаунт и отправляет письмо.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param response: Ответ внешнего сервиса.
+    :param registration: Сценарий регистрации.
+    :returns: Сведения о входе.
+    :raises HTTPException: Адрес занят, лимит писем исчерпан или отправка недоступна.
+    """
     try:
         user = await registration.send_link(body.email, create=True)
     except AccountAlreadyExists as exc:
@@ -96,7 +107,14 @@ async def resend_verification(
     response: Response,
     registration: FromDishka[Registration],
 ) -> VerificationResponse:
-    """Запрашивает новое письмо для ожидающего аккаунта с учётом лимитов."""
+    """Запрашивает новое письмо для ожидающего аккаунта с учётом лимитов.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param response: Ответ внешнего сервиса.
+    :param registration: Сценарий регистрации.
+    :returns: Результат операции подтверждения.
+    :raises HTTPException: Превышен лимит подтверждений или недоступна отправка писем.
+    """
     try:
         await registration.send_link(body.email, create=False)
     except VerificationSendLimit as exc:
@@ -118,7 +136,15 @@ async def confirm_email(
     response: Response,
     registration: FromDishka[Registration],
 ) -> VerificationResponse:
-    """Подтверждает адрес, задаёт пароль и авторизует владельца ссылки."""
+    """Подтверждает адрес, задаёт пароль и авторизует владельца ссылки.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param request: Входящий HTTP-запрос.
+    :param response: Ответ внешнего сервиса.
+    :param registration: Сценарий регистрации.
+    :returns: Результат операции подтверждения.
+    :raises HTTPException: Ссылка недействительна или уже использована. Запросите новую ссылку.
+    """
     try:
         session = await registration.confirm(
             body.token, body.password, request.cookies.get(COOKIE_NAME)
@@ -133,7 +159,11 @@ async def confirm_email(
 
 
 async def _deliver_reset_mail(mail: PasswordResetMail, delivery: PasswordResetDelivery) -> None:
-    """Отправляет письмо после HTTP-ответа; отказ SMTP уже записан отправителем."""
+    """Отправляет письмо после HTTP-ответа; отказ SMTP уже записан отправителем.
+
+    :param mail: Почтовый сервис.
+    :param delivery: Состояние доставки.
+    """
     try:
         await mail.send_password_reset(delivery.email, delivery.token)
     except VerificationUnavailable:
@@ -151,7 +181,15 @@ async def request_password_reset(
     background: BackgroundTasks,
     recovery: FromDishka[PasswordRecovery],
 ) -> VerificationResponse:
-    """Принимает запрос одинаково для известных и неизвестных адресов."""
+    """Принимает запрос одинаково для известных и неизвестных адресов.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param response: Ответ внешнего сервиса.
+    :param background: Фоновые задачи ответа.
+    :param recovery: Сценарий восстановления доступа.
+    :returns: Результат операции подтверждения.
+    :raises HTTPException: Почта временно недоступна. Попробуйте позже.
+    """
     try:
         delivery = await recovery.prepare(body.email)
     except VerificationUnavailable as exc:
@@ -171,7 +209,14 @@ async def reset_password(
     response: Response,
     recovery: FromDishka[PasswordRecovery],
 ) -> VerificationResponse:
-    """Меняет пароль по одноразовой ссылке и завершает прежние сессии аккаунта."""
+    """Меняет пароль по одноразовой ссылке и завершает прежние сессии аккаунта.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param response: Ответ внешнего сервиса.
+    :param recovery: Сценарий восстановления доступа.
+    :returns: Результат операции подтверждения.
+    :raises HTTPException: Ссылка недействительна или уже использована. Запросите новую.
+    """
     try:
         await recovery.complete(body.token, body.password)
     except InvalidVerificationLink as exc:
@@ -194,7 +239,15 @@ async def login(
     response: Response,
     auth: FromDishka[SessionAccounts],
 ) -> LoginResponse:
-    """Проверяет учётные данные и устанавливает cookie новой сессии."""
+    """Проверяет учётные данные и устанавливает cookie новой сессии.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param request: Входящий HTTP-запрос.
+    :param response: Ответ внешнего сервиса.
+    :param auth: Сервис авторизации.
+    :returns: Сведения о входе.
+    :raises HTTPException: Неверный логин или пароль, либо вход временно ограничен.
+    """
     signed_in = await auth.sign_in(body.email, body.password, request.cookies.get(COOKIE_NAME))
     if signed_in is None:
         raise HTTPException(
@@ -209,7 +262,12 @@ async def me(
     response: Response,
     user: Annotated[SessionUser, Depends(current_user)],
 ) -> SessionUserResponse:
-    """Возвращает профиль и разрешения пользователя сессии."""
+    """Возвращает профиль и разрешения пользователя сессии.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param user: Пользователь, выполняющий операцию.
+    :returns: Сведения о текущем пользователе.
+    """
     response.headers["Cache-Control"] = "no-store"
     return SessionUserResponse(**user)
 
@@ -220,7 +278,14 @@ async def get_profile(
     profiles: FromDishka[AccountProfiles],
     user: Annotated[SessionUser, Depends(current_user)],
 ) -> ProfileResponse:
-    """Возвращает личные данные только владельцу сессии."""
+    """Возвращает личные данные только владельцу сессии.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param profiles: Хранилище профилей пользователей.
+    :param user: Пользователь, выполняющий операцию.
+    :returns: Текущие данные профиля.
+    :raises HTTPException: Требуется вход.
+    """
     profile = await profiles.get_profile(user["id"])
     if profile is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Требуется вход")
@@ -239,7 +304,15 @@ async def update_profile(
     profiles: FromDishka[AccountProfiles],
     user: Annotated[SessionUser, Depends(current_user)],
 ) -> ProfileResponse:
-    """Сохраняет имя и контакты владельца сессии."""
+    """Сохраняет имя и контакты владельца сессии.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param response: Ответ внешнего сервиса.
+    :param profiles: Хранилище профилей пользователей.
+    :param user: Пользователь, выполняющий операцию.
+    :returns: Текущие данные профиля.
+    :raises HTTPException: Требуется вход.
+    """
     profile = AccountProfile(**body.model_dump())
     saved = await profiles.save_profile(user["id"], profile)
     if saved is None:
@@ -258,7 +331,13 @@ async def logout(
     response: Response,
     auth: FromDishka[SessionAccounts],
 ) -> LogoutResponse:
-    """Аннулирует сессию при наличии cookie и удаляет cookie из браузера."""
+    """Аннулирует сессию при наличии cookie и удаляет cookie из браузера.\f
+
+    :param request: Входящий HTTP-запрос.
+    :param response: Ответ внешнего сервиса.
+    :param auth: Сервис авторизации.
+    :returns: Результат завершения сессии.
+    """
     session = request.cookies.get(COOKIE_NAME)
     if session:
         await auth.delete_session(session)

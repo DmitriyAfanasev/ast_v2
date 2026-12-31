@@ -593,4 +593,8 @@ def test_auth_openapi_response_schema(
     assert response["content"]["application/json"]["schema"] == {
         "$ref": f"#/components/schemas/{schema_name}",
     }
-    assert set(openapi["components"]["schemas"][schema_name]["properties"]) == fields
+    schema = openapi["components"]["schemas"][schema_name]
+    assert set(schema["properties"]) == fields
+    assert ":param " not in openapi["paths"][path][method]["description"]
+    assert ":ivar " not in schema["description"]
+    assert ":cvar " not in schema["description"]

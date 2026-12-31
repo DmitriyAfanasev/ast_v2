@@ -11,14 +11,22 @@ PREVIOUS_PRODUCTION_YEARS = 2
 
 
 def offer_search_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
-    """Расширяет поиск по городам до России, сохраняя явно указанный федеральный округ."""
+    """Расширяет поиск по городам до России, сохраняя явно указанный федеральный округ.
+
+    :param filters: Условия поиска автомобиля.
+    :yields: Условия очередной попытки подбора.
+    """
     yield from _regional_attempts(filters)
     if filters.city and not includes_central_district(filters.city):
         yield from _regional_attempts(filters.model_copy(update={"city": None}))
 
 
 def _regional_attempts(filters: CarSearchFilters) -> Iterator[CarSearchFilters]:
-    """Расширяет пробег, затем снимает пожелания до смены года выпуска."""
+    """Расширяет пробег, затем снимает пожелания до смены года выпуска.
+
+    :param filters: Условия поиска автомобиля.
+    :yields: Условия очередной попытки подбора.
+    """
     initial, limit = mileage_limits(filters)
     yield filters.model_copy(update={"max_mileage_km": initial, "search_recent_days": RECENT_DAYS})
     if not filters.brand or not filters.model:
@@ -48,7 +56,13 @@ def _previous_color(
     initial: int,
     limit: int,
 ) -> Iterator[CarSearchFilters]:
-    """Проверяет прошлый год с исходным цветом до снятия пожеланий."""
+    """Проверяет прошлый год с исходным цветом до снятия пожеланий.
+
+    :param filters: Условия поиска автомобиля.
+    :param initial: Начальное значение.
+    :param limit: Максимальное число элементов.
+    :yields: Условия очередной попытки подбора.
+    """
     if filters.color and filters.year_from is not None and filters.year_from > 1886:
         # Сначала проверяем тот же цвет у машин прошлого года, сохраняя пробег.
         previous_color = filters.model_copy(
@@ -64,7 +78,11 @@ def _previous_color(
 
 
 def _without_preferences(filters: CarSearchFilters) -> CarSearchFilters:
-    """Снимает пожелания по цветам и комплектации, сохраняя обязательные условия."""
+    """Снимает пожелания по цветам и комплектации, сохраняя обязательные условия.
+
+    :param filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     return filters.model_copy(
         update={
             "color": None,
@@ -82,7 +100,13 @@ def _previous_years(
     initial: int,
     limit: int,
 ) -> Iterator[CarSearchFilters]:
-    """Переходит к более ранним годам без характеристик двигателя исходного выпуска."""
+    """Переходит к более ранним годам без характеристик двигателя исходного выпуска.
+
+    :param filters: Условия поиска автомобиля.
+    :param initial: Начальное значение.
+    :param limit: Максимальное число элементов.
+    :yields: Условия очередной попытки подбора.
+    """
     # При одной верхней границе более ранние годы уже входили в исходную выдачу.
     if filters.year_from is not None and filters.year_from > 1886:
         previous = filters.model_copy(

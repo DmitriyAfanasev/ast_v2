@@ -56,11 +56,16 @@ check_untyped_defs = true
 module = [
     "app.infra.auth", "app.infra.container", "app.infra.postgres", "app.api.dependencies",
     "app.mail.store", "app.infra.mail.*", "app.mail.scenarios.*", "app.offers.*",
+    "app.quotes.scenarios.*", "app.infra.listings",
 ]
 disallow_untyped_defs = true
 
-# CI включает TID251 только для доменных правил и чистых функций подбора.
+# CI включает TID251 для домена, каталога и сценариев подготовки КП.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
+"app.providers".msg = "Передайте сценариям интерфейс площадки."
+"app.documents".msg = "Передайте сценариям функцию формирования документа."
+"app.core.config".msg = "Передайте конкретные параметры вместо настроек процесса."
+"app.parsers".msg = "Разбирайте данные площадки на границе интеграции."
 "app.infra".msg = "Вынесите работу с инфраструктурой в адаптер."
 "app.api".msg = "Вынесите HTTP-контракт на границу приложения."
 "app.services".msg = "Передайте доменному правилу данные вместо вызова сервиса."

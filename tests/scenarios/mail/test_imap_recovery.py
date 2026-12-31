@@ -9,11 +9,11 @@ from app.core.config import Settings
 from app.domain.errors import StateConflict
 from app.mail import worker
 from app.mail.store import ClaimedMail, MailStore, OutgoingMail
+from app.offers.contracts import PreparedOffer
 from app.services.mailbox import (
     Mailbox,
     MailSettings,
 )
-from app.services.offer_workflow import PreparedOffer
 from sqlalchemy.ext.asyncio import AsyncSession
 from support.mail import VALIDITY, incoming
 

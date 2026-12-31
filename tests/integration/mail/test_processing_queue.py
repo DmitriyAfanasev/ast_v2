@@ -22,10 +22,10 @@ from app.mail.history import history
 from app.mail.models import MailRetryResult
 from app.mail.store import DELIVERY_UNKNOWN, ClaimedMail, MailStore
 from app.offers.contracts import NoPreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
 from app.services.mailbox import (
     Mailbox,
 )
-from app.services.offer_diagnostics import OfferDiagnostics
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from support.mail import DB, VALIDITY, incoming

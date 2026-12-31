@@ -12,7 +12,13 @@ from app.infra.models import Session
 
 
 async def issue_session(db: AsyncSession, user_id: UUID, old_session: str | None) -> str:
-    """Записывает сессию и аннулирует старую в транзакции вызывающей стороны."""
+    """Записывает сессию и аннулирует старую в транзакции вызывающей стороны.
+
+    :param db: Сессия базы данных для текущей операции.
+    :param user_id: Идентификатор пользователя.
+    :param old_session: Прежняя сессия пользователя.
+    :returns: Идентификатор созданной сессии.
+    """
     token = secrets.token_urlsafe(32)
     now = (await db.execute(select(func.now()))).scalar_one()
     await db.execute(delete(Session).where(Session.expires_at <= now))

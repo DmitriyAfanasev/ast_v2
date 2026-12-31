@@ -10,7 +10,20 @@ from app.infra.models.base import Base
 
 
 class TelegramOutbox(Base):
-    """Хранит оставшиеся части сообщения и отметки о сформированных сводках."""
+    """Хранит оставшиеся части сообщения и отметки о сформированных сводках.
+
+    :cvar __tablename__: Имя таблицы в базе данных.
+    :cvar __table_args__: Ограничения или индексы таблицы.
+    :ivar id: Идентификатор записи.
+    :ivar mailbox: Почтовый ящик для операции.
+    :ivar chat_id: Идентификатор чата.
+    :ivar pdf_message_id: Идентификатор письма с PDF.
+    :ivar reply_to_request_id: Идентификатор заявки для ответа.
+    :ivar report_day: Дата отчёта.
+    :ivar parts: Части сообщения.
+    :ivar next_attempt: Время следующей попытки.
+    :ivar created_at: Момент создания записи.
+    """
 
     __tablename__ = "telegram_outbox"
     __table_args__ = (

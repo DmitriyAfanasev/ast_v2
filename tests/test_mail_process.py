@@ -24,7 +24,6 @@ from app.domain.schemas import CarListing, CarSearchFilters
 from app.domain.seller_type import SellerType
 from app.infra.database import create_engine
 from app.infra.followup_mailbox import ImapFollowupMailbox
-from app.infra.listings import DirectListingProcessor
 from app.infra.mail_followups import PostgresFollowups
 from app.infra.models import (
     MailCursor,
@@ -43,11 +42,11 @@ from app.mail.ports import FollowupMailbox, PreparedFollowup
 from app.mail.process import deliver_once, receive_once, search_pool
 from app.mail.review import ListingPick, ReviewGroup, ReviewGroups
 from app.mail.store import MailStore
-from app.offers.contracts import NoPreparedOffer
+from app.offers.contracts import NoPreparedOffer, PreparedOffer
+from app.offers.diagnostics.report import OfferDiagnostics
+from app.quotes.scenarios.prepare_from_url import ReadSelectedListing
 from app.services import offer_workflow
 from app.services.mailbox import IncomingMail, Mailbox, MailSettings
-from app.services.offer_diagnostics import OfferDiagnostics
-from app.services.offer_workflow import PreparedOffer
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -205,8 +204,7 @@ async def test_send_reviewed_listing(
     diagnostics = OfferDiagnostics()
     diagnostics.observe(sold, reason=f"Другая версия. См. {foreign}")
     diagnostics.observe(listing, reason="Не подтверждён модельный год.")
-    reader = DirectListingProcessor()
-    monkeypatch.setattr(reader, "_load_listing", AsyncMock(side_effect=[sold, listing]))
+    reader = ReadSelectedListing(AsyncMock(side_effect=[sold, listing]))
     processing = worker.MailProcessing(
         Settings.model_construct(), OfferPricing.model_construct(), AsyncMock(),
         read_listing=reader.read_listing,
@@ -214,7 +212,7 @@ async def test_send_reviewed_listing(
     mailbox = Mock(spec=Mailbox)
     mailbox.current_validity.return_value = 7
     extract = AsyncMock(side_effect=AssertionError("Нельзя повторно разбирать письмо"))
-    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", extract)
+    monkeypatch.setattr("app.offers.scenarios.extract_requests.ExtractVehicleRequests.many", extract)
     monkeypatch.setattr(
         offer_workflow, "prepare_reviewed_photos", AsyncMock(return_value=[b"x"]),
     )
@@ -388,7 +386,7 @@ async def test_multiple_offers_survive_delivery_restart(
         CarSearchFilters(brand="Audi", model="Q7", city="Самара", max_mileage_km=0),
         CarSearchFilters(brand="BMW", model="X5", preferences="китайская сборка"),
     ]
-    monkeypatch.setattr("app.mail.scenarios.process_message.mail_requests", AsyncMock(return_value=filters))
+    monkeypatch.setattr("app.offers.scenarios.extract_requests.ExtractVehicleRequests.many", AsyncMock(return_value=filters))
     pdf = COMPANY_DETAILS.read_bytes()
     monkeypatch.setattr(
         "app.mail.scenarios.search.prepare_offer", AsyncMock(return_value=PreparedOffer(pdf, None)),

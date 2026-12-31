@@ -36,7 +36,13 @@ BLOCK_PHRASES = (
 
 
 class CheckOutcome(Enum):
-    """Описывает результат одной попытки проверки доступа."""
+    """Описывает результат одной попытки проверки доступа.
+
+    :cvar PASSED: Проверка пройдена.
+    :cvar NEXT_PUZZLE: Переход к следующему заданию.
+    :cvar STOP: Прекращение проверки.
+    :cvar TIMEOUT: Превышено время ожидания.
+    """
 
     PASSED = auto()
     NEXT_PUZZLE = auto()
@@ -46,18 +52,32 @@ class CheckOutcome(Enum):
 
 @dataclass(frozen=True, kw_only=True)
 class AvitoCheck:
-    """Проверяет доступ в открытой вкладке с ограничением числа попыток."""
+    """Проверяет доступ в открытой вкладке с ограничением числа попыток.
+
+    :ivar attempts: Число выполненных попыток.
+    :ivar puzzle_timeout_ms: Время ожидания задания в мс.
+    :ivar verification_result_timeout_ms: Время ожидания результата в мс.
+    """
 
     attempts: PositiveInt = 3
     puzzle_timeout_ms: PositiveInt = 60_000
     verification_result_timeout_ms: PositiveInt = 60_000
 
     def __call__(self, page: Page) -> bool:
-        """Возвращает признак доступа для вызова проверки как действия над страницей."""
+        """Возвращает признак доступа для вызова проверки как действия над страницей.
+
+        :param page: Страница площадки.
+        :returns: True, если проверка пройдена.
+        """
         return self.check_page(page) == CheckResult.SUCCESS
 
     def check_page(self, page: Page, *, search: bool = False) -> CheckResult:
-        """Проверяет доступ к карточке или загрузку выдачи и сохраняет снимок при отказе."""
+        """Проверяет доступ к карточке или загрузку выдачи и сохраняет снимок при отказе.
+
+        :param page: Страница площадки.
+        :param search: Разрешён ли поиск.
+        :returns: Состояние доступа к странице.
+        """
         try:
             result = self._wait_for_search_access(page) if search else self._check_page(page)
         except Exception:
@@ -70,7 +90,11 @@ class AvitoCheck:
         return result
 
     def is_search_restricted(self, page: Page) -> bool:
-        """Проверяет статус основного документа и признаки ограничения до закрытия вкладки."""
+        """Проверяет статус основного документа и признаки ограничения до закрытия вкладки.
+
+        :param page: Страница площадки.
+        :returns: True, если поиск ограничен.
+        """
         status = page.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus")
         if status in RESTRICTED_STATUSES:
             return True
@@ -78,7 +102,11 @@ class AvitoCheck:
         return bool(ACCESS_CHECK.search(heading)) or self.is_access_restricted(page)
 
     def is_check_required(self, page: Page) -> bool:
-        """Сообщает, есть ли на вкладке пазл или кнопка автоматического прохождения."""
+        """Сообщает, есть ли на вкладке пазл или кнопка автоматического прохождения.
+
+        :param page: Страница площадки.
+        :returns: True, если нужна проверка доступа.
+        """
         for frame in page.frames:
             try:
                 puzzle = frame.locator(".geetest_box").first
@@ -92,7 +120,11 @@ class AvitoCheck:
         return False
 
     def _wait_for_search_access(self, page: Page) -> CheckResult:
-        """Ждёт загрузки документа с выдачей, включая переходы без изменения адреса."""
+        """Ждёт загрузки документа с выдачей, включая переходы без изменения адреса.
+
+        :param page: Страница площадки.
+        :returns: Состояние доступа к странице.
+        """
         # Локаторы заново разрешаются после смены документа. Промежуточный HTTP 200
         # с сообщением о перенаправлении ещё не подтверждает доступ к объявлениям.
         links = page.locator('[data-marker="item"]').locator(SEARCH_ITEM_LINK)
@@ -117,7 +149,11 @@ class AvitoCheck:
         return CheckResult.SUCCESS
 
     def _check_page(self, page: Page) -> CheckResult:
-        """Выполняет проверку доступа без обработки диагностического снимка."""
+        """Выполняет проверку доступа без обработки диагностического снимка.
+
+        :param page: Страница площадки.
+        :returns: Состояние доступа к странице.
+        """
         page.wait_for_timeout(2000)
         if not self.is_access_restricted(page):
             return CheckResult.SUCCESS
@@ -158,7 +194,11 @@ class AvitoCheck:
         return CheckResult.REJECTED
 
     def save_checkpoint(self, page: Page, stage: str) -> None:
-        """Сохраняет этап проверки при заданном каталоге, не прерывая поиск при сбое."""
+        """Сохраняет этап проверки при заданном каталоге, не прерывая поиск при сбое.
+
+        :param page: Страница площадки.
+        :param stage: Этап обработки заявки.
+        """
         try:
             path = screenshot_path(f"avito-check-{stage}")
             if path is None:
@@ -172,11 +212,18 @@ class AvitoCheck:
             )
 
     def _save_error_screenshot(self, page: Page) -> None:
-        """Сохраняет текущую вкладку при сбое, не меняя результат проверки."""
+        """Сохраняет текущую вкладку при сбое, не меняя результат проверки.
+
+        :param page: Страница площадки.
+        """
         self.save_checkpoint(page, "error")
 
     def try_puzzle_once(self, page: Page) -> CheckOutcome:
-        """Выполняет одну попытку и отличает смену пазла от завершения проверки."""
+        """Выполняет одну попытку и отличает смену пазла от завершения проверки.
+
+        :param page: Страница площадки.
+        :returns: Исход одной попытки проверки.
+        """
         background = self.read_puzzle_background(page)
         self.save_checkpoint(page, "before-slider")
         if not background:
@@ -211,7 +258,11 @@ class AvitoCheck:
         return CheckOutcome.TIMEOUT
 
     def is_verification_passed(self, page: Page) -> bool:
-        """Распознаёт промежуточное сообщение о проверке до перенаправления."""
+        """Распознаёт промежуточное сообщение о проверке до перенаправления.
+
+        :param page: Страница площадки.
+        :returns: True, если проверка завершена успешно.
+        """
         try:
             message = page.get_by_text("Проверка пройдена", exact=False).first
             return message.count() > 0 and message.is_visible()
@@ -219,7 +270,11 @@ class AvitoCheck:
             return False
 
     def wait_for_access_restored(self, page: Page) -> bool:
-        """Ждёт снятия страницы ограничения после сообщения об успешной проверке."""
+        """Ждёт снятия страницы ограничения после сообщения об успешной проверке.
+
+        :param page: Страница площадки.
+        :returns: True, если доступ восстановлен в срок.
+        """
         deadline = time.monotonic() + self.verification_result_timeout_ms / 1000
         while time.monotonic() < deadline:
             page.wait_for_timeout(500)
@@ -228,7 +283,11 @@ class AvitoCheck:
         return False
 
     def is_access_restricted(self, page: Page) -> bool:
-        """Проверяет, показывает ли открытая страница ограничение доступа."""
+        """Проверяет, показывает ли открытая страница ограничение доступа.
+
+        :param page: Страница площадки.
+        :returns: True, если доступ ограничен.
+        """
         title = page.title().lower()
         if ACCESS_CHECK.search(title):
             return True
@@ -238,7 +297,11 @@ class AvitoCheck:
         return self.is_check_required(page)
 
     def click_verification_button(self, page: Page) -> bool:
-        """Нажимает кнопку прохождения проверки, если она есть."""
+        """Нажимает кнопку прохождения проверки, если она есть.
+
+        :param page: Страница площадки.
+        :returns: True, если кнопка нажата.
+        """
 
         for frame in page.frames:
             try:
@@ -258,7 +321,11 @@ class AvitoCheck:
         return False
 
     def read_puzzle_background(self, page: Page) -> str | None:
-        """Возвращает CSS-фон текущего пазла, если он отображается."""
+        """Возвращает CSS-фон текущего пазла, если он отображается.
+
+        :param page: Страница площадки.
+        :returns: Фон задания, если есть, иначе None.
+        """
         for frame in page.frames:
             background = frame.locator(".geetest_bg").first
             if background.count() and background.is_visible():
@@ -266,7 +333,11 @@ class AvitoCheck:
         return None
 
     def wait_for_puzzle(self, page: Page) -> bool:
-        """Ждёт открытый пазл, его деталь и загруженный фон."""
+        """Ждёт открытый пазл, его деталь и загруженный фон.
+
+        :param page: Страница площадки.
+        :returns: True, если задание появилось в срок.
+        """
         deadline = time.monotonic() + self.puzzle_timeout_ms / 1000
         while time.monotonic() < deadline:
             if self.is_verification_passed(page):
@@ -309,7 +380,11 @@ class AvitoCheck:
         return False
 
     def estimate_slider_distance(self, page: Page) -> float | None:
-        """Сопоставляет контур детали с вырезом на снимке видимой области пазла."""
+        """Сопоставляет контур детали с вырезом на снимке видимой области пазла.
+
+        :param page: Страница площадки.
+        :returns: Горизонтальное смещение в пикселях, если есть, иначе None.
+        """
         for frame in page.frames:
             window = frame.locator(".geetest_window").first
             piece = frame.locator(".geetest_slice").first
@@ -379,7 +454,16 @@ class AvitoCheck:
         height: int,
         scale_x: float,
     ) -> float | None:
-        """Ищет смещение пазла по контурам и по оттенкам серого."""
+        """Ищет смещение пазла по контурам и по оттенкам серого.
+
+        :param image: Обрабатываемый снимок.
+        :param x: Горизонтальная координата.
+        :param y: Вертикальная координата.
+        :param width: Ширина изображения в пикселях.
+        :param height: Высота изображения в пикселях.
+        :param scale_x: Масштаб по горизонтали.
+        :returns: Горизонтальное смещение в пикселях, если есть, иначе None.
+        """
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         candidates: list[tuple[float, float, int]] = []
         for low, high in ((70, 160), (40, 120), (20, 90)):
@@ -424,7 +508,15 @@ class AvitoCheck:
         y: int,
         width: int,
     ) -> tuple[float, float, int] | None:
-        """Возвращает лучшую позицию шаблона пазла в пределах горизонтальной полосы."""
+        """Возвращает лучшую позицию шаблона пазла в пределах горизонтальной полосы.
+
+        :param image: Обрабатываемый снимок.
+        :param template: Шаблон изображения.
+        :param x: Горизонтальная координата.
+        :param y: Вертикальная координата.
+        :param width: Ширина изображения в пикселях.
+        :returns: Параметры лучшего совпадения с шаблоном, если есть, иначе None.
+        """
         scores = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
         row_min = max(0, y - 8)
         row_max = min(scores.shape[0], y + 9)
@@ -459,7 +551,13 @@ class AvitoCheck:
         dx: float,
         steps: int = 20,
     ) -> bool:
-        """Перетаскивает найденную ручку на заданное смещение в координатах страницы."""
+        """Перетаскивает найденную ручку на заданное смещение в координатах страницы.
+
+        :param page: Страница площадки.
+        :param dx: Горизонтальное смещение.
+        :param steps: Число шагов перемещения.
+        :returns: True, если ползунок удалось переместить.
+        """
         selectors = (".geetest_btn", ".geetest_slider_button", "[role=slider]")
         for frame in page.frames:
             for selector in selectors:

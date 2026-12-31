@@ -32,7 +32,10 @@ router = APIRouter(prefix="/api/quotes", tags=["quotes"], route_class=DishkaRout
 
 
 def quota_error() -> HTTPException:
-    """Сообщает пользователю размер дневной квоты и время её обновления."""
+    """Сообщает пользователю размер дневной квоты и время её обновления.
+
+    :returns: Ошибка HTTP при исчерпании квоты.
+    """
     return HTTPException(
         status.HTTP_429_TOO_MANY_REQUESTS,
         f"Дневной лимит на формирование КП исчерпан ({DAILY_QUOTE_LIMIT} запросов). "
@@ -48,7 +51,15 @@ async def list_quotes(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     before: UUID | None = None,
 ) -> QuoteHistoryResponse:
-    """Возвращает страницу коммерческих предложений текущего пользователя."""
+    """Возвращает страницу коммерческих предложений текущего пользователя.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param repo: Доступ к заявкам пользователя.
+    :param user: Пользователь, выполняющий операцию.
+    :param limit: Максимальное число элементов.
+    :param before: Курсор предыдущей страницы или None для первой.
+    :returns: Страница истории КП.
+    """
     response.headers["Cache-Control"] = "no-store"
     quotes = await repo.list_for_user(user["id"], limit + 1, before)
     has_more = len(quotes) > limit
@@ -66,7 +77,14 @@ async def quote_updates(
     user: Annotated[SessionUser, Depends(current_user)],
     ids: Annotated[list[UUID], Query(min_length=1, max_length=50)],
 ) -> list[QuoteResponse]:
-    """Возвращает текущее состояние запрошенных заявок пользователя."""
+    """Возвращает текущее состояние запрошенных заявок пользователя.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param repo: Доступ к заявкам пользователя.
+    :param user: Пользователь, выполняющий операцию.
+    :param ids: Идентификаторы запрошенных записей.
+    :returns: Текущие состояния запрошенных КП.
+    """
     response.headers["Cache-Control"] = "no-store"
     quotes = await repo.get_many_for_user(user["id"], ids)
     return [QuoteResponse.model_validate(quote, from_attributes=True) for quote in quotes]
@@ -80,7 +98,15 @@ async def quote_equipment_warnings(
     user: Annotated[SessionUser, Depends(current_user)],
     ids: Annotated[list[UUID], Query(min_length=1, max_length=50)],
 ) -> QuoteEquipmentWarnings:
-    """Проверяет оснащение готовых PDF владельца, пропуская недоступные файлы."""
+    """Проверяет оснащение готовых PDF владельца, пропуская недоступные файлы.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param repo: Доступ к заявкам пользователя.
+    :param files: Хранилище файлов КП.
+    :param user: Пользователь, выполняющий операцию.
+    :param ids: Идентификаторы запрошенных записей.
+    :returns: Предупреждения об оснащении.
+    """
     response.headers["Cache-Control"] = "no-store"
     ready = [
         (quote.id, quote.result_key)
@@ -90,7 +116,12 @@ async def quote_equipment_warnings(
     slots = asyncio.Semaphore(4)
 
     async def count_options(quote_id: UUID, key: str) -> int | None:
-        """Читает версию документа и пропускает отдельные недоступные файлы."""
+        """Читает версию документа и пропускает отдельные недоступные файлы.
+
+        :param quote_id: Идентификатор заявки на КП.
+        :param key: Ключ записи.
+        :returns: Число опций, если есть, иначе None.
+        """
         try:
             async with slots:
                 return await files.equipment_count(key)
@@ -117,7 +148,13 @@ async def quote_quota(
     repo: FromDishka[UserQuotes],
     user: Annotated[SessionUser, Depends(current_user)],
 ) -> QuoteQuotaResponse | None:
-    """Возвращает остаток квоты текущего аккаунта или null для администратора."""
+    """Возвращает остаток квоты текущего аккаунта или null для администратора.\f
+
+    :param response: Ответ внешнего сервиса.
+    :param repo: Доступ к заявкам пользователя.
+    :param user: Пользователь, выполняющий операцию.
+    :returns: Доступная квота или None без ограничения.
+    """
     response.headers["Cache-Control"] = "no-store"
     if "admin" in user["roles"]:
         return None
@@ -139,7 +176,14 @@ async def create_quote(
     repo: FromDishka[UserQuotes],
     user: Annotated[SessionUser, Depends(current_user)],
 ) -> QuoteResponse:
-    """Проверяет ссылку и ставит заявку пользователя в очередь."""
+    """Проверяет ссылку и ставит заявку пользователя в очередь.\f
+
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param repo: Доступ к заявкам пользователя.
+    :param user: Пользователь, выполняющий операцию.
+    :returns: Текущее состояние КП.
+    :raises HTTPException: Недопустимая заявка или исчерпана суточная квота.
+    """
     try:
         platform, url = resolve_link(body.url)
     except InvalidListing as exc:
@@ -168,7 +212,14 @@ async def get_quote(
     repo: FromDishka[UserQuotes],
     _: Annotated[None, Depends(require_quote_owner)],
 ) -> QuoteResponse:
-    """Возвращает заявку после проверки владельца."""
+    """Возвращает заявку после проверки владельца.\f
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param repo: Доступ к заявкам пользователя.
+    :param _: Результат проверки прав на КП.
+    :returns: Текущее состояние КП.
+    :raises HTTPException: Заявка не найдена.
+    """
     quote = await repo.get(quote_id)
     if not quote:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")
@@ -187,7 +238,15 @@ async def retry_quote(
     user: Annotated[SessionUser, Depends(current_user)],
     _: Annotated[None, Depends(require_quote_owner)],
 ) -> QuoteResponse:
-    """Ставит в очередь заявку текущего пользователя со статусом ошибки."""
+    """Ставит в очередь заявку текущего пользователя со статусом ошибки.\f
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param repo: Доступ к заявкам пользователя.
+    :param user: Пользователь, выполняющий операцию.
+    :param _: Результат проверки прав на КП.
+    :returns: Текущее состояние КП.
+    :raises HTTPException: Заявка отсутствует, повтор недоступен или исчерпана квота.
+    """
     try:
         quote = await repo.retry(
             quote_id,
@@ -217,7 +276,15 @@ async def download_pdf(
     repo: FromDishka[UserQuotes],
     files: FromDishka[Files],
 ) -> Response:
-    """Возвращает готовый PDF заявки текущего пользователя."""
+    """Возвращает готовый PDF заявки текущего пользователя.\f
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param _: Результат проверки прав на КП.
+    :param repo: Доступ к заявкам пользователя.
+    :param files: Хранилище файлов КП.
+    :returns: Ответ с файлом для скачивания.
+    :raises HTTPException: Заявка отсутствует, PDF ещё не готов или файл недоступен.
+    """
     quote = await repo.get(quote_id)
     if not quote:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")
@@ -240,7 +307,13 @@ async def download_pdf(
 
 
 async def _editable_pdf_key(quote_id: UUID, repo: UserQuotes) -> str:
-    """Возвращает ключ готового PDF или сообщает о недоступной заявке."""
+    """Возвращает ключ готового PDF или сообщает о недоступной заявке.
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param repo: Репозиторий для чтения и записи данных.
+    :returns: Ключ доступного для редактирования PDF.
+    :raises HTTPException: Заявка не найдена или документ ещё не готов.
+    """
     quote = await repo.get(quote_id)
     if not quote:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заявка не найдена")
@@ -257,7 +330,16 @@ async def get_quote_equipment(
     files: FromDishka[Files],
     _: Annotated[None, Depends(require_quote_owner)],
 ) -> QuoteEquipment:
-    """Читает отображаемое оснащение и версию готового PDF владельца."""
+    """Читает отображаемое оснащение и версию готового PDF владельца.\f
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param response: Ответ внешнего сервиса.
+    :param repo: Доступ к заявкам пользователя.
+    :param files: Хранилище файлов КП.
+    :param _: Результат проверки прав на КП.
+    :returns: Оснащение и версия документа.
+    :raises HTTPException: Файл недоступен или оснащение не удалось прочитать.
+    """
     key = await _editable_pdf_key(quote_id, repo)
     try:
         content = await files.read(key)
@@ -284,7 +366,16 @@ async def update_quote_equipment(
     files: FromDishka[Files],
     _: Annotated[None, Depends(require_quote_owner)],
 ) -> QuoteEquipment:
-    """Заменяет оснащение, если PDF не изменился с момента открытия редактора."""
+    """Заменяет оснащение, если PDF не изменился с момента открытия редактора.\f
+
+    :param quote_id: Идентификатор заявки на КП.
+    :param body: Проверенные данные тела HTTP-запроса.
+    :param repo: Доступ к заявкам пользователя.
+    :param files: Хранилище файлов КП.
+    :param _: Результат проверки прав на КП.
+    :returns: Оснащение и версия документа.
+    :raises HTTPException: Версия устарела, оснащение недопустимо или файл недоступен.
+    """
     key = await _editable_pdf_key(quote_id, repo)
     try:
         equipment, version = await files.replace_equipment(key, body.equipment, body.version)

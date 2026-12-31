@@ -11,7 +11,12 @@ type ProviderFilterRule = Callable[[CarSearchFilters, CarSearchFilters], CarSear
 
 
 def _drom_model(filters: CarSearchFilters, search: CarSearchFilters) -> CarSearchFilters:
-    """Добавляет индекс модификации к краткому имени модели для Drom."""
+    """Добавляет индекс модификации к краткому имени модели для Drom.
+
+    :param filters: Условия поиска автомобиля.
+    :param search: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     model = (search.model or "").replace(" ", "")
     badge = re.match(r"^(\d{3})(?=\s|$)", filters.modification or "")
     if not (
@@ -25,7 +30,12 @@ def _drom_model(filters: CarSearchFilters, search: CarSearchFilters) -> CarSearc
 
 
 def _auto_ru_model(filters: CarSearchFilters, search: CarSearchFilters) -> CarSearchFilters:
-    """Убирает индекс модификации из слитного имени модели для Auto.ru."""
+    """Убирает индекс модификации из слитного имени модели для Auto.ru.
+
+    :param filters: Условия поиска автомобиля.
+    :param search: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     model = (search.model or "").replace(" ", "")
     combined = re.fullmatch(r"([a-zA-Z]{2,})(\d{3})", model)
     if not (
@@ -38,7 +48,12 @@ def _auto_ru_model(filters: CarSearchFilters, search: CarSearchFilters) -> CarSe
 
 
 def _avito_price(filters: CarSearchFilters, search: CarSearchFilters) -> CarSearchFilters:
-    """Передаёт рублёвые границы цены объявления в поиск Avito."""
+    """Передаёт рублёвые границы цены объявления в поиск Avito.
+
+    :param filters: Условия поиска автомобиля.
+    :param search: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     if filters.currency != "RUB":
         return search
     return search.model_copy(
@@ -62,7 +77,13 @@ def provider_filters(
     filters: CarSearchFilters,
     search_filters: CarSearchFilters,
 ) -> CarSearchFilters:
-    """Применяет общее ограничение года и правило выбранной площадки."""
+    """Применяет общее ограничение года и правило выбранной площадки.
+
+    :param name: Имя для поиска или отображения.
+    :param filters: Условия поиска автомобиля.
+    :param search_filters: Условия поиска автомобиля.
+    :returns: Условия подбора автомобиля.
+    """
     provider_filters = search_filters
     rule = _PROVIDER_RULES.get(name)
     if rule is not None:

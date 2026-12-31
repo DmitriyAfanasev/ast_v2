@@ -13,8 +13,13 @@ from app.domain.mail_thread import EmailSearchRequest as EmailSearchRequest
 from app.domain.mercedes import normalize_e_class_request
 from app.domain.photo_colors import complete_color_request
 from app.domain.schemas import CarSearchFilters
-from app.domain.taxonomy import normalize_taxonomy, transmission_choices
-from app.domain.vehicle_request import normalize_vehicle_request
+from app.domain.taxonomy import normalize_taxonomy
+from app.domain.vehicle_request import (
+    is_preferred_color,
+    normalize_vehicle_request,
+    requires_new_car,
+    requires_robot,
+)
 from app.llm.codex_cli import CodexClient
 from app.offers.ports import CompletionClient
 
@@ -282,13 +287,7 @@ async def extract_requests(
                 {"role": "user", "content": text},
             ],
         )
-        value = json.loads(result)
-        if not isinstance(value, dict):
-            raise ValueError("Model response must be a JSON object")
-        # Поддерживаем и прежний плоский ответ для одного автомобиля.
-        vehicles = value.get("vehicles", [value])
-        if not isinstance(vehicles, list) or not vehicles:
-            raise ValueError("Vehicles are required")
+        vehicles = _response_vehicles(result)
         if attempt or not any(
             isinstance(item, dict) and _combined_brand(item) for item in vehicles
         ):
@@ -310,6 +309,23 @@ async def extract_requests(
                 raise
             requests.append(None)
     return requests
+
+
+def _response_vehicles(result: str) -> list[JsonValue]:
+    """Читает позиции заявки, оставляя проверку отдельных машин вызывающему коду.
+
+    :param result: JSON со списком машин или прежним описанием одной машины.
+    :returns: Непустой список позиций в порядке ответа модели.
+    :raises ValueError: Ответ не является объектом JSON или список машин некорректен.
+    """
+    value = json.loads(result)
+    if not isinstance(value, dict):
+        raise ValueError("Model response must be a JSON object")
+    # Поддерживаем и прежний плоский ответ для одного автомобиля.
+    vehicles = value.get("vehicles", [value])
+    if not isinstance(vehicles, list) or not vehicles:
+        raise ValueError("Vehicles are required")
+    return vehicles
 
 
 def _combined_brand(item: dict[str, JsonValue]) -> bool:
@@ -336,6 +352,50 @@ def _vehicle_text(item: dict[str, JsonValue], fragments: JsonValue, text: str) -
     return f"{item.get('brand', '')} {item.get('model', '')}".strip()
 
 
+def _apply_interior_exclusions(value: dict[str, JsonValue], text: str) -> None:
+    """Убирает из требований к кузову цвет, исключённый только для салона.
+
+    :param value: Изменяемые поля ответа модели для одного автомобиля.
+    :param text: Фрагмент заявки об этом автомобиле.
+    """
+    interior = re.search(r"([^\n.!?]{0,100}\bсалон\w*)", text.casefold())
+    if not interior:
+        return
+    raw_excluded = value.get("excluded_interior_colors")
+    excluded = raw_excluded if isinstance(raw_excluded, list) else []
+    for stem, color_name in ((r"черн\w*|чёрн\w*", "black"), (r"красн\w*", "red")):
+        if re.search(r"\bне\s+(?:" + stem + r")", interior[1]):
+            excluded.append(color_name)
+    value["excluded_interior_colors"] = list(dict.fromkeys(excluded))
+    if (
+        isinstance(paint := value.get("color"), str)
+        and normalize_taxonomy("color", paint) in excluded
+        and "кузов" not in interior[1]
+        and "цвет автомобиля" not in interior[1]
+    ):
+        value.pop("color", None)
+
+
+def _normalize_preferences(value: dict[str, JsonValue], text: str) -> None:
+    """Объединяет пожелания и переносит в них необязательный цвет кузова.
+
+    :param value: Изменяемые поля ответа модели после уточнения цвета салона.
+    :param text: Фрагмент заявки об одном автомобиле.
+    """
+    preferences = value.get("preferences")
+    if isinstance(preferences, list) and all(isinstance(item, str) for item in preferences):
+        wishes = cast(list[str], preferences)
+        value["preferences"] = "; ".join(item.strip() for item in wishes if item.strip())
+    color = value.get("color")
+    if not isinstance(color, str) or not is_preferred_color(text, color):
+        return
+    existing = value.get("preferences")
+    value["preferences"] = "; ".join(
+        part for part in (existing if isinstance(existing, str) else "", color.strip()) if part
+    )
+    value.pop("color")
+
+
 def _parse_request(value: dict[str, JsonValue], text: str) -> CarSearchFilters:
     """Сверяет распознанные параметры с текстом и нормализует их перед поиском.
 
@@ -353,40 +413,12 @@ def _parse_request(value: dict[str, JsonValue], text: str) -> CarSearchFilters:
             value["model"] = "Cayenne Coupe III"
     if re.search(r"\bс\s+(?:полным\s+)?ндс\b", text, re.IGNORECASE):
         value["vat_required"] = True
-    interior = re.search(r"([^\n.!?]{0,100}\bсалон\w*)", text.casefold())
-    if interior:
-        raw_excluded = value.get("excluded_interior_colors")
-        excluded = raw_excluded if isinstance(raw_excluded, list) else []
-        for stem, color_name in ((r"черн\w*|чёрн\w*", "black"), (r"красн\w*", "red")):
-            if re.search(r"\bне\s+(?:" + stem + r")", interior[1]):
-                excluded.append(color_name)
-        value["excluded_interior_colors"] = list(dict.fromkeys(excluded))
-        if (
-            isinstance(paint := value.get("color"), str)
-            and normalize_taxonomy("color", paint) in excluded
-            and "кузов" not in interior[1]
-            and "цвет автомобиля" not in interior[1]
-        ):
-            value.pop("color", None)
-    robot_gearbox = re.search(
-        r"\b(?:коробк\w*|кпп)\s*[:—-]?\s*(?:робот\w*|dsg|dct)\b",
-        text,
-        re.IGNORECASE,
-    )
+    _apply_interior_exclusions(value, text)
     gearbox = value.get("transmission")
-    choices = transmission_choices(gearbox) if isinstance(gearbox, str) else frozenset()
-    if robot_gearbox and "robot" not in choices:
-        prefix = text[max(0, robot_gearbox.start() - 30) : robot_gearbox.start()].casefold()
-        if not re.search(r"(?:не|без|желательно|предпочтительно|возможно)\s*$", prefix):
-            value["transmission"] = "robot"
-    # Correct the common case where a price wish is mistakenly applied to the car condition.
-    required_new = re.search(
-        r"(?<!\w)нов(?:ый|ая|ое|ую)\s+(?:автомобиль|машин\w*|авто)\b", text, re.I
-    )
-    if required_new:
-        prefix = text[max(0, required_new.start() - 24) : required_new.start()].casefold()
-        if not re.search(r"(?:желательно|предпочтительно|возможно|не)\s*$", prefix):
-            value["vehicle_condition"] = "new"
+    if requires_robot(text, gearbox if isinstance(gearbox, str) else None):
+        value["transmission"] = "robot"
+    if requires_new_car(text):
+        value["vehicle_condition"] = "new"
     # У Escalade V есть однозначные отличительные признаки в письме клиента.
     if re.search(r'\bcadillac\s+escalade\s+["«]?v\b', text, re.I):
         value["brand"] = "Cadillac"
@@ -399,34 +431,12 @@ def _parse_request(value: dict[str, JsonValue], text: str) -> CarSearchFilters:
     )
     if power:
         value["power_hp"] = int(power[1])
-    preferences = value.get("preferences")
-    if isinstance(preferences, list) and all(isinstance(item, str) for item in preferences):
-        value["preferences"] = "; ".join(item.strip() for item in cast(list[str], preferences) if item.strip())
-    color = value.get("color")
-    optional_color = isinstance(color, str) and (
-        re.search(r"\b(?:желательно|предпочтительно)\b", color, re.I)
-        or any(
-            re.search(r"\b(?:желательно|предпочтительно)\b", line, re.I)
-            and ("цвет" in line.casefold() or color.casefold() in line.casefold())
-            for line in text.splitlines()
-        )
-    )
-    if isinstance(color, str) and optional_color:
-        existing = value.get("preferences")
-        value["preferences"] = "; ".join(
-            part for part in (existing if isinstance(existing, str) else "", color.strip()) if part
-        )
-        value.pop("color")
+    _normalize_preferences(value, text)
     filters = CarSearchFilters.model_validate(value)
     if not filters.brand or not filters.model:
         raise ValueError("Brand and model are required")
     filters.search_request = text
     separate_model_trim(filters)
-    # Индекс двигателя может остаться в модели после отделения комплектации.
-    if filters.brand == "BMW" and filters.model:
-        if match := re.fullmatch(r"(X[1-7])\s+(\d{2}[a-z])", filters.model, re.I):
-            filters.model = match[1]
-            filters.modification = filters.modification or match[2]
     normalize_vehicle_request(filters)
     complete_color_request(filters)
     return normalize_e_class_request(filters, text)

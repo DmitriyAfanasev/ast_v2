@@ -9,7 +9,7 @@ from app.domain.catalog_engine import CatalogModelYear
 from app.domain.fuel import excludes_hybrids, requires_hybrid
 from app.domain.location import requested_location
 from app.domain.schemas import CarListing, CarSearchFilters
-from app.domain.taxonomy import model_comparison_key
+from app.domain.taxonomy import model_comparison_key, transmission_choices
 
 _CAMRY = re.compile(
     r"\b(?:camry|камри|кэмри|кузов(?:е|а)?)\s*[-:№,–—]?\s*(75|85)(?!\w|[.,]\d)"
@@ -42,6 +42,51 @@ _MODEL_YEAR_CATALOG = {
         ),
     ),
 }
+
+
+def requires_robot(text: str, transmission: str | None) -> bool:
+    """Определяет, нужно ли уточнить распознанную коробку до робота.
+
+    :param text: Фрагмент заявки об одном автомобиле.
+    :param transmission: Распознанное условие или None при отсутствии значения.
+    :returns: True для обязательного робота без перечисленных альтернатив с ним.
+    """
+    match = re.search(
+        r"\b(?:коробк\w*|кпп)\s*[:—-]?\s*(?:робот\w*|dsg|dct)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if not match or (transmission and "robot" in transmission_choices(transmission)):
+        return False
+    prefix = text[max(0, match.start() - 30) : match.start()].casefold()
+    return not re.search(r"(?:не|без|желательно|предпочтительно|возможно)\s*$", prefix)
+
+
+def requires_new_car(text: str) -> bool:
+    """Отличает требование нового автомобиля от пожелания.
+
+    :param text: Фрагмент заявки об одном автомобиле.
+    :returns: True при явном требовании нового автомобиля.
+    """
+    match = re.search(r"(?<!\w)нов(?:ый|ая|ое|ую)\s+(?:автомобиль|машин\w*|авто)\b", text, re.I)
+    if not match:
+        return False
+    prefix = text[max(0, match.start() - 24) : match.start()].casefold()
+    return not re.search(r"(?:желательно|предпочтительно|возможно|не)\s*$", prefix)
+
+
+def is_preferred_color(text: str, color: str) -> bool:
+    """Распознаёт пожелание по цвету в ответе модели или строке заявки.
+
+    :param text: Фрагмент заявки об одном автомобиле.
+    :param color: Распознанное описание цвета кузова.
+    :returns: True, если цвет следует учитывать как пожелание.
+    """
+    optional = re.compile(r"\b(?:желательно|предпочтительно)\b", re.I)
+    return bool(optional.search(color)) or any(
+        optional.search(line) and ("цвет" in line.casefold() or color.casefold() in line.casefold())
+        for line in text.splitlines()
+    )
 
 
 def _normalize_year(filters: CarSearchFilters, text: str) -> None:
@@ -213,11 +258,24 @@ def _normalize_lexus_lm(filters: CarSearchFilters) -> None:
         filters.modification = "350h"
 
 
+def _normalize_bmw_badge(filters: CarSearchFilters) -> None:
+    """Отделяет индекс двигателя BMW после разбора комплектации.
+
+    :param filters: Условия поиска, в которых сохраняется явно указанная модификация.
+    """
+    if filters.brand != "BMW" or not filters.model:
+        return
+    if match := re.fullmatch(r"(X[1-7])\s+(\d{2}[a-z])", filters.model, re.I):
+        filters.model = match[1]
+        filters.modification = filters.modification or match[2]
+
+
 def normalize_vehicle_request(filters: CarSearchFilters) -> None:
     """Исправляет неоднозначные поля модели по явным указаниям клиента.
 
     :param filters: Условия поиска автомобиля.
     """
+    _normalize_bmw_badge(filters)
     text = filters.search_request
     _normalize_year(filters, text)
     _normalize_displacement(filters, text)

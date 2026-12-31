@@ -31,12 +31,16 @@ async def enter_workspace(page: Page, *, login: bool) -> None:
     await expect(page).to_have_url(ORIGIN + "/quote")
 
 
-@pytest.mark.parametrize("action", ["save", "later", "escape", "load_error", "login"])
+@pytest.mark.parametrize(
+    "action",
+    ["save", "later", "escape", "load_error", "login", "telegram", "max"],
+)
 async def test_profile_setup_after_confirmation(action: str) -> None:
     """Открывает форму один раз после подтверждения и проверяет запись только по кнопке."""
     executable = os.getenv("TEST_PROFILE_CHROMIUM")
     if not executable or not (DIST / "index.html").is_file():
         pytest.skip("Нужны TEST_PROFILE_CHROMIUM и сборка npm run build из frontend")
+    messenger = {"telegram": "Telegram", "max": "MAX"}.get(action)
     saves: list[str] = []
     fail_load = action == "load_error"
     user = {"id": "test", "email": "demo@example.org", "roles": [], "permissions": []}
@@ -48,6 +52,24 @@ async def test_profile_setup_after_confirmation(action: str) -> None:
         url = urlsplit(request.url)
         if url.hostname != "ast.test":
             await route.abort()
+        elif url.path == "/api/auth/bots":
+            await route.fulfill(json={"telegram": "demo_bot", "max": "demo_max_bot"})
+        elif url.path == "/api/auth/bot-login":
+            assert request.post_data_json == {"code": "x" * 24}
+            await route.fulfill(json={"ok": True})
+        elif url.path == "/api/auth/access":
+            await route.fulfill(
+                json={
+                    "methods": ["email", action if messenger else "telegram"],
+                    "events": [
+                        {
+                            "method": action if messenger else "telegram",
+                            "action": "login",
+                            "created_at": "2026-01-15T12:30:00Z",
+                        },
+                    ],
+                },
+            )
         elif url.path == "/api/auth/profile":
             if request.method == "PUT":
                 profile = request.post_data_json
@@ -81,10 +103,28 @@ async def test_profile_setup_after_confirmation(action: str) -> None:
             page = await browser.new_page()
             if action == "later":
                 await page.set_viewport_size({"width": 375, "height": 667})
-            await page.route("**/*", respond)
-            await enter_workspace(page, login=action == "login")
+            await page.context.route("**/*", respond)
+            if messenger:
+                await page.goto(ORIGIN + "/auth")
+                link = page.get_by_role("link", name=f"Войти через {messenger}")
+                expected = (
+                    "https://t.me/demo_bot?start=login"
+                    if action == "telegram"
+                    else "https://max.ru/demo_max_bot?start=login"
+                )
+                await expect(link).to_have_attribute("href", expected)
+                async with page.expect_popup() as popup:
+                    await link.click()
+                await (await popup.value).close()
+                heading = page.get_by_role("heading", name=f"Вход через {messenger}")
+                await expect(heading).to_be_visible()
+                await page.get_by_label("Одноразовый код").fill("x" * 24)
+                await page.get_by_role("button", name="Войти", exact=True).click()
+                await expect(page).to_have_url(ORIGIN + "/quote")
+            else:
+                await enter_workspace(page, login=action == "login")
             dialog = page.get_by_role("dialog")
-            if action != "login":
+            if action != "login" and not messenger:
                 await expect(dialog).to_be_visible()
                 if action == "load_error":
                     await expect(dialog.get_by_role("alert")).to_be_visible()
@@ -108,6 +148,8 @@ async def test_profile_setup_after_confirmation(action: str) -> None:
             await expect(page.locator("#quote-url")).to_be_visible()
             await expect(dialog).to_have_count(0)
             await page.get_by_role("link", name="Профиль", exact=True).click()
+            if messenger:
+                await expect(page.get_by_text(f"Вход на сайт · {messenger}")).to_be_visible()
             await expect(page.get_by_label("Имя", exact=True)).to_have_value(
                 "Ирина" if action == "save" else "",
             )
@@ -294,9 +336,11 @@ async def test_editing_one_quote_preserves_other_equipment_counts() -> None:
             reads.append(url.query)
             await route.fulfill(json={"counts": {"1": 0, "2": 3}})
         elif url.path == "/api/quotes/1/equipment":
-            options = (
-                route.request.post_data_json["equipment"] if route.request.method == "PUT" else []
-            )
+            options: list[str] = []
+            if route.request.method == "PUT":
+                payload = route.request.post_data_json
+                assert isinstance(payload, dict)
+                options = payload["equipment"]
             await route.fulfill(json={"version": "v1", "equipment": options})
         elif url.path == "/quote":
             await route.fulfill(path=DIST / "index.html")

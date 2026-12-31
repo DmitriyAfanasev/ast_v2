@@ -14,6 +14,7 @@ from app.accounts.registration import LINK_TTL, RESEND_INTERVAL
 from app.core.security import DUMMY_HASH, hash_password
 from app.infra.account_mail_quota import lock_mail_quota, reserve_mail_send
 from app.infra.models import LoginAttempt, User, UserRole
+from app.infra.models.access import AuthEvent
 from app.infra.session_tokens import issue_session
 
 
@@ -108,6 +109,7 @@ class PostgresRegistration:
                 return None
             user.password_hash = await asyncio.to_thread(hash_password, password)
             user.email_confirmed = True
+            self.session.add(AuthEvent(user_id=user.id, action="register", method="email"))
             user.verification_hash = None
             user.verification_issued_at = None
             await self.session.execute(delete(LoginAttempt).where(LoginAttempt.email == user.email))

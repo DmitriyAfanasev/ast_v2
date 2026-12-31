@@ -230,6 +230,18 @@
   font-weight: 400;
 }
 
+.password-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.password-heading .auth-link { font-size: 13px; }
+.password-heading .auth-link, .login-options .auth-link { text-decoration: none; }
+.password-heading .auth-link:hover, .login-options .auth-link:hover { text-decoration: underline; }
+
 .auth-password {
   position: relative;
 }
@@ -294,6 +306,21 @@
   padding-top: 17px;
   border-top: 1px solid #e7e8eb;
   font-size: 14px;
+}
+
+.login-options {
+  justify-items: center;
+  margin-top: 20px;
+  padding-top: 20px;
+  gap: 12px;
+}
+
+.login-options .auth-option-row {
+  width: 100%;
+  justify-content: center;
+  border-top: 1px solid #e7e8eb;
+  padding-top: 15px;
+  margin-top: 3px;
 }
 
 .auth-option-row {
@@ -361,3 +388,33 @@
     width: 100%;
   }
 }
+
+.messenger-login { display: grid; width: 100%; gap: 10px; }
+.messenger-login .button {
+  background: #fff;
+  padding: 10px 12px;
+  min-height: 48px;
+  font-weight: 700;
+}
+.messenger-login .button:hover:not(:disabled) { background: #f3f8ff; border-color: #9cbbde; }
+.messenger-login .button:disabled { opacity: 1; cursor: default; color: #657080; }
+.messenger-login .button small {
+  padding: 3px 8px;
+  border-radius: 12px;
+  background: #edf1f6;
+  color: #536377;
+  font-size: 11px;
+  font-weight: 700;
+}
+.messenger-login svg { flex: none; }
+
+@media (max-width: 360px) {
+  .messenger-login .button { gap: 6px; padding-inline: 6px; font-size: 13px; }
+  .messenger-login .button small { padding-inline: 6px; }
+}
+
+.login-help { margin-top: 16px; font-size: 14px; color: var(--entry-muted); }
+.login-help summary { cursor: pointer; font-weight: 700; }
+.login-help p { margin: 8px 0; }
+.bot-links { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 16px; }
+.bot-links .button { font-size: 14px; padding-inline: 12px; }

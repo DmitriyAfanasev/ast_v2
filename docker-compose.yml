@@ -135,7 +135,12 @@ services:
 
   mail-reports:
     <<: *service
-    environment: *mail-environment
+    environment:
+      <<: *mail-environment
+      CHANNEL_TELEGRAM_TOKEN:
+      CHANNEL_TELEGRAM_SECRET:
+      TELEGRAM_CABINET_API: ${TELEGRAM_CABINET_API:-http://api:8000}
+      TELEGRAM_CABINET_USER_ID:
     command: ["python", "-m", "app.mail.process", "reports"]
 
   postgres:
@@ -172,6 +177,16 @@ services:
     environment:
       <<: *database-environment
       AUTH_COOKIE_SECURE:
+      TELEGRAM_CABINET_USER_ID:
+      TELEGRAM_BOT_TOKEN:
+      CHANNEL_TELEGRAM_TOKEN:
+      CHANNEL_TELEGRAM_SECRET:
+      CHANNEL_TELEGRAM_NAME:
+      CHANNEL_MAX_NAME:
+      CHANNEL_MAX_TOKEN:
+      CHANNEL_MAX_SECRET:
+      CHANNEL_TELEGRAM_URL:
+      CHANNEL_MAX_URL:
       AUTH_PUBLIC_URL:
       AUTH_VERIFICATION_DAILY_LIMIT:
       MAIL_ADDRESS:

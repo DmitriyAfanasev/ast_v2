@@ -9,6 +9,7 @@ export type Quote = {
   platform: string;
   status: QuoteStatus;
   created_at: string;
+  request_source?: 'browser' | 'telegram' | 'max' | null;
   error: string | null;
   result_key: string | null;
   include_company_details: boolean;

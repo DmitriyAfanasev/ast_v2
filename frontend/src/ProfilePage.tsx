@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
 import { loadProfile, saveProfile, type AccountProfile } from './auth';
+import AccountAccess from './AccountAccess';
 import Icon from './WorkspaceIcon';
 import PhoneInput from './PhoneInput';
 import './profile.css';
@@ -181,9 +182,10 @@ export default function ProfilePage({ email }: { email: string }) {
         <div className="work-panel">
           <div className="profile-identity">
             <span aria-hidden="true">{email[0]?.toUpperCase()}</span>
-            <div><p>Почта для входа</p><strong>{email}</strong></div>
+            <div><p>Личный кабинет</p><strong>{email.includes('@') ? email : 'Вход через мессенджер'}</strong></div>
           </div>
           <ProfileEditor/>
+          <AccountAccess/>
         </div>
       </div>
     </main>

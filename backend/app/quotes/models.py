@@ -4,9 +4,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from app.domain.quote_contacts import QuoteContacts
+
+RequestSource = Literal["browser", "telegram", "max"]
 
 
 class Status(StrEnum):
@@ -102,6 +105,7 @@ class Quote:
     photo_seconds: int | None = None
     contacts: QuoteContacts | None = None
     include_company_details: bool = False
+    request_source: RequestSource | None = None
 
 
 @dataclass(frozen=True)

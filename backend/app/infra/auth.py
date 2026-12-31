@@ -19,7 +19,7 @@ from app.core.security import (
     session_hash,
     verify_password,
 )
-from app.infra.models import LoginAttempt, Role, RolePermission, Session, User, UserRole
+from app.infra.models import Channel, LoginAttempt, Role, RolePermission, Session, User, UserRole
 from app.infra.session_tokens import issue_session
 
 
@@ -158,7 +158,8 @@ class AuthStore:
                         Session.session_hash == session_hash(session),
                         Session.expires_at > func.now(),
                         User.active.is_(True),
-                        User.email_confirmed.is_(True),
+                        User.email_confirmed.is_(True)
+                        | select(Channel.user_id).where(Channel.user_id == User.id).exists(),
                     ),
                 )
             ).all()

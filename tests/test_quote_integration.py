@@ -57,7 +57,9 @@ async def test_outbox_and_recovery(monkeypatch, tmp_path):
     session = AsyncSession(engine, expire_on_commit=False)
     repo = PostgresQuotes(session)
     async with pool.acquire() as c:
-        await c.execute("TRUNCATE quote_vehicles, quote_owners, quote_outbox, quotes")
+        await c.execute(
+            "TRUNCATE bot_results, quote_vehicles, quote_owners, quote_outbox, quotes",
+        )
     redis = Redis.from_url(REDIS)
     await redis.delete("test:queue:quotes")
     await redis.xgroup_create("test:queue:quotes", "ast-quote-workers", id="0", mkstream=True)

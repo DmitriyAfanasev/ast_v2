@@ -43,7 +43,7 @@ from app.mail.scenarios.delivery import (
 from app.mail.scenarios.dependencies import MailProcessing
 from app.mail.scenarios.process_message import process_message
 from app.mail.store import ClaimedMail, MailStore
-from app.mail.telegram import TelegramReports
+from app.mail.telegram import CabinetRelay, TelegramReports
 from app.offers.ports import OfferAdapters, OfferClients
 from app.providers.avito import AvitoProvider
 from app.providers.avtonika import avtonika_client
@@ -104,6 +104,13 @@ class MailWorkerProvider(Provider):
                 settings.work_hours,
                 call_reminders_enabled=settings.telegram_call_reminders_enabled,
                 followups=settings.followups,
+                cabinet=CabinetRelay(
+                    str(settings.telegram_cabinet_api).rstrip("/"),
+                    settings.channel_telegram_secret,
+                    settings.telegram_cabinet_user_id,
+                )
+                if settings.shared_telegram
+                else None,
             )
 
     @provide(scope=Scope.APP)

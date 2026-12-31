@@ -5,7 +5,7 @@ from typing import Protocol
 from uuid import UUID
 
 from app.domain.quote_contacts import QuoteContacts
-from app.quotes.models import Quote, QuoteBranding
+from app.quotes.models import Quote, QuoteBranding, RequestSource
 
 
 class UserQuotes(Protocol):
@@ -25,6 +25,7 @@ class UserQuotes(Protocol):
         platform: str,
         user_id: UUID,
         *,
+        request_source: RequestSource = "browser",
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
@@ -37,6 +38,7 @@ class UserQuotes(Protocol):
         :param url: Адрес ресурса.
         :param platform: Площадка объявления.
         :param user_id: Идентификатор пользователя.
+        :param request_source: Канал создания заявки пользователя.
         :param manual_price_rub: Цена менеджера в рублях или None для расчёта.
         :param equipment: Опции оснащения автомобиля.
         :param branding: Вариант оформления КП.

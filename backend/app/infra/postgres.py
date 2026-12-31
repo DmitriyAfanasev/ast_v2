@@ -12,7 +12,7 @@ from sqlalchemy.sql import ColumnElement
 
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.models import QuoteDailyUsage, QuoteOutbox, QuoteOwner, QuoteRecord, QuoteVehicle
-from app.quotes.models import Quote, QuoteBranding, QuoteStage, Status, VehicleInfo
+from app.quotes.models import Quote, QuoteBranding, QuoteStage, RequestSource, Status, VehicleInfo
 from app.quotes.quota import DAILY_QUOTE_LIMIT, QUOTE_QUOTA_TIMEZONE, QuoteQuotaExceeded
 
 
@@ -62,6 +62,7 @@ class PostgresQuotes:
             error=record.error,
             result_key=record.result_key,
             created_at=record.created_at,
+            request_source=record.request_source,
             updated_at=record.updated_at,
             vehicle_make=vehicle.make if vehicle else None,
             vehicle_model=vehicle.model if vehicle else None,
@@ -120,6 +121,7 @@ class PostgresQuotes:
         platform: str,
         user_id: UUID | None = None,
         *,
+        request_source: RequestSource = "browser",
         manual_price_rub: Decimal | None = None,
         equipment: list[str] | None = None,
         branding: QuoteBranding = QuoteBranding.AST,
@@ -132,6 +134,7 @@ class PostgresQuotes:
         :param url: Адрес ресурса.
         :param platform: Площадка объявления.
         :param user_id: Идентификатор пользователя.
+        :param request_source: Канал создания заявки пользователя.
         :param manual_price_rub: Цена менеджера в рублях или None для расчёта.
         :param equipment: Опции оснащения автомобиля.
         :param branding: Вариант оформления КП.
@@ -149,6 +152,7 @@ class PostgresQuotes:
                 url=url,
                 platform=platform,
                 status="queued",
+                request_source=request_source if user_id is not None else None,
                 attempt=1,
                 manual_price_rub=manual_price_rub,
                 equipment=equipment,

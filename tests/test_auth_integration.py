@@ -12,6 +12,7 @@ from app.accounts.models import AccountProfile
 from app.core.security import session_hash
 from app.domain.quote_contacts import QuoteContacts
 from app.infra.auth import AuthStore, prune_login_attempts
+from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
 from app.infra.password_recovery import PostgresPasswordReset
 from app.infra.postgres import PostgresQuotes
@@ -155,6 +156,12 @@ async def test_pending_registration_expires_and_confirms_once() -> None:
             assert signed_in is not None and signed_in["id"] == user["id"]
             login = await auth.sign_in(email, password, None)
             assert login is not None and login.user == user
+            history = await ChannelStore(session).recent(user["id"])
+            assert [(e.action, e.method) for e in history] == [
+                ("login", "email"),
+                ("login", "email"),
+                ("register", "email"),
+            ]
     finally:
         await engine.dispose()
 
@@ -200,6 +207,7 @@ async def test_auth_storage_and_quote_ownership() -> None:
                 user["id"],
             ) == session_hash(token)
         quote = await repo.create("https://example.com", "drom", user["id"], contacts=contacts)
+        assert quote.request_source == "browser"
         other_quote = await repo.create("https://example.com/2", "drom", user["id"])
         assert (await repo.get(other_quote.id)).contacts is None
         updated_profile = AccountProfile(first_name="Иван")

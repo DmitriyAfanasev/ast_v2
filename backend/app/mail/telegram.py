@@ -8,13 +8,14 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.calls import WorkHours, apply_action
 from app.domain.followups import FollowupPolicy
+from app.infra.bot_updates import Update
 from app.infra.models import MailFeedback, MailMessage, TelegramOutbox
 from app.infra.telegram import (
     OfferKeyboard,
@@ -30,6 +31,47 @@ from app.mail.followup_report import followup_report
 from app.mail.reports import ReportRow, daily_report
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CabinetRelay:
+    """Передаёт API только команду из личного чата с идентификатором события."""
+
+    base_url: str
+    secret: SecretStr
+    user_id: int | None = None
+
+    async def forward(self, client: httpx.AsyncClient, item: dict[str, JsonValue]) -> None:
+        """Не пересылает профиль, цитаты, вложения и исходный текст сообщения с кнопками."""
+        try:
+            update = Update.model_validate(item)
+        except ValidationError:
+            return
+        parsed = update.parse("telegram")
+        if not parsed:
+            return
+        chat, _, command = parsed
+        if self.user_id is not None and chat.subject != self.user_id:
+            return
+        author = {"id": chat.subject}
+        peer = {"id": chat.subject, "type": "private"}
+        data: dict[str, object] = {"update_id": update.update_id}
+        if update.callback_query:
+            data["callback_query"] = {
+                "id": update.callback_query.id,
+                "from": author,
+                "message": {"chat": peer},
+                "data": command,
+            }
+        else:
+            data["message"] = {"from": author, "chat": peer, "text": command}
+        response = await client.post(
+            self.base_url + "/api/auth/bots/telegram",
+            headers={"X-Telegram-Bot-Api-Secret-Token": self.secret.get_secret_value()},
+            json=data,
+            timeout=65,
+        )
+        response.raise_for_status()
 
 
 @dataclass(frozen=True)
@@ -58,6 +100,7 @@ class TelegramReports:
     work_hours: WorkHours = WorkHours()
     call_reminders_enabled: bool = False
     followups: FollowupPolicy = FollowupPolicy()
+    cabinet: CabinetRelay | None = None
     _shown: dict[int, OfferKeyboard] = field(default_factory=dict, init=False, compare=False)
     _retry: dict[int, datetime] = field(default_factory=dict, init=False, compare=False)
 
@@ -447,13 +490,40 @@ class TelegramReports:
                 log.exception("Сбой сверки статусов Telegram, повтор через 30 секунд")
             await asyncio.sleep(30)
 
+    async def handle_update(self, item: dict[str, JsonValue]) -> None:
+        """Разделяет служебные действия в группах и команды личного кабинета."""
+        callback = item.get("callback_query")
+        if isinstance(callback, dict):
+            message = callback.get("message")
+            chat = message.get("chat") if isinstance(message, dict) else None
+            if isinstance(chat, dict) and chat.get("type") in ("group", "supergroup"):
+                if self.chat:
+                    await self.handle_claim(callback)
+                return
+        if self.cabinet:
+            try:
+                await self.cabinet.forward(self.bot.client, item)
+            except httpx.HTTPError as error:
+                status = (
+                    error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+                )
+                log.error(
+                    "Не удалось передать личное событие %s в кабинет (%s, HTTP %s)",
+                    item.get("update_id"),
+                    type(error).__name__,
+                    status,
+                )
+
     async def poll_claims(self) -> None:
         """Принимает нажатия одним процессом на токен, пока доступна блокировка БД.
 
         :raises TelegramUnavailable: Сервис Telegram недоступен.
         """
-        if not self.chat:
+        if not self.chat and not self.cabinet:
             return
+        updates = ["callback_query"]
+        if self.cabinet:
+            updates.append("message")
         endpoint = f"https://api.telegram.org/bot{self.bot.token.get_secret_value()}"
         async with self.sessions() as lock_session:
             key = (
@@ -479,7 +549,7 @@ class TelegramReports:
                             json={
                                 "offset": offset,
                                 "timeout": 20,
-                                "allowed_updates": ["callback_query"],
+                                "allowed_updates": updates,
                             },
                             timeout=30,
                         )
@@ -490,14 +560,26 @@ class TelegramReports:
                         for item in payload.get("result", []):
                             if not isinstance(item, dict) or type(item.get("update_id")) is not int:
                                 continue
-                            callback = item.get("callback_query")
-                            if isinstance(callback, dict):
-                                await self.handle_claim(callback)
+                            await self.handle_update(item)
                             offset = item["update_id"] + 1
                 except asyncio.CancelledError:
                     raise
-                except httpx.HTTPError:
-                    log.warning("Не удалось получить или подтвердить действие Telegram")
+                except httpx.HTTPError as error:
+                    status = (
+                        error.response.status_code
+                        if isinstance(error, httpx.HTTPStatusError)
+                        else None
+                    )
+                    if status == 409:
+                        log.warning(
+                            "Конфликт Telegram HTTP 409. Проверьте другой getUpdates и вебхук",
+                        )
+                    else:
+                        log.warning(
+                            "Не удалось получить или подтвердить действие Telegram (%s, HTTP %s)",
+                            type(error).__name__,
+                            status,
+                        )
                     await asyncio.sleep(15)
                 except Exception:
                     log.exception("Сбой при обработке действий Telegram")

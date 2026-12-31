@@ -145,3 +145,15 @@ body:has(.profile-setup[open]) {
     padding: 12px;
   }
 }
+
+.account-access { border-top: 1px solid var(--work-line); padding: clamp(22px, 3vw, 36px); font-size: 14px; }
+.account-access h2 { font-size: 19px; margin: 0 0 16px; }
+.account-access h2:not(:first-child) { margin-top: 28px; }
+.account-access summary { cursor: pointer; font-weight: 700; }
+.account-access p { line-height: 1.55; color: var(--work-muted); }
+.access-methods, .access-events { list-style: none; padding: 0; margin: 0; }
+.access-methods { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.access-methods li { padding: 7px 12px; background: #e7f6ef; color: #216247; border-radius: 20px; font-weight: 700; }
+.access-events { max-height: 320px; overflow: auto; }
+.access-events li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 12px 0; border-top: 1px solid var(--work-line); }
+.access-events time { color: var(--work-muted); }

@@ -4,9 +4,10 @@ type Props = {
   name: 'password' | 'password_confirmation';
   newPassword: boolean;
   disabled: boolean;
+  onForgot?: () => void;
 };
 
-export default function PasswordField({ name, newPassword, disabled }: Props) {
+export default function PasswordField({ name, newPassword, disabled, onForgot }: Props) {
   const [visible, setVisible] = useState(false);
   const inputId = useId();
   const confirmation = name === 'password_confirmation';
@@ -14,7 +15,14 @@ export default function PasswordField({ name, newPassword, disabled }: Props) {
 
   return (
     <div className="auth-field">
-      <label htmlFor={inputId}>{confirmation ? 'Повторите пароль' : 'Пароль'}</label>
+      <div className="password-heading">
+        <label htmlFor={inputId}>{confirmation ? 'Повторите пароль' : 'Пароль'}</label>
+        {onForgot && (
+          <button type="button" className="auth-link auth-link-secondary" disabled={disabled} onClick={onForgot}>
+            Забыли пароль?
+          </button>
+        )}
+      </div>
       <div className="auth-password">
         <input
           id={inputId}

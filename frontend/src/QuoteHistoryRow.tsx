@@ -80,7 +80,7 @@ export default function QuoteHistoryRow({
       <small>{parsedVehicle ? (item.vehicle_year ? `${item.vehicle_year} г.` : 'Из объявления') : fromUrl ? 'По ссылке' : 'Ожидает данных'}</small>
       {item.include_company_details && <small>С реквизитами АСТ</small>}
     </div>
-    <div className="history-date"><span className="row-label">Создано</span><time dateTime={item.created_at}><strong>{dateFormatter.format(date)}</strong><small>{timeFormatter.format(date)}</small></time></div>
+    <div className="history-date"><span className="row-label">Создано</span><time dateTime={item.created_at}><strong>{dateFormatter.format(date)}</strong><small>{timeFormatter.format(date)}</small>{item.request_source && <small>{{ browser: 'Браузер', telegram: 'Telegram', max: 'MAX' }[item.request_source]}</small>}</time></div>
     <div className="history-status"><span className="row-label">Статус</span><span className={`status-badge status-${item.status}`}><span/>{statusLabels[item.status]}</span><QuoteProgress quote={item} now={now}/>{item.error && <p className="row-error">{item.error}</p>}</div>
     <div className="history-action">
       <span className="row-label">Документ</span>

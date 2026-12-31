@@ -1,5 +1,6 @@
 """ORM-модели, зарегистрированные в общих метаданных для Alembic."""
 
+from app.infra.models.access import AuthEvent, Channel, Code
 from app.infra.models.base import Base
 from app.infra.models.login_attempt import LoginAttempt
 from app.infra.models.mail_cursor import MailCursor
@@ -24,7 +25,10 @@ from app.infra.models.user_role import UserRole
 from app.infra.models.verification_send import VerificationSend
 
 __all__ = [
+    "AuthEvent",
     "Base",
+    "Channel",
+    "Code",
     "LoginAttempt",
     "MailCursor",
     "MailFeedback",

@@ -12,9 +12,19 @@ from pydantic.json_schema import JsonSchemaValue
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api.routers import auth, health, mail, platforms, quotes, seller_exclusions, users
+from app.api.routers import (
+    auth,
+    channels,
+    health,
+    mail,
+    platforms,
+    quotes,
+    seller_exclusions,
+    users,
+)
 from app.core.schema_docs import keep_public_description
 from app.infra.auth import expire_login_attempts
+from app.infra.bot_results import send_results
 from app.infra.container import ApplicationProvider
 
 
@@ -48,11 +58,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
         async with asyncio.TaskGroup() as tasks:
+            results = tasks.create_task(send_results(app.state.dishka_container))
             cleanup = tasks.create_task(expire_login_attempts(engine))
             try:
                 yield
             finally:
                 cleanup.cancel()
+                results.cancel()
     finally:
         await app.state.dishka_container.close()
 
@@ -75,6 +87,7 @@ class LeasingAPI(FastAPI):
 
 app = LeasingAPI(title="AST Leasing API", version="1.0", lifespan=lifespan)
 app.include_router(auth.router)
+app.include_router(channels.router)
 app.include_router(users.router)
 app.include_router(mail.router)
 app.include_router(seller_exclusions.router)

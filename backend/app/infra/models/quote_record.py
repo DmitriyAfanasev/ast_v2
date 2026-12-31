@@ -15,6 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.models.base import Base
+from app.quotes.models import RequestSource
 
 
 class QuoteRecord(Base):
@@ -56,6 +57,7 @@ class QuoteRecord(Base):
         ),
     )
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    request_source: Mapped[RequestSource | None] = mapped_column(Text)
     url: Mapped[str] = mapped_column(Text)
     platform: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text)

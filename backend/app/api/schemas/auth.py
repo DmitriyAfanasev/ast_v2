@@ -1,17 +1,16 @@
 """HTTP-схемы входа и сессии."""
 
-import re
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.accounts.address import verification_address
 from app.accounts.profile_fields import (
     normalize_max_contact,
     normalize_name,
     normalize_phone,
     normalize_telegram,
 )
-from app.core.security import normalize_email
 
 
 class LoginBody(BaseModel):
@@ -42,17 +41,7 @@ class VerificationAddress(BaseModel):
         :returns: Проверенный адрес почты.
         :raises ValueError: Укажите корректный email.
         """
-        value = normalize_email(value)
-        local, _, domain = value.partition("@")
-        atom = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
-        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-        if (
-            len(local) > 64
-            or not re.fullmatch(rf"{atom}(?:\.{atom})*", local)
-            or not re.fullmatch(rf"{label}(?:\.{label})+", domain)
-        ):
-            raise ValueError("Укажите корректный email")
-        return value
+        return verification_address(value)
 
 
 class RegistrationBody(VerificationAddress):

@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.api.schemas.quote_contacts import QuoteContactsFields
-from app.quotes.models import QuoteBranding, QuoteStage, Status
+from app.quotes.models import QuoteBranding, QuoteStage, RequestSource, Status
 
 
 class CreateQuote(BaseModel):
@@ -86,6 +86,7 @@ class QuoteResponse(BaseModel):
     status: Status
     attempt: int
     created_at: datetime
+    request_source: RequestSource | None = None
     updated_at: datetime
     error: str | None
     result_key: str | None

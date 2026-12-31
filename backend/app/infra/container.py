@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, alias, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.accounts.cabinet import Cabinet, Dialog, Mail
+from app.accounts.channels import AccessHistory, Accounts
 from app.accounts.management import ManagedAccounts
 from app.accounts.password_recovery import PasswordRecovery
 from app.accounts.ports import AccountAdministration, AccountProfiles, SessionAccounts
@@ -13,6 +15,9 @@ from app.accounts.registration import Registration
 from app.core.config import OfferPricing, Settings, get_settings
 from app.domain.seller_exclusions import SellerExclusions
 from app.infra.auth import AuthStore
+from app.infra.bot_delivery import BotDelivery
+from app.infra.bot_state import BotState
+from app.infra.channels import ChannelStore
 from app.infra.database import create_engine
 from app.infra.files import LocalFiles
 from app.infra.managed_accounts import PostgresManagedAccounts
@@ -48,6 +53,14 @@ class ApplicationProvider(Provider):
     :cvar mail_cancellations: Отмена обработки почты.
     """
 
+    bot_state = provide(BotState, scope=Scope.REQUEST)
+    cabinet = provide(Cabinet, scope=Scope.REQUEST)
+    dialog = alias(source=BotState, provides=Dialog)
+    access_history = alias(source=ChannelStore, provides=AccessHistory)
+    bot_accounts = alias(source=ChannelStore, provides=Accounts)
+    bot_mail = alias(source=SmtpVerificationMail, provides=Mail)
+    bot_delivery = provide(BotDelivery, scope=Scope.REQUEST)
+    channel_mail = provide(SmtpVerificationMail, scope=Scope.REQUEST)
     session_accounts = alias(source=AuthStore, provides=SessionAccounts)
     account_administration = alias(source=AuthStore, provides=AccountAdministration)
     account_profiles = alias(source=AuthStore, provides=AccountProfiles)
@@ -57,6 +70,11 @@ class ApplicationProvider(Provider):
     mail_listing_choices = alias(source=MailStore, provides=MailListingChoices)
     mail_retries = alias(source=MailStore, provides=MailRetries)
     mail_cancellations = alias(source=MailStore, provides=MailCancellations)
+
+    @provide(scope=Scope.REQUEST)
+    def channels(self, session: AsyncSession, settings: Settings) -> ChannelStore:
+        """Применяет общую суточную квоту к отправке кодов привязки."""
+        return ChannelStore(session, settings.auth_verification_daily_limit)
 
     @provide(scope=Scope.APP)
     def seller_exclusions(
